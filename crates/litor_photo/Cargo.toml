@@ -1,0 +1,18 @@
+[package]
+name = "litor_photo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+litor_render.workspace = true
+glam.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+litor_parts.workspace = true
+litor_build.workspace = true
+litor_model.workspace = true
+wgpu.workspace = true
+pollster = "0.4"
+png = "0.18"

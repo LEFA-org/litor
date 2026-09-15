@@ -1,0 +1,431 @@
+//! Static analysis: weight, centre of mass, connections, stability.
+//!
+//! This is the ANALYZE slice of v0.2 §21, including the §21.1 decision to
+//! report a **signed margin in millimetres** rather than a made-up percentage.
+
+use litor_model::{Extent, LDU_PER_STUD, Model, PartId, PartInstanceId, Pos};
+
+use crate::occupancy::Occupancy;
+
+/// One stud, in LDU — the pitch the underside is walked on.
+const STUD: i32 = LDU_PER_STUD as i32;
+
+/// One LDraw Unit is 0.4 mm.
+pub const MM_PER_LDU: f32 = 0.4;
+
+/// A stud/tube connection between a part and the one resting on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Connection {
+    /// The part underneath, providing studs.
+    pub below: PartInstanceId,
+    /// The part resting on those studs.
+    pub above: PartInstanceId,
+    /// How many studs are engaged.
+    pub studs: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Balance {
+    Stable,
+    Marginal,
+    Unstable,
+    /// Nothing is touching the ground.
+    Unknown,
+    /// The model is mostly freely-placed parts, so there is no honest verdict
+    /// to give. See [`Analysis::free_parts`].
+    Indeterminate,
+}
+
+impl Balance {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Marginal => "Marginal",
+            Self::Unstable => "Unstable",
+            Self::Unknown => "No ground contact",
+            Self::Indeterminate => "Not computed",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Analysis {
+    pub part_count: usize,
+    pub total_weight_g: f32,
+    /// World LDU.
+    pub centre_of_mass: [f32; 3],
+    pub connections: Vec<Connection>,
+    /// Parts with neither ground contact nor a stud beneath them.
+    ///
+    /// Only parts on the grid are ever listed here. Support is found by
+    /// looking for studs directly underneath, which is a question about the
+    /// lattice; a part carrying a free transform is not unsupported, it is
+    /// unexamined, and saying otherwise about two and a half thousand parts
+    /// that are plainly holding each other up is worse than saying nothing.
+    /// [`Analysis::free_parts`] is how many were left out.
+    pub floating: Vec<PartInstanceId>,
+    /// Parts carrying a free transform — imported, off the lattice — whose
+    /// connections this cannot yet work out.
+    pub free_parts: usize,
+    /// Convex hull of the ground-contact footprint, in world LDU (x, z).
+    pub support_polygon: Vec<[f32; 2]>,
+    /// Signed distance from the centre of mass to the support polygon edge.
+    /// Positive is inside. Millimetres, per §21.1.
+    pub balance_margin_mm: f32,
+    pub balance: Balance,
+    /// Distinct (part, colour) pairs — the quantity draw calls scale with
+    /// (§11.1), which is why it is surfaced next to the part count.
+    pub distinct_batches: usize,
+}
+
+impl Analysis {
+    pub fn empty() -> Self {
+        Self {
+            part_count: 0,
+            total_weight_g: 0.0,
+            centre_of_mass: [0.0; 3],
+            connections: Vec::new(),
+            floating: Vec::new(),
+            free_parts: 0,
+            support_polygon: Vec::new(),
+            balance_margin_mm: 0.0,
+            balance: Balance::Unknown,
+            distinct_batches: 0,
+        }
+    }
+}
+
+/// What `analyze` needs to know about a part.
+pub trait PartMetrics {
+    /// The part's box in LDU, in part space.
+    fn extent(&self, part: PartId) -> Extent;
+    fn weight_g(&self, part: PartId) -> f32;
+    fn has_top_studs(&self, part: PartId) -> bool;
+}
+
+/// Whether a part rests on the build plate.
+///
+/// At or below, not exactly at. A part placed on the grid lands on whole LDU
+/// and sits at exactly zero, but an imported part carries a free transform: its
+/// box is rounded *outward* into whole LDU, so a model raised to touch the
+/// plate ends a hair under it and floors to -1. Testing for equality found no
+/// ground under a 2,644-part model that is plainly standing on it, and reported
+/// "No ground contact" for the whole build.
+///
+/// Counting anything at or below the plate as resting on it is also the right
+/// answer for a part pushed into the ground: its footprint is bearing weight
+/// either way.
+fn on_the_plate(inst: &litor_model::PartInstance, extent: litor_model::Extent) -> bool {
+    inst.bounds(extent).0.y <= 0
+}
+
+pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Analysis {
+    if model.is_empty() {
+        return Analysis::empty();
+    }
+
+    let mut total_weight = 0.0f32;
+    let mut moment = [0.0f32; 3];
+    let mut batches = std::collections::HashSet::new();
+
+    for inst in model.iter() {
+        let extent = parts.extent(inst.part);
+        let w = parts.weight_g(inst.part);
+        let c = inst.aabb(extent).center();
+        total_weight += w;
+        for i in 0..3 {
+            moment[i] += c[i] * w;
+        }
+        batches.insert((inst.part, inst.color));
+    }
+
+    let centre_of_mass = if total_weight > 0.0 {
+        [moment[0] / total_weight, moment[1] / total_weight, moment[2] / total_weight]
+    } else {
+        [0.0; 3]
+    };
+
+    // --- connections -------------------------------------------------------
+    // Walk the stud lattice across each part's underside and look just below
+    // it. A stud engages when the part underneath reaches exactly that far up.
+    //
+    // This is still a stud-on-top-of-stud test; sideways connections wait on
+    // the connection engine (`litor_snap`), which knows about pins and holes
+    // as well and does not assume the parts are upright.
+    let mut engaged: std::collections::HashMap<(PartInstanceId, PartInstanceId), u32> =
+        std::collections::HashMap::new();
+
+    for inst in model.iter() {
+        let (lo, hi) = inst.bounds(parts.extent(inst.part));
+        let mut x = lo.x + STUD / 2;
+        while x < hi.x {
+            let mut z = lo.z + STUD / 2;
+            while z < hi.z {
+                z += STUD;
+                let probe = Pos::new(x, lo.y - 1, z - STUD);
+                let Some(other_id) = occ.at_point(probe) else { continue };
+                if other_id == inst.id {
+                    continue;
+                }
+                let Some(other) = model.get(other_id) else { continue };
+                if !parts.has_top_studs(other.part) {
+                    continue;
+                }
+                let other_top = other.bounds(parts.extent(other.part)).1.y;
+                if other_top == lo.y {
+                    *engaged.entry((other_id, inst.id)).or_insert(0) += 1;
+                }
+            }
+            x += STUD;
+        }
+    }
+
+    let mut connections: Vec<Connection> = engaged
+        .into_iter()
+        .map(|((below, above), studs)| Connection { below, above, studs })
+        .collect();
+    connections.sort_by_key(|c| (c.below, c.above));
+
+    let supported: std::collections::HashSet<PartInstanceId> =
+        connections.iter().map(|c| c.above).collect();
+    let mut floating: Vec<PartInstanceId> = model
+        .iter()
+        .filter(|i| !i.placement.is_free())
+        .filter(|i| !on_the_plate(i, parts.extent(i.part)) && !supported.contains(&i.id))
+        .map(|i| i.id)
+        .collect();
+    floating.sort_unstable();
+
+    // --- support polygon ---------------------------------------------------
+    // Ground contact is every bottom-layer cell of every part resting at y = 0.
+    let mut contact: Vec<[f32; 2]> = Vec::new();
+    for inst in model.iter().filter(|i| on_the_plate(i, parts.extent(i.part))) {
+        let b = inst.aabb(parts.extent(inst.part));
+        contact.push([b.min[0], b.min[2]]);
+        contact.push([b.max[0], b.min[2]]);
+        contact.push([b.max[0], b.max[2]]);
+        contact.push([b.min[0], b.max[2]]);
+    }
+
+    let support_polygon = convex_hull(&mut contact);
+    // A model that is mostly imported is measured by a rule that does not
+    // apply to it: the support polygon is built from boxes rounded outward to
+    // whole LDU, and the studs holding it together are not on the lattice at
+    // all. A confident "Unstable -67 mm" would be a number, not a fact.
+    let free_parts = model.iter().filter(|i| i.placement.is_free()).count();
+    let (balance_margin_mm, balance) = if free_parts * 2 > model.len() {
+        (0.0, Balance::Indeterminate)
+    } else if support_polygon.len() < 3 {
+        (0.0, Balance::Unknown)
+    } else {
+        let d = signed_distance_to_polygon(&support_polygon, [centre_of_mass[0], centre_of_mass[2]]);
+        let mm = d * MM_PER_LDU;
+        let verdict = if mm <= 0.0 {
+            Balance::Unstable
+        } else if mm < 5.0 {
+            Balance::Marginal
+        } else {
+            Balance::Stable
+        };
+        (mm, verdict)
+    };
+
+    Analysis {
+        part_count: model.len(),
+        total_weight_g: total_weight,
+        centre_of_mass,
+        connections,
+        floating,
+        free_parts,
+        support_polygon,
+        balance_margin_mm,
+        balance,
+        distinct_batches: batches.len(),
+    }
+}
+
+/// Height of the model in LDU, for framing the camera.
+pub fn model_height_ldu(model: &Model, parts: &impl PartMetrics) -> f32 {
+    model
+        .iter()
+        .map(|i| i.bounds(parts.extent(i.part)).1.y as f32)
+        .fold(0.0, f32::max)
+}
+
+// ---------------------------------------------------------------------------
+// 2D geometry
+// ---------------------------------------------------------------------------
+
+fn cross(o: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+}
+
+/// Monotone-chain convex hull, counter-clockwise.
+pub fn convex_hull(points: &mut Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    points.dedup();
+    if points.len() < 3 {
+        return points.clone();
+    }
+
+    let mut hull: Vec<[f32; 2]> = Vec::with_capacity(points.len() * 2);
+    for &p in points.iter() {
+        while hull.len() >= 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    let lower = hull.len() + 1;
+    for &p in points.iter().rev() {
+        while hull.len() >= lower && cross(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.0 {
+            hull.pop();
+        }
+        hull.push(p);
+    }
+    hull.pop();
+    hull
+}
+
+/// Distance from `p` to the polygon boundary; positive when inside.
+pub fn signed_distance_to_polygon(poly: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    let mut min_dist = f32::INFINITY;
+    let mut inside = true;
+
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        // Hull is counter-clockwise, so a point inside is left of every edge.
+        if cross(a, b, p) < 0.0 {
+            inside = false;
+        }
+        min_dist = min_dist.min(distance_to_segment(a, b, p));
+    }
+
+    if inside { min_dist } else { -min_dist }
+}
+
+fn distance_to_segment(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
+    let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
+    let (apx, apy) = (p[0] - a[0], p[1] - a[1]);
+    let len_sq = abx * abx + aby * aby;
+    let t = if len_sq > 0.0 { ((apx * abx + apy * aby) / len_sq).clamp(0.0, 1.0) } else { 0.0 };
+    let (dx, dy) = (apx - abx * t, apy - aby * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litor_model::{GridSize, Orientation, PartInstance};
+
+    const BRICK: GridSize = GridSize::new(4, 3, 2);
+
+    struct Metrics;
+    impl PartMetrics for Metrics {
+        fn extent(&self, _: PartId) -> Extent {
+            BRICK.extent()
+        }
+        fn weight_g(&self, _: PartId) -> f32 {
+            2.3
+        }
+        fn has_top_studs(&self, _: PartId) -> bool {
+            true
+        }
+    }
+
+    fn scene(cells: &[(i32, i32, i32)]) -> (Model, Occupancy) {
+        let mut m = Model::new();
+        let mut o = Occupancy::new();
+        for &(x, y, z) in cells {
+            let id = m.allocate_id();
+            let inst = PartInstance::on_grid(
+                id,
+                PartId(0),
+                4,
+                Pos::from_cells(x, y, z),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            );
+            o.insert(&inst, Metrics.extent(PartId(0)));
+            m.insert(inst);
+        }
+        (m, o)
+    }
+
+    #[test]
+    fn weight_sums_over_instances() {
+        let (m, o) = scene(&[(0, 0, 0), (0, 3, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert!((a.total_weight_g - 4.6).abs() < 1e-4);
+        assert_eq!(a.part_count, 2);
+    }
+
+    #[test]
+    fn stacked_parts_report_a_connection() {
+        let (m, o) = scene(&[(0, 0, 0), (0, 3, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert_eq!(a.connections.len(), 1);
+        let c = a.connections[0];
+        assert_eq!((c.below, c.above), (PartInstanceId(0), PartInstanceId(1)));
+        assert_eq!(c.studs, 8, "a 2x4 fully engaged");
+        assert!(a.floating.is_empty());
+    }
+
+    #[test]
+    fn a_part_in_mid_air_is_reported_as_floating() {
+        let (m, o) = scene(&[(0, 0, 0), (0, 9, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert!(a.connections.is_empty());
+        assert_eq!(a.floating, vec![PartInstanceId(1)]);
+    }
+
+    #[test]
+    fn a_centred_stack_is_stable() {
+        let (m, o) = scene(&[(0, 0, 0), (0, 3, 0), (0, 6, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert_eq!(a.balance, Balance::Stable);
+        assert!(a.balance_margin_mm > 0.0);
+    }
+
+    #[test]
+    fn an_overhanging_stack_tips() {
+        // One brick on the ground, then a column marching sideways off its edge.
+        let (m, o) = scene(&[(0, 0, 0), (3, 3, 0), (5, 6, 0), (7, 9, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert_eq!(a.balance, Balance::Unstable, "margin {}", a.balance_margin_mm);
+        assert!(a.balance_margin_mm < 0.0);
+    }
+
+    #[test]
+    fn margin_is_reported_in_millimetres() {
+        // A single 2x4 on the ground: CoM is at the centre, so the margin is
+        // half the short side = 1 stud = 20 LDU = 8 mm.
+        let (m, o) = scene(&[(0, 0, 0)]);
+        let a = analyze(&m, &o, &Metrics);
+        assert!((a.balance_margin_mm - 8.0).abs() < 0.01, "got {}", a.balance_margin_mm);
+    }
+
+    #[test]
+    fn distinct_batches_counts_part_colour_pairs() {
+        let (mut m, o) = scene(&[(0, 0, 0), (4, 0, 0)]);
+        m.get_mut(PartInstanceId(1)).unwrap().color = 14;
+        assert_eq!(analyze(&m, &o, &Metrics).distinct_batches, 2);
+        m.get_mut(PartInstanceId(1)).unwrap().color = 4;
+        assert_eq!(analyze(&m, &o, &Metrics).distinct_batches, 1);
+    }
+
+    #[test]
+    fn hull_of_a_square_keeps_four_corners() {
+        let mut pts = vec![
+            [0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5],
+        ];
+        assert_eq!(convex_hull(&mut pts).len(), 4);
+    }
+
+    #[test]
+    fn signed_distance_flips_outside_the_polygon() {
+        let poly = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!((signed_distance_to_polygon(&poly, [5.0, 5.0]) - 5.0).abs() < 1e-4);
+        assert!(signed_distance_to_polygon(&poly, [15.0, 5.0]) < 0.0);
+    }
+}

@@ -1,0 +1,127 @@
+# Litor
+
+Native brick creator app — BUILD workspace prototype.
+
+This repository implements a vertical slice of
+[`docs/litor_architecture_v0.2.md`](docs/litor_architecture_v0.2.md): load parts,
+assemble them, and see the weight, connections and balance update as you build.
+
+![demo](litor-scratch/demo.png)
+
+## Run
+
+```sh
+cargo run -p litor-desktop        # the editor
+cargo test --workspace            # 211 tests, incl. a headless GPU render
+                                  # and Korean IME composition
+cargo run -p litor_render --example offscreen -- out.png 1600 1000 showcase
+cargo run --release -p litor_ldraw --example survey    # pipeline report
+cargo run --release -p litor_ldraw --example weights   # weight calibration
+cargo run --release -p litor_render --example stress   # frame cost vs part count
+cargo run --release -p litor_render --example contactsheet -- sheet.png brick
+cargo run --release -p litor_photo --example lighting_sheet -- lights.png
+```
+
+The offscreen example renders the sample model to a PNG without opening a
+window — useful over SSH, and the seed of the PHOTO export path.
+
+## Controls
+
+| | |
+|---|---|
+| Drag | Orbit |
+| Shift + drag, middle drag | Pan |
+| Scroll | Zoom |
+| Click | Apply the active tool (Place / Select / Paint / Delete) |
+| `Tab` | Cycle tool |
+| `R` / `Shift R` | Rotate the held part, or the selection |
+| Arrows / `Shift` + ↑↓ | Nudge the selection horizontally / vertically |
+| `Delete` | Remove the selection |
+| `F` | Frame the model |
+| `⌘Z` / `⌘⇧Z` | Undo / redo |
+
+## What works
+
+- **LDraw import** — `.dat`/`.ldr` parser with full BFC winding (`CERTIFY`,
+  `INVERTNEXT`, negative-determinant mirrors), Y-down to Y-up conversion,
+  crease-angle normal generation, the official 322-colour `LDConfig` palette,
+  and connector extraction from named primitives. Measured across the whole
+  official library: 20,834 parts loaded, **zero inverted faces in 49M
+  triangles**, **100% stud-extraction accuracy** on the self-grading ground
+  truth set. See §7.5 of the architecture doc.
+- **Part catalog** — the whole library, around 20,800 parts, **loaded lazily**:
+  listing them costs one pass over their first lines, and geometry is resolved
+  only for parts a model actually uses. Footprints are read off part names where
+  they state one and measured from the bounding box otherwise; weights come from
+  reference measurements where we have them and a density estimate otherwise.
+  Every number carries a `Curated` / `Estimated` grade. Without a library it
+  falls back to 20 procedurally generated parts.
+- **Part outlines** — LDraw hard edges, drawn instanced. Real parts meet with no
+  gap, so without them two adjacent bricks read as one solid block.
+- **Thumbnails and ranked search** — every browser row shows a rendered preview,
+  generated a few per frame for the rows actually on screen. Search ranks exact
+  part numbers first, then prefixes, then the shortest names, so "brick" returns
+  bricks rather than a thousand sticker variants.
+- **PHOTO workspace** — three-point lighting with colour temperature and six
+  named setups, a seamless sweep backdrop, ACES tone mapping, shadow mapping,
+  lens presets by focal length, aspect ratios with composition guides, and PNG
+  export up to 4K with optional alpha. The scene is pure data in `litor_photo`;
+  the renderer never hears the word "preset".
+- **Level of detail** — triangles are labelled body / stud / interior as the
+  LDraw file is resolved, then ordered so a coarser level is simply a **shorter
+  draw over the same index buffer**: no second mesh, no extra memory. Zoomed out,
+  a 50,000-part model drops from 26M triangles to 2.3M and from 18 to 56 FPS.
+- **Assembly** — click to drop a part onto the ground or onto whatever is under
+  the cursor. Placement snaps to the build grid, collisions are rejected with a
+  red ghost, and the part lands on the studs beneath it.
+- **Editing** — move, rotate, recolour, delete, with full undo/redo.
+- **Analysis** — total weight, centre of mass, stud connections, unsupported
+  parts, support polygon, and a signed balance margin in millimetres.
+- **Rendering** — one geometry buffer and one instance buffer per part, so the
+  18-part demo draws in 6 calls (grid, two surface batches, two outline batches,
+  overlay) and a 10,000-part model would draw in about the same number.
+- **Project I/O** — save/load JSON with a schema version and designation-keyed
+  parts.
+
+## LDraw library
+
+Optional. Without one the app runs on procedural geometry; with one it uses real
+parts. Download `complete.zip` from library.ldraw.org and unpack it to
+`assets/ldraw/` (or point `LITOR_LDRAW_PATH` at it). It is ~615 MB, separately
+licensed under CCAL 2.0, and deliberately not committed.
+
+## What this is not
+
+The grid is the deliberate simplification. Placement is quantised to studs and
+plates with quarter-turn rotations, which makes snapping and collision *exact*
+rather than tolerance-based — but it only covers rectilinear parts.
+
+Slopes, Technic, hinges and side-stud building all need the real connector
+metadata described in **§7 of the architecture doc**, which is the project's
+largest open risk and is not addressed here. Neither are LDraw import, POSE,
+PHOTO, or joint-load analysis.
+
+## Layout
+
+```
+apps/desktop/        egui shell, viewport, input        (litor-desktop)
+crates/
+  litor_model/       model graph — single source of truth
+  litor_ldraw/       LDraw parser, BFC, normals, colours, connectors
+  litor_parts/       catalog, procedural geometry, palette
+  litor_photo/       camera, lighting, backdrop, framing — no GPU
+  litor_build/       occupancy, placement, undo, analysis, project I/O
+  litor_render/      wgpu instanced renderer
+```
+
+Dependencies point one way, per §15 of the doc: `litor_render` knows about
+meshes, instances and flags, and nothing about connections, physics or rigging.
+
+## Naming
+
+Crates avoid the `LEGON` / `LEGIN` / `LEGIT` codenames from v0.1 of the
+architecture doc. See §1 of v0.2 for why — trademark exposure that is much
+cheaper to avoid now than to rename later.
+
+LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or
+endorse this software.

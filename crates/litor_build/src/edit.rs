@@ -1,0 +1,174 @@
+//! Undoable edits (v0.2 §19, "Command Pattern").
+//!
+//! Modelled as an enum rather than `Box<dyn Command>`: the set of edits is
+//! closed and small, and a plain data command is trivially serialisable, which
+//! is what a project history (Creator tier) will need later.
+//!
+//! Every variant addresses parts by [`PartInstanceId`], never by index — see
+//! v0.2 §9.1 for why that matters for undo.
+
+use litor_model::{PartInstance, PartInstanceId, Placement};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    Add(PartInstance),
+    Remove(PartInstance),
+    Transform {
+        id: PartInstanceId,
+        /// Where it was and where it goes. A whole placement rather than a
+        /// position and a rotation, so that undoing a part that was dragged
+        /// off an imported model's free transform puts it back on it.
+        from: Placement,
+        to: Placement,
+    },
+    Paint {
+        id: PartInstanceId,
+        from: u16,
+        to: u16,
+    },
+}
+
+impl Edit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "Add part",
+            Self::Remove(_) => "Delete part",
+            Self::Transform { .. } => "Move part",
+            Self::Paint { .. } => "Paint part",
+        }
+    }
+
+    /// The edit that reverses this one.
+    pub fn inverse(&self) -> Self {
+        match self.clone() {
+            Self::Add(i) => Self::Remove(i),
+            Self::Remove(i) => Self::Add(i),
+            Self::Transform { id, from, to } => Self::Transform { id, from: to, to: from },
+            Self::Paint { id, from, to } => Self::Paint { id, from: to, to: from },
+        }
+    }
+}
+
+/// Linear undo history. Redo is discarded as soon as a new edit is applied.
+#[derive(Debug, Default)]
+pub struct History {
+    done: Vec<Edit>,
+    undone: Vec<Edit>,
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn record(&mut self, edit: Edit) {
+        self.done.push(edit);
+        self.undone.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.done.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.undone.is_empty()
+    }
+
+    /// Pop the last edit for the caller to revert.
+    pub fn take_undo(&mut self) -> Option<Edit> {
+        let e = self.done.pop()?;
+        self.undone.push(e.clone());
+        Some(e)
+    }
+
+    /// Pop the last undone edit for the caller to re-apply.
+    pub fn take_redo(&mut self) -> Option<Edit> {
+        let e = self.undone.pop()?;
+        self.done.push(e.clone());
+        Some(e)
+    }
+
+    pub fn undo_label(&self) -> Option<&'static str> {
+        self.done.last().map(Edit::label)
+    }
+
+    pub fn redo_label(&self) -> Option<&'static str> {
+        self.undone.last().map(Edit::label)
+    }
+
+    pub fn clear(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+    }
+
+    pub fn depth(&self) -> usize {
+        self.done.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litor_model::{Orientation, PartId, Pos};
+
+    fn inst(id: u64) -> PartInstance {
+        PartInstance::on_grid(
+            PartInstanceId(id),
+            PartId(0),
+            4,
+            Pos::from_cells(0, 0, 0),
+            Orientation::IDENTITY,
+            litor_model::StepId::FIRST,
+        )
+    }
+
+    #[test]
+    fn inverse_round_trips() {
+        let e = Edit::Add(inst(1));
+        assert_eq!(e.inverse().inverse(), e);
+
+        let t = Edit::Transform {
+            id: PartInstanceId(1),
+            from: Placement::Grid {
+                pos: Pos::from_cells(0, 0, 0),
+                orient: Orientation::IDENTITY,
+            },
+            to: Placement::Grid {
+                pos: Pos::from_cells(1, 0, 0),
+                orient: Orientation::IDENTITY.yaw_cw(),
+            },
+        };
+        assert_eq!(t.inverse().inverse(), t);
+    }
+
+    #[test]
+    fn a_new_edit_clears_the_redo_stack() {
+        let mut h = History::new();
+        h.record(Edit::Add(inst(1)));
+        h.take_undo();
+        assert!(h.can_redo());
+        h.record(Edit::Add(inst(2)));
+        assert!(!h.can_redo());
+    }
+
+    #[test]
+    fn undo_then_redo_returns_the_same_edit() {
+        let mut h = History::new();
+        let e = Edit::Add(inst(1));
+        h.record(e.clone());
+        assert_eq!(h.take_undo(), Some(e.clone()));
+        assert!(!h.can_undo());
+        assert_eq!(h.take_redo(), Some(e));
+        assert!(h.can_undo());
+    }
+
+    #[test]
+    fn labels_track_the_top_of_each_stack() {
+        let mut h = History::new();
+        h.record(Edit::Add(inst(1)));
+        assert_eq!(h.undo_label(), Some("Add part"));
+        h.take_undo();
+        assert_eq!(h.undo_label(), None);
+        assert_eq!(h.redo_label(), Some("Add part"));
+    }
+}

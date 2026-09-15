@@ -1,0 +1,14 @@
+//! Litor desktop.
+//!
+//! The binary is a thin wrapper around this library so the UI can be driven
+//! from tests: an immediate-mode panel is only "there" if something asks the
+//! frame for it, and asking is exactly what a test can do.
+//!
+//! See `docs/litor_architecture_v0.2.md` for the plan this implements a slice
+//! of, and `README.md` for what is and isn't here.
+
+pub mod app;
+pub mod camera;
+pub mod settings;
+pub mod thumbnails;
+pub mod ui;

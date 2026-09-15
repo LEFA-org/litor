@@ -1,0 +1,1250 @@
+//! Litor model graph — the single source of truth.
+//!
+//! See `docs/litor_architecture_v0.2.md` §9 / §9.1. Everything else in the
+//! workspace (renderer, occupancy index, physics) is a *derived view* of the
+//! data here, and every cross-reference is by [`PartInstanceId`], never by a
+//! `Vec` index or ECS entity, so that undo can resurrect a part without
+//! breaking connections.
+
+pub mod orientation;
+pub use orientation::Orientation;
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// Units
+// ---------------------------------------------------------------------------
+
+/// LDraw Unit. The brick grid is anisotropic — 20 LDU horizontally, 8 LDU
+/// vertically — which is why the build grid below uses separate axes
+/// (v0.2 §19, "Spatial Index").
+pub const LDU_PER_STUD: f32 = 20.0;
+/// One plate of height.
+pub const LDU_PER_PLATE: f32 = 8.0;
+/// A brick is exactly three plates tall.
+pub const PLATES_PER_BRICK: i32 = 3;
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+/// Stable instance id. Monotonically increasing and **never reused**, so that
+/// `Remove` followed by undo restores a part that connections still point at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PartInstanceId(pub u64);
+
+/// Stable step id. Like [`PartInstanceId`], never reused, so that undoing a
+/// deletion cannot silently move parts into a different step than they were in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct StepId(pub u32);
+
+impl StepId {
+    /// Every model has a first step from the moment it exists.
+    pub const FIRST: Self = Self(0);
+}
+
+/// Stable submodel id. `ROOT` is the model itself and always exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SubmodelId(pub u32);
+
+impl SubmodelId {
+    /// The model itself. Every part belongs to this unless it belongs to
+    /// something inside it.
+    pub const ROOT: Self = Self(0);
+}
+
+/// A named group of parts inside the model.
+///
+/// This is the assembly a builder thinks in — "the left wing", "the head" —
+/// and the thing an `.mpd` or an `.io` is actually made of. Each *placement*
+/// of a submodel is its own group: a wing used twice is two wings, because
+/// selecting one and selecting both are different things to want.
+///
+/// Groups only. The parts keep world placements, so nothing about drawing,
+/// collision or picking changes — which is what makes this safe to add to a
+/// model that already works.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Submodel {
+    pub id: SubmodelId,
+    pub name: String,
+    /// `None` only for [`SubmodelId::ROOT`].
+    pub parent: Option<SubmodelId>,
+}
+
+/// One step of the build.
+///
+/// A step is not an instruction page — it is the state of the model at a point
+/// in its assembly, and which parts have appeared by then. Everything else the
+/// checklist wants from steps (instructions, build animation, exploded views,
+/// per-step weight) reads this one structure rather than inventing its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub id: StepId,
+    pub name: String,
+    /// A builder's note for this step. Shown in the panel, and the caption an
+    /// instruction page would start from.
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Index into the part catalog. The on-disk project format stores the part
+/// *designation* instead, so a catalog reorder cannot corrupt a saved model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PartId(pub u16);
+
+// ---------------------------------------------------------------------------
+// Build grid
+// ---------------------------------------------------------------------------
+
+/// Quarter-turn about the vertical axis.
+///
+/// Rectilinear parts only need four orientations, and restricting to them is
+/// what makes snapping and collision exact rather than tolerance-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Rotation {
+    #[default]
+    Deg0,
+    Deg90,
+    Deg180,
+    Deg270,
+}
+
+impl Rotation {
+    pub const ALL: [Self; 4] = [Self::Deg0, Self::Deg90, Self::Deg180, Self::Deg270];
+
+    pub fn radians(self) -> f32 {
+        match self {
+            Self::Deg0 => 0.0,
+            Self::Deg90 => std::f32::consts::FRAC_PI_2,
+            Self::Deg180 => std::f32::consts::PI,
+            Self::Deg270 => std::f32::consts::PI * 1.5,
+        }
+    }
+
+    /// `true` when the footprint's width and depth are exchanged.
+    pub fn swaps_axes(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+
+    pub fn cw(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg90,
+            Self::Deg90 => Self::Deg180,
+            Self::Deg180 => Self::Deg270,
+            Self::Deg270 => Self::Deg0,
+        }
+    }
+
+    pub fn ccw(self) -> Self {
+        self.cw().cw().cw()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deg0 => "0°",
+            Self::Deg90 => "90°",
+            Self::Deg180 => "180°",
+            Self::Deg270 => "270°",
+        }
+    }
+}
+
+/// A position in whole LDU. Y is up.
+///
+/// The build grid used to count studs and plates, one cell per unit, and that
+/// could not express a part lying on its side: a 1 x 1 brick is 20 x 24 x 20
+/// LDU, and turned over it is 20 x 20 x 24 — a whole number of neither studs
+/// nor plates. LDU is the lattice both live on, and staying integer keeps
+/// placement exact.
+///
+/// (LDraw itself is Y-down; the importer flips on the way in.)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Pos {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+impl Pos {
+    pub const fn new(x: i32, y: i32, z: i32) -> Self {
+        Self { x, y, z }
+    }
+
+    /// From the old units: studs across, plates up.
+    pub const fn from_cells(x: i32, y: i32, z: i32) -> Self {
+        Self {
+            x: x * LDU_PER_STUD as i32,
+            y: y * LDU_PER_PLATE as i32,
+            z: z * LDU_PER_STUD as i32,
+        }
+    }
+
+    pub fn to_vec3(self) -> glam::Vec3 {
+        glam::Vec3::new(self.x as f32, self.y as f32, self.z as f32)
+    }
+
+    pub fn to_ivec3(self) -> glam::IVec3 {
+        glam::IVec3::new(self.x, self.y, self.z)
+    }
+
+    pub fn from_ivec3(v: glam::IVec3) -> Self {
+        Self::new(v.x, v.y, v.z)
+    }
+
+    /// Nearest lattice point, given the pitch to snap each axis to.
+    pub fn snapped(self, pitch: Pos) -> Self {
+        let round = |v: i32, p: i32| {
+            if p <= 0 {
+                v
+            } else {
+                let half = p / 2;
+                let shifted = if v >= 0 { v + half } else { v - half };
+                shifted / p * p
+            }
+        };
+        Self::new(round(self.x, pitch.x), round(self.y, pitch.y), round(self.z, pitch.z))
+    }
+}
+
+impl std::ops::Add for Pos {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
+}
+
+impl std::ops::Sub for Pos {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+}
+
+/// Footprint of a part in grid cells: `w` × `d` studs, `h` plates tall.
+///
+/// Still how the catalog reads a part's name — "Brick 2 x 4" is 4 x 3 x 2
+/// cells — but the model itself works in LDU; see [`GridSize::extent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridSize {
+    pub w: i32,
+    pub h: i32,
+    pub d: i32,
+}
+
+impl GridSize {
+    pub const fn new(w: i32, h: i32, d: i32) -> Self {
+        Self { w, h, d }
+    }
+
+    /// Footprint after applying `rot`.
+    pub fn rotated(self, rot: Rotation) -> Self {
+        if rot.swaps_axes() {
+            Self::new(self.d, self.h, self.w)
+        } else {
+            self
+        }
+    }
+
+    /// The same box in LDU.
+    pub const fn extent(self) -> Extent {
+        Extent::new(
+            self.w * LDU_PER_STUD as i32,
+            self.h * LDU_PER_PLATE as i32,
+            self.d * LDU_PER_STUD as i32,
+        )
+    }
+}
+
+/// A part's bounding box in LDU, in the part's own space.
+///
+/// Part geometry is authored centred in X and Z with its underside on Y = 0,
+/// so the box runs from `(-x/2, 0, -z/2)` to `(x/2, y, z/2)`. The instance's
+/// position is where that origin goes, which is also where the mesh and the
+/// connectors are measured from — one convention for all three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Extent {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+impl Extent {
+    pub const fn new(x: i32, y: i32, z: i32) -> Self {
+        Self { x, y, z }
+    }
+
+    /// The box in part space.
+    pub const fn local_min(self) -> Pos {
+        Pos::new(-self.x / 2, 0, -self.z / 2)
+    }
+
+    pub const fn local_max(self) -> Pos {
+        Pos::new(self.x / 2, self.y, self.z / 2)
+    }
+
+    /// The box after a lattice rotation — still axis-aligned, still exact.
+    pub fn rotated(self, orient: Orientation) -> (Pos, Pos) {
+        let (lo, hi) = (self.local_min(), self.local_max());
+        let mut min = glam::IVec3::MAX;
+        let mut max = glam::IVec3::MIN;
+        for corner in [
+            glam::IVec3::new(lo.x, lo.y, lo.z),
+            glam::IVec3::new(hi.x, lo.y, lo.z),
+            glam::IVec3::new(lo.x, hi.y, lo.z),
+            glam::IVec3::new(lo.x, lo.y, hi.z),
+            glam::IVec3::new(hi.x, hi.y, lo.z),
+            glam::IVec3::new(hi.x, lo.y, hi.z),
+            glam::IVec3::new(lo.x, hi.y, hi.z),
+            glam::IVec3::new(hi.x, hi.y, hi.z),
+        ] {
+            let turned = orient.apply(corner);
+            min = min.min(turned);
+            max = max.max(turned);
+        }
+        (Pos::from_ivec3(min), Pos::from_ivec3(max))
+    }
+}
+
+/// Axis-aligned box in world LDU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aabb {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+
+impl Aabb {
+    pub fn center(&self) -> [f32; 3] {
+        [
+            (self.min[0] + self.max[0]) * 0.5,
+            (self.min[1] + self.max[1]) * 0.5,
+            (self.min[2] + self.max[2]) * 0.5,
+        ]
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            min: [
+                self.min[0].min(other.min[0]),
+                self.min[1].min(other.min[1]),
+                self.min[2].min(other.min[2]),
+            ],
+            max: [
+                self.max[0].max(other.max[0]),
+                self.max[1].max(other.max[1]),
+                self.max[2].max(other.max[2]),
+            ],
+        }
+    }
+}
+
+/// Which face of a box a ray entered through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
+    Top,
+    Bottom,
+    PosX,
+    NegX,
+    PosZ,
+    NegZ,
+}
+
+impl Face {
+    pub const ALL: [Self; 6] =
+        [Self::Top, Self::Bottom, Self::PosX, Self::NegX, Self::PosZ, Self::NegZ];
+
+    /// Outward unit normal.
+    pub fn normal(self) -> glam::Vec3 {
+        match self {
+            Self::Top => glam::Vec3::Y,
+            Self::Bottom => glam::Vec3::NEG_Y,
+            Self::PosX => glam::Vec3::X,
+            Self::NegX => glam::Vec3::NEG_X,
+            Self::PosZ => glam::Vec3::Z,
+            Self::NegZ => glam::Vec3::NEG_Z,
+        }
+    }
+
+    /// The face whose outward normal points most nearly along `v`.
+    ///
+    /// What turns a face of a part into a face of the world: a brick laid on
+    /// its side is entered through its own `PosX`, and what the caller wants
+    /// to know is that the cursor is on the face pointing up.
+    pub fn nearest_to(v: glam::Vec3) -> Self {
+        Self::ALL
+            .into_iter()
+            .max_by(|a, b| {
+                a.normal().dot(v).partial_cmp(&b.normal().dot(v)).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap_or(Self::Top)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Instances
+// ---------------------------------------------------------------------------
+
+/// A part's transform when the build grid cannot hold it.
+///
+/// Three axes and a translation, in world LDU. Imported models need this:
+/// a real Studio model turns parts by 15° and places them a third of an LDU
+/// off the lattice, and 60% of the parts in one are like that.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Transform {
+    /// Column-major: the x, y and z axes, then the translation.
+    pub cols: [[f32; 3]; 4],
+}
+
+impl Transform {
+    pub fn from_grid(pos: Pos, orient: Orientation) -> Self {
+        let m = orient.matrix();
+        Self {
+            cols: [
+                [m[0] as f32, m[1] as f32, m[2] as f32],
+                [m[3] as f32, m[4] as f32, m[5] as f32],
+                [m[6] as f32, m[7] as f32, m[8] as f32],
+                [pos.x as f32, pos.y as f32, pos.z as f32],
+            ],
+        }
+    }
+
+    pub fn translation(&self) -> glam::Vec3 {
+        glam::Vec3::from(self.cols[3])
+    }
+
+    pub fn transform_point(&self, p: glam::Vec3) -> glam::Vec3 {
+        self.transform_vector(p) + self.translation()
+    }
+
+    pub fn transform_vector(&self, v: glam::Vec3) -> glam::Vec3 {
+        glam::Vec3::from(self.cols[0]) * v.x
+            + glam::Vec3::from(self.cols[1]) * v.y
+            + glam::Vec3::from(self.cols[2]) * v.z
+    }
+
+    pub fn to_mat4(&self) -> [f32; 16] {
+        let c = self.cols;
+        [
+            c[0][0], c[0][1], c[0][2], 0.0, //
+            c[1][0], c[1][1], c[1][2], 0.0, //
+            c[2][0], c[2][1], c[2][2], 0.0, //
+            c[3][0], c[3][1], c[3][2], 1.0,
+        ]
+    }
+
+    pub fn translated(&self, delta: glam::Vec3) -> Self {
+        let mut out = *self;
+        out.cols[3] = (self.translation() + delta).to_array();
+        out
+    }
+
+    /// Turn about the part's own origin by a lattice rotation.
+    pub fn rotated(&self, orient: Orientation) -> Self {
+        let mut out = *self;
+        for axis in 0..3 {
+            out.cols[axis] = orient.apply_f32(glam::Vec3::from(self.cols[axis])).to_array();
+        }
+        out
+    }
+}
+
+/// Where a part is, and how exactly that can be said.
+///
+/// The editor's own placements are on the grid: whole LDU, one of the 24
+/// lattice rotations, so two parts either occupy the same space or they do
+/// not, with no tolerance anywhere. Imported models are not, and pretending
+/// otherwise would mean dropping most of one — so they carry a transform and
+/// pay for it with a collision box that is conservative by under half an LDU.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Placement {
+    Grid { pos: Pos, orient: Orientation },
+    Free(Transform),
+}
+
+impl Placement {
+    pub fn transform(&self) -> Transform {
+        match self {
+            Self::Grid { pos, orient } => Transform::from_grid(*pos, *orient),
+            Self::Free(t) => *t,
+        }
+    }
+
+    /// The grid position and rotation, when the part is on the grid.
+    pub fn grid(&self) -> Option<(Pos, Orientation)> {
+        match self {
+            Self::Grid { pos, orient } => Some((*pos, *orient)),
+            Self::Free(_) => None,
+        }
+    }
+
+    pub fn is_free(&self) -> bool {
+        matches!(self, Self::Free(_))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartInstance {
+    pub id: PartInstanceId,
+    pub part: PartId,
+    /// LDraw colour code (see `litor_parts::palette`).
+    pub color: u16,
+    /// Where the part is: on the grid, or anywhere at all.
+    pub placement: Placement,
+    /// The step this part appears in.
+    #[serde(default = "first_step")]
+    pub step: StepId,
+    /// The assembly this part belongs to. `ROOT` is the model itself.
+    #[serde(default = "root_submodel")]
+    pub submodel: SubmodelId,
+}
+
+fn first_step() -> StepId {
+    StepId::FIRST
+}
+
+fn root_submodel() -> SubmodelId {
+    SubmodelId::ROOT
+}
+
+impl PartInstance {
+    /// A part on the build grid — what the editor itself places.
+    pub fn on_grid(
+        id: PartInstanceId,
+        part: PartId,
+        color: u16,
+        pos: Pos,
+        orient: Orientation,
+        step: StepId,
+    ) -> Self {
+        Self {
+            id,
+            part,
+            color,
+            placement: Placement::Grid { pos, orient },
+            step,
+            submodel: SubmodelId::ROOT,
+        }
+    }
+
+    /// The part's grid position and rotation, when it has one.
+    pub fn grid(&self) -> Option<(Pos, Orientation)> {
+        self.placement.grid()
+    }
+
+    /// Where the part's origin sits, in world LDU.
+    pub fn origin(&self) -> glam::Vec3 {
+        self.placement.transform().translation()
+    }
+
+    pub fn transform(&self) -> Transform {
+        self.placement.transform()
+    }
+
+    /// World-space AABB in LDU.
+    ///
+    /// Exact for a part on the grid: a lattice rotation maps the local box
+    /// onto another axis-aligned box. For a free transform it is the box of
+    /// the rotated corners, which is the tightest axis-aligned answer there is.
+    pub fn aabb(&self, extent: Extent) -> Aabb {
+        match &self.placement {
+            Placement::Grid { .. } => {
+                let (min, max) = self.bounds(extent);
+                Aabb {
+                    min: [min.x as f32, min.y as f32, min.z as f32],
+                    max: [max.x as f32, max.y as f32, max.z as f32],
+                }
+            }
+            Placement::Free(t) => {
+                let (lo, hi) = (extent.local_min(), extent.local_max());
+                let mut min = glam::Vec3::splat(f32::INFINITY);
+                let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
+                for corner in corners(lo, hi) {
+                    let p = t.transform_point(corner);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+                Aabb { min: min.to_array(), max: max.to_array() }
+            }
+        }
+    }
+
+    /// The same box in whole LDU — what collision compares.
+    ///
+    /// A free transform rarely lands on whole LDU, so its box is rounded
+    /// *outward*: collision may report a touch that is up to one LDU — four
+    /// tenths of a millimetre — short of real. Rounding inward would let parts
+    /// intersect instead, which is the worse mistake.
+    pub fn bounds(&self, extent: Extent) -> (Pos, Pos) {
+        match &self.placement {
+            Placement::Grid { pos, orient } => {
+                let (min, max) = extent.rotated(*orient);
+                (min + *pos, max + *pos)
+            }
+            Placement::Free(_) => {
+                let b = self.aabb(extent);
+                (
+                    Pos::new(
+                        b.min[0].floor() as i32,
+                        b.min[1].floor() as i32,
+                        b.min[2].floor() as i32,
+                    ),
+                    Pos::new(
+                        b.max[0].ceil() as i32,
+                        b.max[1].ceil() as i32,
+                        b.max[2].ceil() as i32,
+                    ),
+                )
+            }
+        }
+    }
+
+    /// Model matrix as a column-major `[f32; 16]`, ready for the GPU.
+    ///
+    /// Part geometry is authored centred in X/Z with its underside at Y = 0,
+    /// which is the origin the placement refers to, so there is no pivot
+    /// correction to make.
+    pub fn model_matrix(&self, _extent: Extent) -> [f32; 16] {
+        self.placement.transform().to_mat4()
+    }
+
+    /// The stud-grid cells this instance's box touches.
+    ///
+    /// Only a broad phase: the box is the exact test, and this is what narrows
+    /// the set of boxes worth testing.
+    pub fn cells(&self, extent: Extent) -> impl Iterator<Item = Pos> + use<> {
+        let (min, max) = self.bounds(extent);
+        let cell = |v: i32, pitch: i32| v.div_euclid(pitch);
+        let (x0, x1) = (cell(min.x, CELL_X), cell(max.x - 1, CELL_X));
+        let (y0, y1) = (cell(min.y, CELL_Y), cell(max.y - 1, CELL_Y));
+        let (z0, z1) = (cell(min.z, CELL_X), cell(max.z - 1, CELL_X));
+        (x0..=x1).flat_map(move |x| {
+            (y0..=y1).flat_map(move |y| (z0..=z1).map(move |z| Pos::new(x, y, z)))
+        })
+    }
+}
+
+fn corners(lo: Pos, hi: Pos) -> [glam::Vec3; 8] {
+    let p = |x: i32, y: i32, z: i32| glam::Vec3::new(x as f32, y as f32, z as f32);
+    [
+        p(lo.x, lo.y, lo.z),
+        p(hi.x, lo.y, lo.z),
+        p(lo.x, hi.y, lo.z),
+        p(lo.x, lo.y, hi.z),
+        p(hi.x, hi.y, lo.z),
+        p(hi.x, lo.y, hi.z),
+        p(lo.x, hi.y, hi.z),
+        p(hi.x, hi.y, hi.z),
+    ]
+}
+
+/// Broad-phase cell pitch: one stud across, one plate up.
+const CELL_X: i32 = LDU_PER_STUD as i32;
+const CELL_Y: i32 = LDU_PER_PLATE as i32;
+
+// ---------------------------------------------------------------------------
+// Model
+// ---------------------------------------------------------------------------
+
+/// The model graph. Instance order is insertion order and is not meaningful;
+/// step order is meaningful and is the order of [`Model::steps`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Model {
+    instances: Vec<PartInstance>,
+    /// Build order. Never empty: a model always has somewhere to put a part.
+    steps: Vec<Step>,
+    /// Assemblies. Never empty: index 0 is the model itself.
+    submodels: Vec<Submodel>,
+    next_id: u64,
+    next_step: u32,
+    next_submodel: u32,
+}
+
+impl Default for Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Self {
+            instances: Vec::new(),
+            steps: vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new() }],
+            submodels: vec![Submodel {
+                id: SubmodelId::ROOT,
+                name: "Model".into(),
+                parent: None,
+            }],
+            next_id: 0,
+            next_step: 1,
+            next_submodel: 1,
+        }
+    }
+
+    // -- submodels ----------------------------------------------------------
+
+    /// Every assembly, the model itself first.
+    pub fn submodels(&self) -> &[Submodel] {
+        &self.submodels
+    }
+
+    pub fn submodel(&self, id: SubmodelId) -> Option<&Submodel> {
+        self.submodels.iter().find(|s| s.id == id)
+    }
+
+    /// Add an assembly under `parent`, or under the model when `None`.
+    pub fn add_submodel(&mut self, name: impl Into<String>, parent: Option<SubmodelId>) -> SubmodelId {
+        let id = SubmodelId(self.next_submodel);
+        self.next_submodel += 1;
+        self.submodels.push(Submodel {
+            id,
+            name: name.into(),
+            parent: Some(parent.unwrap_or(SubmodelId::ROOT)),
+        });
+        id
+    }
+
+    /// Replace the whole set. The caller owns the ids; the root must be first.
+    pub fn set_submodels(&mut self, submodels: Vec<Submodel>) {
+        self.next_submodel =
+            submodels.iter().map(|s| s.id.0 + 1).max().unwrap_or(1).max(1);
+        self.submodels = submodels;
+        if self.submodels.is_empty() {
+            self.submodels.push(Submodel {
+                id: SubmodelId::ROOT,
+                name: "Model".into(),
+                parent: None,
+            });
+        }
+    }
+
+    /// The assemblies directly inside `id`.
+    pub fn children_of(&self, id: SubmodelId) -> impl Iterator<Item = &Submodel> {
+        self.submodels.iter().filter(move |s| s.parent == Some(id))
+    }
+
+    /// How deep an assembly sits, the model itself being zero.
+    pub fn submodel_depth(&self, id: SubmodelId) -> usize {
+        let mut depth = 0;
+        let mut current = id;
+        // Bounded: a malformed parent chain must not hang the panel drawing it.
+        while depth < 64 {
+            match self.submodel(current).and_then(|s| s.parent) {
+                Some(parent) => {
+                    depth += 1;
+                    current = parent;
+                }
+                None => break,
+            }
+        }
+        depth
+    }
+
+    /// How many parts belong to an assembly, not counting those in assemblies
+    /// inside it.
+    pub fn parts_in(&self, id: SubmodelId) -> usize {
+        self.instances.iter().filter(|i| i.submodel == id).count()
+    }
+
+    /// Whether `id` is `ancestor` or sits anywhere inside it.
+    ///
+    /// Walking up from the part is cheaper than walking down from the
+    /// assembly, and the chain is bounded so that a file claiming a submodel
+    /// is its own parent cannot hang the viewport.
+    pub fn submodel_contains(&self, ancestor: SubmodelId, id: SubmodelId) -> bool {
+        let mut current = id;
+        for _ in 0..64 {
+            if current == ancestor {
+                return true;
+            }
+            match self.submodel(current).and_then(|s| s.parent) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Every assembly, depth-first, with how deep each sits.
+    ///
+    /// The order a panel draws them in: a child directly under its parent,
+    /// rather than in whatever order the file happened to declare them.
+    pub fn submodel_tree(&self) -> Vec<(SubmodelId, usize)> {
+        let mut out = Vec::with_capacity(self.submodels.len());
+        let mut stack = vec![(SubmodelId::ROOT, 0usize)];
+        while let Some((id, depth)) = stack.pop() {
+            out.push((id, depth));
+            // Reversed, so that popping yields the file's own order.
+            let children: Vec<_> = self.children_of(id).map(|s| s.id).collect();
+            for child in children.into_iter().rev() {
+                if depth < 64 {
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+        out
+    }
+
+    // -- steps --------------------------------------------------------------
+
+    /// The steps, in build order.
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
+
+    pub fn step(&self, id: StepId) -> Option<&Step> {
+        self.steps.iter().find(|s| s.id == id)
+    }
+
+    /// Where a step sits in the build order.
+    pub fn step_index(&self, id: StepId) -> Option<usize> {
+        self.steps.iter().position(|s| s.id == id)
+    }
+
+    pub fn first_step(&self) -> StepId {
+        self.steps[0].id
+    }
+
+    pub fn last_step(&self) -> StepId {
+        self.steps[self.steps.len() - 1].id
+    }
+
+    /// Append a step to the end of the build.
+    pub fn add_step(&mut self, name: impl Into<String>) -> StepId {
+        let id = StepId(self.next_step);
+        self.next_step += 1;
+        self.steps.push(Step { id, name: name.into(), note: String::new() });
+        id
+    }
+
+    /// Replace the whole step list, for loading a project.
+    ///
+    /// An empty list is refused: a model with no steps has nowhere to put a
+    /// part, and every other method here relies on that not happening.
+    pub fn set_steps(&mut self, steps: Vec<Step>) -> bool {
+        if steps.is_empty() {
+            return false;
+        }
+        self.next_step = steps.iter().map(|s| s.id.0 + 1).max().unwrap_or(1).max(self.next_step);
+        self.steps = steps;
+        true
+    }
+
+    pub fn rename_step(&mut self, id: StepId, name: impl Into<String>) {
+        if let Some(step) = self.steps.iter_mut().find(|s| s.id == id) {
+            step.name = name.into();
+        }
+    }
+
+    pub fn set_step_note(&mut self, id: StepId, note: impl Into<String>) {
+        if let Some(step) = self.steps.iter_mut().find(|s| s.id == id) {
+            step.note = note.into();
+        }
+    }
+
+    /// Remove a step, moving its parts into its neighbour.
+    ///
+    /// Deleting a step never deletes parts — a step is a grouping, and losing
+    /// work to a mis-click on a list is not a trade a builder would take. The
+    /// last remaining step cannot be removed, because every part needs a step.
+    pub fn remove_step(&mut self, id: StepId) -> bool {
+        if self.steps.len() < 2 {
+            return false;
+        }
+        let Some(index) = self.step_index(id) else { return false };
+        // Parts fall back to the step before, or to the one after when the
+        // first step is the one going.
+        let heir = if index == 0 { self.steps[1].id } else { self.steps[index - 1].id };
+        for inst in self.instances.iter_mut().filter(|i| i.step == id) {
+            inst.step = heir;
+        }
+        self.steps.remove(index);
+        true
+    }
+
+    /// Move a step to another place in the build order.
+    pub fn move_step(&mut self, id: StepId, to: usize) -> bool {
+        let Some(from) = self.step_index(id) else { return false };
+        let to = to.min(self.steps.len() - 1);
+        if from == to {
+            return false;
+        }
+        let step = self.steps.remove(from);
+        self.steps.insert(to, step);
+        true
+    }
+
+    /// Put a part in a step. Unknown steps are refused rather than created.
+    pub fn set_part_step(&mut self, id: PartInstanceId, step: StepId) -> bool {
+        if self.step(step).is_none() {
+            return false;
+        }
+        match self.instances.iter_mut().find(|i| i.id == id) {
+            Some(inst) => {
+                inst.step = step;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn parts_in_step(&self, step: StepId) -> impl Iterator<Item = &PartInstance> {
+        self.instances.iter().filter(move |i| i.step == step)
+    }
+
+    /// Every part that has appeared by the end of the step at `index`.
+    pub fn parts_through(&self, index: usize) -> impl Iterator<Item = &PartInstance> {
+        let order: HashMap<StepId, usize> =
+            self.steps.iter().enumerate().map(|(i, s)| (s.id, i)).collect();
+        self.instances
+            .iter()
+            .filter(move |i| order.get(&i.step).is_some_and(|position| *position <= index))
+    }
+
+    /// Where a part sits in the build order — `None` if its step is gone.
+    pub fn part_step_index(&self, inst: &PartInstance) -> Option<usize> {
+        self.step_index(inst.step)
+    }
+
+    /// Reserve a fresh id. Ids are never recycled (see the type docs).
+    pub fn allocate_id(&mut self) -> PartInstanceId {
+        let id = PartInstanceId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn len(&self) -> usize {
+        self.instances.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.instances.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &PartInstance> {
+        self.instances.iter()
+    }
+
+    pub fn get(&self, id: PartInstanceId) -> Option<&PartInstance> {
+        self.instances.iter().find(|i| i.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: PartInstanceId) -> Option<&mut PartInstance> {
+        self.instances.iter_mut().find(|i| i.id == id)
+    }
+
+    pub fn insert(&mut self, inst: PartInstance) {
+        // Keep `next_id` ahead of anything re-inserted by undo or by a load.
+        self.next_id = self.next_id.max(inst.id.0 + 1);
+        self.instances.push(inst);
+    }
+
+    pub fn remove(&mut self, id: PartInstanceId) -> Option<PartInstance> {
+        let idx = self.instances.iter().position(|i| i.id == id)?;
+        Some(self.instances.remove(idx))
+    }
+
+    /// Empty the model, keeping one step to build into.
+    pub fn clear(&mut self) {
+        self.instances.clear();
+        self.steps = vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new() }];
+        self.next_step = 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BRICK_2X4: GridSize = GridSize::new(4, 3, 2);
+
+    fn inst(pos: Pos, orient: Orientation) -> PartInstance {
+        PartInstance::on_grid(PartInstanceId(0), PartId(0), 4, pos, orient, StepId::FIRST)
+    }
+
+    #[test]
+    fn quarter_turn_swaps_footprint() {
+        assert_eq!(BRICK_2X4.rotated(Rotation::Deg90), GridSize::new(2, 3, 4));
+        assert_eq!(BRICK_2X4.rotated(Rotation::Deg180), BRICK_2X4);
+    }
+
+    #[test]
+    fn a_cell_footprint_becomes_an_ldu_box() {
+        let e = BRICK_2X4.extent();
+        assert_eq!(e, Extent::new(80, 24, 40));
+        assert_eq!(e.local_min(), Pos::new(-40, 0, -20));
+        assert_eq!(e.local_max(), Pos::new(40, 24, 20));
+    }
+
+    #[test]
+    fn a_quarter_turn_exchanges_width_and_depth() {
+        let e = BRICK_2X4.extent();
+        let (min, max) = e.rotated(Orientation::from_yaw(Rotation::Deg90));
+        assert_eq!(max - min, Pos::new(40, 24, 80), "80 x 40 in plan becomes 40 x 80");
+    }
+
+    #[test]
+    fn a_brick_on_its_side_is_taller_than_it_is_wide() {
+        // The case the cell grid could not hold: 20 x 24 x 20 laid over is
+        // 20 x 20 x 24, a whole number of neither studs nor plates.
+        let one = GridSize::new(1, 3, 1).extent();
+        assert_eq!(one, Extent::new(20, 24, 20));
+        let on_side = Orientation::ALL
+            .into_iter()
+            .find(|o| o.up() == glam::IVec3::Z)
+            .expect("some rotation lays a part on its side");
+        let (min, max) = one.rotated(on_side);
+        assert_eq!(max - min, Pos::new(20, 20, 24));
+    }
+
+    #[test]
+    fn the_box_follows_the_position() {
+        let i = inst(Pos::from_cells(1, 2, 3), Orientation::IDENTITY);
+        let (min, max) = i.bounds(BRICK_2X4.extent());
+        assert_eq!(min, Pos::new(20 - 40, 16, 60 - 20));
+        assert_eq!(max, Pos::new(20 + 40, 16 + 24, 60 + 20));
+        let b = i.aabb(BRICK_2X4.extent());
+        assert_eq!(b.min, [-20.0, 16.0, 40.0]);
+    }
+
+    #[test]
+    fn the_model_matrix_puts_the_part_where_the_position_says() {
+        let i = inst(Pos::new(40, 0, 20), Orientation::IDENTITY);
+        let m = i.model_matrix(BRICK_2X4.extent());
+        assert_eq!([m[12], m[13], m[14]], [40.0, 0.0, 20.0]);
+    }
+
+    #[test]
+    fn the_broad_phase_covers_the_box_and_no_more() {
+        let i = inst(Pos::new(0, 0, 0), Orientation::IDENTITY);
+        // 80 x 24 x 40 LDU is 4 x 3 x 2 cells, wherever it sits.
+        assert_eq!(i.cells(BRICK_2X4.extent()).count(), 4 * 3 * 2);
+    }
+
+    #[test]
+    fn snapping_rounds_to_the_nearest_lattice_point_either_side_of_zero() {
+        let pitch = Pos::new(20, 8, 20);
+        assert_eq!(Pos::new(9, 3, -9).snapped(pitch), Pos::new(0, 0, 0));
+        assert_eq!(Pos::new(11, 5, -11).snapped(pitch), Pos::new(20, 8, -20));
+        // The classic bug: truncation towards zero makes -11 round to 0.
+        assert_eq!(Pos::new(-31, -13, 0).snapped(pitch), Pos::new(-40, -16, 0));
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut m = Model::new();
+        let a = m.allocate_id();
+        let b = m.allocate_id();
+        m.insert(inst(Pos::default(), Orientation::IDENTITY));
+        m.remove(PartInstanceId(0));
+        assert_ne!(a, b);
+        assert_eq!(m.allocate_id(), PartInstanceId(2));
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    fn orientation() -> Orientation {
+        Orientation::IDENTITY
+    }
+
+    fn model_with_parts(count: usize) -> Model {
+        let mut m = Model::new();
+        for _ in 0..count {
+            let id = m.allocate_id();
+            let step = m.first_step();
+            m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::default(), orientation(), step));
+        }
+        m
+    }
+
+    #[test]
+    fn a_model_always_has_somewhere_to_put_a_part() {
+        let m = Model::new();
+        assert_eq!(m.steps().len(), 1);
+        assert_eq!(m.steps()[0].name, "Step 1");
+        assert_eq!(m.first_step(), StepId::FIRST);
+    }
+
+    #[test]
+    fn steps_keep_the_order_they_are_given() {
+        let mut m = Model::new();
+        let torso = m.add_step("Torso");
+        let arm = m.add_step("Left arm");
+        let names: Vec<&str> = m.steps().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Step 1", "Torso", "Left arm"]);
+        assert_eq!(m.step_index(arm), Some(2));
+
+        // Reordering moves the step, not its contents.
+        assert!(m.move_step(arm, 1));
+        let names: Vec<&str> = m.steps().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Step 1", "Left arm", "Torso"]);
+        assert_eq!(m.step_index(torso), Some(2));
+    }
+
+    #[test]
+    fn deleting_a_step_keeps_its_parts() {
+        let mut m = model_with_parts(2);
+        let torso = m.add_step("Torso");
+        let id = m.iter().next().unwrap().id;
+        assert!(m.set_part_step(id, torso));
+
+        assert!(m.remove_step(torso));
+        assert_eq!(m.len(), 2, "a step is a grouping, not a container that owns parts");
+        // The orphan falls back to the step before it.
+        assert_eq!(m.get(id).unwrap().step, m.first_step());
+    }
+
+    #[test]
+    fn deleting_the_first_step_hands_its_parts_forward() {
+        let mut m = model_with_parts(1);
+        let second = m.add_step("Torso");
+        let first = m.first_step();
+        assert!(m.remove_step(first));
+        assert_eq!(m.iter().next().unwrap().step, second);
+    }
+
+    #[test]
+    fn the_last_step_cannot_be_removed() {
+        let mut m = model_with_parts(1);
+        assert!(!m.remove_step(m.first_step()), "every part needs a step to be in");
+        assert_eq!(m.steps().len(), 1);
+    }
+
+    #[test]
+    fn parts_through_a_step_is_everything_built_so_far() {
+        let mut m = model_with_parts(3);
+        let torso = m.add_step("Torso");
+        let arm = m.add_step("Arm");
+        let ids: Vec<PartInstanceId> = m.iter().map(|i| i.id).collect();
+        m.set_part_step(ids[1], torso);
+        m.set_part_step(ids[2], arm);
+
+        assert_eq!(m.parts_through(0).count(), 1);
+        assert_eq!(m.parts_through(1).count(), 2);
+        assert_eq!(m.parts_through(2).count(), 3);
+        // Reordering the steps reorders what "so far" means.
+        m.move_step(arm, 1);
+        let through_one: Vec<PartInstanceId> = m.parts_through(1).map(|i| i.id).collect();
+        assert_eq!(through_one, vec![ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn a_part_cannot_be_put_in_a_step_that_does_not_exist() {
+        let mut m = model_with_parts(1);
+        let id = m.iter().next().unwrap().id;
+        assert!(!m.set_part_step(id, StepId(99)), "a dangling step id would hide the part");
+        assert_eq!(m.get(id).unwrap().step, m.first_step());
+    }
+
+    #[test]
+    fn step_ids_are_never_reused() {
+        let mut m = Model::new();
+        let a = m.add_step("A");
+        m.remove_step(a);
+        let b = m.add_step("B");
+        assert_ne!(a, b, "a recycled id would move parts into the wrong step on undo");
+    }
+
+    #[test]
+    fn clearing_leaves_one_empty_step() {
+        let mut m = model_with_parts(2);
+        m.add_step("Torso");
+        m.clear();
+        assert!(m.is_empty());
+        assert_eq!(m.steps().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    const BRICK: GridSize = GridSize::new(4, 3, 2);
+
+    fn free(t: Transform) -> PartInstance {
+        PartInstance {
+            id: PartInstanceId(0),
+            part: PartId(0),
+            color: 4,
+            placement: Placement::Free(t),
+            step: StepId::FIRST,
+            submodel: SubmodelId::ROOT,
+        }
+    }
+
+    #[test]
+    fn a_grid_placement_and_the_same_transform_agree() {
+        let pos = Pos::new(40, 24, 20);
+        let orient = Orientation::from_yaw(Rotation::Deg90);
+        let on_grid = PartInstance::on_grid(
+            PartInstanceId(0),
+            PartId(0),
+            4,
+            pos,
+            orient,
+            StepId::FIRST,
+        );
+        let as_free = free(Transform::from_grid(pos, orient));
+
+        assert_eq!(on_grid.model_matrix(BRICK.extent()), as_free.model_matrix(BRICK.extent()));
+        assert_eq!(on_grid.origin(), as_free.origin());
+        // And the boxes agree, because the corners land on whole LDU.
+        assert_eq!(on_grid.bounds(BRICK.extent()), as_free.bounds(BRICK.extent()));
+    }
+
+    #[test]
+    fn a_free_part_keeps_its_grid_answer_to_itself() {
+        let t = Transform::from_grid(Pos::new(1, 2, 3), Orientation::IDENTITY);
+        assert!(free(t).grid().is_none(), "a free part is not on the grid");
+        assert!(free(t).placement.is_free());
+    }
+
+    #[test]
+    fn a_turned_part_gets_the_box_of_its_corners() {
+        // Forty-five degrees about Y: an 80 x 40 footprint sweeps a square
+        // about 85 LDU across, which is what the corners say and what a
+        // rotated footprint really needs.
+        let (sin, cos) = std::f32::consts::FRAC_PI_4.sin_cos();
+        let t = Transform {
+            cols: [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos], [0.0, 0.0, 0.0]],
+        };
+        let b = free(t).aabb(BRICK.extent());
+        let width = b.max[0] - b.min[0];
+        assert!((width - 84.85).abs() < 0.1, "got {width}");
+        assert_eq!(b.min[1], 0.0, "the underside is still the underside");
+    }
+
+    #[test]
+    fn a_free_box_rounds_outward_never_inward() {
+        // Half an LDU off the lattice, which is where an imported model sits.
+        let t = Transform {
+            cols: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.25, -0.5]],
+        };
+        let part = free(t);
+        let exact = part.aabb(BRICK.extent());
+        let (min, max) = part.bounds(BRICK.extent());
+
+        assert!(min.x as f32 <= exact.min[0] && max.x as f32 >= exact.max[0]);
+        assert!(min.y as f32 <= exact.min[1] && max.y as f32 >= exact.max[1]);
+        // Never more than one LDU of slack on a side: four tenths of a
+        // millimetre, which is below anything a builder can see.
+        assert!((exact.min[0] - min.x as f32) < 1.0);
+        assert!((max.x as f32 - exact.max[0]) < 1.0);
+    }
+
+    #[test]
+    fn moving_and_turning_a_free_part_do_what_they_say() {
+        let t = Transform::from_grid(Pos::new(20, 0, 0), Orientation::IDENTITY);
+        assert_eq!(t.translated(glam::Vec3::new(0.0, 8.0, 0.0)).translation().y, 8.0);
+
+        // A quarter turn about Y takes the part's +X axis to -Z.
+        let turned = t.rotated(Orientation::from_yaw(Rotation::Deg90));
+        let x = glam::Vec3::from(turned.cols[0]);
+        assert!((x - glam::Vec3::new(0.0, 0.0, -1.0)).length() < 1e-6, "got {x}");
+        assert_eq!(turned.translation(), t.translation(), "turning is about its own origin");
+    }
+}

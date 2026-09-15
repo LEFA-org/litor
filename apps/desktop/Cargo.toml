@@ -1,0 +1,35 @@
+[package]
+name = "litor-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "litor_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "litor"
+path = "src/main.rs"
+
+[dependencies]
+litor_model.workspace = true
+litor_parts.workspace = true
+litor_build.workspace = true
+litor_snap.workspace = true
+litor_io.workspace = true
+litor_photo.workspace = true
+litor_render.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+png = "0.18"
+rfd = "0.16"
+
+[dev-dependencies]
+egui_kittest = "0.36.2"

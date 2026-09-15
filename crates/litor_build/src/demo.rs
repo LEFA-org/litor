@@ -1,0 +1,349 @@
+//! The sample model the app opens with.
+//!
+//! Kept here rather than in the UI so the renderer's tests and the offscreen
+//! example can build the same scene.
+//!
+//! There are two of them, and the difference matters. [`sample`] loads a real
+//! build from `assets/samples` — thousands of parts, free rotations, steps
+//! somebody actually authored — which is what the editor has to survive on
+//! every launch. [`tower`] is eighteen procedural bricks that need no files at
+//! all, so it is what the tests measure against and what [`sample`] falls back
+//! to when the library or the file is missing.
+
+use std::path::PathBuf;
+
+use litor_model::{Orientation, Pos, Rotation};
+use litor_parts::Catalog;
+
+use crate::Workspace;
+
+/// Where the shipped sample lives, relative to the workspace root.
+pub const SAMPLE_DIR: &str = "assets/samples";
+/// The build the app opens with: a Studio `.io`, 2,671 parts in 19 steps.
+pub const SAMPLE_FILE: &str = "gao-icarus.io";
+
+/// A loaded sample, and what to say about it.
+///
+/// The status text is part of the result rather than the caller's guess,
+/// because the fallback has to be able to explain itself: an editor that opens
+/// a tower when you expected a model, and says nothing, looks broken.
+pub struct Sample {
+    pub workspace: Workspace,
+    pub status: String,
+}
+
+/// The sample file, if it can be found.
+///
+/// `LITOR_SAMPLE` names a file outright; otherwise `assets/samples` is looked
+/// for from the working directory upward, the same walk the parts library uses.
+pub fn sample_path() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("LITOR_SAMPLE") {
+        let path = PathBuf::from(explicit);
+        return path.is_file().then_some(path);
+    }
+    litor_parts::find_upward(SAMPLE_DIR, SAMPLE_FILE).map(|dir| dir.join(SAMPLE_FILE))
+}
+
+/// Load the shipped sample, falling back to [`tower`].
+///
+/// The fallback is not only for a missing file. Without an LDraw library the
+/// catalog is procedural and knows a couple of dozen shapes, so a 185-part
+/// build comes in almost empty — and half a model is more confusing than a
+/// tower that admits what it is. Below half the references placed, this says
+/// so and builds the tower instead.
+pub fn sample(catalog: &Catalog) -> Sample {
+    let Some(path) = sample_path() else {
+        return fallback(catalog, format!("no {SAMPLE_FILE} in {SAMPLE_DIR}"));
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| SAMPLE_FILE.to_owned());
+
+    let imported = match litor_io::read(&path) {
+        Ok(imported) => imported,
+        Err(e) => return fallback(catalog, format!("{name}: {e}")),
+    };
+
+    let mut workspace = Workspace::new();
+    let report = crate::import::into_workspace(&mut workspace, catalog, &imported);
+    let wanted = report.placed + report.missing();
+    if wanted == 0 || report.placed * 2 < wanted {
+        return fallback(
+            catalog,
+            format!("{name}: only {} of {wanted} parts are in the catalog", report.placed),
+        );
+    }
+    Sample { workspace, status: format!("{name} — {}", report.summary()) }
+}
+
+fn fallback(catalog: &Catalog, why: String) -> Sample {
+    Sample {
+        workspace: tower(catalog),
+        status: format!("Demo tower loaded — {why}."),
+    }
+}
+
+/// An eight-course tower laid in alternating directions, topped with tiles and
+/// carrying one cantilevered brick.
+///
+/// The cantilever is the point: it engages over two studs and hangs over five,
+/// which pushes the centre of mass toward the edge of the support polygon and
+/// gives the ANALYZE panel something non-trivial to report.
+pub fn tower(catalog: &Catalog) -> Workspace {
+    let mut w = Workspace::new();
+
+    let brick = catalog.find("3001").expect("Brick 2 x 4");
+    let tile = catalog.find("87079").expect("Tile 2 x 4");
+    let courses = [71u16, 72u16];
+    let first = w.model().first_step();
+    w.rename_step(first, "Course 1");
+
+    for level in 0..8i32 {
+        let y = level * 3;
+        // One course, one step — which is how the tower is actually built, and
+        // gives the STEPS panel something real to show.
+        let step = if level == 0 {
+            w.model().first_step()
+        } else {
+            w.add_step(format!("Course {}", level + 1))
+        };
+        let color = courses[(level % 2) as usize];
+        // Alternating each course is what ties the tower together — the same
+        // reason a real builder staggers the joints.
+        // Positions are the part's own origin — the centre of its footprint —
+        // so a 2 x 4 laid over cells 0..4 sits at cell 2, not cell 0.
+        let (a, b, orient) = if level % 2 == 0 {
+            (
+                Pos::from_cells(2, y, 1),
+                Pos::from_cells(2, y, 3),
+                Orientation::from_yaw(Rotation::Deg0),
+            )
+        } else {
+            (
+                Pos::from_cells(1, y, 2),
+                Pos::from_cells(3, y, 2),
+                Orientation::from_yaw(Rotation::Deg90),
+            )
+        };
+        let _ = w.add_part(catalog, brick, color, a, orient, step);
+        let _ = w.add_part(catalog, brick, color, b, orient, step);
+    }
+
+    // The tower's top face is at y = 24 (eight courses of three plates).
+    let upright = Orientation::from_yaw(Rotation::Deg0);
+    let arm = w.add_step("Cantilever");
+    let _ = w.add_part(catalog, brick, 4, Pos::from_cells(4, 24, 2), upright, arm);
+    let cap = w.add_step("Cap");
+    let _ = w.add_part(catalog, tile, 14, Pos::from_cells(4, 27, 2), upright, cap);
+
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Balance;
+
+    #[test]
+    fn the_tower_assembles_completely() {
+        let catalog = Catalog::new();
+        let w = tower(&catalog);
+        // 8 courses x 2 bricks + 1 cantilever + 1 tile cap.
+        assert_eq!(w.model().len(), 18, "every placement must be collision-free");
+    }
+
+    #[test]
+    fn every_part_is_connected() {
+        let catalog = Catalog::new();
+        let a = tower(&catalog).analyze(&catalog);
+        assert!(a.floating.is_empty(), "nothing should float: {:?}", a.floating);
+        assert!(a.connections.len() >= 17, "got {}", a.connections.len());
+    }
+
+    #[test]
+    fn the_cantilever_shifts_the_centre_of_mass_but_it_still_stands() {
+        let catalog = Catalog::new();
+        let a = tower(&catalog).analyze(&catalog);
+        assert_eq!(a.balance, Balance::Stable, "margin {}", a.balance_margin_mm);
+        // The arm pulls the centre of mass past the tower's own centre (x = 40 LDU).
+        assert!(a.centre_of_mass[0] > 40.0, "com x = {}", a.centre_of_mass[0]);
+    }
+
+    #[test]
+    fn the_whole_tower_is_two_distinct_parts_in_three_colours() {
+        let catalog = Catalog::new();
+        let a = tower(&catalog).analyze(&catalog);
+        // Grey brick, dark grey brick, red brick, yellow tile — four batches
+        // for eighteen parts (v0.2 §11.1).
+        assert_eq!(a.distinct_batches, 4);
+    }
+}
+
+#[cfg(test)]
+mod sample_tests {
+    use super::*;
+
+    /// The shipped sample plus a library to draw it with — both optional, so
+    /// the tests that need them say so rather than failing on a bare checkout.
+    fn ldraw() -> Option<Catalog> {
+        let c = Catalog::with_default_ldraw();
+        (c.has_ldraw() && sample_path().is_some()).then_some(c)
+    }
+
+    #[test]
+    fn the_sample_ships_with_the_workspace() {
+        let path = sample_path().expect("assets/samples/gao-icarus.io is part of the repo");
+        assert!(path.is_file());
+        assert!(std::fs::metadata(&path).unwrap().len() > 100_000, "that is not the model");
+    }
+
+    #[test]
+    fn the_sample_is_the_whole_build_not_a_fragment() {
+        let Some(catalog) = ldraw() else { return };
+        let s = sample(&catalog);
+        // `.info` inside the archive says total_parts: 2671, and how close
+        // this gets depends on how many libraries the machine has.
+        //
+        // Official LDraw alone reaches 2,644: twenty-seven references are to
+        // parts that are still uncertified, or are Studio's own `bl_` numbers.
+        // With Studio's uncertified library also on the machine that falls to
+        // seven — all of them `bl_7510`, which is in no library here at all.
+        //
+        // Both numbers are exact. A range would hide an importer that started
+        // losing parts, which is the whole thing this is here to catch.
+        let expected = if catalog.unofficial_count() > 0 { 2_664 } else { 2_644 };
+        assert_eq!(s.workspace.model().len(), expected, "{}", s.status);
+        assert_eq!(s.workspace.model().steps().len(), 19);
+        assert!(s.status.contains("gao-icarus.io"), "{}", s.status);
+    }
+
+    #[test]
+    fn the_sample_is_a_real_build_the_tower_could_never_exercise() {
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let model = w.model();
+        // The point of shipping this one: every part carries a free transform,
+        // which is the path the procedural tower never touches.
+        assert!(model.iter().all(|i| i.placement.is_free()), "the sample is not on the lattice");
+        let parts: std::collections::HashSet<_> = model.iter().map(|i| i.part).collect();
+        assert!(parts.len() > 100, "only {} distinct parts", parts.len());
+    }
+
+    #[test]
+    fn the_sample_keeps_the_assemblies_its_author_built_in() {
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let model = w.model();
+
+        // Forty placements of thirty-nine files: one assembly is used twice,
+        // and the two are separate here because selecting one wing should not
+        // select the other.
+        assert_eq!(model.submodels().len(), 41, "the model itself plus forty");
+        assert!(
+            model.submodel_tree().iter().any(|(_, depth)| *depth >= 3),
+            "the file nests them, and so should this"
+        );
+        // Every part is in an assembly that exists.
+        for inst in model.iter() {
+            assert!(model.submodel(inst.submodel).is_some(), "part {:?} is orphaned", inst.id);
+        }
+    }
+
+    #[test]
+    fn the_sample_sits_on_the_build_plate() {
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let mut lowest = f32::INFINITY;
+        for inst in w.model().iter() {
+            lowest = lowest.min(inst.aabb(catalog.size(inst.part).extent()).min[1]);
+        }
+        // Its author built downward from the origin, so 42 studs of it were
+        // under the plate until the import raised it. Opening on a model half
+        // buried in the ground is the kind of thing nobody reports as a bug
+        // and everybody assumes is one.
+        assert!(lowest.abs() < 0.01, "lowest point at {lowest} LDU");
+    }
+
+    #[test]
+    fn without_a_library_it_says_so_and_builds_the_tower() {
+        // A procedural catalog knows a couple of dozen shapes, so almost
+        // nothing in a 185-part build resolves. Handing back a tenth of a
+        // model would be worse than admitting the fallback.
+        let s = sample(&Catalog::new());
+        assert_eq!(s.workspace.model().len(), 18, "{}", s.status);
+        assert!(s.status.contains("in the catalog"), "{}", s.status);
+    }
+
+    #[test]
+    fn an_explicit_sample_that_is_not_there_falls_back_rather_than_panicking() {
+        // Belt and braces around the env override: a stale LITOR_SAMPLE must
+        // not take the editor down on launch.
+        let s = fallback(&Catalog::new(), "no such file".into());
+        assert_eq!(s.workspace.model().len(), 18);
+        assert!(s.status.starts_with("Demo tower loaded"), "{}", s.status);
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn the_tower_is_built_in_steps() {
+        let catalog = Catalog::new();
+        let w = tower(&catalog);
+        // Eight courses, the cantilever, and the cap.
+        assert_eq!(w.model().steps().len(), 10);
+        assert_eq!(w.model().steps()[0].name, "Course 1");
+        assert_eq!(w.model().steps()[9].name, "Cap");
+        // Every part belongs to a step that exists.
+        for inst in w.model().iter() {
+            assert!(w.model().step(inst.step).is_some(), "part {:?} is orphaned", inst.id);
+        }
+    }
+
+    #[test]
+    fn the_model_gets_heavier_as_the_steps_go_on() {
+        let catalog = Catalog::new();
+        let w = tower(&catalog);
+        let steps: Vec<_> = w.model().steps().iter().map(|s| s.id).collect();
+
+        let first = w.analyze_through(&catalog, steps[0]);
+        let middle = w.analyze_through(&catalog, steps[4]);
+        let whole = w.analyze(&catalog);
+
+        assert_eq!(first.part_count, 2, "one course is two bricks");
+        assert!(middle.part_count > first.part_count);
+        assert!(whole.total_weight_g > middle.total_weight_g);
+        assert!(middle.total_weight_g > first.total_weight_g);
+    }
+
+    #[test]
+    fn an_early_step_does_not_know_about_the_cantilever() {
+        let catalog = Catalog::new();
+        let w = tower(&catalog);
+        let steps: Vec<_> = w.model().steps().iter().map(|s| s.id).collect();
+
+        // The cantilever is what pulls the centre of mass sideways; before it
+        // is placed the tower is centred, and reporting otherwise would be
+        // reporting a model that does not exist yet.
+        let before = w.analyze_through(&catalog, steps[7]);
+        let after = w.analyze(&catalog);
+        assert!(after.centre_of_mass[0] > before.centre_of_mass[0] + 1.0);
+    }
+
+    #[test]
+    fn removing_a_step_keeps_every_part() {
+        let catalog = Catalog::new();
+        let mut w = tower(&catalog);
+        let before = w.model().len();
+        let revision = w.revision();
+        let second = w.model().steps()[1].id;
+
+        assert!(w.remove_step(second));
+        assert_eq!(w.model().len(), before, "a step is a grouping, not a container");
+        assert_eq!(w.model().steps().len(), 9);
+        assert!(w.revision() > revision, "the viewport has to redraw");
+    }
+}

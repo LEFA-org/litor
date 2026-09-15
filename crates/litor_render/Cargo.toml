@@ -1,0 +1,17 @@
+[package]
+name = "litor_render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+litor_model.workspace = true
+litor_parts.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
+png = "0.18"
+litor_build.workspace = true

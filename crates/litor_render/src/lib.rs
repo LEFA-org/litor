@@ -1,0 +1,1544 @@
+//! GPU runtime for the viewport.
+//!
+//! This crate is the leaf of the dependency graph in v0.2 §15: it knows about
+//! meshes, instances and flags, and nothing about connections, physics or
+//! rigging. Anything it needs to draw arrives as plain data.
+//!
+//! The batching strategy is the one §11.1 argues for — one geometry buffer per
+//! part, one instance buffer per part — so a 50,000-part model issues a few
+//! hundred draw calls rather than 50,000.
+//!
+//! Geometry is uploaded **on demand**. The catalog holds some 20,000 parts and
+//! 49 million triangles in total, so only the handful a model actually uses
+//! ever reaches the GPU.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+use litor_model::PartId;
+use litor_parts::Catalog;
+
+/// Re-exported so downstream crates can name wgpu types without taking their
+/// own dependency on a specific wgpu version.
+pub use wgpu;
+
+/// Depth bias for the blended pass.
+///
+/// LEGO parts are designed to touch: a stud is exactly the bore of the tube it
+/// goes into, so a transparent brick's inner wall and the stud inside it land
+/// on the same depth. Two surfaces at the same depth disagree pixel by pixel
+/// about which is in front, and that argument is visible as a hatched pattern
+/// — it is what a transparent brick resting on another one looked like.
+///
+/// Pulling the blended pass a hair toward the eye settles it the same way
+/// everywhere. A hair is the word: the offset is far below one LDU, so nothing
+/// moves, and the pass still loses to anything genuinely in front of it.
+const CONTACT_BIAS: wgpu::DepthBiasState =
+    wgpu::DepthBiasState { constant: -16, slope_scale: -1.5, clamp: 0.0 };
+
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+pub const FLAG_SELECTED: u32 = 1;
+pub const FLAG_HOVERED: u32 = 2;
+pub const FLAG_INVALID: u32 = 4;
+
+// ---------------------------------------------------------------------------
+// GPU types
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    light_dir: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PhotoUniform {
+    key_dir: [f32; 4],
+    key_color: [f32; 4],
+    fill_dir: [f32; 4],
+    fill_color: [f32; 4],
+    rim_dir: [f32; 4],
+    rim_color: [f32; 4],
+    ambient_sky: [f32; 4],
+    ambient_ground: [f32; 4],
+    sky_top: [f32; 4],
+    sky_bottom: [f32; 4],
+    sweep: [f32; 4],
+    params: [f32; 4],
+    viewport: [f32; 4],
+    light_view_proj: [[f32; 4]; 4],
+}
+
+impl PhotoUniform {
+    fn build(p: PhotoParams, viewport: (u32, u32)) -> Self {
+        let dir = |l: DirectionalLight| l.direction.extend(0.0).to_array();
+        let rgb = |l: DirectionalLight| l.radiance.extend(0.0).to_array();
+        Self {
+            key_dir: dir(p.key),
+            key_color: rgb(p.key),
+            fill_dir: dir(p.fill),
+            fill_color: rgb(p.fill),
+            rim_dir: dir(p.rim),
+            rim_color: rgb(p.rim),
+            ambient_sky: p.ambient_sky.extend(0.0).to_array(),
+            ambient_ground: p.ambient_ground.extend(0.0).to_array(),
+            // Alpha rides along on the sky so every backdrop fragment agrees.
+            sky_top: p.sky_top.extend(p.alpha).to_array(),
+            sky_bottom: p.sky_bottom.extend(p.alpha).to_array(),
+            sweep: p.sweep_color.extend(1.0).to_array(),
+            params: [
+                p.exposure,
+                p.shadow_strength,
+                p.sweep_radius,
+                1.0 / SHADOW_RESOLUTION as f32,
+            ],
+            viewport: [
+                viewport.0 as f32,
+                viewport.1 as f32,
+                p.subject_center.x,
+                p.subject_center.z,
+            ],
+            light_view_proj: light_view_proj(p).to_cols_array_2d(),
+        }
+    }
+}
+
+/// Resolution of the shadow map, per side.
+const SHADOW_RESOLUTION: u32 = 2048;
+
+/// Orthographic view-projection from the key light, fitted to the subject.
+///
+/// Fitting to the subject rather than the scene is what keeps a 2048-pixel map
+/// sharp: the whole of its resolution goes on what is being photographed.
+fn light_view_proj(p: PhotoParams) -> Mat4 {
+    let radius = p.subject_radius.max(10.0);
+    let direction = p.key.direction;
+
+    // Look at the subject's footprint rather than its centre: the shadow lands
+    // on the sweep at Y = 0, so that is where the map's resolution should go.
+    let focus = Vec3::new(p.subject_center.x, 0.0, p.subject_center.z);
+    let eye = focus + direction * radius * 3.0;
+
+    // `up` must not be parallel to the light direction.
+    let up = if direction.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
+    let view = glam::camera::rh::view::look_at_mat4(eye, focus, up);
+
+    // The box has to hold the shadow, not just the subject. A low key throws a
+    // long one, and anything outside the map reads as unshadowed — which shows
+    // up as a hard edge across the sweep, not as a missing shadow.
+    let extent = radius * 2.5;
+    let projection = glam::camera::rh::proj::directx::orthographic(
+        -extent,
+        extent,
+        -extent,
+        extent,
+        0.1,
+        radius * 8.0,
+    );
+    projection * view
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+}
+
+/// Per-instance data. The `group` field of v0.2 §11 will join this once
+/// submodels exist; the layout leaves room for it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct Instance {
+    pub transform: [f32; 16],
+    pub color: [f32; 4],
+    pub flags: u32,
+    _pad: [u32; 3],
+}
+
+impl Instance {
+    pub fn new(transform: [f32; 16], color: [f32; 4], flags: u32) -> Self {
+        Self { transform, color, flags, _pad: [0; 3] }
+    }
+
+    /// Whether this instance belongs in the solid pass.
+    ///
+    /// The threshold is not zero: a colour a hair under 1.0 through rounding
+    /// is opaque in every sense that matters, and sending it down the blended
+    /// path would cost a sort and gain nothing.
+    pub fn is_opaque(&self) -> bool {
+        self.color[3] >= 0.999
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub struct LineVertex {
+    pub position: [f32; 3],
+    pub color: [f32; 4],
+}
+
+impl LineVertex {
+    pub fn new(position: Vec3, color: [f32; 4]) -> Self {
+        Self { position: position.to_array(), color }
+    }
+}
+
+/// One directional light, as the shader wants it.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectionalLight {
+    /// From the subject toward the light.
+    pub direction: Vec3,
+    /// Linear RGB radiance: colour already multiplied by intensity.
+    pub radiance: Vec3,
+}
+
+impl DirectionalLight {
+    pub fn new(direction: Vec3, radiance: Vec3) -> Self {
+        Self { direction: direction.normalize_or(Vec3::Y), radiance }
+    }
+}
+
+/// Photographic parameters for a frame.
+///
+/// `litor_photo` produces these; this crate only consumes them. Keeping the
+/// dependency one-way is what v0.2 §15 asks for — the renderer knows about
+/// lights and colours, not about presets, lenses or workspaces.
+#[derive(Debug, Clone, Copy)]
+pub struct PhotoParams {
+    pub key: DirectionalLight,
+    pub fill: DirectionalLight,
+    pub rim: DirectionalLight,
+    pub ambient_sky: Vec3,
+    pub ambient_ground: Vec3,
+    /// Behind the sweep, top and bottom of frame.
+    pub sky_top: Vec3,
+    pub sky_bottom: Vec3,
+    /// Albedo of the sweep surface.
+    pub sweep_color: Vec3,
+    /// How far the sweep extends before it has dissolved into the sky, in LDU.
+    pub sweep_radius: f32,
+    /// Centre of what is being photographed, so the shadow map can be fitted
+    /// to it rather than to the whole world.
+    pub subject_center: Vec3,
+    /// Radius of the same.
+    pub subject_radius: f32,
+    /// Linear exposure multiplier.
+    pub exposure: f32,
+    /// 0 leaves the shadow side lit; 1 is a full cast shadow.
+    pub shadow_strength: f32,
+    /// Alpha the frame is cleared to. Zero cuts the subject out.
+    pub alpha: f32,
+}
+
+impl Default for PhotoParams {
+    /// A neutral studio setup, so callers that never touch PHOTO — thumbnails,
+    /// the offscreen tools — still get lit properly.
+    fn default() -> Self {
+        Self {
+            key: DirectionalLight::new(Vec3::new(0.55, 0.80, 0.45), Vec3::splat(1.0)),
+            fill: DirectionalLight::new(Vec3::new(-0.70, 0.25, 0.55), Vec3::splat(0.32)),
+            rim: DirectionalLight::new(Vec3::new(-0.35, 0.55, -0.90), Vec3::splat(0.55)),
+            ambient_sky: Vec3::new(0.30, 0.33, 0.38),
+            ambient_ground: Vec3::new(0.16, 0.15, 0.14),
+            sky_top: Vec3::new(0.043, 0.047, 0.055),
+            sky_bottom: Vec3::new(0.043, 0.047, 0.055),
+            sweep_color: Vec3::splat(0.85),
+            sweep_radius: 1200.0,
+            subject_center: Vec3::ZERO,
+            subject_radius: 200.0,
+            exposure: 1.0,
+            shadow_strength: 0.55,
+            alpha: 1.0,
+        }
+    }
+}
+
+/// Camera parameters for one frame.
+#[derive(Debug, Clone, Copy)]
+pub struct CameraView {
+    pub view_proj: Mat4,
+    pub eye: Vec3,
+    pub light_dir: Vec3,
+}
+
+/// A three-quarter camera that fits a part into a square viewport.
+///
+/// Used for browser thumbnails and for the contact-sheet tool, which is the
+/// only way to review them without a screenshot of the running app.
+pub fn thumbnail_camera(lo: Vec3, hi: Vec3) -> CameraView {
+    const FOV: f32 = 0.7;
+
+    let target = (lo + hi) * 0.5;
+    let extent = (hi - lo) * 0.5;
+    let half_fov = (FOV * 0.5).tan();
+    // Square viewport, so width and height need the same allowance. The floor
+    // keeps a 1 x 1 plate from putting the camera inside itself.
+    let fit = extent.max_element().max(2.0) / half_fov;
+    let distance = fit + extent.length();
+
+    let eye = target + Vec3::new(0.62, 0.52, 1.0).normalize() * distance * 0.95;
+    let view_proj = glam::camera::rh::proj::directx::perspective(FOV, 1.0, 1.0, 40_000.0)
+        * glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+
+    CameraView { view_proj, eye, light_dir: Vec3::new(0.45, 0.82, 0.35) }
+}
+
+/// What the renderer drew, for the status bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameStats {
+    pub draw_calls: u32,
+    pub instances: u32,
+    pub triangles: u32,
+}
+
+// ---------------------------------------------------------------------------
+// Buffers
+// ---------------------------------------------------------------------------
+
+struct PartGeometry {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    /// Indices to draw at each level of detail; the mesh is ordered so that a
+    /// level is a prefix of the buffer.
+    lod_indices: [u32; litor_parts::geometry::LOD_LEVELS],
+    /// Hard edges, drawn instanced alongside the surface.
+    edges: wgpu::Buffer,
+    lod_edges: [u32; litor_parts::geometry::LOD_LEVELS],
+}
+
+/// An instance buffer that grows but never shrinks, so steady-state editing
+/// does no allocation.
+struct InstanceBatch {
+    buffer: wgpu::Buffer,
+    capacity: usize,
+    len: u32,
+}
+
+struct Targets {
+    color_texture: wgpu::Texture,
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    width: u32,
+    height: u32,
+}
+
+pub struct Renderer {
+    solid: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
+    ghost_front: wgpu::RenderPipeline,
+    edges: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+    sweep: wgpu::RenderPipeline,
+    shadow: wgpu::RenderPipeline,
+
+    camera_buf: wgpu::Buffer,
+    photo_buf: wgpu::Buffer,
+    camera_bind: wgpu::BindGroup,
+    shadow_view: wgpu::TextureView,
+    shadow_bind: wgpu::BindGroup,
+    sweep_quad: wgpu::Buffer,
+
+    /// Uploaded geometry, keyed by part. Filled in as parts are used.
+    geometry: HashMap<u16, PartGeometry>,
+    /// Instance batches, keyed by part.
+    ///
+    /// Ordered, not hashed: draw order decides the winner where two surfaces
+    /// are coplanar, and brick geometry is full of those — a tile's underside
+    /// sits exactly on the brick's top face. With a `HashMap` the iteration
+    /// order varies per instance, so the same scene rendered twice could
+    /// disagree on a pixel. A renderer should be deterministic.
+    batches: BTreeMap<u16, InstanceBatch>,
+    /// Blended, depth-read-only instances: the cursor preview, and the
+    /// steps that have not been built yet.
+    ghost_batches: BTreeMap<u16, InstanceBatch>,
+    /// Parts whose colour is not opaque — trans, glitter, milky. Drawn after
+    /// the solid model so that what is behind them is already there to show
+    /// through (v0.2 §11.2).
+    blended_batches: BTreeMap<u16, InstanceBatch>,
+
+    grid: (wgpu::Buffer, u32),
+    overlay: InstanceBatchless,
+    targets: Option<Targets>,
+    stats: FrameStats,
+    show_edges: bool,
+    show_grid: bool,
+    clear: wgpu::Color,
+    lod: usize,
+    photo: PhotoParams,
+    show_backdrop: bool,
+}
+
+/// A grow-only vertex buffer for per-frame line geometry.
+struct InstanceBatchless {
+    buffer: wgpu::Buffer,
+    capacity: usize,
+    len: u32,
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("litor.viewport"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        });
+
+        let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.camera"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let photo_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.photo"),
+            size: std::mem::size_of::<PhotoUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("litor.camera.layout"),
+            entries: &[uniform_entry(0), uniform_entry(1)],
+        });
+
+        let camera_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("litor.camera.bind"),
+            layout: &camera_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: camera_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: photo_buf.as_entire_binding() },
+            ],
+        });
+
+        // Shadow map: a depth texture the key light renders into, sampled back
+        // with a comparison sampler so the hardware does the depth test and the
+        // filtering in one fetch.
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.shadow"),
+            size: wgpu::Extent3d {
+                width: SHADOW_RESOLUTION,
+                height: SHADOW_RESOLUTION,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("litor.shadow.sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("litor.shadow.layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("litor.shadow.bind"),
+            layout: &shadow_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("litor.pipeline.layout"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&shadow_layout)],
+            immediate_size: 0,
+        });
+
+        let shadow_vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        };
+        let shadow_instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                6 => Float32x4, 7 => Uint32
+            ],
+        };
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        };
+        let instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                6 => Float32x4, 7 => Uint32
+            ],
+        };
+        let line_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LineVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+        };
+
+        let solid = make_pipeline(
+            device, &layout, &shader, "litor.solid",
+            &[Some(vertex_layout.clone()), Some(instance_layout.clone())],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            true, None,
+        );
+
+        // The blended pass, in two halves.
+        //
+        // A transparent brick is a shell: its far wall, its tubes, and its near
+        // wall all end up in the same pixel, and blending is order-dependent.
+        // Drawing the back faces first and the front faces after puts them in
+        // depth order for any convex-ish part, which is what a brick is — and
+        // it costs one extra draw call per part rather than a per-triangle
+        // sort. Without it the inside of a trans brick reads as a smear.
+        let instance_layout_for_edges = instance_layout.clone();
+        let vertex_layout_for_front = vertex_layout.clone();
+        let instance_layout_for_front = instance_layout.clone();
+        let ghost = make_pipeline_with(
+            device, &layout, &shader, "litor.blended.back",
+            &[Some(vertex_layout), Some(instance_layout)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Front),
+            CONTACT_BIAS,
+        );
+        let ghost_front = make_pipeline_with(
+            device, &layout, &shader, "litor.blended.front",
+            &[Some(vertex_layout_for_front), Some(instance_layout_for_front)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Back),
+            CONTACT_BIAS,
+        );
+
+        // Edges sit exactly on the surface they outline; `vs_edge` offsets
+        // them in clip space, because WebGPU rejects `DepthBiasState` on line
+        // topology.
+        let edges = make_pipeline(
+            device, &layout, &shader, "litor.edges",
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }),
+                Some(instance_layout_for_edges),
+            ],
+            wgpu::PrimitiveTopology::LineList, "vs_edge", "fs_edge",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        // The sky is a single oversized triangle at the far plane; it needs no
+        // vertex data at all.
+        let sky = make_pipeline_with(
+            device, &layout, &shader, "litor.sky",
+            &[],
+            wgpu::PrimitiveTopology::TriangleList, "vs_sky", "fs_sky",
+            false, None, None, wgpu::DepthBiasState::default(),
+        );
+
+        let sweep = make_pipeline(
+            device, &layout, &shader, "litor.sweep",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+            wgpu::PrimitiveTopology::TriangleList, "vs_sweep", "fs_sweep",
+            true, None,
+        );
+
+        let lines = make_pipeline(
+            device, &layout, &shader, "litor.lines",
+            &[Some(line_layout)],
+            wgpu::PrimitiveTopology::LineList, "vs_line", "fs_line",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        // Depth only: the shadow pass has no colour target and no fragment
+        // stage at all. It also needs its *own* layout without the shadow bind
+        // group — the pass writes to the very texture that group samples, and
+        // binding both at once is an exclusive-usage conflict.
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("litor.shadow.pipeline.layout"),
+                bind_group_layouts: &[Some(&camera_layout)],
+                immediate_size: 0,
+            });
+        let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("litor.shadow.pipeline"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(shadow_vertex_layout), Some(shadow_instance_layout)],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                // Casting from the back faces pushes acne behind the surface
+                // that receives the shadow, where it cannot be seen.
+                cull_mode: Some(wgpu::Face::Front),
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let grid = build_ground_grid(device);
+        let sweep_quad = build_sweep_quad(device);
+
+        Self {
+            solid,
+            ghost,
+            ghost_front,
+            edges,
+            lines,
+            sky,
+            sweep,
+            shadow,
+            camera_buf,
+            photo_buf,
+            camera_bind,
+            shadow_view,
+            shadow_bind,
+            sweep_quad,
+            geometry: HashMap::new(),
+            batches: BTreeMap::new(),
+            ghost_batches: BTreeMap::new(),
+            blended_batches: BTreeMap::new(),
+            grid,
+            overlay: InstanceBatchless {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("litor.overlay"),
+                    size: 4096,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                capacity: 4096 / std::mem::size_of::<LineVertex>(),
+                len: 0,
+            },
+            targets: None,
+            stats: FrameStats::default(),
+            show_edges: true,
+            show_grid: true,
+            clear: wgpu::Color { r: 0.043, g: 0.047, b: 0.055, a: 1.0 },
+            lod: 0,
+            photo: PhotoParams::default(),
+            show_backdrop: false,
+        }
+    }
+
+    /// Lighting, exposure and backdrop for the frame.
+    pub fn set_photo(&mut self, photo: PhotoParams) {
+        self.photo = photo;
+    }
+
+    pub fn photo(&self) -> PhotoParams {
+        self.photo
+    }
+
+    /// Whether to draw the photographic backdrop — sky gradient and sweep.
+    ///
+    /// Off in BUILD, where a measured grid is more useful than a seamless
+    /// floor; on in PHOTO, where the opposite is true.
+    pub fn set_show_backdrop(&mut self, on: bool) {
+        self.show_backdrop = on;
+    }
+
+    /// Pick a level of detail from how large the model appears on screen.
+    ///
+    /// `pixels_per_ldu` is the scale at the model's distance. A stud is 12 LDU
+    /// across, so the thresholds are really "how many pixels wide is a stud" —
+    /// below about three there is no point drawing one at all, and that is
+    /// where most of a brick's triangles go.
+    ///
+    /// The bands overlap deliberately: switching on a single threshold makes
+    /// the whole model pop as you nudge the zoom.
+    pub fn set_detail_scale(&mut self, pixels_per_ldu: f32) {
+        const STUD_LDU: f32 = 12.0;
+        let stud_px = STUD_LDU * pixels_per_ldu;
+
+        // Coarsen at the threshold, refine only once clearly past it.
+        self.lod = match self.lod {
+            0 if stud_px < 7.0 => 1,
+            1 if stud_px >= 9.0 => 0,
+            1 if stud_px < 2.5 => 2,
+            2 if stud_px >= 3.5 => 1,
+            current => current,
+        };
+    }
+
+    /// The level of detail currently in use, 0 being full.
+    pub fn lod(&self) -> usize {
+        self.lod
+    }
+
+    /// Whether to draw the ground grid. Off for part thumbnails.
+    pub fn set_show_grid(&mut self, on: bool) {
+        self.show_grid = on;
+    }
+
+    /// Background colour, in linear space.
+    pub fn set_clear_color(&mut self, color: wgpu::Color) {
+        self.clear = color;
+    }
+
+    /// Whether to draw part outlines.
+    pub fn set_show_edges(&mut self, on: bool) {
+        self.show_edges = on;
+    }
+
+    pub fn show_edges(&self) -> bool {
+        self.show_edges
+    }
+
+    pub fn stats(&self) -> FrameStats {
+        self.stats
+    }
+
+    /// Allocate or reuse the offscreen colour and depth targets.
+    ///
+    /// Returns `true` when the colour view was recreated and the caller must
+    /// re-register it with egui.
+    pub fn resize(&mut self, device: &wgpu::Device, width: u32, height: u32) -> bool {
+        let (width, height) = (width.max(1), height.max(1));
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.width == width && t.height == height)
+        {
+            return false;
+        }
+
+        let make = |label, format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+
+        let color_texture = make(
+            "litor.viewport.color",
+            COLOR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                // COPY_SRC is what `read_pixels` and the golden-image test of
+                // v0.2 §27 need, and it is also the path PHOTO export will take.
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let depth =
+            make("litor.viewport.depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+
+        self.targets = Some(Targets {
+            color: color_texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            color_texture,
+            depth: depth.create_view(&wgpu::TextureViewDescriptor::default()),
+            width,
+            height,
+        });
+        true
+    }
+
+    pub fn color_view(&self) -> Option<&wgpu::TextureView> {
+        self.targets.as_ref().map(|t| &t.color)
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.targets.as_ref().map_or((1, 1), |t| (t.width, t.height))
+    }
+
+    /// Read the last rendered frame back as tightly packed RGBA8.
+    ///
+    /// Blocks until the copy completes, so this is for export and tests, not
+    /// for the per-frame path. It is the groundwork for PHOTO's image export
+    /// (v0.2 §22).
+    pub fn read_pixels(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u8>> {
+        let targets = self.targets.as_ref()?;
+        let (w, h) = (targets.width, targets.height);
+
+        // copy_texture_to_buffer requires 256-byte aligned rows.
+        let padded_row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.readback"),
+            size: (padded_row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.readback") });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.color_texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        rx.recv().ok()?.ok()?;
+
+        let view = staging.slice(..).get_mapped_range().ok()?;
+        let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+        for row in 0..h {
+            let start = (row * padded_row) as usize;
+            pixels.extend_from_slice(&view[start..start + (w * 4) as usize]);
+        }
+        drop(view);
+        staging.unmap();
+        Some(pixels)
+    }
+
+    /// Upload a part's geometry if it has not been seen before.
+    fn ensure_geometry(&mut self, device: &wgpu::Device, catalog: &Catalog, part: PartId) {
+        self.geometry
+            .entry(part.0)
+            .or_insert_with(|| upload_mesh(device, &catalog.mesh(part)));
+    }
+
+    /// How many parts currently have geometry on the GPU.
+    pub fn uploaded_parts(&self) -> usize {
+        self.geometry.len()
+    }
+
+    /// Upload the frame's instances, grouped by part.
+    pub fn set_instances(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        catalog: &Catalog,
+        grouped: &HashMap<PartId, Vec<Instance>>,
+    ) {
+        // Zero out batches that no longer have instances rather than dropping
+        // the buffers, so undo/redo churn does not reallocate.
+        for batch in self.batches.values_mut() {
+            batch.len = 0;
+        }
+        for batch in self.blended_batches.values_mut() {
+            batch.len = 0;
+        }
+
+        for (part, instances) in grouped {
+            self.ensure_geometry(device, catalog, *part);
+            // A part is drawn in the solid pass or the blended one according to
+            // its colour, so a model can hold both — a trans-clear windscreen
+            // on a red brick — without the caller sorting anything.
+            let (opaque, blended): (Vec<Instance>, Vec<Instance>) =
+                instances.iter().partition(|i| i.is_opaque());
+
+            upload(device, queue, &mut self.batches, part.0, &opaque);
+            upload(device, queue, &mut self.blended_batches, part.0, &blended);
+        }
+    }
+
+    /// Every part that is drawn with blending, by part id.
+    pub fn blended_count(&self) -> u32 {
+        self.blended_batches.values().map(|b| b.len).sum()
+    }
+
+    /// The translucent part following the cursor, if any.
+    pub fn set_ghost(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        catalog: &Catalog,
+        ghost: Option<(PartId, Instance)>,
+    ) {
+        let one: Vec<(PartId, Instance)> = ghost.into_iter().collect();
+        self.set_ghosts(device, queue, catalog, &one);
+    }
+
+    /// Every blended instance this frame: the cursor preview and, when steps
+    /// are being reviewed, the parts that belong to steps still to come.
+    ///
+    /// Grouped by part like the solid batches, so a hundred ghosted parts cost
+    /// one draw call per distinct part rather than one each.
+    pub fn set_ghosts(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        catalog: &Catalog,
+        ghosts: &[(PartId, Instance)],
+    ) {
+        self.ghost_batches.clear();
+        if ghosts.is_empty() {
+            return;
+        }
+        let mut grouped: BTreeMap<u16, Vec<Instance>> = BTreeMap::new();
+        for (part, instance) in ghosts {
+            self.ensure_geometry(device, catalog, *part);
+            grouped.entry(part.0).or_default().push(*instance);
+        }
+        for (part, instances) in grouped {
+            let batch = InstanceBatch {
+                buffer: alloc_instance_buffer(device, instances.len()),
+                capacity: instances.len(),
+                len: instances.len() as u32,
+            };
+            queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(&instances));
+            self.ghost_batches.insert(part, batch);
+        }
+    }
+
+    /// Per-frame overlay lines (centre of mass, support polygon, placement).
+    pub fn set_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lines: &[LineVertex]) {
+        if lines.is_empty() {
+            self.overlay.len = 0;
+            return;
+        }
+        if self.overlay.capacity < lines.len() {
+            let cap = lines.len().next_power_of_two();
+            self.overlay.buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("litor.overlay"),
+                size: (cap * std::mem::size_of::<LineVertex>()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.overlay.capacity = cap;
+        }
+        queue.write_buffer(&self.overlay.buffer, 0, bytemuck::cast_slice(lines));
+        self.overlay.len = lines.len() as u32;
+    }
+
+    /// Draw one frame into the renderer's own offscreen targets.
+    pub fn render(&mut self, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, camera: CameraView) {
+        let Some(targets) = self.targets.as_ref() else { return };
+        // Split the borrow: the pass needs `&self.targets` while `render_into`
+        // needs `&mut self` for the stats.
+        let (color, depth) = (targets.color.clone(), targets.depth.clone());
+        let size = (targets.width, targets.height);
+        self.render_into(queue, encoder, &color, &depth, size, camera);
+    }
+
+    /// Draw one frame into caller-supplied targets.
+    ///
+    /// Used for part thumbnails, which need their own small texture per part so
+    /// that egui can keep sampling it after the frame that drew it.
+    ///
+    /// `size` is those targets' pixel dimensions; the sweep needs it to work
+    /// out which part of the backdrop gradient it should be dissolving into.
+    pub fn render_into(
+        &mut self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        size: (u32, u32),
+        camera: CameraView,
+    ) {
+        queue.write_buffer(
+            &self.camera_buf,
+            0,
+            bytemuck::bytes_of(&CameraUniform {
+                view_proj: camera.view_proj.to_cols_array_2d(),
+                eye: camera.eye.extend(1.0).to_array(),
+                light_dir: camera.light_dir.normalize_or(Vec3::Y).extend(0.0).to_array(),
+            }),
+        );
+        queue.write_buffer(
+            &self.photo_buf,
+            0,
+            bytemuck::bytes_of(&PhotoUniform::build(self.photo, size)),
+        );
+
+        // Shadow pass. Always cleared — the main shader samples the map
+        // unconditionally, and a cleared depth of 1.0 reads as "fully lit", so
+        // turning shadows off costs one clear rather than a shader variant.
+        {
+            let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("litor.shadow"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+
+            if self.photo.shadow_strength > 0.001 {
+                shadow_pass.set_pipeline(&self.shadow);
+                shadow_pass.set_bind_group(0, &self.camera_bind, &[]);
+                // Blended parts cast too: a trans brick is not a hole in the
+                // light. It casts a weaker shadow than an opaque one, which
+                // this pass does not model yet.
+                for (part, batch) in self.batches.iter().chain(&self.blended_batches) {
+                    if batch.len == 0 {
+                        continue;
+                    }
+                    let Some(geo) = self.geometry.get(part) else { continue };
+                    let indices = geo.lod_indices[self.lod];
+                    if indices == 0 {
+                        continue;
+                    }
+                    shadow_pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                    shadow_pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                    shadow_pass
+                        .set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    shadow_pass.draw_indexed(0..indices, 0, 0..batch.len);
+                }
+            }
+        }
+
+        let mut stats = FrameStats::default();
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("litor.viewport"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(self.clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+
+        pass.set_bind_group(0, &self.camera_bind, &[]);
+        pass.set_bind_group(1, &self.shadow_bind, &[]);
+
+        // The backdrop goes down before anything else: a gradient at the far
+        // plane, then the sweep it stands on.
+        if self.show_backdrop {
+            pass.set_pipeline(&self.sky);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.sweep);
+            pass.set_vertex_buffer(0, self.sweep_quad.slice(..));
+            pass.draw(0..6, 0..1);
+            stats.draw_calls += 2;
+        }
+
+        // Ground grid first — it is opaque and cheap, and gives the depth
+        // buffer something to reject against.
+        if self.show_grid {
+            pass.set_pipeline(&self.lines);
+            pass.set_vertex_buffer(0, self.grid.0.slice(..));
+            pass.draw(0..self.grid.1, 0..1);
+            stats.draw_calls += 1;
+        }
+
+        // Opaque parts.
+        pass.set_pipeline(&self.solid);
+        for (part, batch) in &self.batches {
+            if batch.len == 0 {
+                continue;
+            }
+            let Some(geo) = self.geometry.get(part) else { continue };
+            pass.set_vertex_buffer(0, geo.vertices.slice(..));
+            pass.set_vertex_buffer(1, batch.buffer.slice(..));
+            let indices = geo.lod_indices[self.lod];
+            if indices == 0 {
+                continue;
+            }
+            pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..indices, 0, 0..batch.len);
+            stats.draw_calls += 1;
+            stats.instances += batch.len;
+            stats.triangles += indices / 3 * batch.len;
+        }
+
+        // Part outlines, instanced exactly like the surfaces they belong to.
+        if self.show_edges {
+            pass.set_pipeline(&self.edges);
+            for (part, batch) in self.batches.iter().chain(&self.blended_batches) {
+                if batch.len == 0 {
+                    continue;
+                }
+                let Some(geo) = self.geometry.get(part) else { continue };
+                let edge_vertices = geo.lod_edges[self.lod];
+                if edge_vertices == 0 {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, geo.edges.slice(..));
+                pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                pass.draw(0..edge_vertices, 0..batch.len);
+                stats.draw_calls += 1;
+            }
+        }
+
+        // Overlays sit on top of the model but under the ghost.
+        if self.overlay.len > 0 {
+            pass.set_pipeline(&self.lines);
+            pass.set_vertex_buffer(0, self.overlay.buffer.slice(..));
+            pass.draw(0..self.overlay.len, 0..1);
+            stats.draw_calls += 1;
+        }
+
+        // Transparent parts, over the solid model that shows through them.
+        //
+        // Within the pass they are not sorted back to front, so two trans
+        // parts overlapping each other blend in draw order rather than in
+        // depth order. Sorting per instance needs the camera at upload time;
+        // until then this is right for the common case — trans parts over
+        // opaque ones — and wrong only where trans meets trans.
+        if !self.blended_batches.is_empty() {
+            // Far side first, near side second: see the pipeline's note.
+            for (index, pipeline) in [&self.ghost, &self.ghost_front].into_iter().enumerate() {
+                pass.set_pipeline(pipeline);
+                for (part, batch) in &self.blended_batches {
+                    if batch.len == 0 {
+                        continue;
+                    }
+                    let Some(geo) = self.geometry.get(part) else { continue };
+                    let indices = geo.lod_indices[self.lod];
+                    if indices == 0 {
+                        continue;
+                    }
+                    pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                    pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                    pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..indices, 0, 0..batch.len);
+                    stats.draw_calls += 1;
+                    if index == 0 {
+                        stats.instances += batch.len;
+                        stats.triangles += indices / 3 * batch.len;
+                    }
+                }
+            }
+        }
+
+        if !self.ghost_batches.is_empty() {
+            // The cursor preview is a hint, not a photograph: one pass, both
+            // faces, drawn last so it reads as sitting over everything.
+            pass.set_pipeline(&self.ghost_front);
+            for (part, batch) in &self.ghost_batches {
+                let Some(geo) = self.geometry.get(part) else { continue };
+                pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                // Full detail: the preview is under the cursor, and a ghosted
+                // step is what the builder is looking at next.
+                pass.draw_indexed(0..geo.lod_indices[0], 0, 0..batch.len);
+                stats.draw_calls += 1;
+            }
+        }
+
+        drop(pass);
+        self.stats = stats;
+    }
+}
+
+/// Write one part's instances into its batch, growing the buffer if needed.
+///
+/// Empty is not the same as absent: a batch that has run dry keeps its buffer
+/// so that undo/redo churn does not reallocate every frame.
+fn upload(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    batches: &mut BTreeMap<u16, InstanceBatch>,
+    part: u16,
+    instances: &[Instance],
+) {
+    if instances.is_empty() {
+        if let Some(batch) = batches.get_mut(&part) {
+            batch.len = 0;
+        }
+        return;
+    }
+    let batch = batches.entry(part).or_insert_with(|| InstanceBatch {
+        buffer: alloc_instance_buffer(device, instances.len().max(64)),
+        capacity: instances.len().max(64),
+        len: 0,
+    });
+    if batch.capacity < instances.len() {
+        let cap = instances.len().next_power_of_two();
+        batch.buffer = alloc_instance_buffer(device, cap);
+        batch.capacity = cap;
+    }
+    queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(instances));
+    batch.len = instances.len() as u32;
+}
+
+fn alloc_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.instances"),
+        size: (capacity * std::mem::size_of::<Instance>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry {
+    let vertices: Vec<GpuVertex> = mesh
+        .vertices
+        .iter()
+        .map(|v| GpuVertex { position: v.position, normal: v.normal })
+        .collect();
+
+    let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.part.vertices"),
+        size: (vertices.len() * std::mem::size_of::<GpuVertex>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    vbuf.slice(..)
+        .get_mapped_range_mut()
+        .expect("freshly mapped at creation")
+        .copy_from_slice(bytemuck::cast_slice(&vertices));
+    vbuf.unmap();
+
+    let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.part.indices"),
+        size: (mesh.indices.len() * 4) as u64,
+        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    ibuf.slice(..)
+        .get_mapped_range_mut()
+        .expect("freshly mapped at creation")
+        .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
+    ibuf.unmap();
+
+    let edge_points: Vec<[f32; 3]> = mesh.edges.iter().flatten().copied().collect();
+    let ebuf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.part.edges"),
+        // A zero-sized buffer is invalid, so keep a one-vertex stub for parts
+        // that have no edges.
+        size: (edge_points.len().max(1) * std::mem::size_of::<[f32; 3]>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    if !edge_points.is_empty() {
+        ebuf.slice(..)
+            .get_mapped_range_mut()
+            .expect("freshly mapped at creation")
+            .copy_from_slice(bytemuck::cast_slice(&edge_points));
+    }
+    ebuf.unmap();
+
+    PartGeometry {
+        vertices: vbuf,
+        indices: ibuf,
+        lod_indices: mesh.lod_indices,
+        edges: ebuf,
+        // Two vertices per edge segment.
+        lod_edges: mesh.lod_edges.map(|n| n * 2),
+    }
+}
+
+/// A unit quad in the XZ plane. `vs_sweep` scales it, so the subject's size
+/// never requires rebuilding it.
+fn build_sweep_quad(device: &wgpu::Device) -> wgpu::Buffer {
+    let corners: [[f32; 3]; 6] = [
+        [-1.0, 0.0, -1.0],
+        [-1.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [-1.0, 0.0, -1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, -1.0],
+    ];
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.sweep"),
+        size: std::mem::size_of_val(&corners) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    buf.slice(..)
+        .get_mapped_range_mut()
+        .expect("freshly mapped at creation")
+        .copy_from_slice(bytemuck::cast_slice(&corners));
+    buf.unmap();
+    buf
+}
+
+/// Baseplate-style ground grid: a line per stud, emphasised every 8.
+fn build_ground_grid(device: &wgpu::Device) -> (wgpu::Buffer, u32) {
+    const HALF: i32 = 32;
+    let pitch = litor_model::LDU_PER_STUD;
+    let extent = HALF as f32 * pitch;
+
+    let mut verts = Vec::new();
+    for i in -HALF..=HALF {
+        let p = i as f32 * pitch;
+        // Values are linear; the sRGB target roughly doubles their apparent
+        // lightness, so these are darker than they look here.
+        let c = if i == 0 {
+            [0.24, 0.27, 0.33, 1.0]
+        } else if i % 8 == 0 {
+            [0.115, 0.125, 0.15, 1.0]
+        } else {
+            [0.075, 0.08, 0.095, 1.0]
+        };
+        verts.push(LineVertex::new(Vec3::new(p, 0.0, -extent), c));
+        verts.push(LineVertex::new(Vec3::new(p, 0.0, extent), c));
+        verts.push(LineVertex::new(Vec3::new(-extent, 0.0, p), c));
+        verts.push(LineVertex::new(Vec3::new(extent, 0.0, p), c));
+    }
+
+    let buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.grid"),
+        size: (verts.len() * std::mem::size_of::<LineVertex>()) as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    buf.slice(..)
+        .get_mapped_range_mut()
+        .expect("freshly mapped at creation")
+        .copy_from_slice(bytemuck::cast_slice(&verts));
+    buf.unmap();
+
+    (buf, verts.len() as u32)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    topology: wgpu::PrimitiveTopology,
+    vs: &str,
+    fs: &str,
+    depth_write: bool,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    // Lines and translucent geometry have no meaningful backface.
+    let cull = (topology == wgpu::PrimitiveTopology::TriangleList && blend.is_none())
+        .then_some(wgpu::Face::Back);
+    make_pipeline_with(
+        device, layout, shader, label, buffers, topology, vs, fs, depth_write, blend, cull,
+        wgpu::DepthBiasState::default(),
+    )
+}
+
+/// As [`make_pipeline`], but with the face culling stated explicitly.
+#[allow(clippy::too_many_arguments)]
+fn make_pipeline_with(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    topology: wgpu::PrimitiveTopology,
+    vs: &str,
+    fs: &str,
+    depth_write: bool,
+    blend: Option<wgpu::BlendState>,
+    cull_mode: Option<wgpu::Face>,
+    bias: wgpu::DepthBiasState,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vs),
+            compilation_options: Default::default(),
+            buffers,
+        },
+        primitive: wgpu::PrimitiveState {
+            topology,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode,
+            unclipped_depth: false,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(depth_write),
+            depth_compare: Some(wgpu::CompareFunction::LessEqual),
+            stencil: Default::default(),
+            bias,
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOR_FORMAT,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_is_gpu_aligned() {
+        // 16 floats + 4 floats + 4 u32 = 96 bytes, a multiple of 16.
+        assert_eq!(std::mem::size_of::<Instance>(), 96);
+        assert_eq!(std::mem::size_of::<Instance>() % 16, 0);
+    }
+
+    #[test]
+    fn camera_uniform_is_gpu_aligned() {
+        assert_eq!(std::mem::size_of::<CameraUniform>() % 16, 0);
+    }
+
+    #[test]
+    fn detail_coarsens_as_the_model_shrinks_on_screen() {
+        let mut lod = 0usize;
+        // Reproduce `set_detail_scale`'s ladder without needing a GPU.
+        let step = |lod: usize, stud_px: f32| match lod {
+            0 if stud_px < 7.0 => 1,
+            1 if stud_px >= 9.0 => 0,
+            1 if stud_px < 2.5 => 2,
+            2 if stud_px >= 3.5 => 1,
+            current => current,
+        };
+
+        for stud_px in [20.0, 8.0, 3.0, 1.0] {
+            lod = step(lod, stud_px);
+        }
+        assert_eq!(lod, 2, "zoomed right out, studs should be dropped");
+
+        for stud_px in [3.6, 10.0, 30.0] {
+            lod = step(lod, stud_px);
+        }
+        assert_eq!(lod, 0, "zooming back in restores full detail");
+    }
+
+    #[test]
+    fn the_detail_bands_overlap_so_the_model_does_not_flicker() {
+        let step = |lod: usize, stud_px: f32| match lod {
+            0 if stud_px < 7.0 => 1,
+            1 if stud_px >= 9.0 => 0,
+            1 if stud_px < 2.5 => 2,
+            2 if stud_px >= 3.5 => 1,
+            current => current,
+        };
+        // At 8 px a stud sits between the two thresholds: whichever level we
+        // are already on must survive.
+        assert_eq!(step(0, 8.0), 0);
+        assert_eq!(step(1, 8.0), 1);
+        // Likewise at 3 px, between levels 1 and 2.
+        assert_eq!(step(1, 3.0), 1);
+        assert_eq!(step(2, 3.0), 2);
+    }
+
+    #[test]
+    fn thumbnail_framing_stands_off_the_part() {
+        let (lo, hi) = (Vec3::new(-40.0, 0.0, -20.0), Vec3::new(40.0, 28.0, 20.0));
+        let camera = thumbnail_camera(lo, hi);
+        assert!((camera.eye - (lo + hi) * 0.5).length() > 40.0, "camera is inside the part");
+        assert!(camera.view_proj.is_finite());
+    }
+
+    #[test]
+    fn a_tiny_part_is_not_framed_from_inside_itself() {
+        // A 1 x 1 plate is only 20 x 8 x 20 LDU.
+        let camera = thumbnail_camera(Vec3::new(-10.0, 0.0, -10.0), Vec3::new(10.0, 8.0, 10.0));
+        assert!((camera.eye - Vec3::new(0.0, 4.0, 0.0)).length() > 10.0);
+    }
+
+    #[test]
+    fn flags_do_not_overlap() {
+        assert_eq!(FLAG_SELECTED & FLAG_HOVERED, 0);
+        assert_eq!(FLAG_SELECTED & FLAG_INVALID, 0);
+        assert_eq!(FLAG_HOVERED & FLAG_INVALID, 0);
+    }
+}

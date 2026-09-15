@@ -1,0 +1,761 @@
+//! LDraw parts library reader.
+//!
+//! Turns a `.dat`/`.ldr`/`.mpd` file plus the official parts library into a
+//! triangle mesh, a colour table and a set of connector candidates. This is
+//! step ① of the part data pipeline in `docs/litor_architecture_v0.2.md` §7.2.
+//!
+//! Three things about the format drive the design:
+//!
+//! * **LDraw is Y-down**, we are Y-up. The conversion is a mirror, which flips
+//!   handedness and therefore winding, so it is folded into the root transform
+//!   and carried by the same machinery that handles everything else.
+//! * **Winding is declared, not implied.** `BFC INVERTNEXT` appears 21,211
+//!   times across 4,080 files in the official library, and a subfile matrix
+//!   with a negative determinant flips winding again. Get this wrong and parts
+//!   turn inside out — the same failure the procedural studs once had, but at
+//!   24,000-part scale.
+//! * **Files are shared aggressively.** `p/stud.dat` is referenced by thousands
+//!   of parts, so parsed command lists are cached and reused.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use glam::{Mat4, Vec3};
+
+pub mod colors;
+pub mod connectors;
+pub mod normals;
+pub mod receptacles;
+pub mod parse;
+
+pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
+pub use connectors::{Connector, ConnectorKind};
+pub use normals::Mesh;
+pub use parse::{Bfc, Command, ParsedFile, Winding};
+
+/// LDraw's Y axis points down; ours points up. Mirroring one axis reverses
+/// handedness, so this matrix also flips every polygon's winding — which the
+/// resolver accounts for by seeding its invert flag from the determinant.
+pub const LDRAW_TO_LITOR: Mat4 = Mat4::from_cols(
+    glam::Vec4::new(1.0, 0.0, 0.0, 0.0),
+    glam::Vec4::new(0.0, -1.0, 0.0, 0.0),
+    glam::Vec4::new(0.0, 0.0, 1.0, 0.0),
+    glam::Vec4::new(0.0, 0.0, 0.0, 1.0),
+);
+
+/// Guards against a reference cycle in a malformed file.
+const MAX_DEPTH: u32 = 64;
+
+#[derive(Debug)]
+pub enum Error {
+    /// The directory does not look like an LDraw library.
+    NotALibrary(PathBuf),
+    Io(std::io::Error),
+    /// A referenced file is not in the library.
+    Missing(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotALibrary(p) => {
+                write!(f, "{} has no parts/ and p/ directories", p.display())
+            }
+            Self::Io(e) => write!(f, "{e}"),
+            Self::Missing(name) => write!(f, "'{name}' is not in the library"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// What part of a brick a triangle belongs to, for level of detail.
+///
+/// The resolver knows this for free: it already classifies the primitives it
+/// descends into (§7.2), so a triangle inside `stud.dat` can be labelled as it
+/// is emitted. No geometric analysis, no guessing.
+///
+/// It matters because studs *are* the triangle budget — a 2x4 brick is about
+/// 700 triangles of which its body box is twelve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Detail {
+    /// The part's body: always drawn.
+    Body,
+    /// Studs on an outer surface. Visible, but not from far away.
+    Stud,
+    /// Underside tubes and other internal structure, hidden in normal use.
+    Interior,
+}
+
+/// One catalog part, as read from its header alone.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScannedPart {
+    /// File name, e.g. `3001.dat`.
+    pub file: String,
+    pub description: String,
+    /// The part's `!CATEGORY`, when it declares one.
+    pub category: Option<String>,
+    /// The part's `!LDRAW_ORG` classification, minus its date suffix —
+    /// `Part`, `Shortcut`, `Part Alias`, `Shortcut Physical_Colour` and so on.
+    pub kind: Option<String>,
+}
+
+impl ScannedPart {
+    /// Whether this belongs in a part palette.
+    ///
+    /// The library holds more than the things you build with. `!LDRAW_ORG`
+    /// says which is which, and it is the authority — not the `=` and `_`
+    /// prefixes on the description, which are only a convention that follows
+    /// from it:
+    ///
+    /// * **Alias** (495 parts) — physically identical to another part, kept
+    ///   only so both numbers resolve. Listing both would show the same brick
+    ///   twice.
+    /// * **Physical_Colour** (506) — a pre-coloured shortcut, such as one
+    ///   specific minifigure in one specific set of colours. Colour is picked
+    ///   separately here, so these are not palette entries.
+    ///
+    /// `Shortcut` *is* included: a wheel already fitted to its tyre is a thing
+    /// people build with.
+    ///
+    /// Both signals get a veto. They agree on all but four parts out of twenty
+    /// thousand — `4222889e.dat` reads `=Sticker …` yet is classified `Part` —
+    /// and where the library contradicts itself, keeping the part is the worse
+    /// mistake: it shows up in the palette as a duplicate of one already there.
+    pub fn is_listable(&self) -> bool {
+        if self.description.starts_with(['=', '_', '~']) {
+            return false;
+        }
+        match &self.kind {
+            Some(kind) => !kind.contains("Alias") && !kind.contains("Physical_Colour"),
+            // No classification at all; the description has already spoken.
+            None => true,
+        }
+    }
+
+    /// The part's category, following LDraw's own rule.
+    ///
+    /// An explicit `!CATEGORY` wins; otherwise it is the description's first
+    /// word. That fallback is not a guess — it is how the library is defined,
+    /// and it is the only thing that classifies the 18,000 parts with no
+    /// `!CATEGORY` line at all.
+    pub fn category_or_inferred(&self) -> &str {
+        if let Some(category) = &self.category {
+            return category;
+        }
+        self.description
+            .trim_start_matches(['~', '=', '_'])
+            .split_whitespace()
+            .next()
+            .unwrap_or("Unsorted")
+    }
+}
+
+/// Geometry straight out of the resolver: triangles, no normals yet.
+#[derive(Debug, Clone, Default)]
+pub struct RawMesh {
+    pub positions: Vec<Vec3>,
+    /// Triangle corners, three per face.
+    pub indices: Vec<u32>,
+    /// Resolved colour code per triangle. Printed parts use more than one.
+    pub face_colors: Vec<u16>,
+    /// Faces from files that opted out of back-face culling, which the caller
+    /// must draw double-sided.
+    pub double_sided: Vec<bool>,
+    /// Which part of the brick each triangle belongs to.
+    pub detail: Vec<Detail>,
+    /// Hard edges (line type 2), as endpoint pairs in model space.
+    pub edges: Vec<[Vec3; 2]>,
+    /// Detail level of each edge.
+    pub edge_detail: Vec<Detail>,
+}
+
+impl RawMesh {
+    pub fn triangle_count(&self) -> usize {
+        self.indices.len() / 3
+    }
+
+    fn push_triangle(
+        &mut self,
+        v: [Vec3; 3],
+        reversed: bool,
+        color: u16,
+        double_sided: bool,
+        detail: Detail,
+    ) {
+        let base = self.positions.len() as u32;
+        self.positions.extend_from_slice(&v);
+        if reversed {
+            self.indices.extend_from_slice(&[base, base + 2, base + 1]);
+        } else {
+            self.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        }
+        self.face_colors.push(color);
+        self.double_sided.push(double_sided);
+        self.detail.push(detail);
+    }
+}
+
+/// What the resolver carries down the reference tree.
+#[derive(Debug, Clone, Copy)]
+struct Ctx {
+    transform: Mat4,
+    /// Accumulated winding reversal from `INVERTNEXT` and negative determinants.
+    invert: bool,
+    /// Colour substituted for code 16.
+    color: u16,
+    depth: u32,
+    /// Which part of the brick we are inside.
+    detail: Detail,
+}
+
+/// An opened LDraw parts library.
+pub struct Library {
+    root: PathBuf,
+    /// Further roots searched only for names the primary root does not have.
+    extras: Vec<PathBuf>,
+    /// Every `parts/` directory, primary first — what tells a top-level part
+    /// from a primitive or a subpart.
+    parts_dirs: Vec<PathBuf>,
+    /// Lower-cased relative name → path, searched parts/ then p/ then models/.
+    index: HashMap<String, PathBuf>,
+    cache: Mutex<HashMap<String, Arc<ParsedFile>>>,
+    colors: ColorTable,
+}
+
+impl Library {
+    /// Open a library rooted at a directory containing `parts/` and `p/`.
+    ///
+    /// Builds a case-insensitive name index up front: references are authored
+    /// on Windows and their case does not reliably match what is on disk, and
+    /// a single directory walk is far cheaper than probing per lookup.
+    pub fn open(root: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_with(root, &[] as &[PathBuf])
+    }
+
+    /// Open a library, falling back to further roots for names it lacks.
+    ///
+    /// The official library is not the whole of LDraw. Parts live on the Parts
+    /// Tracker for years before they are certified, and a program that ships
+    /// its own copy — Studio does — has them long before `assets/ldraw` does.
+    /// A model naming one of those is not a model with a broken reference; it
+    /// is a model this library has not caught up with.
+    ///
+    /// **The primary root always wins.** An extra root only supplies names the
+    /// primary does not have, so an unofficial draft can never displace the
+    /// certified part of the same number, and removing an extra root can only
+    /// ever take parts away, never change the ones that were already there.
+    ///
+    /// Colours come from the primary root alone, for the same reason.
+    pub fn open_with(
+        root: impl AsRef<Path>,
+        extras: &[impl AsRef<Path>],
+    ) -> Result<Self, Error> {
+        let root = root.as_ref().to_path_buf();
+        if !root.join("parts").is_dir() || !root.join("p").is_dir() {
+            return Err(Error::NotALibrary(root));
+        }
+
+        let mut index = HashMap::new();
+        let mut parts_dirs = Vec::new();
+        let mut kept: Vec<PathBuf> = Vec::new();
+
+        // Order is everything here: the first insert of a name wins, so the
+        // primary root is indexed before any extra, and within a root parts/
+        // beats p/ — LDraw's own documented search order.
+        let mut roots = vec![root.clone()];
+        for extra in extras {
+            let extra = extra.as_ref().to_path_buf();
+            // Silently skipping a root that is not a library is the right
+            // failure: an extra is a bonus, and a stale path in a setting
+            // must not stop the editor from opening.
+            if extra != root && extra.join("parts").is_dir() {
+                kept.push(extra.clone());
+                roots.push(extra);
+            }
+        }
+
+        for base_root in &roots {
+            for dir in ["parts", "p", "models"] {
+                let base = base_root.join(dir);
+                if !base.is_dir() {
+                    continue;
+                }
+                if dir == "parts" {
+                    parts_dirs.push(base.clone());
+                }
+                collect(&base, &base, &mut index)?;
+            }
+        }
+
+        let colors = match std::fs::read_to_string(root.join("LDConfig.ldr")) {
+            Ok(text) => ColorTable::parse(&text),
+            Err(_) => ColorTable::fallback(),
+        };
+
+        Ok(Self {
+            root,
+            extras: kept,
+            parts_dirs,
+            index,
+            cache: Mutex::new(HashMap::new()),
+            colors,
+        })
+    }
+
+    /// The further roots that were actually usable, in search order.
+    pub fn extra_roots(&self) -> &[PathBuf] {
+        &self.extras
+    }
+
+    /// Whether a file came from an extra root rather than the primary library.
+    pub fn is_unofficial(&self, name: &str) -> bool {
+        let key = parse::normalize_name(name);
+        self.index.get(&key).is_some_and(|path| !path.starts_with(&self.root))
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn colors(&self) -> &ColorTable {
+        &self.colors
+    }
+
+    /// Number of indexed files, including subparts and primitives.
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    /// Top-level parts, i.e. everything directly under `parts/`.
+    pub fn part_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .index
+            .iter()
+            .filter(|(name, path)| !name.contains('/') && self.is_top_level_part(path))
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Whether a path sits directly in some root's `parts/`, as opposed to a
+    /// primitive or a subpart.
+    fn is_top_level_part(&self, path: &Path) -> bool {
+        path.parent().is_some_and(|p| self.parts_dirs.iter().any(|d| d == p))
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.index.contains_key(&parse::normalize_name(name))
+    }
+
+    /// Read and parse one file, caching the result.
+    ///
+    /// `p/stud.dat` alone is referenced by thousands of parts, so the cache is
+    /// what makes loading a model tractable rather than an optimisation.
+    pub fn file(&self, name: &str) -> Result<Arc<ParsedFile>, Error> {
+        let key = parse::normalize_name(name);
+        if let Some(hit) = self.cache.lock().expect("cache not poisoned").get(&key) {
+            return Ok(hit.clone());
+        }
+        let path = self.index.get(&key).ok_or_else(|| Error::Missing(key.clone()))?;
+        let text = read_lossy(path).map_err(Error::Io)?;
+        let parsed = Arc::new(parse::parse_file(&text));
+        self.cache
+            .lock()
+            .expect("cache not poisoned")
+            .insert(key, parsed.clone());
+        Ok(parsed)
+    }
+
+    /// The description on a file's first line, e.g. `Brick 2 x 4`.
+    pub fn description(&self, name: &str) -> Option<String> {
+        self.file(name).ok()?.description.clone()
+    }
+
+    /// The part a `~Moved to` redirect points at.
+    ///
+    /// When a part is renumbered the library leaves a stub behind whose whole
+    /// body is a reference to the replacement — 1,160 of them at this writing.
+    /// They load fine, but a catalog must not offer them: `6637.dat` reads as
+    /// "Tile 2 x 4" in every parts list yet resolves to a fibre-optic element.
+    pub fn moved_to(&self, name: &str) -> Option<String> {
+        let description = self.description(name)?;
+        let target = description.strip_prefix("~Moved to ")?.trim();
+        Some(format!("{}.dat", target.to_lowercase()))
+    }
+
+    /// The part a stub file stands in for.
+    ///
+    /// The library keeps two kinds of stub, and they look identical inside: a
+    /// header that disowns the file — `~Moved to 3665a` when a part was
+    /// renumbered, `=Tile 1 x 2 …` with `!LDRAW_ORG Part Alias` when two
+    /// numbers turned out to be the same mould — followed by a body that is
+    /// one reference to the real part at the identity.
+    ///
+    /// Both are kept out of the palette on purpose ([`ScannedPart::is_listable`]),
+    /// which is right for a parts browser and wrong for an importer: a model
+    /// saved years ago names the old number, and the part it means is sitting
+    /// in the library. This is what lets the importer follow it.
+    ///
+    /// Only a stub answers. A real part with a `~` description — a sticker
+    /// sheet, say — has a body of its own and is not a redirect to anywhere.
+    pub fn redirect_target(&self, name: &str) -> Option<String> {
+        let file = self.file(name).ok()?;
+        let description = file.description.as_deref()?;
+        if !(description.starts_with("~Moved to") || description.starts_with('=')) {
+            return None;
+        }
+        // One reference and nothing else is what makes it a stub rather than a
+        // part that merely has an odd description.
+        let mut references = file.commands.iter().filter_map(|c| match c {
+            Command::SubFile { name, .. } => Some(name),
+            _ => None,
+        });
+        let target = references.next()?;
+        if references.next().is_some() {
+            return None;
+        }
+        Some(target.to_lowercase())
+    }
+
+    /// Every catalog part's header, read cheaply.
+    ///
+    /// Only the first few lines of each file are touched — fully parsing 24,000
+    /// parts costs about a minute, whereas this is well under a second, which
+    /// is what makes a browser over the whole library practical.
+    ///
+    /// `!CATEGORY` is optional and mostly absent: 6,143 of 24,735 parts carry
+    /// one, and `3001.dat` — the 2 x 4 brick — is not among them. LDraw's rule
+    /// for the rest is that the category is the description's first word, which
+    /// is [`ScannedPart::category_or_inferred`].
+    pub fn scan_parts(&self) -> Vec<ScannedPart> {
+        use std::io::{BufRead, BufReader};
+
+        /// `!CATEGORY` sits in the header; there is no need to read the body.
+        const HEADER_LINES: usize = 20;
+
+        let mut out: Vec<ScannedPart> = self
+            .index
+            .iter()
+            .filter(|(name, path)| !name.contains('/') && self.is_top_level_part(path))
+            .filter_map(|(name, path)| {
+                let file = std::fs::File::open(path).ok()?;
+                let reader = BufReader::new(file);
+                // The header is read once and looked at twice. The description
+                // is not always the first line — see `parse::description_in` —
+                // so it cannot be taken before the rest is in hand.
+                let header: Vec<String> =
+                    reader.lines().take(HEADER_LINES).map_while(Result::ok).collect();
+
+                let description = parse::description_in(&header.join("\n"))?;
+                // `~` marks redirects and parts that should not be built with.
+                if description.starts_with('~') {
+                    return None;
+                }
+
+                let (mut category, mut kind) = (None, None);
+                for line in &header {
+                    let line = line.trim();
+                    if let Some(rest) = line.strip_prefix("0 !CATEGORY") {
+                        let rest = rest.trim();
+                        if !rest.is_empty() {
+                            category = Some(rest.split_whitespace().collect::<Vec<_>>().join(" "));
+                        }
+                    } else if let Some(rest) = line.strip_prefix("0 !LDRAW_ORG") {
+                        // Drop the trailing `UPDATE 2004-03` or `ORIGINAL`.
+                        let words: Vec<&str> = rest
+                            .split_whitespace()
+                            .take_while(|w| !matches!(*w, "UPDATE" | "ORIGINAL"))
+                            .collect();
+                        if !words.is_empty() {
+                            kind = Some(words.join(" "));
+                        }
+                    }
+                    if category.is_some() && kind.is_some() {
+                        break;
+                    }
+                }
+
+                let part = ScannedPart { file: name.clone(), description, category, kind };
+                part.is_listable().then_some(part)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Parts suitable for a user-facing catalog.
+    ///
+    /// Delegates to [`Library::scan_parts`], which applies the same rule far
+    /// more cheaply — one header read per part instead of a full parse.
+    pub fn catalog_names(&self) -> Vec<String> {
+        self.scan_parts().into_iter().map(|p| p.file).collect()
+    }
+
+    /// Whether a name resolves into `p/`, the primitive directory.
+    ///
+    /// Connector classification is restricted to primitives: a *part* may well
+    /// be described as "Stud ..." without itself being one connector.
+    fn is_primitive(&self, key: &str) -> bool {
+        self.index
+            .get(key)
+            .is_some_and(|path| path.starts_with(self.root.join("p")))
+    }
+
+    /// Classify a referenced file as a connector, if it is one.
+    fn connector_kind(&self, key: &str) -> Option<ConnectorKind> {
+        if !self.is_primitive(key) {
+            return None;
+        }
+        connectors::classify(self.file(key).ok()?.description.as_deref()?)
+    }
+
+    /// Flatten a part into triangles and connector candidates.
+    pub fn load(&self, name: &str) -> Result<(RawMesh, Vec<Connector>), Error> {
+        let mut mesh = RawMesh::default();
+        let mut found = Vec::new();
+        let ctx = Ctx {
+            transform: LDRAW_TO_LITOR,
+            // Seed from the root transform so the Y flip reverses winding once,
+            // consistently, for the whole tree.
+            invert: LDRAW_TO_LITOR.determinant() < 0.0,
+            color: parse::COLOR_INHERIT,
+            depth: 0,
+            detail: Detail::Body,
+        };
+        self.flatten(name, ctx, &mut mesh, &mut found)?;
+        Ok((mesh, found))
+    }
+
+    fn flatten(
+        &self,
+        name: &str,
+        ctx: Ctx,
+        mesh: &mut RawMesh,
+        found: &mut Vec<Connector>,
+    ) -> Result<(), Error> {
+        if ctx.depth >= MAX_DEPTH {
+            return Ok(());
+        }
+        let file = self.file(name)?;
+        let commands = &file.commands;
+
+        // Uncertified files are not cull-safe and must be drawn double-sided.
+        let certified = commands
+            .iter()
+            .any(|c| matches!(c, Command::Meta(Bfc::Certify(_))));
+        let base = commands
+            .iter()
+            .find_map(|c| match c {
+                Command::Meta(Bfc::Certify(w)) => Some(*w),
+                _ => None,
+            })
+            .unwrap_or(Winding::Ccw);
+
+        let mut winding = base;
+        let mut invert_next = false;
+        let mut clip = true;
+
+        for command in commands.iter() {
+            match command {
+                Command::Meta(Bfc::Winding(w)) => winding = *w,
+                Command::Meta(Bfc::InvertNext) => invert_next = true,
+                Command::Meta(Bfc::Clip(on)) => clip = *on,
+                Command::Meta(Bfc::Certify(_) | Bfc::NoCertify)
+                | Command::Comment
+                | Command::OptionalLine => {}
+
+                // Edges are geometry-only: no winding, no culling, just the
+                // transform.
+                Command::Line { v, .. } => {
+                    mesh.edges
+                        .push(v.map(|p| ctx.transform.transform_point3(p)));
+                    mesh.edge_detail.push(ctx.detail);
+                }
+
+                Command::SubFile { color, transform, name: child } => {
+                    let child_name = parse::normalize_name(child);
+                    let accumulated = ctx.transform * *transform;
+
+                    let kind = self.connector_kind(&child_name);
+                    if let Some(kind) = kind {
+                        found.push(connectors::place(kind, accumulated));
+                    }
+
+                    // Once inside a stud or a tube, everything below is too.
+                    let detail = match (ctx.detail, kind) {
+                        (Detail::Body, Some(ConnectorKind::Stud)) => Detail::Stud,
+                        (Detail::Body, Some(ConnectorKind::StudTube)) => Detail::Interior,
+                        (inherited, _) => inherited,
+                    };
+
+                    // Winding flips once for INVERTNEXT and once more if this
+                    // matrix mirrors. det(A*B) = det(A)det(B), so XOR-ing the
+                    // per-level signs is the same as testing the accumulated one.
+                    let child = Ctx {
+                        transform: accumulated,
+                        invert: ctx.invert ^ invert_next ^ (transform.determinant() < 0.0),
+                        color: resolve_color(*color, ctx.color),
+                        depth: ctx.depth + 1,
+                        detail,
+                    };
+                    invert_next = false;
+
+                    // A missing subfile costs us one detail, not the part.
+                    match self.flatten(&child_name, child, mesh, found) {
+                        Ok(()) | Err(Error::Missing(_)) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+
+                Command::Triangle { color, v } => {
+                    let color = resolve_color(*color, ctx.color);
+                    let p = v.map(|p| ctx.transform.transform_point3(p));
+                    mesh.push_triangle(
+                        p,
+                        needs_reverse(winding, ctx.invert),
+                        color,
+                        !clip || !certified,
+                        ctx.detail,
+                    );
+                }
+                Command::Quad { color, v } => {
+                    let color = resolve_color(*color, ctx.color);
+                    let p = v.map(|p| ctx.transform.transform_point3(p));
+                    let reverse = needs_reverse(winding, ctx.invert);
+                    let double = !clip || !certified;
+                    mesh.push_triangle([p[0], p[1], p[2]], reverse, color, double, ctx.detail);
+                    mesh.push_triangle([p[0], p[2], p[3]], reverse, color, double, ctx.detail);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Code 16 means "inherit"; anything else is explicit.
+fn resolve_color(color: u16, inherited: u16) -> u16 {
+    if color == parse::COLOR_INHERIT { inherited } else { color }
+}
+
+/// Our renderer wants counter-clockwise front faces.
+fn needs_reverse(winding: Winding, invert: bool) -> bool {
+    (winding == Winding::Cw) ^ invert
+}
+
+/// Some library files carry stray non-UTF-8 bytes in their history lines.
+fn read_lossy(path: &Path) -> std::io::Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
+fn collect(base: &Path, dir: &Path, out: &mut HashMap<String, PathBuf>) -> Result<(), Error> {
+    for entry in std::fs::read_dir(dir).map_err(Error::Io)? {
+        let path = entry.map_err(Error::Io)?.path();
+        if path.is_dir() {
+            collect(base, &path, out)?;
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dat") || e.eq_ignore_ascii_case("ldr"))
+            && let Ok(rel) = path.strip_prefix(base)
+        {
+            let key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+            out.entry(key).or_insert(path);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A throwaway library root holding exactly the files named.
+    fn scratch(tag: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("litor-ldraw-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (name, body) in files {
+            let path = dir.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+        std::fs::create_dir_all(dir.join("p")).unwrap();
+        dir
+    }
+
+    fn official() -> Option<PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ldraw");
+        root.join("parts").is_dir().then_some(root)
+    }
+
+    #[test]
+    fn an_extra_root_supplies_only_the_names_the_library_lacks() {
+        let Some(root) = official() else { return };
+        // The extra claims 3001 — a part the official library certified years
+        // ago — and offers one name nobody else has. Exactly one of those two
+        // claims may be honoured: an uncertified draft must never displace the
+        // certified part, or adding a second library would silently change
+        // models that already load correctly.
+        let extra = scratch(
+            "precedence",
+            &[
+                ("parts/3001.dat", "0 Impostor 2 x 4\n"),
+                ("parts/zz_only_here.dat", "0 Invented Part\n"),
+            ],
+        );
+        let library = Library::open_with(&root, std::slice::from_ref(&extra)).unwrap();
+
+        assert_eq!(library.description("3001.dat").as_deref(), Some("Brick 2 x 4"));
+        assert!(!library.is_unofficial("3001.dat"), "official must win");
+        assert_eq!(
+            library.description("zz_only_here.dat").as_deref(),
+            Some("Invented Part"),
+            "and the gap must be filled"
+        );
+        assert!(library.is_unofficial("zz_only_here.dat"));
+        assert_eq!(library.extra_roots(), std::slice::from_ref(&extra));
+
+        // It reaches the part list too, or it could be resolved but never found.
+        assert!(library.part_names().iter().any(|n| n == "zz_only_here.dat"));
+        let _ = std::fs::remove_dir_all(&extra);
+    }
+
+    #[test]
+    fn a_root_that_is_not_a_library_is_skipped_rather_than_fatal() {
+        let Some(root) = official() else { return };
+        let empty = std::env::temp_dir().join("litor-ldraw-nothing-here");
+        let library = Library::open_with(&root, &[empty]).unwrap();
+        assert!(library.extra_roots().is_empty());
+        assert!(library.description("3001.dat").is_some(), "the library still opens");
+    }
+
+    #[test]
+    fn the_y_flip_reverses_handedness() {
+        assert!(LDRAW_TO_LITOR.determinant() < 0.0);
+        // A point above the brick in LDraw (negative Y) lands above in ours.
+        assert_eq!(
+            LDRAW_TO_LITOR.transform_point3(Vec3::new(0.0, -24.0, 0.0)),
+            Vec3::new(0.0, 24.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn colour_sixteen_inherits_and_others_do_not() {
+        assert_eq!(resolve_color(parse::COLOR_INHERIT, 4), 4);
+        assert_eq!(resolve_color(1, 4), 1);
+        assert_eq!(resolve_color(0, 4), 0, "black is a real colour, not a default");
+    }
+
+    #[test]
+    fn reversal_is_the_exclusive_or_of_winding_and_invert() {
+        assert!(!needs_reverse(Winding::Ccw, false));
+        assert!(needs_reverse(Winding::Cw, false));
+        assert!(needs_reverse(Winding::Ccw, true));
+        assert!(!needs_reverse(Winding::Cw, true), "two flips cancel");
+    }
+}

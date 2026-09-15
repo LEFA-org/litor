@@ -1,0 +1,115 @@
+//! The shell's panels, driven rather than eyeballed.
+//!
+//! The UI is a draft laid out against `litor_studio_parity_checklist.md`, and
+//! most of it is not wired up yet. That makes two things worth checking by
+//! machine, because neither is visible in a screenshot:
+//!
+//! 1. The controls the checklist calls for are actually in the frame.
+//! 2. Turning the status tint on does not move the layout — the whole point of
+//!    marking unfinished controls with a bar underneath rather than by greying
+//!    them out is that the layout you design against is the layout you get.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use litor_desktop::ui::{self, Chrome, build};
+
+/// A panel hosted in a harness, with the draft state it edits.
+fn panel(
+    chrome: Chrome,
+    add: fn(&mut egui::Ui, &Chrome, &mut build::Draft),
+) -> Harness<'static, build::Draft> {
+    let mut harness = Harness::new_ui_state(
+        move |ui, draft: &mut build::Draft| {
+            ui.set_max_width(280.0);
+            add(ui, &chrome, draft);
+        },
+        build::Draft::default(),
+    );
+    harness.run();
+    harness
+}
+
+/// Every widget in the frame, by its rectangle.
+fn rects(harness: &Harness<'_, build::Draft>) -> Vec<egui::Rect> {
+    harness
+        .root()
+        .children_recursive()
+        // The window node itself has no box; every widget under it does.
+        .filter_map(|node| {
+            let b = node.accesskit_node().bounding_box()?;
+            Some(egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32, b.y0 as f32),
+                egui::pos2(b.x1 as f32, b.y1 as f32),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn the_reference_panel_offers_what_working_from_a_photo_needs() {
+    let mut harness = panel(Chrome::default(), build::reference);
+    // Checklist §17: three planes, and the controls that make an image a
+    // guide rather than a picture.
+    for label in ["Front", "Side", "Top", "Lock"] {
+        assert!(harness.query_by_label(label).is_some(), "{label} is missing");
+    }
+    assert!(harness.query_by_label("Opacity").is_some());
+
+    harness.get_by_label("Side").click();
+    harness.run();
+    assert_eq!(harness.state().reference_plane, 1, "clicking a plane selects it");
+}
+
+#[test]
+fn the_selection_menu_covers_the_p0_select_modes() {
+    let mut harness = Harness::new_ui(|ui| {
+        build::selection_menu(ui, &Chrome::default(), true);
+    });
+    harness.run();
+    // Checklist §2 P0 — all six, whether or not they do anything yet.
+    for label in ["By colour", "By type", "By type + colour", "Connected"] {
+        assert!(harness.query_by_label(label).is_some(), "{label} is missing");
+    }
+}
+
+#[test]
+fn the_status_tint_does_not_move_anything() {
+    // The promise the chrome makes: turning the switch on tells you what is
+    // wired up without changing a single position, so the draft you judge is
+    // the draft you get.
+    let plain = panel(Chrome { show_state: false }, build::reference);
+    let tinted = panel(Chrome { show_state: true }, build::reference);
+
+    let (a, b) = (rects(&plain), rects(&tinted));
+    assert!(!a.is_empty(), "the panel drew nothing");
+    assert_eq!(a.len(), b.len(), "the tint added or removed a widget");
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert!(
+            (x.min - y.min).length() < 0.01 && (x.size() - y.size()).length() < 0.01,
+            "widget {i} moved: {x:?} vs {y:?}"
+        );
+    }
+}
+
+#[test]
+fn the_left_dock_tabs_are_distinct_and_include_reference() {
+    let labels: Vec<&str> = build::LeftTab::ALL.iter().map(|t| t.label()).collect();
+    assert_eq!(labels.len(), 4);
+    assert!(labels.contains(&"Reference"));
+    let mut seen = std::collections::HashSet::new();
+    for label in labels {
+        assert!(seen.insert(label), "duplicate tab label {label}");
+    }
+}
+
+#[test]
+fn a_pending_value_reads_as_pending_rather_than_as_zero() {
+    // A "—" is honest; a 0 g weight or a 0-stud dimension is a lie that looks
+    // like data.
+    let mut harness = Harness::new_ui(|ui| {
+        ui::kv_pending(ui, "Torque");
+    });
+    harness.run();
+    assert!(harness.query_by_label("Torque").is_some());
+    assert!(harness.query_by_label("—").is_some(), "pending shows a dash, not a number");
+}

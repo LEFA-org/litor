@@ -1,0 +1,10 @@
+[package]
+name = "litor_io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+litor_model.workspace = true
+glam.workspace = true
+zip = { version = "6", default-features = false, features = ["deflate"] }

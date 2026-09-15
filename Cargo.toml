@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/desktop",
+    "crates/litor_model",
+    "crates/litor_parts",
+    "crates/litor_build",
+    "crates/litor_ldraw",
+    "crates/litor_photo",
+    "crates/litor_render",
+    "crates/litor_snap",
+    "crates/litor_io",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+litor_model = { path = "crates/litor_model" }
+litor_parts = { path = "crates/litor_parts" }
+litor_build = { path = "crates/litor_build" }
+litor_ldraw = { path = "crates/litor_ldraw" }
+litor_photo = { path = "crates/litor_photo" }
+litor_render = { path = "crates/litor_render" }
+litor_snap = { path = "crates/litor_snap" }
+litor_io = { path = "crates/litor_io" }
+
+eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+egui = "0.36.2"
+egui-wgpu = "0.36.2"
+wgpu = "30.0"
+glam = { version = "0.33", features = ["bytemuck"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

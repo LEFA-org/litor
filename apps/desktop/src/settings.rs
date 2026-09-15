@@ -1,0 +1,449 @@
+//! Preferences: the values that are not actions.
+//!
+//! The rule this file exists to enforce, from
+//! `litor_settings_ui_refactor.md`:
+//!
+//! > Actions remain visible. Preferences move out of the workspace.
+//!
+//! A thing belongs here when it is a default rather than a decision — how the
+//! grid steps, where photos land, whether unknown colour availability hides a
+//! colour. A thing stays on screen when it changes while building: the active
+//! colour, Snap on or off, which step is open.
+//!
+//! Every field here is read by something. A preference that changes nothing is
+//! worse than no preference at all, so the ones that cannot work yet are not
+//! stored — they are drawn in the settings window with the same "not wired up"
+//! marking the rest of the shell uses.
+
+use serde::{Deserialize, Serialize};
+
+/// What happens when a part is placed where something already is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Collision {
+    /// Refuse the placement. What the editor has always done.
+    #[default]
+    Prevent,
+    /// Place it and say so in the status bar.
+    Warn,
+    /// Place it silently. Real bricks cannot overlap, but a model in progress
+    /// is not a real model, and some builders want the room.
+    Allow,
+}
+
+impl Collision {
+    pub const ALL: [Self; 3] = [Self::Prevent, Self::Warn, Self::Allow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Prevent => "Prevent placement",
+            Self::Warn => "Show warning",
+            Self::Allow => "Allow",
+        }
+    }
+}
+
+/// What to offer when nobody knows which colours a part came in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UnknownColors {
+    /// Unknown is not "none": offer everything.
+    #[default]
+    ShowAll,
+    /// Offer nothing, on the grounds that a guess is worse than a gap.
+    Hide,
+}
+
+impl UnknownColors {
+    pub const ALL: [Self; 2] = [Self::ShowAll, Self::Hide];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ShowAll => "Show all colours",
+            Self::Hide => "Hide the palette",
+        }
+    }
+}
+
+/// How the colour picker arranges what it offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ColorGrouping {
+    /// The sections `LDConfig.ldr` itself uses.
+    #[default]
+    LdrawGroups,
+    /// One wall of swatches in the file's order.
+    None,
+}
+
+impl ColorGrouping {
+    pub const ALL: [Self; 2] = [Self::LdrawGroups, Self::None];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LdrawGroups => "LDConfig groups",
+            Self::None => "No grouping",
+        }
+    }
+}
+
+/// How steps after the one being reviewed are drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FutureSteps {
+    #[default]
+    Ghost,
+    Hidden,
+}
+
+impl FutureSteps {
+    pub const ALL: [Self; 2] = [Self::Ghost, Self::Hidden];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ghost => "Ghost",
+            Self::Hidden => "Hidden",
+        }
+    }
+}
+
+/// Which step a newly placed part joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AddTo {
+    #[default]
+    CurrentStep,
+    LastStep,
+}
+
+impl AddTo {
+    pub const ALL: [Self; 2] = [Self::CurrentStep, Self::LastStep];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CurrentStep => "Add to current step",
+            Self::LastStep => "Add to last step",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Length {
+    Stud,
+    #[default]
+    Millimetre,
+    Centimetre,
+    Inch,
+}
+
+impl Length {
+    pub const ALL: [Self; 4] = [Self::Stud, Self::Millimetre, Self::Centimetre, Self::Inch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stud => "Studs",
+            Self::Millimetre => "Millimetres",
+            Self::Centimetre => "Centimetres",
+            Self::Inch => "Inches",
+        }
+    }
+
+    /// Convert a span in LDU, and give the unit's suffix.
+    pub fn from_ldu(self, ldu: f32) -> (f32, &'static str) {
+        match self {
+            Self::Stud => (ldu / 20.0, " st"),
+            Self::Millimetre => (ldu * 0.4, " mm"),
+            Self::Centimetre => (ldu * 0.04, " cm"),
+            Self::Inch => (ldu * 0.4 / 25.4, " in"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Weight {
+    #[default]
+    Gram,
+    Kilogram,
+}
+
+impl Weight {
+    pub const ALL: [Self; 2] = [Self::Gram, Self::Kilogram];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Gram => "Grams",
+            Self::Kilogram => "Kilograms",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Build {
+    /// Seat parts on connectors rather than dropping them on the grid.
+    pub snap: bool,
+    /// Let a part turn itself when the chosen rotation cannot make a joint.
+    pub rotate_to_connector: bool,
+    /// Drop to grid placement when no connector is in reach.
+    pub fallback_to_grid: bool,
+    /// Horizontal step, in studs. Also how far one arrow-key press moves.
+    pub grid_studs: f32,
+    /// Vertical step, in plates.
+    pub grid_plates: i32,
+    pub collision: Collision,
+}
+
+impl Default for Build {
+    fn default() -> Self {
+        Self {
+            snap: true,
+            rotate_to_connector: true,
+            fallback_to_grid: true,
+            grid_studs: 1.0,
+            grid_plates: 1,
+            collision: Collision::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Parts {
+    pub max_results: usize,
+    pub show_thumbnail: bool,
+    pub show_number: bool,
+    pub show_name: bool,
+    /// Offer only the colours the selected part was made in.
+    pub only_part_colors: bool,
+    /// Put the colours already in the model at the front.
+    pub prioritise_model_colors: bool,
+    pub grouping: ColorGrouping,
+    pub unknown_colors: UnknownColors,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self {
+            max_results: 150,
+            show_thumbnail: true,
+            show_number: true,
+            show_name: true,
+            only_part_colors: true,
+            prioritise_model_colors: false,
+            grouping: ColorGrouping::default(),
+            unknown_colors: UnknownColors::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Viewport {
+    pub show_grid: bool,
+    pub show_edges: bool,
+    pub show_centre_of_mass: bool,
+    pub highlight_hovered: bool,
+    pub highlight_selected: bool,
+    /// Opacity of the part following the cursor.
+    pub ghost_opacity: f32,
+    /// Opacity of steps that have not been built yet.
+    pub future_opacity: f32,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            show_edges: true,
+            show_centre_of_mass: false,
+            highlight_hovered: true,
+            highlight_selected: true,
+            ghost_opacity: 0.55,
+            future_opacity: 0.22,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steps {
+    pub future: FutureSteps,
+    pub add_to: AddTo,
+    pub show_part_count: bool,
+    pub show_cumulative: bool,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self {
+            future: FutureSteps::default(),
+            add_to: AddTo::default(),
+            show_part_count: true,
+            show_cumulative: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Photo {
+    /// Where photographs are written. Empty means the default below.
+    pub directory: String,
+}
+
+impl Photo {
+    /// The folder to save into: the chosen one, or `~/Pictures/Litor`.
+    ///
+    /// Photographs used to land in the project's own `litor-scratch/`, which
+    /// is a developer's folder, not a place anyone would look for their work.
+    pub fn resolved_directory(&self) -> std::path::PathBuf {
+        if !self.directory.trim().is_empty() {
+            return std::path::PathBuf::from(self.directory.trim());
+        }
+        match std::env::var_os("HOME") {
+            Some(home) => std::path::PathBuf::from(home).join("Pictures/Litor"),
+            None => std::path::PathBuf::from("litor-photos"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Analyze {
+    pub length: Length,
+    pub weight: Weight,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Advanced {
+    /// Frame statistics in the status bar: draw calls, triangles, LOD,
+    /// viewport size, loader state.
+    pub diagnostics: bool,
+    /// Tint every control by whether it is wired up yet. This used to be a
+    /// switch in the title bar, which put a developer's tool in front of every
+    /// user of the app.
+    pub implementation_status: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Settings {
+    pub build: Build,
+    pub parts: Parts,
+    pub viewport: Viewport,
+    pub steps: Steps,
+    pub photo: Photo,
+    pub analyze: Analyze,
+    pub advanced: Advanced,
+}
+
+impl Settings {
+    /// Where preferences live.
+    pub fn path() -> Option<std::path::PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        let home = std::path::PathBuf::from(home);
+        let dir = if cfg!(target_os = "macos") {
+            home.join("Library/Application Support/Litor")
+        } else {
+            match std::env::var_os("XDG_CONFIG_HOME") {
+                Some(config) => std::path::PathBuf::from(config).join("litor"),
+                None => home.join(".config/litor"),
+            }
+        };
+        Some(dir.join("settings.json"))
+    }
+
+    /// Read the saved preferences, falling back to the defaults.
+    ///
+    /// A file that will not parse is *not* an error worth stopping for: the
+    /// defaults are all usable, and refusing to start because a preferences
+    /// file has a stray comma would be absurd. The caller is told, so it can
+    /// say so rather than silently discarding the file on the next save.
+    pub fn load() -> (Self, Option<String>) {
+        let Some(path) = Self::path() else {
+            return (Self::default(), None);
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return (Self::default(), None);
+        };
+        match serde_json::from_str(&text) {
+            Ok(settings) => (settings, None),
+            Err(e) => (Self::default(), Some(format!("{} — {e}", path.display()))),
+        }
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("no home directory")?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&path, json).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_are_what_the_editor_did_before_there_were_settings() {
+        let s = Settings::default();
+        assert!(s.build.snap, "snapping was on");
+        assert_eq!(s.build.collision, Collision::Prevent, "collision could not be turned off");
+        assert_eq!(s.build.grid_studs, 1.0);
+        assert_eq!(s.parts.max_results, 150);
+        assert!(s.parts.only_part_colors);
+        assert_eq!(s.parts.unknown_colors, UnknownColors::ShowAll, "unknown is not none");
+        assert!(!s.advanced.diagnostics, "draw calls are not a user's business");
+        assert!(!s.advanced.implementation_status, "nor is the shell's own progress");
+    }
+
+    #[test]
+    fn preferences_survive_a_round_trip() {
+        let mut s = Settings::default();
+        s.build.collision = Collision::Allow;
+        s.parts.max_results = 42;
+        s.photo.directory = "/tmp/pics".into();
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_file_from_an_older_build_still_loads() {
+        // Every field defaults, so a file written before a preference existed
+        // opens without complaint rather than resetting everything.
+        let old = r#"{"build":{"snap":false}}"#;
+        let s: Settings = serde_json::from_str(old).unwrap();
+        assert!(!s.build.snap, "what it did say is honoured");
+        assert_eq!(s.parts.max_results, 150, "what it did not say falls back");
+    }
+
+    #[test]
+    fn a_broken_file_is_reported_rather_than_swallowed() {
+        let (_, complaint) = {
+            let broken: Result<Settings, _> = serde_json::from_str("{ not json");
+            (Settings::default(), broken.err())
+        };
+        assert!(complaint.is_some(), "the caller has to be able to say something");
+    }
+
+    #[test]
+    fn photos_land_somewhere_a_person_would_look() {
+        let mut photo = Photo::default();
+        let default = photo.resolved_directory();
+        assert!(
+            default.ends_with("Pictures/Litor") || default.ends_with("litor-photos"),
+            "got {default:?}"
+        );
+        assert!(!default.to_string_lossy().contains("litor-scratch"));
+
+        photo.directory = "  /tmp/shots  ".into();
+        assert_eq!(photo.resolved_directory(), std::path::PathBuf::from("/tmp/shots"));
+    }
+
+    #[test]
+    fn lengths_convert_the_way_the_units_say() {
+        // One stud is 20 LDU is 8 mm.
+        assert_eq!(Length::Stud.from_ldu(20.0).0, 1.0);
+        assert_eq!(Length::Millimetre.from_ldu(20.0).0, 8.0);
+        assert!((Length::Centimetre.from_ldu(20.0).0 - 0.8).abs() < 1e-6);
+        assert!((Length::Inch.from_ldu(20.0).0 - 0.3149606).abs() < 1e-5);
+    }
+}

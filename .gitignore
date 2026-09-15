@@ -1,0 +1,10 @@
+/target
+# Scratch renders and saves.
+/litor-scratch/
+.DS_Store
+
+# LDraw Parts Library — 615MB, CCAL 2.0, fetched separately.
+/assets/ldraw/
+
+# Rebrickable catalogue dump — colour availability, fetched separately.
+/assets/rebrickable/

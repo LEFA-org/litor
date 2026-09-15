@@ -1,0 +1,11 @@
+[package]
+name = "litor_parts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+litor_model.workspace = true
+litor_ldraw.workspace = true
+glam.workspace = true
+serde.workspace = true

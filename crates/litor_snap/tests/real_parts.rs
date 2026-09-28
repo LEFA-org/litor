@@ -11,8 +11,8 @@ use litor_parts::Catalog;
 use litor_snap::engine::{Allowed, LocalSocket, Params};
 use litor_snap::{Freedom, Index, Socket, solve};
 
-fn catalog() -> Option<Catalog> {
-    let catalog = Catalog::with_default_ldraw();
+fn catalog() -> Option<&'static Catalog> {
+    let catalog = Catalog::shared();
     catalog.has_ldraw().then_some(catalog)
 }
 

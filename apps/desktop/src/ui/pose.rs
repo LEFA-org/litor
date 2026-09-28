@@ -4,7 +4,9 @@
 //! [`litor_build::rig`]. This panel shows what that found and lets you turn it.
 
 use egui::{RichText, Ui};
-use litor_build::rig::{JointId, Limits, PoseLibrary, Rig};
+use glam::Vec3;
+use litor_build::rig::{JointId, Limits, LinkKind, LinkVerdict, PoseLibrary, Rig, RigEdits};
+use litor_parts::joints::Port;
 
 use super::{Chrome, section};
 
@@ -12,11 +14,43 @@ use super::{Chrome, section};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PoseAction {
     Rebuild,
+    /// Rebuild with the selected part as the piece that holds still.
+    HoldSelected,
+    /// Go back to working the anchor out.
+    ReleaseHold,
     Select(JointId),
     Turn(JointId, [f32; 3]),
     ResetJoint(JointId),
     /// Change how far a joint may turn.
     SetLimits(JointId, Limits),
+    /// Remember the selected part as one end of a joint about to be made.
+    MarkPart,
+    /// Forget it again.
+    ClearMark,
+    /// Cut between the marked part and the selected one: a joint where
+    /// auto-rigging found none.
+    Cut(Port),
+    /// Hold the marked part and the selected one together, where nothing
+    /// this can see joins them.
+    Bond,
+    /// This joint does not move. The two pieces become one.
+    Weld(JointId),
+    /// What kind of joint this is, whatever the parts say.
+    SetPort(JointId, Port),
+    /// Where it turns, in world LDU.
+    SetPivot(JointId, Vec3),
+    /// What it turns about.
+    SetAxis(JointId, Vec3),
+    /// Forget every correction made to one joint.
+    Forget(JointId),
+    /// Forget all of them.
+    ForgetAll,
+    /// Move the parts that sit just short of a connection into it.
+    SeatLoose,
+    /// This pair does not move: weld it, from the WHY list.
+    WeldPair(litor_build::rig::PartPair),
+    /// This pair does move: cut it, from the WHY list.
+    CutPair(litor_build::rig::PartPair, Port),
     ResetAll,
     Bake,
     SavePose,
@@ -30,85 +64,573 @@ pub struct Draft {
     /// The name being typed for the next saved pose.
     pub pose_name: String,
     pub selected_pose: Option<usize>,
+    /// One end of a joint being made by hand, held while the other is picked.
+    pub marked: Option<litor_model::PartInstanceId>,
+    /// Paint each piece its own colour, so the segmentation can be seen
+    /// rather than inferred from what moves.
+    pub show_bodies: bool,
+    /// Draw every joint's pivot and axis, not only the selected one.
+    pub show_joints: bool,
+    /// Draw every relation between parts, coloured by its verdict.
+    pub show_links: bool,
+    /// Draw the connectors themselves, not only what they joined.
+    pub show_connectors: bool,
+    /// And the pairs that were rejected.
+    pub show_candidates: bool,
+    /// The kind of joint the next hand-made cut will be.
+    pub cut_port: Option<Port>,
+}
+
+/// Everything the panel reads and does not change.
+pub struct Scene<'a> {
+    pub rig: &'a Rig,
+    pub pose: &'a litor_build::rig::Pose,
+    pub library: &'a PoseLibrary,
+    pub edits: &'a RigEdits,
+    /// What is selected in the viewport, if anything.
+    pub selection: Option<litor_model::PartInstanceId>,
+    /// A part's name, for saying what it is held by.
+    pub name_of: &'a dyn Fn(litor_model::PartInstanceId) -> String,
+    /// Parts joined to nothing that a small move would join.
+    pub seatable: usize,
+    /// Parts no library here has. See [`litor_build::import::MissingPart`].
+    pub missing: &'a [litor_build::import::MissingPart],
+}
+
+/// Which dock is being drawn.
+///
+/// POSE fills both: the rig on the left, the joint on the right. One function
+/// draws both because the two halves read the same [`Scene`] and write the
+/// same [`Draft`] — splitting it into two would mean threading the selected
+/// joint between them by hand, which is the state that is already here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Side {
+    Left,
+    Right,
 }
 
 pub fn panel(
     ui: &mut Ui,
     chrome: &Chrome,
     draft: &mut Draft,
-    rig: &Rig,
-    pose: &litor_build::rig::Pose,
-    library: &PoseLibrary,
+    scene: Scene<'_>,
+    side: Side,
 ) -> Option<PoseAction> {
+    let Scene { rig, pose, library, edits, selection, name_of, seatable, missing } = scene;
     let mut action = None;
 
-    egui::ScrollArea::vertical().id_salt("litor.pose").show(ui, |ui| {
-        section(ui, "RIG");
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Auto-rig")
-                    .on_hover_text("Find the joints in the model again")
-                    .clicked()
-                {
-                    action = Some(PoseAction::Rebuild);
-                }
-                if ui.button("Reset pose").clicked() {
-                    action = Some(PoseAction::ResetAll);
-                }
-            });
-            ui.label(
-                RichText::new(format!(
-                    "{} joints · {} segments · {} turned",
-                    rig.joints.len(),
-                    rig.segments.len(),
-                    pose.turned()
-                ))
-                .color(super::MUTED)
-                .size(11.0),
-            );
-        });
-
-        if rig.joints.is_empty() {
-            super::empty_note(
-                ui,
-                "Nothing in this model turns — or nothing this can see turns. \
-                 Joints are found from ball-and-socket, clip-and-bar, hinge, \
-                 click and turntable parts that meet each other.",
-            );
-        }
-
-        section(ui, "JOINTS");
-        chrome.live(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("litor.pose.joints")
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    for joint in &rig.joints {
-                        let turned = pose.get(joint.id).iter().any(|a| *a != 0.0);
-                        let moves = rig.moved_by(joint.id).len();
-                        let text = format!(
-                            "{}{}  ·  {moves} parts{}",
-                            joint.port.label(),
-                            if turned { " *" } else { "" },
-                            if joint.anchored_by_size { "  ?" } else { "" }
-                        );
-                        let label = RichText::new(text)
-                            .size(12.0)
-                            .color(if turned { super::ACCENT } else { egui::Color32::GRAY });
-                        if ui.selectable_label(draft.selected == Some(joint.id), label).clicked() {
-                            draft.selected = Some(joint.id);
-                            action = Some(PoseAction::Select(joint.id));
-                        }
+    egui::ScrollArea::vertical().id_salt(("litor.pose", side)).show(ui, |ui| {
+        // **The rail puts the rig on one side and the joint on the other.**
+        // Everything up to here is about the model as a whole — what was
+        // found, what is doubtful, what turns. Everything after it is about
+        // one joint. They were one column, which meant scrolling past the
+        // whole rig to reach the angle you came to change.
+        if side == Side::Left {
+            section(ui, "rig");
+            chrome.live(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Auto-rig")
+                        .on_hover_text("Find the joints in the model again")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::Rebuild);
+                    }
+                    if ui.button("Reset pose").clicked() {
+                        action = Some(PoseAction::ResetAll);
                     }
                 });
-        });
+                ui.label(
+                    RichText::new(format!(
+                        "{} joints · {} segments · {} turned",
+                        rig.joints.len(),
+                        rig.segments.len(),
+                        pose.turned()
+                    ))
+                    .color(super::MUTED)
+                    .size(11.0),
+                );
 
-        section(ui, "JOINT");
+                // Which piece the whole model hangs from. Every rule for working
+                // that out is a guess, and on a model built an unusual way each of
+                // them can pick wrong — so pointing at the piece settles it.
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(selection.is_some(), egui::Button::new("Hold this part still"))
+                        .on_hover_text("Select a part in the viewport, then anchor the model on it")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::HoldSelected);
+                    }
+                    if rig.held.is_some() && ui.button("Release").clicked() {
+                        action = Some(PoseAction::ReleaseHold);
+                    }
+                });
+                let root = rig.roots.first().and_then(|r| rig.segment(*r));
+                let root_parts = root.map_or(0, |s| s.parts.len());
+                let root_name = root
+                    .map(|s| s.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "the biggest piece".into());
+                ui.label(
+                    RichText::new(if rig.held.is_some() {
+                        format!("Held on the part you chose — {root_parts} parts stay put")
+                    } else {
+                        format!("Held on {root_name} — {root_parts} parts stay put")
+                    })
+                    .color(super::MUTED)
+                    .size(10.0),
+                );
+            });
+
+            // What auto-rigging is not sure about. A rig always comes out of a
+            // model; these are the ways it can be worth arguing with, and hiding
+            // them would leave a builder wondering why a piece will not bend.
+            let check = rig.check;
+            if !check.is_clean() || check.doubled > 0 || check.rejected > 0 || check.inferred > 0 || seatable > 0 || check.rehung > 0 || check.unseated > 0 || !missing.is_empty() {
+                section(ui, "check");
+                chrome.live(ui, |ui| {
+                    // A part no library has is a hole in the model, and a hole
+                    // among dark parts looks exactly like a part that rendered
+                    // badly. Say it plainly, and mark it in the viewport.
+                    if !missing.is_empty() {
+                        let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+                        for m in missing {
+                            *kinds.entry(m.designation.as_str()).or_default() += 1;
+                        }
+                        let list: Vec<String> =
+                            kinds.iter().map(|(d, n)| format!("{d} ×{n}")).collect();
+                        ui.label(
+                            RichText::new(format!(
+                                "{} parts are in no library on this machine — {}. Red boxes in the \
+                                 viewport are where they belong; the rig cannot see them at all.",
+                                missing.len(),
+                                list.join(", ")
+                            ))
+                            .color(super::WARN)
+                            .size(10.0),
+                        );
+                    }
+                    // Parts dropped next to a connection without making it. The
+                    // rig can only guess what holds them; moving them is the
+                    // answer that is not a guess.
+                    if seatable > 0 {
+                        // The button goes under the sentence, not beside it.
+                        // A `horizontal` never wraps, so a complaint and a
+                        // button on one row set the dock's width to the length
+                        // of the complaint — and the dock is 200 by design.
+                        ui.label(
+                            RichText::new(format!(
+                                "{seatable} parts sit just short of a connection and are \
+                                 held by nothing"
+                            ))
+                            .color(super::WARN)
+                            .size(10.0),
+                        );
+                        if ui
+                            .small_button("Seat them")
+                            .on_hover_text(
+                                "Move each onto the connection its connectors point at, \
+                                 then re-rig",
+                            )
+                            .clicked()
+                        {
+                            action = Some(PoseAction::SeatLoose);
+                        }
+                    }
+                    if check.rehung > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} struts are jointed at both ends and follow the far end — posing \
+                                 them properly needs inverse kinematics, which this does not do",
+                                check.rehung
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.roots > 1 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} separate pieces — nothing joins them, so each holds still on \
+                                 its own",
+                                check.roots
+                            ))
+                            .color(super::WARN)
+                            .size(10.0),
+                        );
+                    }
+                    if check.islands > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} of those have no joint at all: {} parts move with nothing",
+                                check.islands, check.island_parts
+                            ))
+                            .color(super::WARN)
+                            .size(10.0),
+                        );
+                    }
+                    if check.welded_shut > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} joints are held shut — both halves are fixed to the same \
+                                 piece, so they cannot turn",
+                                check.welded_shut
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.loops > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} joints close a loop through three pieces or more. A model is a \
+                                 graph, not a tree — posing walks a tree, so these cannot be offered",
+                                check.loops
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.locked > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} joints are also held rigidly — studs across a ball, say — so \
+                                 they do not move",
+                                check.locked
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.rejected > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} joint parts meet a mate without going into it — a socket beside \
+                                 a ball is not a ball in a socket",
+                                check.rejected
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.unseated > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} balls sit beside their socket rather than in it and are taken \
+                                 as joints anyway — each is the only free ball its socket has",
+                                check.unseated
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                    if check.inferred > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} parts are held by nothing this can confirm and ride on what \
+                                 they touch ({} attachments). The library draws curved slopes and \
+                                 many tiles without connectors",
+                                check.inferred_parts, check.inferred
+                            ))
+                            .color(super::WARN)
+                            .size(10.0),
+                        );
+                    }
+                    if check.doubled > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} joints join two pieces that are already joined — a hinge line \
+                                 found twice, offered once. Nothing is lost",
+                                check.doubled
+                            ))
+                            .color(super::MUTED)
+                            .size(10.0),
+                        );
+                    }
+                });
+            }
+
+            // Cutting and welding by hand.
+            //
+            // **A joint is an edge, not a part** — so cutting one splits whatever
+            // piece runs through it, and welding one lets two pieces become one.
+            // "Split this body" and "merge those bodies" need no machinery of
+            // their own; they are these two, read from the other end.
+            section(ui, "edit rig");
+            chrome.live(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(selection.is_some(), egui::Button::new("Mark this part"))
+                        .on_hover_text("One end of a joint you want to make by hand")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::MarkPart);
+                    }
+                    if draft.marked.is_some() && ui.small_button("Clear").clicked() {
+                        action = Some(PoseAction::ClearMark);
+                    }
+                });
+
+                let ready = draft.marked.is_some()
+                    && selection.is_some()
+                    && draft.marked != selection;
+                let port = draft.cut_port.unwrap_or(Port::Hinge);
+                egui::ComboBox::from_id_salt("litor.pose.cutport")
+                    .width(ui.available_width())
+                    .selected_text(port.label())
+                    .show_ui(ui, |ui| {
+                        for kind in Port::ALL {
+                            if ui.selectable_label(kind == port, kind.label()).clicked() {
+                                draft.cut_port = Some(kind);
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Cut here"))
+                        .on_hover_text(
+                            "Make a joint between the marked part and the selected one. \
+                             Whatever piece runs through them falls in two.",
+                        )
+                        .clicked()
+                    {
+                        action = Some(PoseAction::Cut(port));
+                    }
+                    if ui
+                        .add_enabled(ready, egui::Button::new("Hold together"))
+                        .on_hover_text(
+                            "Keep these two in one piece, where nothing this can see joins them",
+                        )
+                        .clicked()
+                    {
+                        action = Some(PoseAction::Bond);
+                    }
+                });
+
+                let corrections =
+                    edits.cuts.len() + edits.welds.len() + edits.bonds.len() + edits.tuning.len();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if draft.marked.is_some() {
+                            "Marked — now select the other part".to_owned()
+                        } else {
+                            format!("{corrections} corrections")
+                        })
+                        .color(super::MUTED)
+                        .size(10.0),
+                    );
+                    if corrections > 0
+                        && ui
+                            .small_button("Forget all")
+                            .on_hover_text("Go back to what auto-rigging found")
+                            .clicked()
+                    {
+                        action = Some(PoseAction::ForgetAll);
+                    }
+                });
+            });
+            super::empty_note(
+                ui,
+                "Corrections are kept against the parts, not the joint numbers, \
+                 so re-rigging and saving both keep them.",
+            );
+
+            // Why a part is where it is. A wrong grouping is a relation that
+            // should not have been accepted, or one that was turned down and
+            // should not have been, and the list says which with its numbers.
+            if let Some(part) = selection {
+                section(ui, "why");
+                chrome.live(ui, |ui| {
+                    let links = rig.links_of(part);
+                    ui.label(
+                        RichText::new(format!("{} — {} relations", name_of(part), links.len()))
+                            .color(super::MUTED)
+                            .size(11.0),
+                    );
+
+                    // What moves this part. A builder who says "this one is
+                    // fixed to the body" is looking at a part, not at a joint,
+                    // and the joint that carries it is often several parts away
+                    // — the clip at the other end of the flap it sits on.
+                    if let Some(joint) = rig.joint_of_part(part).and_then(|j| rig.joint(j)) {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "moved by a {} joint · {} parts go with it",
+                                    joint.port.label(),
+                                    rig.moved_by(joint.id).len()
+                                ))
+                                .color(super::ACCENT)
+                                .size(10.0),
+                            );
+                            if ui
+                                .small_button("fix")
+                                .on_hover_text("This does not move: weld that joint and re-rig")
+                                .clicked()
+                            {
+                                action = Some(PoseAction::WeldPair(litor_build::rig::pair(
+                                    joint.parts.0,
+                                    joint.parts.1,
+                                )));
+                            }
+                        });
+                    }
+                    if links.is_empty() {
+                        ui.label(
+                            RichText::new("Held by nothing, touching nothing: it moves with nothing")
+                                .color(super::WARN)
+                                .size(10.0),
+                        );
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("litor.pose.why")
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for link in links {
+                                let other = if link.parts.0 == part { link.parts.1 } else { link.parts.0 };
+                                let color = link_color(link.verdict);
+                                let depth = link
+                                    .depth
+                                    .map(|d| format!(" · {d:.1} LDU in"))
+                                    .unwrap_or_default();
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} · {} · {}{depth}",
+                                            name_of(other),
+                                            link.kind.label(),
+                                            link.verdict.label()
+                                        ))
+                                        .color(egui::Color32::from_rgb(color[0], color[1], color[2]))
+                                        .size(10.0),
+                                    );
+                                    // What the rig decided, decided differently —
+                                    // from the part a builder is looking at,
+                                    // rather than from a list of seventy joints.
+                                    match link.verdict {
+                                        LinkVerdict::Joint => {
+                                            if ui
+                                                .small_button("fix")
+                                                .on_hover_text("These two do not move against each other")
+                                                .clicked()
+                                            {
+                                                action = Some(PoseAction::WeldPair(link.parts));
+                                            }
+                                        }
+                                        LinkVerdict::Shallow => {
+                                            if let LinkKind::Port(port) = link.kind
+                                                && ui
+                                                    .small_button("turn")
+                                                    .on_hover_text("These two do move: make it a joint")
+                                                    .clicked()
+                                            {
+                                                action = Some(PoseAction::CutPair(link.parts, port));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                });
+                            }
+                        });
+                });
+            }
+
+            // Seeing the rig, rather than inferring it from what moves when a
+            // slider is dragged. A wrong grouping is obvious the moment the two
+            // pieces are different colours and impossible to find otherwise.
+            chrome.live(ui, |ui| {
+                // One to a line. The dock is 200 wide, and a `horizontal`
+                // that does not fit answers by widening the dock.
+                ui.checkbox(&mut draft.show_bodies, "Colour the pieces");
+                ui.checkbox(&mut draft.show_joints, "Show every joint");
+                ui.checkbox(&mut draft.show_connectors, "Show connectors")
+                    .on_hover_text(
+                        "Every stud, tube, pin, axle and hole the library declares, \
+                         where it is and which way it faces",
+                    );
+                ui.checkbox(&mut draft.show_candidates, "and near misses")
+                    .on_hover_text("Pairs that are close but not confirmed");
+                ui.checkbox(&mut draft.show_links, "Show connections")
+                    .on_hover_text(
+                        "Green rigid · dull green touching in one assembly · orange joint · \
+                         yellow locked · red rejected · magenta held by contact alone",
+                    );
+            });
+
+            super::empty_note(ui, "Click a part in the viewport to pick the joint nearest it.");
+
+            if rig.joints.is_empty() {
+                super::empty_note(
+                    ui,
+                    "Nothing in this model turns — or nothing this can see turns. \
+                     Joints are found from ball-and-socket, clip-and-bar, hinge, \
+                     click and turntable parts that meet each other.",
+                );
+            }
+
+            section(ui, "joints");
+            chrome.live(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("litor.pose.joints")
+                    .max_height(220.0)
+                    .show(ui, |ui| {
+                        // In tree order and indented, because a joint's place in
+                        // the chain is what tells you what it will carry: turning
+                        // one turns everything listed under it.
+                        for (id, depth) in rig.joint_tree() {
+                            let Some(joint) = rig.joint(id) else { continue };
+                            let turned = pose.get(id).iter().any(|a| *a != 0.0);
+                            let moves = rig.moved_by(id).len();
+                            // The piece the joint carries, by the name its author
+                            // gave it. "wing · 414 parts" is a thing to look for;
+                            // "ball · 414 parts" is a row in a list.
+                            let carries = rig
+                                .segment(joint.child)
+                                .map(|s| s.name.as_str())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or(joint.port.label());
+                            let text = format!(
+                                "{carries}{}  ·  {moves} parts{}",
+                                if turned { " *" } else { "" },
+                                if joint.anchored_by_size { "  ?" } else { "" }
+                            );
+                            let label = RichText::new(text)
+                                .size(12.0)
+                                .color(if turned { super::ACCENT } else { egui::Color32::GRAY });
+                            ui.horizontal(|ui| {
+                                ui.add_space(depth as f32 * 12.0);
+                                if ui.selectable_label(draft.selected == Some(id), label).clicked() {
+                                    draft.selected = Some(id);
+                                    action = Some(PoseAction::Select(id));
+                                }
+                            });
+                        }
+                    });
+            });
+
+            return;
+        }
+
+        // The right dock opens with what it is about, which is the design's
+        // rule for it: no title strip, just the name of the thing in hand.
         let Some(selected) = draft.selected.and_then(|id| rig.joint(id)) else {
-            super::empty_note(ui, "Pick a joint above.");
+            crate::theme::titled(ui, "No joint", "pick one on the left", true);
             return;
         };
+        let carries = rig
+            .segment(selected.child)
+            .map(|s| s.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(selected.port.label())
+            .to_owned();
+        crate::theme::titled(
+            ui,
+            &carries,
+            &format!("{} parts", rig.moved_by(selected.id).len()),
+            true,
+        );
+        section(ui, "joint");
         chrome.live(ui, |ui| {
             let p = selected.pivot;
             ui.label(
@@ -143,15 +665,29 @@ pub fn panel(
             // turn about: two swings across the stalk and a twist along it.
             let labels: &[&str] =
                 if selected.is_ball() { &["Tilt", "Swing", "Twist"] } else { &["Angle"] };
-            let (lo, hi) = (selected.limits.min.to_degrees(), selected.limits.max.to_degrees());
+            if selected.is_ball() {
+                ui.label(
+                    RichText::new(
+                        "Measured on the part it is bolted to, and drawn on the joint: \
+                         red tilt, green swing, blue twist",
+                    )
+                    .color(super::MUTED)
+                    .size(10.0),
+                );
+            }
             for (index, label) in labels.iter().enumerate() {
+                // A ball's twist is not held to the cone its swing is — see
+                // [`litor_build::rig::Joint::limits_of`] — so each control
+                // asks for its own.
+                let limits = selected.limits_of(index);
+                let (lo, hi) = (limits.min.to_degrees(), limits.max.to_degrees());
                 let mut slider = egui::Slider::new(&mut angles[index], lo..=hi)
                     .suffix("°")
                     .text(*label);
                 // A ratcheted joint holds only where it clicks, so the slider
                 // moves the same way rather than letting go of a value the
                 // joint will not keep.
-                if let Some(step) = selected.limits.step {
+                if let Some(step) = limits.step {
                     slider = slider.step_by(step.to_degrees() as f64);
                 }
                 changed |= ui.add(slider).changed();
@@ -163,16 +699,107 @@ pub fn panel(
                 if ui.button("Straighten").clicked() {
                     action = Some(PoseAction::ResetJoint(selected.id));
                 }
+                let carries = rig
+                    .segment(selected.child)
+                    .map(|s| s.name.clone())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_default();
                 ui.label(
-                    RichText::new(format!("moves {} parts", rig.moved_by(selected.id).len()))
-                        .color(super::MUTED)
-                        .size(10.0),
+                    RichText::new(format!(
+                        "moves {}{} parts",
+                        if carries.is_empty() { String::new() } else { format!("{carries}, ") },
+                        rig.moved_by(selected.id).len()
+                    ))
+                    .color(super::MUTED)
+                    .size(10.0),
                 );
             });
         });
 
-        section(ui, "LIMITS");
+        // Where it turns and about what. Auto-rigging derives both from the
+        // parts' geometry, and on an unusual fit it can be wrong in a way
+        // that is obvious in the viewport and impossible to argue with from
+        // a slider — so both are editable, and both are kept.
+        section(ui, "where it turns");
         chrome.live(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Kind").color(super::MUTED).size(11.0));
+                egui::ComboBox::from_id_salt("litor.pose.port")
+                    .width(110.0)
+                    .selected_text(selected.port.label())
+                    .show_ui(ui, |ui| {
+                        for kind in Port::ALL {
+                            if ui
+                                .selectable_label(kind == selected.port, kind.label())
+                                .clicked()
+                            {
+                                action = Some(PoseAction::SetPort(selected.id, kind));
+                            }
+                        }
+                    });
+            });
+
+            let mut pivot = selected.pivot;
+            let mut moved = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Pivot").color(super::MUTED).size(11.0));
+                for k in 0..3 {
+                    moved |= ui
+                        .add(egui::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
+                        .changed();
+                }
+            });
+            if moved {
+                action = Some(PoseAction::SetPivot(selected.id, pivot));
+            }
+
+            // A ball turns in three axes, so there is no one line to set.
+            if !selected.is_ball() {
+                let mut axis = selected.axis;
+                let mut turned = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Axis").color(super::MUTED).size(11.0));
+                    for k in 0..3 {
+                        turned |= ui
+                            .add(
+                                egui::DragValue::new(&mut axis[k])
+                                    .speed(0.02)
+                                    .range(-1.0..=1.0),
+                            )
+                            .changed();
+                    }
+                });
+                if turned && axis.length_squared() > 1e-6 {
+                    action = Some(PoseAction::SetAxis(selected.id, axis.normalize()));
+                }
+            }
+
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Does not move")
+                    .on_hover_text("Weld this joint shut — the two pieces become one")
+                    .clicked()
+                {
+                    action = Some(PoseAction::Weld(selected.id));
+                }
+                let key = litor_build::rig::pair(selected.parts.0, selected.parts.1);
+                let tuned = edits.tuning.contains_key(&key)
+                    || edits.cuts.iter().any(|(k, _)| *k == key);
+                if tuned && ui.button("Forget my changes").clicked() {
+                    action = Some(PoseAction::Forget(selected.id));
+                }
+            });
+        });
+
+        section(ui, "limits");
+        chrome.live(ui, |ui| {
+            if selected.is_ball() {
+                ui.label(
+                    RichText::new("The cone a ball swings in. Its twist is free whatever this says")
+                        .color(super::MUTED)
+                        .size(10.0),
+                );
+            }
             let mut limits = selected.limits;
             let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
             let mut edited = ui
@@ -216,7 +843,7 @@ pub fn panel(
              the exception — that is what a click is.",
         );
 
-        section(ui, "POSE");
+        section(ui, "pose");
         chrome.live(ui, |ui| {
             if ui
                 .add_enabled(!pose.is_empty(), egui::Button::new("Apply to the model"))
@@ -232,7 +859,7 @@ pub fn panel(
              until you apply it.",
         );
 
-        section(ui, "POSE LIBRARY");
+        section(ui, "pose library");
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
@@ -277,4 +904,17 @@ pub fn panel(
     });
 
     action
+}
+
+/// The colour a verdict is drawn in, here and in the viewport.
+pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> [u8; 3] {
+    use litor_build::rig::LinkVerdict;
+    match verdict {
+        LinkVerdict::Rigid => [90, 200, 110],
+        LinkVerdict::Joint => [240, 150, 60],
+        LinkVerdict::Locked => [230, 210, 70],
+        LinkVerdict::Shallow => [230, 80, 70],
+        LinkVerdict::Inferred => [210, 90, 210],
+        LinkVerdict::Touching => [120, 170, 120],
+    }
 }

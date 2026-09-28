@@ -19,11 +19,14 @@ pub mod photo;
 pub mod settings;
 pub mod pose;
 
-pub const ACCENT: Color32 = Color32::from_rgb(64, 160, 255);
-pub const MUTED: Color32 = Color32::from_rgb(140, 146, 158);
-pub const WARN: Color32 = Color32::from_rgb(240, 170, 60);
-pub const BAD: Color32 = Color32::from_rgb(232, 86, 72);
-pub const GOOD: Color32 = Color32::from_rgb(96, 200, 130);
+// The palette is `theme.rs`, read off the exported design. These are the
+// names the panels already used.
+use crate::theme;
+pub const ACCENT: Color32 = theme::ACCENT;
+pub const MUTED: Color32 = theme::INK_MUTED;
+pub const WARN: Color32 = theme::WARN;
+pub const BAD: Color32 = theme::BAD;
+pub const GOOD: Color32 = theme::GOOD;
 
 /// How far along a control is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,20 +122,23 @@ impl Chrome {
 }
 
 /// A panel section heading.
+///
+/// Lower case and muted at 10 px, as the design writes it: the heading is a
+/// signpost, and a heading that shouts is competing with the values under it.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(9.0);
-    ui.label(RichText::new(title).strong().color(MUTED).size(11.0));
-    ui.add_space(3.0);
+    ui.add_space(theme::space::MD);
+    theme::label(ui, title);
+    ui.add_space(theme::space::XS);
 }
 
 /// A label and its value, pushed to opposite edges.
 pub fn kv(ui: &mut Ui, key: &str, value: &str) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(key).color(MUTED).size(12.0));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(value).monospace().size(12.0));
-        });
-    });
+    theme::kv(ui, key, value);
+}
+
+/// A note in the margin: what a panel would say if it could speak.
+pub fn hint(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).color(MUTED).size(theme::text::LABEL));
 }
 
 /// A value that is not computed yet.
@@ -155,8 +161,8 @@ pub fn thousands(n: u64) -> String {
 
 /// A placeholder for a panel with nothing in it yet.
 pub fn empty_note(ui: &mut Ui, text: &str) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(text).color(MUTED).italics().size(11.0));
+    ui.add_space(theme::space::SM);
+    hint(ui, text);
 }
 
 #[cfg(test)]

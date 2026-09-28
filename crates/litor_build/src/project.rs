@@ -7,15 +7,23 @@
 use litor_model::{
     Model, PartInstance, Placement, Pos, Rotation, Step, StepId, Submodel, SubmodelId,
 };
+use litor_parts::joints::Port;
 use serde::{Deserialize, Serialize};
 
+/// Version 8 records which parts the builder put out of the way, and carries
+/// the slots the rest of P0 fills in: a stable id per part, the document's own
+/// identity and revision, the working scene and any saved shots. Every one of
+/// them is optional and writes nothing when unused, so a model that uses none
+/// of it round-trips byte for byte as it did under 7.
+/// Version 7 stores the builder's corrections to the rig — joints cut and
+/// welded by hand, parts bonded, and per-joint overrides.
 /// Version 6 stores the pose library and any joint limits a builder changed.
 /// Version 5 stores the model's assemblies and which one each part is in.
 /// Version 4 adds free transforms, for parts off the build grid.
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -32,7 +40,91 @@ pub struct ProjectFile {
     /// Named poses. Version 6 on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<SavedPose>,
+    /// What the builder corrected about the rig. Version 7 on.
+    #[serde(default, skip_serializing_if = "SavedRigEdits::is_empty")]
+    pub rig: SavedRigEdits,
+    /// This document's own identity, for telling two lineages apart. Version 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc_id: Option<String>,
+    /// The next part id to hand out.
+    ///
+    /// Not derivable from `parts`: a document where part 400 was deleted before
+    /// saving would reissue 400 on the next load, and anything outside the file
+    /// still pointing at the old 400 would be quietly wrong. The allocator's
+    /// high-water mark has to be durable. Version 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_part_id: Option<u64>,
+    /// The same, for steps. Version 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step_id: Option<u32>,
+    /// The document's version in its own revision chain. Version 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The working photograph setup — camera, lens, light, backdrop. Version
+    /// 8; before it, the scene was not saved at all.
+    ///
+    /// Stored as the `litor_photo` value's own JSON rather than restated field
+    /// by field. This crate cannot depend on `litor_photo` (§15), and a scene
+    /// is a leaf of plain numbers with no ids in it, so there is nothing here
+    /// to translate — unlike parts, which have to be named by designation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<serde_json::Value>,
+    /// Saved shots. Version 8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<serde_json::Value>,
     pub parts: Vec<SavedInstance>,
+}
+
+/// A builder's corrections to the rig, keyed the same way poses are: by
+/// **part id**. Joints are numbered afresh on every auto-rig, so the parts a
+/// joint is made of are the only name for it that survives a reload.
+///
+/// Version 7 and earlier keyed these by position in `parts` instead. The
+/// numbers did not have to change: ids were handed out in file order, so an
+/// old file's index already was the id its part received.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedRigEdits {
+    /// `[part a, part b, kind]` — a joint the builder cut by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<(u64, u64, String)>,
+    /// Joints the builder says do not move.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub welds: Vec<(u64, u64)>,
+    /// Parts held together by hand.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bonds: Vec<(u64, u64)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuning: Vec<SavedTuning>,
+}
+
+impl SavedRigEdits {
+    pub fn is_empty(&self) -> bool {
+        self.cuts.is_empty()
+            && self.welds.is_empty()
+            && self.bonds.is_empty()
+            && self.tuning.is_empty()
+    }
+}
+
+/// One joint's overrides. Every field is optional and absent means *what
+/// auto-rigging said*, so a file records only what somebody actually changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedTuning {
+    pub a: u64,
+    pub b: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// World LDU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pivot: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis: Option<[f32; 3]>,
+    /// `[least, most]` in radians.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<[f32; 2]>,
+    /// Radians between the positions the joint holds, if it ratchets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f32>,
 }
 
 /// A named pose.
@@ -45,7 +137,7 @@ pub struct ProjectFile {
 pub struct SavedPose {
     pub name: String,
     /// `[part a, part b, turn, lift, roll]` — two indices and three radians.
-    pub joints: Vec<(usize, usize, f32, f32, f32)>,
+    pub joints: Vec<(u64, u64, f32, f32, f32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -67,6 +159,16 @@ pub struct SavedStep {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedInstance {
+    /// Stable instance id. Version 8 on.
+    ///
+    /// Absent in version 7 and earlier, where a part's **position in `parts`**
+    /// was its identity — and since ids are handed out in file order on load,
+    /// an old file's index already *is* the id it gets. That is what makes the
+    /// migration free: the numbers in `rig` and `poses` mean the same thing
+    /// before and after. `Option` rather than a defaulted `u64` because id 0
+    /// is a real id and "absent" has to be distinguishable from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
     /// Catalog designation, e.g. `"3001"`.
     pub part: String,
     pub color: u16,
@@ -90,6 +192,9 @@ pub struct SavedInstance {
     /// Which assembly the part belongs to. Version 5 on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submodel: Option<u32>,
+    /// Put out of the way by the builder. Version 8 on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 #[derive(Debug)]
@@ -117,7 +222,13 @@ impl std::error::Error for LoadError {}
 
 /// Serialise a model.
 pub fn to_json(model: &Model, name: &str, designation: impl Fn(litor_model::PartId) -> String) -> String {
-    to_json_with(model, name, designation, &crate::rig::PoseLibrary::default())
+    to_json_with(
+        model,
+        name,
+        designation,
+        &crate::rig::PoseLibrary::default(),
+        &crate::rig::RigEdits::default(),
+    )
 }
 
 /// Serialise a model together with its pose library.
@@ -126,9 +237,28 @@ pub fn to_json_with(
     name: &str,
     designation: impl Fn(litor_model::PartId) -> String,
     poses: &crate::rig::PoseLibrary,
+    edits: &crate::rig::RigEdits,
 ) -> String {
-    let order: std::collections::HashMap<litor_model::PartInstanceId, usize> =
-        model.iter().enumerate().map(|(i, inst)| (inst.id, i)).collect();
+    to_json_full(model, name, designation, poses, edits, None, &[])
+}
+
+/// The same, with the photograph setup and any saved shots.
+///
+/// `scene` and `shots` arrive already serialised, because this crate cannot
+/// see `litor_photo` (§15) and does not need to: they are leaves of plain
+/// numbers with no part ids to translate.
+#[allow(clippy::too_many_arguments)]
+pub fn to_json_full(
+    model: &Model,
+    name: &str,
+    designation: impl Fn(litor_model::PartId) -> String,
+    poses: &crate::rig::PoseLibrary,
+    edits: &crate::rig::RigEdits,
+    scene: Option<serde_json::Value>,
+    shots: &[serde_json::Value],
+) -> String {
+    // No index map any more: a part's id *is* its name in the file, so a
+    // joint cannot be silently dropped because its part moved in the vector.
     let file = ProjectFile {
         schema_version: SCHEMA_VERSION,
         name: name.to_owned(),
@@ -160,16 +290,82 @@ pub fn to_json_with(
                 joints: pose
                     .angles
                     .iter()
-                    .filter_map(|((a, b), r)| {
-                        Some((*order.get(a)?, *order.get(b)?, r[0], r[1], r[2]))
-                    })
+                    .map(|((a, b), r)| (a.0, b.0, r[0], r[1], r[2]))
                     .collect(),
             })
             .filter(|p| !p.joints.is_empty())
             .collect(),
-        parts: model
-            .iter()
+        rig: {
+            let at = |(a, b): &crate::rig::PartPair| Some((a.0, b.0));
+            SavedRigEdits {
+                cuts: {
+                    let mut out: Vec<(u64, u64, String)> = edits
+                        .cuts
+                        .iter()
+                        .filter_map(|(k, port)| {
+                            let (a, b) = at(k)?;
+                            Some((a, b, port.key().to_owned()))
+                        })
+                        .collect();
+                    out.sort_unstable();
+                    out
+                },
+                // Sorted, because these are sets and maps: written in
+                // whatever order they happened to hash, saving the same
+                // project twice would produce two different files.
+                welds: {
+                    let mut out: Vec<(u64, u64)> =
+                        edits.welds.iter().filter_map(at).collect();
+                    out.sort_unstable();
+                    out
+                },
+                bonds: {
+                    let mut out: Vec<(u64, u64)> = edits.bonds.iter().filter_map(at).collect();
+                    out.sort_unstable();
+                    out
+                },
+                tuning: {
+                    let mut tuning: Vec<(&crate::rig::PartPair, &crate::rig::JointTuning)> =
+                        edits.tuning.iter().filter(|(_, t)| !t.is_empty()).collect();
+                    tuning.sort_unstable_by_key(|(k, _)| **k);
+                    tuning
+                    .into_iter()
+                    .filter_map(|(k, t)| {
+                        let (a, b) = at(k)?;
+                        Some(SavedTuning {
+                            a,
+                            b,
+                            kind: t.port.map(|p| p.key().to_owned()),
+                            pivot: t.pivot.map(|v| v.to_array()),
+                            axis: t.axis.map(|v| v.to_array()),
+                            limits: t.limits.map(|l| [l.min, l.max]),
+                            step: t.limits.and_then(|l| l.step),
+                        })
+                    })
+                    .collect()
+                },
+            }
+        },
+        doc_id: None,
+        scene,
+        shots: shots.to_vec(),
+        next_part_id: Some(model.next_instance_id()),
+        next_step_id: Some(model.next_step_id()),
+        revision: None,
+        // **Sorted by id.** The model's own order is insertion order, which
+        // `remove`/`insert` shuffles: deleting a part and undoing put it back
+        // at the end, so saving the same model twice produced two different
+        // files. Ids give a stable order and the sorted-file discipline the
+        // rest of this module already keeps.
+        parts: {
+            let mut parts: Vec<&PartInstance> = model.iter().collect();
+            parts.sort_unstable_by_key(|i| i.id.0);
+            parts
+        }
+            .into_iter()
             .map(|i| SavedInstance {
+                id: Some(i.id.0),
+                hidden: i.hidden,
                 part: designation(i.part),
                 color: i.color,
                 x: i.grid().map_or(0, |(pos, _)| pos.x),
@@ -237,9 +433,10 @@ pub fn from_json(
     }
     let known: Vec<SubmodelId> = model.submodels().iter().map(|s| s.id).collect();
 
-    for saved in &file.parts {
+    let ids = assign_ids(&file.parts);
+    for (saved, id) in file.parts.iter().zip(&ids) {
+        let id = *id;
         let part = lookup(&saved.part).ok_or_else(|| LoadError::UnknownPart(saved.part.clone()))?;
-        let id = model.allocate_id();
         // Version 1 stored the *corner* of a footprint in whole cells, and
         // only a yaw. Both still load: the corner becomes the part's origin
         // once its extent is known, which is why that lookup is a parameter.
@@ -274,6 +471,7 @@ pub fn from_json(
                 placement,
                 step,
                 submodel,
+                hidden: saved.hidden,
             });
             continue;
         }
@@ -294,10 +492,37 @@ pub fn from_json(
         // to an assembly inside it.
         model.insert(PartInstance {
             submodel,
+            hidden: saved.hidden,
             ..PartInstance::on_grid(id, part, saved.color, pos, orient, step)
         });
     }
+    // Restore the allocators, so a part that was deleted before the save does
+    // not have its id handed out again. See `Model::next_instance_id`.
+    if let Some(next) = file.next_part_id {
+        model.set_next_instance_id(next);
+    }
+    if let Some(next) = file.next_step_id {
+        model.set_next_step_id(next);
+    }
     Ok((model, file.name))
+}
+
+/// What each saved part's id is.
+///
+/// **The ids in the file when they are all there and all different; the
+/// position in `parts` otherwise.** One rule covers three cases with the same
+/// answer: a version 7 file has no ids and its index *is* the id it used to
+/// receive, a hand-edited file with a duplicate falls back rather than
+/// collapsing two parts into one, and a truncated file does too.
+fn assign_ids(parts: &[SavedInstance]) -> Vec<litor_model::PartInstanceId> {
+    let declared: Option<Vec<u64>> = parts.iter().map(|p| p.id).collect();
+    if let Some(ids) = declared {
+        let distinct: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        if distinct.len() == ids.len() {
+            return ids.into_iter().map(litor_model::PartInstanceId).collect();
+        }
+    }
+    (0..parts.len() as u64).map(litor_model::PartInstanceId).collect()
 }
 
 /// Read a model, its name and the poses saved with it.
@@ -305,13 +530,37 @@ pub fn from_json_with(
     json: &str,
     lookup: impl Fn(&str) -> Option<litor_model::PartId>,
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
-) -> Result<(Model, String, crate::rig::PoseLibrary), LoadError> {
+) -> Result<(Model, String, crate::rig::PoseLibrary, crate::rig::RigEdits), LoadError> {
+    from_json_full(json, lookup, extent_of).map(|l| (l.model, l.name, l.poses, l.edits))
+}
+
+/// Everything a project file holds.
+pub struct Loaded {
+    pub model: Model,
+    pub name: String,
+    pub poses: crate::rig::PoseLibrary,
+    pub edits: crate::rig::RigEdits,
+    /// The photograph setup, still as JSON — see [`to_json_full`].
+    pub scene: Option<serde_json::Value>,
+    pub shots: Vec<serde_json::Value>,
+}
+
+/// Read a project, scene and shots included.
+pub fn from_json_full(
+    json: &str,
+    lookup: impl Fn(&str) -> Option<litor_model::PartId>,
+    extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
+) -> Result<Loaded, LoadError> {
     let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
     let (model, name) = from_json(json, lookup, extent_of)?;
 
-    // The parts came back in the order they were written, so an index in the
-    // file is an index into the model — which is what the poses are keyed by.
-    let ids: Vec<litor_model::PartInstanceId> = model.iter().map(|i| i.id).collect();
+    // What a joint's two numbers name. A version 8 file wrote part ids, and
+    // so — without knowing it — did every older file: ids were handed out in
+    // file order, so an old file's index is the id its part received. One rule
+    // reads both, and `assign_ids` is where that is decided.
+    let ids = assign_ids(&file.parts);
+    let known: std::collections::HashSet<u64> = ids.iter().map(|id| id.0).collect();
+    let at_one = |n: u64| known.contains(&n).then_some(litor_model::PartInstanceId(n));
     let library = crate::rig::PoseLibrary {
         poses: file
             .poses
@@ -322,18 +571,57 @@ pub fn from_json_with(
                     .joints
                     .iter()
                     .filter_map(|(a, b, x, y, z)| {
-                        Some(((*ids.get(*a)?, *ids.get(*b)?), [*x, *y, *z]))
+                        Some(((at_one(*a)?, at_one(*b)?), [*x, *y, *z]))
                     })
                     .collect(),
             })
             .collect(),
     };
-    Ok((model, name, library))
+    let at = |a: &u64, b: &u64| Some(crate::rig::pair(at_one(*a)?, at_one(*b)?));
+    let edits = crate::rig::RigEdits {
+        cuts: file
+            .rig
+            .cuts
+            .iter()
+            .filter_map(|(a, b, kind)| Some((at(a, b)?, Port::from_key(kind)?)))
+            .collect(),
+        welds: file.rig.welds.iter().filter_map(|(a, b)| at(a, b)).collect(),
+        bonds: file.rig.bonds.iter().filter_map(|(a, b)| at(a, b)).collect(),
+        tuning: file
+            .rig
+            .tuning
+            .iter()
+            .filter_map(|t| {
+                Some((
+                    at(&t.a, &t.b)?,
+                    crate::rig::JointTuning {
+                        port: t.kind.as_deref().and_then(Port::from_key),
+                        pivot: t.pivot.map(glam::Vec3::from),
+                        axis: t.axis.map(glam::Vec3::from),
+                        limits: t.limits.map(|[min, max]| crate::rig::Limits {
+                            min,
+                            max,
+                            step: t.step,
+                        }),
+                    },
+                ))
+            })
+            .collect(),
+    };
+    Ok(Loaded {
+        model,
+        name,
+        poses: library,
+        edits,
+        scene: file.scene,
+        shots: file.shots,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rig::{PoseLibrary, RigEdits};
     use litor_model::{Extent, GridSize, Orientation, PartId};
 
     const BRICK: GridSize = GridSize::new(4, 3, 2);
@@ -377,8 +665,8 @@ mod tests {
             angles: vec![((ids[0], ids[1]), [0.25, 0.0, -0.5])],
         });
 
-        let json = to_json_with(&m, "posed", |_| "3001".into(), &library);
-        let (back, _, loaded) =
+        let json = to_json_with(&m, "posed", |_| "3001".into(), &library, &RigEdits::default());
+        let (back, _, loaded, _) =
             from_json_with(&json, |_| Some(PartId(0)), extent_of).expect("loads");
 
         assert_eq!(loaded.poses.len(), 1);
@@ -393,12 +681,44 @@ mod tests {
     }
 
     #[test]
+    fn rig_corrections_survive_a_round_trip() {
+        let m = model();
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        let mut edits = RigEdits::default();
+        edits.cut(ids[0], ids[1], Port::Turntable);
+        edits.tune(ids[0], ids[1]).axis = Some(glam::Vec3::X);
+        edits.tune(ids[0], ids[1]).limits =
+            Some(crate::rig::Limits { min: -0.5, max: 0.5, step: Some(0.25) });
+
+        let json = to_json_with(&m, "tuned", |_| "3001".into(), &PoseLibrary::default(), &edits);
+        let (back, _, _, loaded) =
+            from_json_with(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+
+        // Ids are handed out afresh on load, so a correction must come back
+        // pointing at the parts in the *same positions*, not the same numbers.
+        let back_ids: Vec<_> = back.iter().map(|i| i.id).collect();
+        let key = crate::rig::pair(back_ids[0], back_ids[1]);
+        assert_eq!(loaded.cuts, vec![(key, Port::Turntable)]);
+        let tuning = loaded.tuning.get(&key).expect("the tuning came back");
+        assert_eq!(tuning.axis, Some(glam::Vec3::X));
+        assert_eq!(tuning.limits.map(|l| (l.min, l.max, l.step)), Some((-0.5, 0.5, Some(0.25))));
+        assert_eq!(tuning.pivot, None, "nothing was said about the pivot");
+    }
+
+    #[test]
+    fn a_model_with_no_corrections_writes_nothing_about_the_rig() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("\"rig\""), "{json}");
+    }
+
+    #[test]
     fn a_model_with_no_poses_writes_nothing_about_poses() {
         let json = to_json(&model(), "plain", |_| "3001".into());
         assert!(!json.contains("poses"), "{json}");
-        let (_, _, library) =
+        let (_, _, library, edits) =
             from_json_with(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(library.is_empty());
+        assert!(edits.is_empty());
     }
 
     #[test]
@@ -461,6 +781,110 @@ mod tests {
             Some((Pos::from_cells(4, 0, 0), Orientation::from_yaw(Rotation::Deg90)))
         );
         assert_eq!(second.color, 14);
+    }
+
+    #[test]
+    fn ids_survive_a_round_trip() {
+        let mut m = model();
+        // Delete a part, so the ids are no longer 0..n and the file has to
+        // say so rather than letting the reader count.
+        let second = m.iter().nth(1).expect("two parts").id;
+        m.remove(second);
+        let next = m.next_instance_id();
+        let json = to_json(&m, "gap", |_| "3001".into());
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let before: Vec<u64> = {
+            let mut v: Vec<u64> = m.iter().map(|i| i.id.0).collect();
+            v.sort_unstable();
+            v
+        };
+        let after: Vec<u64> = {
+            let mut v: Vec<u64> = back.iter().map(|i| i.id.0).collect();
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(before, after, "the ids came back as they went in");
+        assert_eq!(back.next_instance_id(), next, "and so did the allocator");
+    }
+
+    #[test]
+    fn a_deleted_id_is_not_reissued_after_a_reload() {
+        // The reason `next_part_id` is in the file at all: the counter only
+        // stays ahead of parts that are *present*.
+        let mut m = model();
+        let last = m.iter().map(|i| i.id.0).max().expect("parts");
+        let doomed = m.iter().last().expect("parts").id;
+        m.remove(doomed);
+        let json = to_json(&m, "gap", |_| "3001".into());
+        let (mut back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert!(back.allocate_id().0 > last, "a fresh id, not a recycled one");
+    }
+
+    #[test]
+    fn a_file_with_duplicate_ids_falls_back_to_positions() {
+        let m = model();
+        let json = to_json(&m, "twins", |_| "3001".into()).replace("\"id\": 1", "\"id\": 0");
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads anyway");
+        assert_eq!(back.len(), m.len(), "no part was collapsed into another");
+    }
+
+    #[test]
+    fn visibility_survives_a_round_trip() {
+        let mut m = model();
+        let first = m.iter().next().expect("parts").id;
+        m.get_mut(first).expect("there").hidden = true;
+        let json = to_json(&m, "hidden", |_| "3001".into());
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert!(back.get(first).expect("still there").hidden);
+        assert_eq!(back.iter().filter(|i| i.hidden).count(), 1);
+    }
+
+    #[test]
+    fn a_model_with_nothing_hidden_writes_nothing_about_visibility() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("hidden"), "{json}");
+    }
+
+    #[test]
+    fn saving_twice_after_an_undo_produces_the_same_bytes() {
+        // The model's own order is insertion order, which remove-then-insert
+        // shuffles — so this used to give two different files for one model.
+        let mut m = model();
+        let first = m.iter().next().expect("parts").id;
+        let taken = m.get(first).expect("there").clone();
+        let before = to_json(&m, "stable", |_| "3001".into());
+        m.remove(first);
+        m.insert(taken);
+        let after = to_json(&m, "stable", |_| "3001".into());
+        assert_eq!(before, after, "the same model writes the same file");
+    }
+
+    #[test]
+    fn a_scene_and_its_shots_survive_a_round_trip() {
+        // The scene was not saved at all before version 8: reopening a
+        // project put the camera and the lights back to the defaults.
+        let scene = serde_json::json!({ "exposure_ev": 1.5 });
+        let shots = vec![serde_json::json!({ "name": "hero" })];
+        let json = to_json_full(
+            &model(),
+            "shot",
+            |_| "3001".into(),
+            &crate::rig::PoseLibrary::default(),
+            &crate::rig::RigEdits::default(),
+            Some(scene.clone()),
+            &shots,
+        );
+        let loaded =
+            from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.scene, Some(scene));
+        assert_eq!(loaded.shots, shots);
+    }
+
+    #[test]
+    fn a_project_with_no_shots_writes_nothing_about_them() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("shots"), "{json}");
+        assert!(!json.contains("scene"), "{json}");
     }
 
     #[test]

@@ -96,7 +96,7 @@ fn the_subject_casts_a_shadow_on_the_sweep() {
         eprintln!("no wgpu adapter — skipping");
         return;
     };
-    let catalog = Catalog::with_default_ldraw();
+    let catalog = Catalog::shared();
     let (Some(shadowed), Some(flat)) = (
         render(&device, &queue, &catalog, true),
         render(&device, &queue, &catalog, false),

@@ -13,15 +13,28 @@ const STUD: i32 = LDU_PER_STUD as i32;
 /// One LDraw Unit is 0.4 mm.
 pub const MM_PER_LDU: f32 = 0.4;
 
-/// A stud/tube connection between a part and the one resting on it.
+/// Two parts that are joined, and how firmly.
+///
+/// **Undirected.** It used to be `below`/`above`, which is a stud-on-stud
+/// idea: a pin in a hole has no "below", and neither does a bracket on the
+/// side of a wall. *What holds what up* is a question about gravity and *what
+/// is joined to what* is a question about topology — conflating them is
+/// exactly what kept this counting studs and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Connection {
-    /// The part underneath, providing studs.
-    pub below: PartInstanceId,
-    /// The part resting on those studs.
-    pub above: PartInstanceId,
-    /// How many studs are engaged.
-    pub studs: u32,
+    /// The lower id of the two, so a pair has one name.
+    pub a: PartInstanceId,
+    pub b: PartInstanceId,
+    /// How many connectors are engaged between them.
+    pub count: u32,
+    /// What the join still lets them do.
+    pub freedom: litor_snap::Freedom,
+}
+
+impl Connection {
+    fn of(a: PartInstanceId, b: PartInstanceId, freedom: litor_snap::Freedom) -> Self {
+        Self { a: a.min(b), b: a.max(b), count: 1, freedom }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +68,19 @@ pub struct Analysis {
     /// World LDU.
     pub centre_of_mass: [f32; 3],
     pub connections: Vec<Connection>,
+    /// Parts that hold together, largest group first.
+    ///
+    /// One group is a model that is all one piece. Two things standing next
+    /// to each other on the plate are two groups, and that is usually worth
+    /// knowing before a photograph.
+    pub groups: Vec<Vec<PartInstanceId>>,
+    /// How many parts rest on the build plate, and how big that footprint is.
+    ///
+    /// Surfaced because it is *why* a balance verdict is what it is: nothing
+    /// touching the ground is the whole reason for `Balance::Unknown`, and a
+    /// dead end is easier to act on when it says so.
+    pub ground_contacts: usize,
+    pub support_area_mm2: f32,
     /// Parts with neither ground contact nor a stud beneath them.
     ///
     /// Only parts on the grid are ever listed here. Support is found by
@@ -66,7 +92,14 @@ pub struct Analysis {
     pub floating: Vec<PartInstanceId>,
     /// Parts carrying a free transform — imported, off the lattice — whose
     /// connections this cannot yet work out.
+    ///
+    /// **Parts a pose moved are not counted here.** They are off the lattice
+    /// too, but for a reason this does know about, and folding them in would
+    /// silence [`Balance`] the moment a builder raised an arm. See
+    /// [`analyze_with`].
     pub free_parts: usize,
+    /// How many parts the pose moved, of [`Analysis::part_count`].
+    pub posed_parts: usize,
     /// Convex hull of the ground-contact footprint, in world LDU (x, z).
     pub support_polygon: Vec<[f32; 2]>,
     /// Signed distance from the centre of mass to the support polygon edge.
@@ -85,8 +118,12 @@ impl Analysis {
             total_weight_g: 0.0,
             centre_of_mass: [0.0; 3],
             connections: Vec::new(),
+            groups: Vec::new(),
+            ground_contacts: 0,
+            support_area_mm2: 0.0,
             floating: Vec::new(),
             free_parts: 0,
+            posed_parts: 0,
             support_polygon: Vec::new(),
             balance_margin_mm: 0.0,
             balance: Balance::Unknown,
@@ -120,6 +157,187 @@ fn on_the_plate(inst: &litor_model::PartInstance, extent: litor_model::Extent) -
 }
 
 pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Analysis {
+    analyze_with(model, occ, parts, &std::collections::HashSet::new())
+}
+
+/// The same, given the model's connectors.
+///
+/// **This is the one that knows what a connection is.** Without the index,
+/// connectivity falls back to walking the stud lattice, which can only see one
+/// brick stacked squarely on another: no pins, no axles, no brackets, and
+/// nothing at all for a model that arrived off the lattice. With it, the
+/// answer comes from [`crate::connect::mates`] — the same matching the rig is
+/// built on — and an imported model stops reading as two and a half thousand
+/// unexamined parts.
+/// A pair of parts something other than the connector index says are joined.
+///
+/// **Why this exists.** Balls, sockets, clips and bars are not connectors: the
+/// library does not draw them as primitives, and deriving their position from
+/// part geometry was measured and refused — every candidate rule landed 4 to
+/// 27 LDU from where the joint actually is, with a spread inside one part type
+/// larger than the 2 LDU a connector has to hit. See `examples/port_geometry`
+/// and `litor_snap::mating`'s own note.
+///
+/// What *is* reliable is the rig, because it asks a different question. A
+/// connector is a fact about a **part** — a position in part space, cached
+/// once per part number — while the rig measures a **pair of placed parts** in
+/// the world, which is why it can find a clip on a bar without knowing where
+/// a clip is. So the rig's answer comes in here rather than being reinvented.
+pub type Joined = (PartInstanceId, PartInstanceId, litor_snap::Freedom);
+
+pub fn analyze_connected(
+    model: &Model,
+    occ: &Occupancy,
+    sockets: &litor_snap::Index,
+    parts: &impl PartMetrics,
+    moved: &std::collections::HashSet<PartInstanceId>,
+    also: &[Joined],
+) -> Analysis {
+    let mut out = analyze_with(model, occ, parts, moved);
+    let confirmed = crate::connect::mates(sockets);
+    let mut engaged: std::collections::HashMap<(PartInstanceId, PartInstanceId), Connection> =
+        std::collections::HashMap::new();
+    for mate in confirmed.iter().filter(|m| m.verdict == crate::connect::Verdict::Confirmed) {
+        let (a, b) = (mate.male.0, mate.female.0);
+        let entry = engaged
+            .entry((a.min(b), a.max(b)))
+            .or_insert_with(|| Connection::of(a, b, mate.freedom));
+        entry.count += 1;
+        // Several joins between one pair leave the most constrained freedom:
+        // a pin through a brick that is also studded down does not turn.
+        if freedom_rank(mate.freedom) < freedom_rank(entry.freedom) {
+            entry.freedom = mate.freedom;
+        }
+    }
+    for (a, b, freedom) in also {
+        let entry = engaged
+            .entry(((*a).min(*b), (*a).max(*b)))
+            .or_insert_with(|| Connection::of(*a, *b, *freedom));
+        entry.count += 1;
+        if freedom_rank(*freedom) < freedom_rank(entry.freedom) {
+            entry.freedom = *freedom;
+        }
+    }
+    // The stud walk found what it could; the connectors know better, so they
+    // replace it rather than being added to it.
+    let mut connections: Vec<Connection> = engaged.into_values().collect();
+    // The first `count` of each pair was counted twice — once at creation,
+    // once on the same mate.
+    for c in &mut connections {
+        c.count -= 1;
+    }
+    connections.sort_by_key(|c| (c.a, c.b));
+
+    // Groups, from those connections.
+    let index: std::collections::HashMap<PartInstanceId, usize> =
+        model.iter().enumerate().map(|(i, inst)| (inst.id, i)).collect();
+    let ids: Vec<PartInstanceId> = model.iter().map(|i| i.id).collect();
+    let mut sets = crate::unionfind::Sets::new(ids.len());
+    for c in &connections {
+        if let (Some(a), Some(b)) = (index.get(&c.a), index.get(&c.b)) {
+            sets.union(*a, *b);
+        }
+    }
+    out.groups = sets
+        .groups()
+        .into_iter()
+        .map(|g| g.into_iter().map(|i| ids[i]).collect())
+        .collect();
+
+    // A part in no confirmed connection and not on the plate is floating —
+    // and now that means something for an imported model too.
+    let joined: std::collections::HashSet<PartInstanceId> =
+        connections.iter().flat_map(|c| [c.a, c.b]).collect();
+    out.floating = model
+        .iter()
+        .filter(|i| !joined.contains(&i.id) && !on_the_plate(i, parts.extent(i.part)))
+        .map(|i| i.id)
+        .collect();
+    out.floating.sort_unstable();
+
+    // **What is still unexamined, honestly.** Not zero: the connector engine
+    // reads studs, pins and axles off the library's own primitives, and a part
+    // held only by a clip, a bar or a ball has no connector for it to match —
+    // see `litor_snap::mating`. Those parts were looked at and nothing could
+    // be said, which is exactly what this number has always meant. What has
+    // changed is that it is now "has no connectors at all" rather than "is off
+    // the lattice", so an imported model stops being unexamined wholesale.
+    let mut looked_at: std::collections::HashSet<PartInstanceId> =
+        sockets.iter().map(|(_, s)| s.owner).collect();
+    looked_at.extend(also.iter().flat_map(|(a, b, _)| [*a, *b]));
+    out.free_parts = model.iter().filter(|i| !looked_at.contains(&i.id)).count();
+
+    // The verdict has to be worked out again: `analyze_with` reached it while
+    // `free_parts` still counted every imported part, and that is the number
+    // it refuses on.
+    let (margin, balance) = verdict(
+        &out.support_polygon,
+        out.centre_of_mass,
+        out.free_parts,
+        model.len(),
+    );
+    out.balance_margin_mm = margin;
+    out.balance = balance;
+    out.connections = connections;
+    out
+}
+
+/// Whether the model stands up, and by how much.
+///
+/// Pulled out so the lattice path and the connector path cannot drift into
+/// two different ideas of what "not computed" means.
+fn verdict(
+    support_polygon: &[[f32; 2]],
+    centre_of_mass: [f32; 3],
+    free_parts: usize,
+    total: usize,
+) -> (f32, Balance) {
+    // A model that is mostly parts nothing can say anything about is measured
+    // by a rule that does not apply to it. A confident "Unstable -67 mm" would
+    // be a number, not a fact.
+    if free_parts * 2 > total {
+        return (0.0, Balance::Indeterminate);
+    }
+    if support_polygon.len() < 3 {
+        return (0.0, Balance::Unknown);
+    }
+    let d = signed_distance_to_polygon(support_polygon, [centre_of_mass[0], centre_of_mass[2]]);
+    let mm = d * MM_PER_LDU;
+    let grade = if mm <= 0.0 {
+        Balance::Unstable
+    } else if mm < 5.0 {
+        Balance::Marginal
+    } else {
+        Balance::Stable
+    };
+    (mm, grade)
+}
+
+/// Least free first, so the most constrained join wins when several hold one
+/// pair together.
+fn freedom_rank(f: litor_snap::Freedom) -> u8 {
+    match f {
+        litor_snap::Freedom::Fixed => 0,
+        litor_snap::Freedom::Rotate => 1,
+        litor_snap::Freedom::Slide => 2,
+        litor_snap::Freedom::SlideRotate => 3,
+    }
+}
+
+/// The same, told which parts are off the lattice **because a joint was
+/// turned** rather than because the file was drawn that way.
+///
+/// Only one number changes, and it is the one that matters:
+/// [`Analysis::free_parts`] is the count this refuses to judge balance on, and
+/// a posed part is not one of those. The geometry is measured the same way
+/// either way — [`litor_model::Placement::Free`] boxes correctly — so the
+/// centre of mass and the support polygon follow a pose for free.
+pub fn analyze_with(
+    model: &Model,
+    occ: &Occupancy,
+    parts: &impl PartMetrics,
+    moved: &std::collections::HashSet<PartInstanceId>,
+) -> Analysis {
     if model.is_empty() {
         return Analysis::empty();
     }
@@ -182,12 +400,22 @@ pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Anal
 
     let mut connections: Vec<Connection> = engaged
         .into_iter()
-        .map(|((below, above), studs)| Connection { below, above, studs })
+        .map(|((below, above), studs)| Connection {
+            a: below.min(above),
+            b: below.max(above),
+            count: studs,
+            // Studs clutch: a brick on a brick is fixed.
+            freedom: litor_snap::Freedom::Fixed,
+        })
         .collect();
-    connections.sort_by_key(|c| (c.below, c.above));
+    connections.sort_by_key(|c| (c.a, c.b));
 
+    // Which parts have something under them. With the stud walk the pair is
+    // ordered below-then-above, so the *higher* id of each is not what is
+    // wanted — the part that is held is whichever of the two is not on the
+    // plate, and that is the test used here.
     let supported: std::collections::HashSet<PartInstanceId> =
-        connections.iter().map(|c| c.above).collect();
+        connections.iter().flat_map(|c| [c.a, c.b]).collect();
     let mut floating: Vec<PartInstanceId> = model
         .iter()
         .filter(|i| !i.placement.is_free())
@@ -207,28 +435,19 @@ pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Anal
         contact.push([b.min[0], b.max[2]]);
     }
 
+    let ground_contacts =
+        model.iter().filter(|i| on_the_plate(i, parts.extent(i.part))).count();
     let support_polygon = convex_hull(&mut contact);
+    let support_area_mm2 = polygon_area(&support_polygon) * MM_PER_LDU * MM_PER_LDU;
     // A model that is mostly imported is measured by a rule that does not
     // apply to it: the support polygon is built from boxes rounded outward to
     // whole LDU, and the studs holding it together are not on the lattice at
     // all. A confident "Unstable -67 mm" would be a number, not a fact.
-    let free_parts = model.iter().filter(|i| i.placement.is_free()).count();
-    let (balance_margin_mm, balance) = if free_parts * 2 > model.len() {
-        (0.0, Balance::Indeterminate)
-    } else if support_polygon.len() < 3 {
-        (0.0, Balance::Unknown)
-    } else {
-        let d = signed_distance_to_polygon(&support_polygon, [centre_of_mass[0], centre_of_mass[2]]);
-        let mm = d * MM_PER_LDU;
-        let verdict = if mm <= 0.0 {
-            Balance::Unstable
-        } else if mm < 5.0 {
-            Balance::Marginal
-        } else {
-            Balance::Stable
-        };
-        (mm, verdict)
-    };
+    let free_parts =
+        model.iter().filter(|i| i.placement.is_free() && !moved.contains(&i.id)).count();
+    let posed_parts = model.iter().filter(|i| moved.contains(&i.id)).count();
+    let (balance_margin_mm, balance) =
+        verdict(&support_polygon, centre_of_mass, free_parts, model.len());
 
     Analysis {
         part_count: model.len(),
@@ -236,12 +455,30 @@ pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Anal
         centre_of_mass,
         connections,
         floating,
+        groups: Vec::new(),
+        ground_contacts,
+        support_area_mm2,
         free_parts,
+        posed_parts,
         support_polygon,
         balance_margin_mm,
         balance,
         distinct_batches: batches.len(),
     }
+}
+
+/// Area of a convex polygon, by the shoelace formula.
+fn polygon_area(points: &[[f32; 2]]) -> f32 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let mut twice = 0.0;
+    for i in 0..points.len() {
+        let a = points[i];
+        let b = points[(i + 1) % points.len()];
+        twice += a[0] * b[1] - b[0] * a[1];
+    }
+    twice.abs() * 0.5
 }
 
 /// Height of the model in LDU, for framing the camera.
@@ -366,8 +603,8 @@ mod tests {
         let a = analyze(&m, &o, &Metrics);
         assert_eq!(a.connections.len(), 1);
         let c = a.connections[0];
-        assert_eq!((c.below, c.above), (PartInstanceId(0), PartInstanceId(1)));
-        assert_eq!(c.studs, 8, "a 2x4 fully engaged");
+        assert_eq!((c.a, c.b), (PartInstanceId(0), PartInstanceId(1)));
+        assert_eq!(c.count, 8, "a 2x4 fully engaged");
         assert!(a.floating.is_empty());
     }
 

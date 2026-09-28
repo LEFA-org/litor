@@ -152,6 +152,23 @@ pub fn pick_exact(
     mesh_of: impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
     ray: &Ray,
 ) -> Option<Hit> {
+    pick_exact_where(model, extent_of, mesh_of, ray, |_| true)
+}
+
+/// The same, looking only at the parts `allow` says are there.
+///
+/// A hidden part must be **invisible to the cursor**, not merely discarded
+/// after the fact: a builder who hides the shell to reach the frame underneath
+/// expects to click the frame, and a pick that returns the shell and is then
+/// thrown away returns nothing at all. The test runs before any box work, so
+/// what is not shown costs nothing to skip.
+pub fn pick_exact_where(
+    model: &Model,
+    extent_of: impl Fn(PartId) -> Extent,
+    mesh_of: impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+    ray: &Ray,
+    allow: impl Fn(&PartInstance) -> bool,
+) -> Option<Hit> {
     // The box a part is narrowed by is the mesh's own, not its footprint. A
     // part's *footprint* is not what it occupies — a brick's studs stand above
     // it, and "Brick 2 x 4 with Studs on Side" is two studs deep by name and
@@ -171,6 +188,9 @@ pub fn pick_exact(
 
     let mut candidates: Vec<(f32, &PartInstance, Extent, Face, bool)> = Vec::new();
     for inst in model.iter() {
+        if !allow(inst) {
+            continue;
+        }
         let (extent, has_mesh, lo, hi) = *shapes.entry(inst.part).or_insert_with(|| {
             let extent = extent_of(inst.part);
             match mesh_of(inst.part) {

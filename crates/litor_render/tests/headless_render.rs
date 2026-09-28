@@ -330,7 +330,7 @@ fn render_stacked_trans(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Fr
     // exact diameter of the stud that goes into it, and that contact is what
     // the depth buffer has to be told about. The procedural stand-in has no
     // tubes, so it cannot show the bug.
-    let catalog = Catalog::with_default_ldraw();
+    let catalog = Catalog::shared();
     if !catalog.has_ldraw() {
         return None;
     }

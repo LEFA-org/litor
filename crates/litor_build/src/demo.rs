@@ -30,6 +30,9 @@ pub const SAMPLE_FILE: &str = "gao-icarus.io";
 pub struct Sample {
     pub workspace: Workspace,
     pub status: String,
+    /// Parts the file names that no library on this machine has, and where
+    /// they belong. See [`crate::import::MissingPart`].
+    pub missing: Vec<crate::import::MissingPart>,
 }
 
 /// The sample file, if it can be found.
@@ -74,13 +77,18 @@ pub fn sample(catalog: &Catalog) -> Sample {
             format!("{name}: only {} of {wanted} parts are in the catalog", report.placed),
         );
     }
-    Sample { workspace, status: format!("{name} — {}", report.summary()) }
+    Sample {
+        workspace,
+        status: format!("{name} — {}", report.summary()),
+        missing: report.missing_at,
+    }
 }
 
 fn fallback(catalog: &Catalog, why: String) -> Sample {
     Sample {
         workspace: tower(catalog),
         status: format!("Demo tower loaded — {why}."),
+        missing: Vec::new(),
     }
 }
 
@@ -186,8 +194,8 @@ mod sample_tests {
 
     /// The shipped sample plus a library to draw it with — both optional, so
     /// the tests that need them say so rather than failing on a bare checkout.
-    fn ldraw() -> Option<Catalog> {
-        let c = Catalog::with_default_ldraw();
+    fn ldraw() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
         (c.has_ldraw() && sample_path().is_some()).then_some(c)
     }
 
@@ -208,11 +216,18 @@ mod sample_tests {
         // Official LDraw alone reaches 2,644: twenty-seven references are to
         // parts that are still uncertified, or are Studio's own `bl_` numbers.
         // With Studio's uncertified library also on the machine that falls to
-        // seven — all of them `bl_7510`, which is in no library here at all.
+        // seven — all of them `bl_7510`, "Technic, Brick Modified 1 x 2 with
+        // Hole and Ball Socket", a 2026 part that no LDraw library has yet
+        // and that Studio's bundled copy predates. Drop that one file into
+        // the parts directory and the whole model arrives.
         //
-        // Both numbers are exact. A range would hide an importer that started
+        // Every number is exact. A range would hide an importer that started
         // losing parts, which is the whole thing this is here to catch.
-        let expected = if catalog.unofficial_count() > 0 { 2_664 } else { 2_644 };
+        let expected = match (catalog.find("bl_7510").is_some(), catalog.unofficial_count() > 0) {
+            (true, _) => 2_671,
+            (false, true) => 2_664,
+            (false, false) => 2_644,
+        };
         assert_eq!(s.workspace.model().len(), expected, "{}", s.status);
         assert_eq!(s.workspace.model().steps().len(), 19);
         assert!(s.status.contains("gao-icarus.io"), "{}", s.status);

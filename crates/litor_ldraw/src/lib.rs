@@ -28,6 +28,7 @@ pub mod connectors;
 pub mod normals;
 pub mod receptacles;
 pub mod parse;
+mod scan_cache;
 
 pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
 pub use connectors::{Connector, ConnectorKind};
@@ -220,6 +221,10 @@ pub struct Library {
     parts_dirs: Vec<PathBuf>,
     /// Lower-cased relative name → path, searched parts/ then p/ then models/.
     index: HashMap<String, PathBuf>,
+    /// A hash of every file the index walk saw, which is what decides whether
+    /// a stored scan still describes this library. See the `scan_cache`
+    /// module.
+    fingerprint: scan_cache::Fingerprint,
     cache: Mutex<HashMap<String, Arc<ParsedFile>>>,
     colors: ColorTable,
 }
@@ -260,6 +265,7 @@ impl Library {
         let mut index = HashMap::new();
         let mut parts_dirs = Vec::new();
         let mut kept: Vec<PathBuf> = Vec::new();
+        let mut fingerprint = scan_cache::Fingerprint::default();
 
         // Order is everything here: the first insert of a name wins, so the
         // primary root is indexed before any extra, and within a root parts/
@@ -276,7 +282,8 @@ impl Library {
             }
         }
 
-        for base_root in &roots {
+        for (n, base_root) in roots.iter().enumerate() {
+            fingerprint.add_root(n, base_root);
             for dir in ["parts", "p", "models"] {
                 let base = base_root.join(dir);
                 if !base.is_dir() {
@@ -285,7 +292,7 @@ impl Library {
                 if dir == "parts" {
                     parts_dirs.push(base.clone());
                 }
-                collect(&base, &base, &mut index)?;
+                collect(&base, &base, &mut index, &mut fingerprint)?;
             }
         }
 
@@ -299,6 +306,7 @@ impl Library {
             extras: kept,
             parts_dirs,
             index,
+            fingerprint,
             cache: Mutex::new(HashMap::new()),
             colors,
         })
@@ -434,7 +442,21 @@ impl Library {
     /// one, and `3001.dat` — the 2 x 4 brick — is not among them. LDraw's rule
     /// for the rest is that the category is the description's first word, which
     /// is [`ScannedPart::category_or_inferred`].
+    ///
+    /// The result is cached on disk against a fingerprint of the library, so
+    /// only the first call in a while pays for it. `LITOR_NO_SCAN_CACHE=1`
+    /// turns that off; see the `scan_cache` module for how it is invalidated.
     pub fn scan_parts(&self) -> Vec<ScannedPart> {
+        if let Some(cached) = scan_cache::load(self.fingerprint) {
+            return cached;
+        }
+        let scanned = self.scan_parts_uncached();
+        scan_cache::store(self.fingerprint, &scanned);
+        scanned
+    }
+
+    /// Read every part header, which is what the cache exists to avoid.
+    fn scan_parts_uncached(&self) -> Vec<ScannedPart> {
         use std::io::{BufRead, BufReader};
 
         /// `!CATEGORY` sits in the header; there is no need to read the body.
@@ -654,17 +676,31 @@ fn read_lossy(path: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
 }
 
-fn collect(base: &Path, dir: &Path, out: &mut HashMap<String, PathBuf>) -> Result<(), Error> {
+/// Index one directory tree, folding what it holds into `fingerprint`.
+///
+/// The walk already had to ask each entry whether it was a directory, so the
+/// length and modification time come out of a `stat` that was being paid for
+/// anyway — the fingerprint is very nearly free. `metadata` rather than
+/// `DirEntry::metadata` because the old `is_dir` followed symlinks and a
+/// library may well be assembled out of them.
+fn collect(
+    base: &Path,
+    dir: &Path,
+    out: &mut HashMap<String, PathBuf>,
+    fingerprint: &mut scan_cache::Fingerprint,
+) -> Result<(), Error> {
     for entry in std::fs::read_dir(dir).map_err(Error::Io)? {
         let path = entry.map_err(Error::Io)?.path();
-        if path.is_dir() {
-            collect(base, &path, out)?;
+        let Ok(md) = std::fs::metadata(&path) else { continue };
+        if md.is_dir() {
+            collect(base, &path, out, fingerprint)?;
         } else if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("dat") || e.eq_ignore_ascii_case("ldr"))
             && let Ok(rel) = path.strip_prefix(base)
         {
             let key = rel.to_string_lossy().replace('\\', "/").to_lowercase();
+            fingerprint.add(&key, md.len(), scan_cache::mtime_nanos(&md));
             out.entry(key).or_insert(path);
         }
     }

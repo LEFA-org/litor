@@ -93,7 +93,7 @@ pub fn show(
                     ui.set_min_width(420.0);
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         changed = match window.section {
-                            Section::General => general(ui, chrome),
+                            Section::General => general(ui, chrome, settings),
                             Section::Build => build(ui, chrome, settings),
                             Section::Parts => parts(ui, chrome, settings),
                             Section::Viewport => viewport(ui, settings),
@@ -101,7 +101,7 @@ pub fn show(
                             Section::Analyze => analyze(ui, chrome, settings),
                             Section::Photo => photo(ui, chrome, settings),
                             Section::Input => input(ui, chrome),
-                            Section::Files => files(ui, chrome),
+                            Section::Files => files(ui, chrome, settings),
                             Section::Advanced => advanced(ui, chrome, settings, catalog),
                         };
                     });
@@ -114,15 +114,33 @@ pub fn show(
 
 fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(text).strong().color(MUTED).size(11.0));
+    ui.label(RichText::new(text).color(MUTED).size(crate::theme::text::LABEL));
     ui.add_space(2.0);
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).color(MUTED).italics().size(11.0));
+    ui.label(RichText::new(text).color(MUTED).size(crate::theme::text::LABEL));
 }
 
-fn general(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
+fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
+    let mut changed = false;
+
+    heading(ui, "FILES");
+    chrome.live(ui, |ui| {
+        ui.label("Where Save As starts looking");
+        changed |= ui
+            .add(
+                egui::TextEdit::singleline(&mut settings.general.project_directory)
+                    .hint_text("Leave empty for your documents folder")
+                    .desired_width(ui.available_width()),
+            )
+            .changed();
+    });
+    note(
+        ui,
+        &format!("Projects open from {}", settings.general.resolved_directory().display()),
+    );
+
     heading(ui, "APPEARANCE");
     chrome.planned(ui, Tier::P2, |ui| {
         let mut theme = 2;
@@ -141,8 +159,7 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
         ui.checkbox(&mut restore, "Restore previous project");
         ui.checkbox(&mut restore, "Open last used workspace");
     });
-    note(ui, "Nothing here is wired up yet; the switch in Advanced tints what is.");
-    false
+    changed
 }
 
 fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
@@ -213,8 +230,17 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     );
 
     heading(ui, "GIZMO");
-    chrome.planned(ui, Tier::P0, |ui| {
-        let mut local = true;
+    note(
+        ui,
+        "Drag an arrow to move the selection by one grid step at a time, or \
+         the ring to turn it a quarter at a time. Hold Alt while dragging for \
+         single LDU. Esc puts it back.",
+    );
+    // Global against local is a permutation of the world axes while rotations
+    // are the 24 lattice ones, so "local" only means something once free
+    // angles do.
+    chrome.planned(ui, Tier::P1, |ui| {
+        let mut local = false;
         ui.horizontal(|ui| {
             ui.selectable_value(&mut local, false, "Global");
             ui.selectable_value(&mut local, true, "Local");
@@ -222,7 +248,6 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
         let mut size = 100.0;
         ui.add(egui::Slider::new(&mut size, 50.0..=200.0).suffix("%").text("size"));
     });
-    note(ui, "The gizmo is drawn but cannot be grabbed yet.");
     changed
 }
 
@@ -265,15 +290,11 @@ fn parts(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     changed |= ui.checkbox(&mut p.show_thumbnail, "Thumbnail").changed();
     changed |= ui.checkbox(&mut p.show_number, "Part number").changed();
     changed |= ui.checkbox(&mut p.show_name, "Name").changed();
-    ui.horizontal(|ui| {
-        ui.label("Maximum results");
-        let mut max = p.max_results as u32;
-        if ui.add(egui::DragValue::new(&mut max).range(20..=2000).speed(10)).changed() {
-            p.max_results = max as usize;
-            changed = true;
-        }
-    });
-    note(ui, "The catalog holds 20,000 parts; the browser is search-first.");
+    note(
+        ui,
+        "The browser lists every match. There is no cap to raise: only the \
+         rows on screen are drawn.",
+    );
     changed
 }
 
@@ -369,17 +390,18 @@ fn photo(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
         &format!("Photographs go to {}", settings.photo.resolved_directory().display()),
     );
 
-    chrome.planned(ui, Tier::P0, |ui| {
-        let mut ask = false;
-        ui.checkbox(&mut ask, "Ask where to save every photo");
-        let mut format = 0;
-        ui.horizontal(|ui| {
-            ui.label("Format");
-            ui.selectable_value(&mut format, 0, "PNG");
-            ui.selectable_value(&mut format, 1, "WebP");
-        });
+    chrome.live(ui, |ui| {
+        changed |= ui
+            .checkbox(&mut settings.photo.ask_where, "Ask where to save every photo")
+            .on_hover_text("Off, the generated name goes into the folder above")
+            .changed();
     });
-    note(ui, "A file dialog needs a native picker; PNG is what is written today.");
+    note(
+        ui,
+        "The format is part of the photograph, not of the preferences — it is in \
+         the PHOTO panel, so a saved shot remembers it. Typing an extension in \
+         the save dialog overrides it.",
+    );
 
     heading(ui, "RENDERING");
     chrome.planned(ui, Tier::P1, |ui| {
@@ -421,21 +443,36 @@ fn input(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
     false
 }
 
-fn files(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
-    heading(ui, "AUTOSAVE");
-    chrome.planned(ui, Tier::P1, |ui| {
-        let mut on = false;
-        ui.checkbox(&mut on, "Autosave");
-        let mut minutes = 2;
-        ui.add(egui::DragValue::new(&mut minutes).range(1..=60).suffix(" min"));
-        let mut backups = 10;
+fn files(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
+    let mut changed = false;
+    let f = &mut settings.files;
+
+    heading(ui, "RECOVERY");
+    chrome.live(ui, |ui| {
+        changed |= ui
+            .checkbox(&mut f.autosave, "Keep a recovery copy of unsaved work")
+            .on_hover_text("Written while you are not doing anything, and deleted the moment you save")
+            .changed();
         ui.horizontal(|ui| {
-            ui.label("Backups kept");
-            ui.add(egui::DragValue::new(&mut backups).range(1..=100));
+            ui.label("Every");
+            changed |= ui
+                .add(egui::DragValue::new(&mut f.interval_minutes).range(1..=60).suffix(" min"))
+                .changed();
+        });
+        ui.horizontal(|ui| {
+            ui.label("Sessions kept aside");
+            changed |= ui
+                .add(egui::DragValue::new(&mut f.keep_backups).range(1..=100))
+                .on_hover_text("How many 'keep for later' copies to hold on to")
+                .changed();
         });
     });
-    note(ui, "Saving is manual today: File > Save writes a .litor file.");
-    false
+    note(
+        ui,
+        "This is not a substitute for saving: it is what is offered back if \
+         Litor stops without warning. File, Save still writes the .litor file.",
+    );
+    changed
 }
 
 fn advanced(
@@ -459,7 +496,7 @@ fn advanced(
                     ui.label(RichText::new(text).monospace().size(10.0));
                 }
                 None => {
-                    ui.label(RichText::new("not found").italics().color(MUTED).size(10.0));
+                    ui.label(RichText::new("not found").color(MUTED).size(10.0));
                 }
             }
         });
@@ -512,9 +549,13 @@ fn advanced(
         .checkbox(&mut a.implementation_status, "Tint controls by whether they are wired up")
         .on_hover_text("Green is working; red, amber and grey are P0, P1 and P2 of the checklist")
         .changed();
+    note(
+        ui,
+        "Connector points and near misses are drawn from POSE, where the rig \
+         they explain is — see the checkboxes under the joint list.",
+    );
     chrome.planned(ui, Tier::P2, |ui| {
         let mut on = false;
-        ui.checkbox(&mut on, "Draw connector points");
         ui.checkbox(&mut on, "Draw collision bounds");
         ui.checkbox(&mut on, "Draw spatial hash cells");
     });

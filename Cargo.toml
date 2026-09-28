@@ -39,6 +39,22 @@ serde_json = "1"
 
 [profile.dev]
 opt-level = 1
+# A backtrace needs line tables; it does not need the full DWARF for wgpu,
+# naga and egui. Emitting and then linking that is the single largest constant
+# in an edit-build-test cycle here, and nothing in this workspace is debugged
+# by stepping through a dependency.
+#
+# Set `debug = true` while actually running a debugger over one.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+# Dependencies are compiled once and never stepped through.
+debug = false
+
+# `cargo test` builds with this, inheriting `dev` above. Tests here are not
+# microbenchmarks but they do chew through real geometry, so the inherited
+# opt-level earns its compile time; debug-assertions and overflow checks stay
+# on, because a test that does not check them is not worth running.
+[profile.test]
+opt-level = 1

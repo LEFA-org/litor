@@ -57,6 +57,18 @@ pub struct Lighting {
     pub shadow_strength: f32,
 }
 
+impl Lighting {
+    /// Whether this is still exactly what a preset gives.
+    ///
+    /// The preset chips used to be lit by `scene.lighting_preset == preset`,
+    /// which stays true after the lights have been edited — so the panel would
+    /// claim a setup was "Product Studio" when it no longer was. Comparing the
+    /// values cannot lie and costs nothing.
+    pub fn matches(&self, preset: LightingPreset) -> bool {
+        *self == preset.lighting()
+    }
+}
+
 /// Named lighting setups, per v0.2 §22.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LightingPreset {

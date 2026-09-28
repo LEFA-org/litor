@@ -1,0 +1,201 @@
+//! A pose must weigh the same whether you look at it or commit to it.
+//!
+//! ANALYZE and PHOTO used to read the model where the file put it while the
+//! viewport drew the model where the pose put it, so bending a limb out over
+//! the edge of the base moved the picture and moved nothing else. `Bake` was
+//! the only way to make the numbers agree with the screen, and baking is
+//! destructive.
+//!
+//! This is the test that keeps the two paths from drifting again: looking at a
+//! pose and committing to it must give the same analysis. It needs a real
+//! model with real joints, so it runs against the shipped sample and skips
+//! itself when no LDraw library is installed.
+
+use std::collections::HashMap;
+
+use litor_build::posed;
+
+fn close(a: f32, b: f32, tolerance: f32) -> bool {
+    (a - b).abs() <= tolerance
+}
+
+#[test]
+fn analysis_of_a_posed_model_equals_analysis_after_baking_it() {
+    let catalog = litor_parts::Catalog::shared();
+    if catalog.find("3001").is_none() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    let mut workspace = litor_build::demo::sample(&catalog).workspace;
+    let rig = workspace.rig(&catalog);
+    // A joint that carries enough of the model to move the centre of mass.
+    let Some(joint) = rig.joints.iter().max_by_key(|j| rig.moved_by(j.id).len()).copied() else {
+        eprintln!("nothing in the sample turns — skipping");
+        return;
+    };
+
+    let mut pose = litor_build::rig::Pose::default();
+    pose.set(&joint, [0.5, 0.0, 0.0]);
+    let moved = litor_build::rig::pose_transforms(workspace.model(), &rig, &pose);
+    assert!(!moved.is_empty(), "the joint moved nothing");
+
+    let view = posed::View::of(&catalog, workspace.model(), &moved, None);
+    let looked_at = workspace.analyze_posed(&catalog, &view);
+
+    workspace.apply_pose(&catalog, &moved);
+    let committed = workspace.analyze(&catalog);
+
+    assert_eq!(looked_at.part_count, committed.part_count);
+    assert!(
+        close(looked_at.total_weight_g, committed.total_weight_g, 0.01),
+        "{} vs {}",
+        looked_at.total_weight_g,
+        committed.total_weight_g
+    );
+    for k in 0..3 {
+        assert!(
+            close(looked_at.centre_of_mass[k], committed.centre_of_mass[k], 0.05),
+            "centre of mass {k}: {:?} vs {:?}",
+            looked_at.centre_of_mass,
+            committed.centre_of_mass
+        );
+    }
+    assert_eq!(
+        looked_at.support_polygon.len(),
+        committed.support_polygon.len(),
+        "support polygon"
+    );
+    // Baking turns every posed part into an ordinary free placement, so the
+    // *balance verdict* is the one thing that may legitimately differ — and
+    // the whole point of `View::moved` is that looking at the pose keeps the
+    // verdict the committed model has lost.
+    assert!(
+        looked_at.free_parts <= committed.free_parts,
+        "looking at a pose must not make more parts look imported: {} vs {}",
+        looked_at.free_parts,
+        committed.free_parts
+    );
+}
+
+#[test]
+fn a_pose_moves_the_centre_of_mass() {
+    // The symptom the whole change exists for. Without it the test above
+    // would pass on a pose that does nothing.
+    let catalog = litor_parts::Catalog::shared();
+    if catalog.find("3001").is_none() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let rig = workspace.rig(&catalog);
+    let Some(joint) = rig.joints.iter().max_by_key(|j| rig.moved_by(j.id).len()).copied() else {
+        return;
+    };
+
+    let still = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
+    let before = workspace.analyze_posed(&catalog, &still);
+
+    let mut pose = litor_build::rig::Pose::default();
+    pose.set(&joint, [0.5, 0.0, 0.0]);
+    let moved = litor_build::rig::pose_transforms(workspace.model(), &rig, &pose);
+    let view = posed::View::of(&catalog, workspace.model(), &moved, None);
+    let after = workspace.analyze_posed(&catalog, &view);
+
+    let shift = (0..3)
+        .map(|k| (after.centre_of_mass[k] - before.centre_of_mass[k]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(shift > 0.5, "turning {} parts moved the centre of mass by {shift} LDU", moved.len());
+    assert_eq!(after.posed_parts, moved.len());
+}
+
+#[test]
+fn an_empty_pose_analyses_exactly_as_the_model_does() {
+    let catalog = litor_parts::Catalog::shared();
+    if catalog.find("3001").is_none() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let view = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
+    let through_view = workspace.analyze_posed(&catalog, &view);
+    let direct = workspace.analyze(&catalog);
+    assert_eq!(through_view.part_count, direct.part_count);
+    assert_eq!(through_view.posed_parts, 0);
+    assert!(
+        (through_view.total_weight_g - direct.total_weight_g).abs() < 0.01,
+        "the same parts weigh the same"
+    );
+
+    // The two paths deliberately disagree about connectivity, and this is the
+    // measurement that says by how much. `analyze` walks the stud lattice and
+    // can only see one brick squarely on another; `analyze_posed` asks the
+    // connector engine, which reads studs, pins and axles off the library's
+    // own primitives and does not care what angle a part sits at.
+    assert!(
+        through_view.connections.len() > direct.connections.len(),
+        "the connector engine sees more than the stud walk: {} vs {}",
+        through_view.connections.len(),
+        direct.connections.len()
+    );
+    assert!(
+        through_view.free_parts < direct.free_parts / 10,
+        "and leaves far less unexamined: {} vs {}",
+        through_view.free_parts,
+        direct.free_parts
+    );
+    assert!(!through_view.groups.is_empty(), "and says what holds together");
+}
+
+#[test]
+fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
+    // The measured answer to "promote clips and balls to connectors". The
+    // promotion itself was refused — see `examples/port_geometry` — because
+    // no rule for *where* a clip is on its part is within the two LDU a
+    // connector has to hit. The rig finds them anyway by measuring pairs, and
+    // this is what handing that to the connection graph is worth.
+    let catalog = litor_parts::Catalog::shared();
+    if catalog.find("3001").is_none() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let rig = workspace.rig(&catalog);
+    let view = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
+
+    let joined: Vec<litor_build::analyze::Joined> = rig
+        .links
+        .iter()
+        .filter(|l| {
+            matches!(
+                l.verdict,
+                litor_build::rig::LinkVerdict::Rigid
+                    | litor_build::rig::LinkVerdict::Joint
+                    | litor_build::rig::LinkVerdict::Locked
+            )
+        })
+        .map(|l| (l.parts.0, l.parts.1, litor_snap::Freedom::Fixed))
+        .collect();
+    assert!(!joined.is_empty(), "the rig found nothing to hand over");
+
+    let without = workspace.analyze_posed(&catalog, &view);
+    let with = workspace.analyze_posed_with(&catalog, &view, &joined);
+
+    assert!(
+        with.connections.len() > without.connections.len(),
+        "more joins: {} vs {}",
+        with.connections.len(),
+        without.connections.len()
+    );
+    assert!(
+        with.groups.len() < without.groups.len() / 2,
+        "and far fewer separate groups: {} vs {}",
+        with.groups.len(),
+        without.groups.len()
+    );
+    assert!(
+        with.floating.len() < without.floating.len(),
+        "and less floating: {} vs {}",
+        with.floating.len(),
+        without.floating.len()
+    );
+}

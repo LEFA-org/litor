@@ -92,6 +92,8 @@ impl RotationStep {
 /// them — a design you cannot interact with tells you very little.
 #[derive(Debug, Clone)]
 pub struct Draft {
+    /// The name being typed for a new or renamed assembly.
+    pub submodel_name: String,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
     pub local_axis: bool,
@@ -116,6 +118,7 @@ impl Default for Draft {
         Self {
             left_tab: LeftTab::default(),
             right_tab: RightTab::default(),
+            submodel_name: String::new(),
             local_axis: false,
             rotation_step: RotationStep::default(),
             grid_studs: 1.0,
@@ -159,10 +162,11 @@ pub fn transform(
     draft: &mut Draft,
     position: Option<[f32; 3]>,
     rotation: Option<f32>,
-) {
-    section(ui, "TRANSFORM");
+) -> Option<TransformAction> {
+    section(ui, "transform");
+    let mut action = None;
 
-    chrome.planned(ui, Tier::P0, |ui| {
+    chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut draft.local_axis, false, "Global");
             ui.selectable_value(&mut draft.local_axis, true, "Local");
@@ -171,63 +175,112 @@ pub fn transform(
 
     ui.add_space(4.0);
     let mut xyz = position.unwrap_or([0.0; 3]);
-    chrome.planned(ui, Tier::P0, |ui| {
+    chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Pos").color(super::MUTED).size(11.0));
-            for (label, value) in ["X", "Y", "Z"].into_iter().zip(xyz.iter_mut()) {
+            let mut committed = false;
+            for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let unit = if label == "Y" { " pl" } else { " st" };
-                ui.add_enabled(
+                let response = ui.add_enabled(
                     position.is_some(),
-                    egui::DragValue::new(value)
+                    egui::DragValue::new(&mut xyz[index])
                         .prefix(format!("{label} "))
                         .suffix(unit)
                         .speed(if label == "Y" { 1.0 } else { draft.grid_studs }),
                 );
+                // **On commit, not on change.** A `DragValue` fires `changed`
+                // for every pixel of a drag, and acting on that writes one
+                // undo entry per pixel.
+                committed |= response.drag_stopped() || response.lost_focus();
+            }
+            if committed {
+                action = Some(TransformAction::SetPosition(xyz));
             }
         });
     });
 
     let mut degrees = rotation.unwrap_or(0.0);
-    chrome.planned(ui, Tier::P0, |ui| {
+    chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Rot").color(super::MUTED).size(11.0));
-            ui.add_enabled(
+            let response = ui.add_enabled(
                 rotation.is_some(),
-                egui::DragValue::new(&mut degrees)
-                    .suffix("°")
-                    .speed(draft.rotation_step.degrees()),
+                egui::DragValue::new(&mut degrees).suffix("°").speed(90.0),
             );
+            if response.drag_stopped() || response.lost_focus() {
+                action = Some(TransformAction::SetRotation(degrees));
+            }
         });
     });
 
     ui.add_space(4.0);
     ui.label(RichText::new("Step").color(super::MUTED).size(11.0));
-    chrome.planned(ui, Tier::P0, |ui| {
+    // 45, 5 and 1 degrees are not on the build lattice: a part turned by one
+    // of them becomes a free placement, which takes it out of the connection
+    // engine's reach. That has to be a decision, not the side effect of
+    // nudging a number.
+    chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal_wrapped(|ui| {
             for step in RotationStep::ALL {
                 ui.selectable_value(&mut draft.rotation_step, step, step.label());
             }
         });
     });
+    action
+}
+
+/// What the numeric panel asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransformAction {
+    /// Studs across, plates up, studs deep — the units the panel shows.
+    SetPosition([f32; 3]),
+    /// Degrees about Y. Snapped to a quarter turn by the caller, because that
+    /// is all the lattice has.
+    SetRotation(f32),
 }
 
 /// Selection menu — the checklist's section 2.
-pub fn selection_menu(ui: &mut Ui, chrome: &Chrome, has_selection: bool) {
-    section(ui, "SELECT");
+pub fn selection_menu(
+    ui: &mut Ui,
+    chrome: &Chrome,
+    has_selection: bool,
+) -> Option<SelectBy> {
+    section(ui, "select");
+    let mut action = None;
     ui.add_enabled_ui(has_selection, |ui| {
-        for (label, tier) in [
-            ("By colour", Tier::P0),
-            ("By type", Tier::P0),
-            ("By type + colour", Tier::P0),
-            ("Connected", Tier::P0),
-            ("By submodel", Tier::P1),
-            ("By visibility", Tier::P1),
-        ] {
-            chrome.planned(ui, tier, |ui| {
+        chrome.live(ui, |ui| {
+            for (label, by) in [
+                ("By colour", SelectBy::Colour),
+                ("By type", SelectBy::Type),
+                ("By type + colour", SelectBy::TypeAndColour),
+                ("Connected", SelectBy::Connected),
+            ] {
+                if ui
+                    .add_sized([ui.available_width(), 20.0], egui::Button::new(label))
+                    .clicked()
+                {
+                    action = Some(by);
+                }
+            }
+        });
+        for label in ["By submodel", "By visibility"] {
+            chrome.planned(ui, Tier::P1, |ui| {
                 let _ = ui.add_sized([ui.available_width(), 20.0], egui::Button::new(label));
             });
         }
     });
+    action
+}
+
+/// Grow the selection to everything that matches it in some way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectBy {
+    Colour,
+    Type,
+    TypeAndColour,
+    /// Everything the rig says moves with it — which knows about pins, clips
+    /// and balls, where the stud-stacking connection count does not.
+    Connected,
 }
 
 /// What the submodel panel wants done.
@@ -236,6 +289,12 @@ pub enum SubmodelAction {
     /// Make this the assembly being worked on, or clear it when it is already.
     Focus(litor_model::SubmodelId),
     Isolate(bool),
+    /// Make a new assembly, inside the one in focus when there is one.
+    New,
+    /// Rename the assembly in focus to what the box says.
+    Rename,
+    /// Put the selection into the assembly in focus.
+    MoveSelection,
 }
 
 /// Submodel tree — checklist section 11.
@@ -249,16 +308,44 @@ pub fn submodels(
     model: &litor_model::Model,
     active: Option<litor_model::SubmodelId>,
     isolate: bool,
+    name: &mut String,
+    has_selection: bool,
 ) -> Option<SubmodelAction> {
     let mut action = None;
 
-    section(ui, "SUBMODELS");
-    chrome.planned(ui, Tier::P1, |ui| {
+    section(ui, "submodels");
+    chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
-            let _ = ui.button("New");
-            let _ = ui.button("Edit");
-            let _ = ui.button("Release");
+            if ui
+                .button("New")
+                .on_hover_text("A new assembly, inside the one in focus")
+                .clicked()
+            {
+                action = Some(SubmodelAction::New);
+            }
+            if ui
+                .add_enabled(active.is_some(), egui::Button::new("Rename"))
+                .on_hover_text("Rename the assembly in focus to the name typed below")
+                .clicked()
+            {
+                action = Some(SubmodelAction::Rename);
+            }
+            if ui
+                .add_enabled(active.is_some() && has_selection, egui::Button::new("Move here"))
+                .on_hover_text("Put the selected parts into the assembly in focus")
+                .clicked()
+            {
+                action = Some(SubmodelAction::MoveSelection);
+            }
         });
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .hint_text("Assembly name")
+                .desired_width(ui.available_width()),
+        );
+    });
+    chrome.planned(ui, Tier::P1, |ui| {
+        let _ = ui.button("Release instance");
     });
 
     ui.add_space(4.0);
@@ -310,7 +397,7 @@ pub fn submodels(
 /// looking at the front, one at the side, one from above. The controls are the
 /// ones that make an image usable as a guide rather than a picture.
 pub fn reference(ui: &mut Ui, chrome: &Chrome, draft: &mut Draft) {
-    super::section(ui, "PLANES");
+    super::section(ui, "planes");
     for (index, plane) in ["Front", "Side", "Top"].into_iter().enumerate() {
         chrome.planned(ui, Tier::P1, |ui| {
             ui.horizontal(|ui| {
@@ -327,7 +414,7 @@ pub fn reference(ui: &mut Ui, chrome: &Chrome, draft: &mut Draft) {
     }
     super::empty_note(ui, "JPG or PNG. Nothing loaded yet.");
 
-    super::section(ui, "PLACEMENT");
+    super::section(ui, "placement");
     chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Offset").color(super::MUTED).size(11.0));

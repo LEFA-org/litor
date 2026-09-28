@@ -40,6 +40,70 @@ fn main() {
         );
         let depth = rig.tree().iter().map(|(_, d, _)| *d).max().unwrap_or(0);
         println!("  tree depth {depth}, {} segments reachable", rig.tree().len());
+        let root = rig.roots[0];
+        // Segments nothing can move: a root with no joints under it.
+        let mut islands = 0;
+        let mut island_parts = 0;
+        for r in &rig.roots {
+            if rig.children_of(*r).is_empty() {
+                islands += 1;
+                island_parts += rig.segment(*r).map_or(0, |s| s.parts.len());
+            }
+        }
+        println!("  islands: {islands} segments, {island_parts} parts move with nothing");
+        println!("  --- segments");
+        let mut segs: Vec<_> = rig.segments.iter().collect();
+        segs.sort_by_key(|s| std::cmp::Reverse(s.parts.len()));
+        for seg in segs.iter().take(14) {
+            println!(
+                "    {:>4} parts  {}{}",
+                seg.parts.len(),
+                if seg.name.is_empty() { "(unnamed)" } else { &seg.name },
+                if rig.roots.contains(&seg.id) { "  ROOT" } else { "" }
+            );
+        }
+        println!("  --- joints in detail");
+        for j in &rig.joints {
+            let d = |id: litor_model::PartInstanceId| {
+                let inst = model.get(id).unwrap();
+                let pj = catalog.joint(inst.part).unwrap();
+                let seg = rig.segment_of(id).unwrap();
+                format!(
+                    "{} {:?} seg{} ({} parts){}",
+                    catalog.designation(inst.part),
+                    pj.sex.unwrap(),
+                    seg.0,
+                    rig.segment(seg).unwrap().parts.len(),
+                    if seg == root { " ROOT" } else { "" }
+                )
+            };
+            println!(
+                "    parent seg{} child seg{} | {} <-> {}",
+                j.parent.0,
+                j.child.0,
+                d(j.parts.0),
+                d(j.parts.1)
+            );
+        }
+        let mut female_off_root = 0;
+        for j in &rig.joints {
+            for id in [j.parts.0, j.parts.1] {
+                let Some(inst) = model.get(id) else { continue };
+                let Some(pj) = catalog.joint(inst.part) else { continue };
+                if pj.sex == Some(litor_parts::joints::Sex::Female)
+                    && rig.segment_of(id) != Some(root)
+                {
+                    female_off_root += 1;
+                    println!(
+                        "    female {} in segment of {} parts, not the root",
+                        catalog.designation(inst.part),
+                        rig.segment_of(id).and_then(|s| rig.segment(s)).map_or(0, |s| s.parts.len())
+                    );
+                }
+            }
+        }
+        println!("  sockets not in the root segment: {female_off_root}");
+
         for joint in rig
             .joints
             .iter()
@@ -93,6 +157,23 @@ fn main() {
                 })
             };
             let away = gap(joint.parts.0).unwrap_or(0.0).max(gap(joint.parts.1).unwrap_or(0.0));
+            // For a ball: how long the neck this axis is measured over is. A
+            // pivot sitting on the part's own centre gives a noisy direction.
+            if joint.port == litor_parts::joints::Port::Ball
+                || joint.port == litor_parts::joints::Port::Socket
+            {
+                for id in [joint.parts.0, joint.parts.1] {
+                    let Some(inst) = model.get(id) else { continue };
+                    if catalog.joint(inst.part).and_then(|j| j.sex)
+                        != Some(litor_parts::joints::Sex::Male)
+                    {
+                        continue;
+                    }
+                    let b = inst.aabb(catalog.size(inst.part).extent());
+                    let centre = glam::Vec3::from(b.center());
+                    println!("      neck {:.1} LDU", (joint.pivot - centre).length());
+                }
+            }
             println!(
                 "    {:<6} moving side {:<12} {}moves {:>4} parts · {:>4.1} LDU off · axis {:>5.2},{:>5.2},{:>5.2}{}",
                 joint.port.label(),

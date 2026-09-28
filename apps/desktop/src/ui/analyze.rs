@@ -32,16 +32,17 @@ pub fn panel(
     analysis: &Analysis,
     bounds: Option<([f32; 3], [f32; 3])>,
     units: crate::settings::Analyze,
+    log: &[litor_build::revision::BuildLogRecord],
 ) {
     egui::ScrollArea::vertical().id_salt("litor.analyze").show(ui, |ui| {
-        section(ui, "MODEL");
+        section(ui, "model");
         chrome.live(ui, |ui| {
             kv(ui, "Parts", &super::thousands(analysis.part_count as u64));
             kv(ui, "Batches", &analysis.distinct_batches.to_string());
             kv(ui, "Total weight", &weight(analysis.total_weight_g, units.weight));
         });
 
-        section(ui, "DIMENSIONS");
+        section(ui, "dimensions");
         match bounds {
             Some((min, max)) => chrome.live(ui, |ui| {
                 let size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
@@ -74,11 +75,14 @@ pub fn panel(
             None => super::empty_note(ui, "Nothing built yet."),
         }
 
-        section(ui, "CONNECTIVITY");
+        section(ui, "connectivity");
         chrome.live(ui, |ui| {
             kv(ui, "Connections", &analysis.connections.len().to_string());
-            let studs: u32 = analysis.connections.iter().map(|c| c.studs).sum();
-            kv(ui, "Studs engaged", &studs.to_string());
+            let engaged: u32 = analysis.connections.iter().map(|c| c.count).sum();
+            kv(ui, "Connectors engaged", &engaged.to_string());
+            if analysis.groups.len() > 1 {
+                kv(ui, "Separate groups", &analysis.groups.len().to_string());
+            }
         });
         if !analysis.floating.is_empty() {
             ui.label(
@@ -101,15 +105,36 @@ pub fn panel(
                 .size(11.0),
             );
         }
-        chrome.planned(ui, Tier::P1, |ui| {
-            kv_pending(ui, "Disconnected groups");
-            let _ = ui.add_sized(
-                [ui.available_width(), 22.0],
-                egui::Button::new("Highlight disconnected"),
+        // A posed part is off the lattice too, and for a reason this knows
+        // about — so it is counted apart from the imported ones and the
+        // balance verdict below still means something.
+        if analysis.posed_parts > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} part(s) moved by the pose — weighed where they are now",
+                    analysis.posed_parts
+                ))
+                .color(super::MUTED)
+                .size(11.0),
             );
+        }
+        chrome.live(ui, |ui| {
+            match analysis.groups.len() {
+                0 | 1 => {}
+                n => {
+                    ui.label(
+                        RichText::new(format!(
+                            "{n} separate groups — the largest holds {} part(s)",
+                            analysis.groups.first().map_or(0, Vec::len)
+                        ))
+                        .color(super::WARN)
+                        .size(11.0),
+                    );
+                }
+            }
         });
 
-        section(ui, "BALANCE");
+        section(ui, "balance");
         chrome.live(ui, |ui| {
             kv(
                 ui,
@@ -130,16 +155,28 @@ pub fn panel(
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Balance").color(super::MUTED).size(12.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(verdict).color(tint).strong().size(12.0));
+                    ui.label(RichText::new(verdict).color(tint).size(crate::theme::text::BODY));
                 });
             });
             if !matches!(analysis.balance, Balance::Unknown | Balance::Indeterminate) {
                 // §21.1: a signed margin in millimetres, never a percentage.
                 kv(ui, "Margin", &format!("{:+.1} mm", analysis.balance_margin_mm));
             }
+            // *Why* the verdict is what it is. Nothing on the ground is the
+            // whole reason for "No ground contact", and a narrow footprint is
+            // the whole reason for a negative margin — a dead end is easier to
+            // act on when it says which one it is.
+            kv(
+                ui,
+                "Ground contact",
+                &match analysis.ground_contacts {
+                    0 => "nothing".to_owned(),
+                    n => format!("{n} part(s), {:.0} mm2", analysis.support_area_mm2),
+                },
+            );
         });
 
-        section(ui, "LOAD");
+        section(ui, "load");
         chrome.planned(ui, Tier::P2, |ui| {
             kv_pending(ui, "Heaviest joint");
             kv_pending(ui, "Torque");
@@ -150,16 +187,68 @@ pub fn panel(
             );
         });
 
-        section(ui, "DISTRIBUTION");
+        section(ui, "distribution");
         chrome.planned(ui, Tier::P1, |ui| {
             super::empty_note(ui, "Weight by submodel, once submodels exist.");
         });
+
+        section(ui, "history");
+        chrome.live(ui, |ui| {
+            if log.is_empty() {
+                super::empty_note(
+                    ui,
+                    "Every save writes a revision here, with what changed in it. \
+                     File, Save revision attaches a note.",
+                );
+            }
+            for record in log.iter().rev().take(12) {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("r{}", record.revision))
+                            .monospace()
+                            .color(super::ACCENT)
+                            .size(11.0),
+                    );
+                    let s = &record.stats;
+                    let mut what = Vec::new();
+                    for (n, label) in [
+                        (s.added, "added"),
+                        (s.removed, "removed"),
+                        (s.moved, "moved"),
+                        (s.painted, "painted"),
+                        (s.restepped, "restepped"),
+                    ] {
+                        if n > 0 {
+                            what.push(format!("{n} {label}"));
+                        }
+                    }
+                    ui.label(
+                        RichText::new(if what.is_empty() {
+                            format!("{} parts", s.parts)
+                        } else {
+                            what.join(", ")
+                        })
+                        .color(super::MUTED)
+                        .size(11.0),
+                    );
+                });
+                if !record.note.is_empty() {
+                    ui.label(RichText::new(&record.note).size(11.0));
+                }
+            }
+        });
+        if !log.is_empty() {
+            super::empty_note(
+                ui,
+                "Kept beside the project. Nothing leaves this machine — there is \
+                 no service to send it to yet.",
+            );
+        }
 
         ui.add_space(8.0);
         ui.label(
             RichText::new("Simulation Estimate")
                 .color(super::MUTED)
-                .italics()
                 .size(10.0),
         );
     });

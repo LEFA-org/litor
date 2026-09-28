@@ -31,6 +31,11 @@ pub enum Sex {
     Female,
     /// The half that is received, and moves.
     Male,
+    /// Both at once: a part carrying a pin *and* a socket, such as
+    /// `79505 Technic Rotation Joint Disk with Pin and 2 Perpendicular Click
+    /// Rotation Ring Sockets`. Which half it is depends on what it is fitted
+    /// to, so it takes the opposite of whatever the other side is.
+    Either,
 }
 
 /// One end of a joint, as a part offers it.
@@ -51,6 +56,10 @@ pub enum Port {
     Hinge,
     /// A turntable half.
     Turntable,
+    /// A Technic pin in a hole. Unlike the rest, this one is not read off a
+    /// description — it comes from the connectors themselves, so its pivot and
+    /// its axis are measured rather than inferred.
+    Pin,
 }
 
 impl Port {
@@ -63,7 +72,39 @@ impl Port {
             Self::Click => "click hinge",
             Self::Hinge => "hinge",
             Self::Turntable => "turntable",
+            Self::Pin => "pin",
         }
+    }
+
+    /// Every kind of joint, for a menu that must not miss one.
+    pub const ALL: [Self; 8] = [
+        Self::Ball,
+        Self::Socket,
+        Self::Clip,
+        Self::Bar,
+        Self::Click,
+        Self::Hinge,
+        Self::Turntable,
+        Self::Pin,
+    ];
+
+    /// A name that goes in a file and comes back out. Unlike [`Port::label`]
+    /// this is not for reading, so it never changes.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ball => "ball",
+            Self::Socket => "socket",
+            Self::Clip => "clip",
+            Self::Bar => "bar",
+            Self::Click => "click",
+            Self::Hinge => "hinge",
+            Self::Turntable => "turntable",
+            Self::Pin => "pin",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.key() == key)
     }
 
     /// The ports this one joins onto.
@@ -79,6 +120,7 @@ impl Port {
             Self::Click => &[Self::Click],
             Self::Hinge => &[Self::Hinge],
             Self::Turntable => &[Self::Turntable],
+            Self::Pin => &[Self::Pin],
         }
     }
 
@@ -98,7 +140,7 @@ impl Port {
         match self {
             Self::Ball | Self::Bar => Some(Sex::Male),
             Self::Socket | Self::Clip => Some(Sex::Female),
-            Self::Click | Self::Hinge | Self::Turntable => None,
+            Self::Click | Self::Hinge | Self::Turntable | Self::Pin => None,
         }
     }
 }
@@ -133,12 +175,18 @@ pub fn joint_of(description: &str) -> Option<PartJoint> {
 /// thing that distinguishes them — and LDraw does name them consistently.
 fn sex_from(description: &str) -> Option<Sex> {
     let d = description.to_ascii_lowercase();
-    // What receives.
-    if d.contains("socket") || d.contains("ring") || d.contains("receptacle") {
+    let receives = d.contains("socket") || d.contains("ring") || d.contains("receptacle");
+    let received = d.contains(" pin") || d.ends_with(" pin") || d.contains("ball");
+    // One part, both halves. Reading it as a socket because "socket" came
+    // first in the rules left two of these fitted together with nothing to
+    // say which one holds, and the rig fell back to anchoring the larger.
+    if receives && received {
+        return Some(Sex::Either);
+    }
+    if receives {
         return Some(Sex::Female);
     }
-    // What is received.
-    if d.contains(" pin") || d.ends_with(" pin") || d.contains("ball") {
+    if received {
         return Some(Sex::Male);
     }
     // Hinges and turntables are named by which half sits under the other, and
@@ -175,9 +223,21 @@ fn port_only(description: &str) -> Option<Port> {
     if d.contains("clip") {
         return Some(Port::Clip);
     }
-    // A bar proper, not a door handle or a screwdriver's grip. "Bar 3L",
-    // "Bar Tube with Clip", "Plate 1 x 1 Round with Bar".
+    // A bar proper: "Bar 3L", "Bar Tube with Clip", "Plate 1 x 1 Round with
+    // Bar".
     if d.starts_with("bar ") || d.contains("with bar") || d.contains("with angled bar") {
+        return Some(Port::Bar);
+    }
+    // A **handle** is a bar. A clip grips one exactly the same way, and the
+    // shipped model has fifty-one of them — "Plate 1 x 1 Round with
+    // Horizontal Handle on Side" and its like — none of which was read as a
+    // connection at all.
+    //
+    // Only on the elements that are bricks, though. "handle" alone catches a
+    // door's, a screwdriver's and a beer stein's, which is why it was left
+    // out to begin with.
+    const BRICK_LIKE: [&str; 5] = ["plate ", "tile ", "brick ", "bar ", "panel "];
+    if d.contains("handle") && BRICK_LIKE.iter().any(|k| d.starts_with(k)) {
         return Some(Port::Bar);
     }
     None
@@ -200,6 +260,9 @@ mod tests {
             ("Tile 1 x 1 with Clip (Thick C-Clip)", Port::Clip),
             ("Plate 1 x 2 with Clip Horizontal on End (Thick C-Clip)", Port::Clip),
             ("Bar 3L", Port::Bar),
+            ("Plate 1 x 1 Round with Horizontal Handle on Side", Port::Bar),
+            ("Plate 1 x 2 with Handle on End", Port::Bar),
+            ("Bar Tube with Handle", Port::Bar),
             ("Plate 1 x 1 Round with Angled Bar", Port::Bar),
             ("Technic Pin with Friction with Click Rotation Pin", Port::Click),
             ("Technic Beam 3 with Rotation Joint 3 Socket", Port::Click),
@@ -224,6 +287,7 @@ mod tests {
             "Electric Mindstorms RCX 1.0 with AC Socket (Complete)",
             "Minifig Tool Screwdriver with Wide Head and 3-Rib Handle",
             "Door 1 x 3 x 4 Left with Vertical Handle",
+            "Minifig Cup Stein with Handle",
             "Brick 2 x 4",
             "Windscreen 4 x 6 x 2 Round with Handle",
         ] {
@@ -241,6 +305,7 @@ mod tests {
             Port::Click,
             Port::Hinge,
             Port::Turntable,
+            Port::Pin,
         ] {
             assert!(!port.mates_with().is_empty(), "{port:?}");
             for other in port.mates_with() {

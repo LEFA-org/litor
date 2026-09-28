@@ -10,6 +10,9 @@ pub struct OrbitCamera {
     pub pitch: f32,
     pub distance: f32,
     pub fov_y: f32,
+    /// How the frame is flattened. Stored in the scene, because a shot has to
+    /// remember it; kept here too so every read is one field away.
+    pub projection: litor_photo::Projection,
 }
 
 impl Default for OrbitCamera {
@@ -20,6 +23,7 @@ impl Default for OrbitCamera {
             pitch: 0.55,
             distance: 420.0,
             fov_y: 0.7,
+            projection: litor_photo::Projection::Perspective,
         }
     }
 }
@@ -29,6 +33,30 @@ impl OrbitCamera {
     const MAX_DISTANCE: f32 = 4000.0;
     /// Stop just short of the poles so `up` never degenerates.
     const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.03;
+
+    /// Take the stored camera's position.
+    ///
+    /// `fov_y` is not here: it comes from the lens, which the scene stores
+    /// separately because it is a property of the glass, not of where you
+    /// stand.
+    pub fn take_photo_camera(&mut self, c: &litor_photo::Camera) {
+        self.target = Vec3::from(c.target);
+        self.yaw = c.yaw;
+        self.pitch = c.pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+        self.distance = c.distance.clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
+        self.projection = c.projection;
+    }
+
+    /// Where it stands, as a value a scene can hold.
+    pub fn to_photo_camera(&self) -> litor_photo::Camera {
+        litor_photo::Camera {
+            target: self.target.to_array(),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            distance: self.distance,
+            projection: self.projection,
+        }
+    }
 
     pub fn eye(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
@@ -54,12 +82,51 @@ impl OrbitCamera {
 
     /// wgpu-convention projection: Z in [0, 1], Y up.
     pub fn projection(&self, aspect: f32) -> Mat4 {
-        glam::camera::rh::proj::directx::perspective(
-            self.fov_y,
-            aspect.max(0.01),
-            Self::NEAR,
-            Self::FAR,
-        )
+        let aspect = aspect.max(0.01);
+        match self.projection {
+            litor_photo::Projection::Perspective => {
+                glam::camera::rh::proj::directx::perspective(
+                    self.fov_y,
+                    aspect,
+                    Self::NEAR,
+                    Self::FAR,
+                )
+            }
+            litor_photo::Projection::Orthographic => {
+                // Half the height the perspective view covers **at the
+                // target**, so switching projection leaves the subject the
+                // size it was rather than cutting to a different shot.
+                let h = self.visible_height() * 0.5;
+                // A negative near plane, not `NEAR`. Orthographic has no
+                // perspective divide, so the eye is not inside the frustum
+                // the way it is for perspective — starting at 4 LDU would
+                // slice the front half off anything the camera is close to.
+                glam::camera::rh::proj::directx::orthographic(
+                    -h * aspect,
+                    h * aspect,
+                    -h,
+                    h,
+                    -Self::FAR,
+                    Self::FAR,
+                )
+            }
+        }
+    }
+
+    /// The point the shader should light from.
+    ///
+    /// An orthographic view has no single eye — every ray is parallel — so
+    /// shading from the orbit eye makes highlights drift across a wide frame
+    /// as if the camera were closer than it is. Pushing the eye far away
+    /// along the same direction is the cheap way to give the shader the
+    /// constant view direction the projection already has.
+    pub fn shading_eye(&self) -> Vec3 {
+        match self.projection {
+            litor_photo::Projection::Perspective => self.eye(),
+            litor_photo::Projection::Orthographic => {
+                self.target + (self.eye() - self.target).normalize_or(Vec3::Y) * Self::FAR
+            }
+        }
     }
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
@@ -71,9 +138,19 @@ impl OrbitCamera {
     /// This is what level-of-detail selection keys off: it says how big the
     /// model actually appears, which is the only thing that decides whether a
     /// stud is worth drawing.
+    /// How much of the world the frame covers vertically at the target, in
+    /// LDU.
+    ///
+    /// Shared by panning, level of detail and the orthographic box — an
+    /// orthographic view that kept the perspective formula would pick the
+    /// wrong level of detail, which is the kind of bug that looks like a
+    /// rendering fault.
+    pub fn visible_height(&self) -> f32 {
+        2.0 * (self.fov_y * 0.5).tan() * self.distance
+    }
+
     pub fn pixels_per_ldu(&self, viewport_height_px: f32) -> f32 {
-        let visible_height = 2.0 * (self.fov_y * 0.5).tan() * self.distance;
-        viewport_height_px / visible_height.max(1e-3)
+        viewport_height_px / self.visible_height().max(1e-3)
     }
 
     pub fn orbit(&mut self, dx: f32, dy: f32) {

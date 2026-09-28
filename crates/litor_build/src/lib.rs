@@ -12,7 +12,10 @@ pub mod edit;
 pub mod import;
 pub mod occupancy;
 pub mod pick;
+pub mod posed;
 pub mod project;
+pub mod revision;
+pub mod unionfind;
 
 pub use analyze::{Analysis, Balance, Connection, PartMetrics};
 pub use edit::{Edit, History};
@@ -74,6 +77,8 @@ pub struct Workspace {
     occ: Occupancy,
     /// Every connector in the model, in world space, for the snap engine.
     sockets: litor_snap::Index,
+    /// The assembly new parts join, when one is in focus.
+    building_into: Option<litor_model::SubmodelId>,
     /// Whether a part may be placed where something already is.
     ///
     /// Real bricks cannot overlap, and refusing is the right default. A model
@@ -82,8 +87,26 @@ pub struct Workspace {
     allow_overlap: bool,
     history: History,
     /// Bumped on every mutation so the renderer knows when to re-upload.
+    ///
+    /// A cache key, not a version: it counts *changes since this `Workspace`
+    /// was made*, and it starts again at zero on load. See
+    /// [`Workspace::journal`] for the thing that is a version.
     revision: u64,
+    /// What actually happened, in order, since the last time it was drained.
+    ///
+    /// Kept in [`Workspace::apply`] — the one funnel every mutation passes
+    /// through, undo included. An undo appends its *inverse*, which is right:
+    /// a history of a document is what happened to it, not what is left on
+    /// the undo stack.
+    journal: Vec<Edit>,
 }
+
+/// How many edits the journal holds before it gives up and lets the next save
+/// work the delta out by comparison instead.
+///
+/// Correctness never depends on the journal being complete — see
+/// [`revision::diff`] — so this is a memory bound and nothing more.
+const JOURNAL_LIMIT: usize = 20_000;
 
 impl Default for Workspace {
     fn default() -> Self {
@@ -99,6 +122,8 @@ impl Workspace {
             sockets: litor_snap::Index::new(),
             history: History::new(),
             revision: 0,
+            journal: Vec::new(),
+            building_into: None,
             allow_overlap: false,
         }
     }
@@ -114,6 +139,11 @@ impl Workspace {
     /// The model's connectors, in world space.
     pub fn sockets(&self) -> &litor_snap::Index {
         &self.sockets
+    }
+
+    /// Build into this assembly from now on.
+    pub fn set_building_into(&mut self, into: Option<litor_model::SubmodelId>) {
+        self.building_into = into;
     }
 
     pub fn set_allow_overlap(&mut self, allow: bool) {
@@ -190,6 +220,20 @@ impl Workspace {
         self.revision
     }
 
+    /// Everything that has happened since this was last called.
+    ///
+    /// Empty when the journal overflowed, which the caller is expected to
+    /// handle by diffing instead rather than by treating it as "nothing
+    /// changed".
+    pub fn take_journal(&mut self) -> Vec<Edit> {
+        std::mem::take(&mut self.journal)
+    }
+
+    /// Whether the journal is still a complete account.
+    pub fn journal_is_whole(&self) -> bool {
+        self.journal.len() < JOURNAL_LIMIT
+    }
+
     /// Write a pose into the parts.
     ///
     /// Posing is non-destructive until this is called; after it, the model
@@ -205,25 +249,113 @@ impl Workspace {
         if posed.is_empty() {
             return;
         }
-        let mut model = self.model.clone();
-        for (id, transform) in posed {
-            if let Some(inst) = model.get_mut(*id) {
-                inst.placement = litor_model::Placement::Free(*transform);
-            }
-        }
+        // The same function the viewport, ANALYZE and PHOTO look through, so
+        // baking is "adopt the view as the model" rather than a second way of
+        // applying a pose that could drift from the first.
+        let model = posed::posed_model(&self.model, posed);
         // Straight through `load_model`: the occupancy grid and the connector
         // index are both keyed on where the parts are, and every posed part
         // has moved.
         self.load_model(catalog, model);
     }
 
+    /// Parts joined to nothing that a small move would join. See
+    /// [`connect::seatings`].
+    pub fn seatings(&self) -> Vec<connect::Seating> {
+        connect::seatings(&self.sockets)
+    }
+
+    /// Move those parts into their connections. Returns how many moved.
+    pub fn seat_loose(&mut self, catalog: &Catalog) -> usize {
+        let moves = self.seatings();
+        let mut posed = std::collections::HashMap::new();
+        for s in &moves {
+            if let Some(inst) = self.model.get(s.part) {
+                let mut t = inst.transform();
+                t.cols[3][0] += s.by.x;
+                t.cols[3][1] += s.by.y;
+                t.cols[3][2] += s.by.z;
+                posed.insert(s.part, t);
+            }
+        }
+        let n = posed.len();
+        self.apply_pose(catalog, &posed);
+        n
+    }
+
     /// Work out where this model bends. See [`crate::rig`].
     pub fn rig(&self, catalog: &Catalog) -> rig::Rig {
-        rig::auto_rig(&self.model, catalog, &connect::welded_pairs(&self.sockets))
+        self.rig_held(catalog, None)
+    }
+
+    /// The same, with one part named as the piece that must not move.
+    pub fn rig_held(&self, catalog: &Catalog, held: Option<PartInstanceId>) -> rig::Rig {
+        self.rig_edited(catalog, held, &rig::RigEdits::default())
+    }
+
+    /// The same, with the builder's corrections to what auto-rigging found.
+    pub fn rig_edited(
+        &self,
+        catalog: &Catalog,
+        held: Option<PartInstanceId>,
+        edits: &rig::RigEdits,
+    ) -> rig::Rig {
+        // Matched once, and read three ways.
+        let mates = connect::mates(&self.sockets);
+        let inserted: Vec<(PartInstanceId, PartInstanceId)> =
+            connect::insertions_given(&self.model, &self.sockets, catalog, &mates)
+                .iter()
+                .map(|i| (i.stud, i.into))
+                .collect();
+        rig::auto_rig_measured(
+            &self.model,
+            catalog,
+            &connect::welded_pairs_of(&mates),
+            &inserted,
+            &connect::turning_pairs_of(&mates),
+            held,
+            edits,
+        )
     }
 
     pub fn analyze(&self, catalog: &Catalog) -> Analysis {
         analyze::analyze(&self.model, &self.occ, catalog)
+    }
+
+    /// Weigh and balance the model **as a pose makes it look**.
+    ///
+    /// The view carries its own model and occupancy index, so this is the same
+    /// measurement on different geometry rather than a second kind of
+    /// analysis; a view built from an empty pose gives exactly what
+    /// [`Workspace::analyze`] gives, and there is a test saying so.
+    pub fn analyze_posed(&self, catalog: &Catalog, view: &posed::View) -> Analysis {
+        self.analyze_posed_with(catalog, view, &[])
+    }
+
+    /// The same, plus what the rig knows.
+    ///
+    /// Balls, clips, bars and sockets are not connectors and cannot honestly
+    /// be made into them — see [`analyze::Joined`]. The rig finds them anyway,
+    /// by measuring pairs rather than parts, so a caller that already has a
+    /// rig hands the pairs in and the connection graph is the better for it.
+    pub fn analyze_posed_with(
+        &self,
+        catalog: &Catalog,
+        view: &posed::View,
+        also: &[analyze::Joined],
+    ) -> Analysis {
+        // The connector index this workspace keeps is for the model as built.
+        // A posed view has moved parts, so it gets its own — connectivity on
+        // a posed model is a question about where the parts are *now*.
+        let sockets = connect::index_of(&view.model, catalog);
+        analyze::analyze_connected(
+            &view.model,
+            &view.occ,
+            &sockets,
+            catalog,
+            &view.moved,
+            also,
+        )
     }
 
     // -- mutation -----------------------------------------------------------
@@ -243,7 +375,15 @@ impl Workspace {
         // caller owns that choice, because only the UI knows which step the
         // builder is working in.
         let step = if self.model.step(step).is_some() { step } else { self.model.first_step() };
-        let inst = PartInstance::on_grid(id, part, color, pos, orient, step);
+        let mut inst = PartInstance::on_grid(id, part, color, pos, orient, step);
+        // A part placed while an assembly is in focus belongs to it. Without
+        // this every new part landed in the model itself, so building *into*
+        // an assembly was impossible.
+        if let Some(into) = self.building_into
+            && self.model.submodels().iter().any(|s| s.id == into)
+        {
+            inst.submodel = into;
+        }
         let extent = catalog.size(part).extent();
 
         let blockers = self.occ.blockers(&inst, extent);
@@ -305,36 +445,190 @@ impl Workspace {
     // `Model::remove_step`) and mixing structural and geometric edits in one
     // linear history is a design decision that should be made once, properly.
 
-    /// Add a step to the end of the build.
-    pub fn add_step(&mut self, name: impl Into<String>) -> StepId {
-        let id = self.model.add_step(name);
+    /// Put parts out of the way, or bring them back. Returns how many changed.
+    ///
+    /// Deliberately **not** undoable, for the reason written above about
+    /// steps: this is structure, not geometry, and a linear history that mixes
+    /// them means hiding six parts and then moving a brick costs six presses
+    /// of undo before the one you meant. The obligation that comes with that
+    /// choice is that hidden work must never become invisible *and* forgotten
+    /// — hence `View ▸ Show all` and a count in the status bar.
+    pub fn set_hidden(&mut self, ids: &[PartInstanceId], hidden: bool) -> usize {
+        let mut n = 0;
+        for id in ids {
+            if let Some(inst) = self.model.get_mut(*id)
+                && inst.hidden != hidden
+            {
+                inst.hidden = hidden;
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.revision += 1;
+        }
+        n
+    }
+
+    /// Bring everything back. Returns how many were hidden.
+    pub fn show_all(&mut self) -> usize {
+        let ids: Vec<PartInstanceId> =
+            self.model.iter().filter(|i| i.hidden).map(|i| i.id).collect();
+        self.set_hidden(&ids, false)
+    }
+
+    pub fn hidden_count(&self) -> usize {
+        self.model.iter().filter(|i| i.hidden).count()
+    }
+
+    // -- assemblies ----------------------------------------------------------
+    //
+    // Structure, like steps, and outside the undo history for the same reason.
+    // Unlike steps, these had no way in at all: `Model::add_submodel` existed
+    // and nothing called it, so an assembly could only ever arrive from a file.
+
+    /// Make a new assembly, optionally inside another.
+    pub fn add_submodel(
+        &mut self,
+        name: impl Into<String>,
+        parent: Option<litor_model::SubmodelId>,
+    ) -> litor_model::SubmodelId {
+        let id = self.model.add_submodel(name, parent);
         self.revision += 1;
         id
     }
 
+    pub fn rename_submodel(
+        &mut self,
+        id: litor_model::SubmodelId,
+        name: impl Into<String>,
+    ) -> bool {
+        let done = self.model.rename_submodel(id, name);
+        self.revision += u64::from(done);
+        done
+    }
+
+    /// Put parts into an assembly. Returns how many moved.
+    pub fn set_part_submodel(
+        &mut self,
+        ids: &[PartInstanceId],
+        to: litor_model::SubmodelId,
+    ) -> usize {
+        let moved = self.model.set_part_submodel(ids, to);
+        if moved > 0 {
+            self.revision += 1;
+        }
+        moved
+    }
+
+    /// Add a step to the end of the build.
+    pub fn add_step(&mut self, name: impl Into<String>) -> StepId {
+        // The id is minted here rather than inside `apply`, so a redo puts
+        // *the same* step back — otherwise a part placed into it before the
+        // undo would come back naming a step nothing has.
+        let id = StepId(self.model.next_step_id());
+        self.record_structural(Edit::AddStep {
+            step: litor_model::Step { id, name: name.into(), note: String::new() },
+            at: self.model.steps().len(),
+        });
+        id
+    }
+
     pub fn rename_step(&mut self, id: StepId, name: impl Into<String>) {
-        self.model.rename_step(id, name);
-        self.revision += 1;
+        let name = name.into();
+        let Some(step) = self.model.steps().iter().find(|s| s.id == id) else { return };
+        if step.name == name {
+            return;
+        }
+        let from = step.name.clone();
+        self.record_structural(Edit::RenameStep { id, from, to: name });
     }
 
     /// Remove a step. Its parts move to the neighbouring step; nothing is lost.
     pub fn remove_step(&mut self, id: StepId) -> bool {
-        let removed = self.model.remove_step(id);
-        self.revision += u64::from(removed);
-        removed
+        // A refused edit must not reach the history: there would be nothing
+        // to undo, and the redo stack would have been cleared for nothing.
+        if self.model.steps().len() < 2 {
+            return false;
+        }
+        let Some(at) = self.model.step_index(id) else { return false };
+        let Some(step) = self.model.steps().get(at).cloned() else { return false };
+        // Captured *before* the removal, because the heir rule — parts go to
+        // the step before, or the one after when the first step goes — cannot
+        // be run backwards from the result.
+        let moved: Vec<(PartInstanceId, StepId)> =
+            self.model.iter().filter(|i| i.step == id).map(|i| (i.id, i.step)).collect();
+        self.record_structural(Edit::RemoveStep { step, at, moved });
+        true
     }
 
     pub fn move_step(&mut self, id: StepId, to: usize) -> bool {
-        let moved = self.model.move_step(id, to);
-        self.revision += u64::from(moved);
-        moved
+        let Some(from) = self.model.step_index(id) else { return false };
+        let to = to.min(self.model.steps().len().saturating_sub(1));
+        if from == to {
+            return false;
+        }
+        self.record_structural(Edit::MoveStep { id, from, to });
+        true
     }
 
     /// Move a part into another step.
     pub fn set_part_step(&mut self, id: PartInstanceId, step: StepId) -> bool {
-        let moved = self.model.set_part_step(id, step);
-        self.revision += u64::from(moved);
-        moved
+        let Some(inst) = self.model.get(id) else { return false };
+        if inst.step == step || self.model.step(step).is_none() {
+            return false;
+        }
+        let from = inst.step;
+        self.record_structural(Edit::SetPartStep { id, from, to: step });
+        true
+    }
+
+    /// Apply an edit that has already happened somewhere else.
+    ///
+    /// For replaying a delta: the edit is a record of a change that was
+    /// already made and checked, so it goes straight onto the model without
+    /// being offered to the placement rules a second time. It does not touch
+    /// the undo history — replaying a history is not itself an edit.
+    pub fn apply_recorded(&mut self, catalog: &Catalog, edit: Edit) {
+        self.apply(catalog, edit);
+    }
+
+    /// Apply a structural edit and remember it.
+    ///
+    /// Structure needs no catalog — nothing here moves a part in space — so
+    /// these do not have to thread one through every caller the way the
+    /// geometric edits do.
+    fn record_structural(&mut self, edit: Edit) {
+        self.apply_structural(edit.clone());
+        self.history.record(edit);
+    }
+
+    fn apply_structural(&mut self, edit: Edit) {
+        self.note(&edit);
+        match edit {
+            Edit::SetPartStep { id, to, .. } => {
+                self.model.set_part_step(id, to);
+            }
+            Edit::AddStep { step, at } => {
+                self.model.insert_step_at(step, at);
+            }
+            Edit::RemoveStep { step, .. } => {
+                self.model.remove_step(step.id);
+            }
+            Edit::RenameStep { id, to, .. } => {
+                self.model.rename_step(id, to);
+            }
+            Edit::MoveStep { id, to, .. } => {
+                self.model.move_step(id, to);
+            }
+            Edit::Batch(edits) => {
+                for e in edits {
+                    self.apply_structural(e);
+                }
+            }
+            // Geometry never arrives here.
+            _ => {}
+        }
+        self.revision += 1;
     }
 
     /// The model as it stands at the end of a step, for analysis or rendering.
@@ -421,6 +715,156 @@ impl Workspace {
         Ok(())
     }
 
+    /// Move several parts at once, as one undoable gesture.
+    ///
+    /// **Not `move_part` in a loop.** Two things go wrong that way and both
+    /// are invisible until they bite:
+    ///
+    /// * *A stack blocks itself.* [`Workspace::replace_placement`] lifts **one**
+    ///   part out of the occupancy grid before testing, so sliding a two-brick
+    ///   stack sideways finds the upper brick blocked by the lower one, which
+    ///   has not moved yet. Every mover has to come out of the grid first.
+    /// * *A failure leaves half a move.* A loop that stops on the fifth part
+    ///   has already moved four, and there is no way to see which four. Either
+    ///   the whole gesture lands or none of it does.
+    ///
+    /// Two movers landing on the same cells are still refused — they are
+    /// tested against each other as each one goes back into the probe grid.
+    pub fn transform_many(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        let mut edits = Vec::with_capacity(moves.len());
+        let mut probe = self.occ.clone();
+        let mut pending: Vec<(PartInstance, litor_model::Placement)> =
+            Vec::with_capacity(moves.len());
+        for (id, to) in moves {
+            let inst = self.model.get(*id).ok_or(BuildError::NotFound(*id))?.clone();
+            if inst.placement == *to {
+                continue;
+            }
+            probe.remove(&inst, catalog.size(inst.part).extent());
+            pending.push((inst, *to));
+        }
+        for (inst, to) in &pending {
+            let extent = catalog.size(inst.part).extent();
+            let moved = PartInstance { placement: *to, ..inst.clone() };
+            let blockers = probe.blockers(&moved, extent);
+            if !blockers.is_empty() && !self.allow_overlap {
+                return Err(BuildError::Collision(blockers));
+            }
+            probe.insert(&moved, extent);
+            edits.push(Edit::Transform { id: inst.id, from: inst.placement, to: *to });
+        }
+        let Some(e) = Edit::of(edits) else { return Ok(()) };
+        self.apply(catalog, e.clone());
+        self.history.record(e);
+        Ok(())
+    }
+
+    /// The same move, previewed: applied to the model, kept out of the
+    /// history.
+    ///
+    /// A gizmo drag re-places its parts every frame, and a frame is not a
+    /// gesture. The caller applies as often as it likes and calls
+    /// [`Workspace::record_transform`] once when the mouse comes up.
+    pub fn preview_transform(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        let depth = self.history.depth();
+        let result = self.transform_many(catalog, moves);
+        // `transform_many` records; a preview must not. Taking it straight
+        // back off is cheaper and less error-prone than a second copy of the
+        // collision logic that could drift from it.
+        if self.history.depth() > depth {
+            self.history.forget_last();
+        }
+        result
+    }
+
+    /// Write one gesture's worth of movement into the history, after however
+    /// many previews put the parts where they now are.
+    pub fn record_transform(&mut self, from: &[(PartInstanceId, litor_model::Placement)]) {
+        let edits: Vec<Edit> = from
+            .iter()
+            .filter_map(|(id, was)| {
+                let now = self.model.get(*id)?.placement;
+                (now != *was).then_some(Edit::Transform { id: *id, from: *was, to: now })
+            })
+            .collect();
+        if let Some(e) = Edit::of(edits) {
+            self.history.record(e);
+        }
+    }
+
+    /// Place several parts at once — a paste, or a duplicate.
+    ///
+    /// Ids are handed out fresh: the caller's instances say what to make, not
+    /// which parts they are.
+    pub fn add_parts(
+        &mut self,
+        catalog: &Catalog,
+        parts: Vec<PartInstance>,
+    ) -> Result<Vec<PartInstanceId>, BuildError> {
+        let mut probe = self.occ.clone();
+        let mut made = Vec::with_capacity(parts.len());
+        let mut edits = Vec::with_capacity(parts.len());
+        for part in parts {
+            let extent = catalog.size(part.part).extent();
+            let inst = PartInstance { id: self.model.allocate_id(), ..part };
+            let blockers = probe.blockers(&inst, extent);
+            if !blockers.is_empty() && !self.allow_overlap {
+                return Err(BuildError::Collision(blockers));
+            }
+            probe.insert(&inst, extent);
+            made.push(inst.id);
+            edits.push(Edit::Add(inst));
+        }
+        if let Some(e) = Edit::of(edits) {
+            self.apply(catalog, e.clone());
+            self.history.record(e);
+        }
+        Ok(made)
+    }
+
+    /// Delete several parts at once.
+    pub fn remove_parts(&mut self, catalog: &Catalog, ids: &[PartInstanceId]) -> usize {
+        let edits: Vec<Edit> = ids
+            .iter()
+            .filter_map(|id| self.model.get(*id).cloned().map(Edit::Remove))
+            .collect();
+        let n = edits.len();
+        if let Some(e) = Edit::of(edits) {
+            self.apply(catalog, e.clone());
+            self.history.record(e);
+        }
+        n
+    }
+
+    /// Repaint several parts at once.
+    pub fn paint_many(&mut self, catalog: &Catalog, ids: &[PartInstanceId], color: u16) -> usize {
+        let edits: Vec<Edit> = ids
+            .iter()
+            .filter_map(|id| {
+                let inst = self.model.get(*id)?;
+                (inst.color != color).then_some(Edit::Paint {
+                    id: *id,
+                    from: inst.color,
+                    to: color,
+                })
+            })
+            .collect();
+        let n = edits.len();
+        if let Some(e) = Edit::of(edits) {
+            self.apply(catalog, e.clone());
+            self.history.record(e);
+        }
+        n
+    }
+
     pub fn paint_part(
         &mut self,
         catalog: &Catalog,
@@ -454,6 +898,7 @@ impl Workspace {
         self.occ.clear();
         self.sockets = litor_snap::Index::new();
         self.history.clear();
+        self.journal.clear();
         self.revision += 1;
     }
 
@@ -466,11 +911,34 @@ impl Workspace {
         }
         self.sockets = connect::index_of(&self.model, catalog);
         self.history.clear();
+        self.journal.clear();
         self.revision += 1;
     }
 
     /// The one place the model and the occupancy index change together.
+    /// Add an edit to the journal, dropping the lot once it is too long.
+    fn note(&mut self, edit: &Edit) {
+        if self.journal.len() >= JOURNAL_LIMIT {
+            self.journal.clear();
+            // Left empty on purpose: a partial journal would produce a delta
+            // that claims to be the whole story.
+            return;
+        }
+        self.journal.push(edit.clone());
+    }
+
     fn apply(&mut self, catalog: &Catalog, edit: Edit) {
+        // Structural edits note themselves in `apply_structural`.
+        if !matches!(
+            edit,
+            Edit::SetPartStep { .. }
+                | Edit::AddStep { .. }
+                | Edit::RemoveStep { .. }
+                | Edit::RenameStep { .. }
+                | Edit::MoveStep { .. }
+        ) {
+            self.note(&edit);
+        }
         match edit {
             Edit::Add(inst) => {
                 self.occ.insert(&inst, catalog.size(inst.part).extent());
@@ -500,6 +968,24 @@ impl Workspace {
                     inst.color = to;
                 }
             }
+            // Structure. None of these touch the occupancy grid or the
+            // connector index; all of them change what is drawn.
+            e @ (Edit::SetPartStep { .. }
+            | Edit::AddStep { .. }
+            | Edit::RemoveStep { .. }
+            | Edit::RenameStep { .. }
+            | Edit::MoveStep { .. }) => {
+                self.apply_structural(e);
+                // `apply_structural` already counted it.
+                self.revision -= 1;
+            }
+            // In order. `Edit::inverse` already reversed a batch it is undoing,
+            // so applying forwards is right in both directions.
+            Edit::Batch(edits) => {
+                for e in edits {
+                    self.apply(catalog, e);
+                }
+            }
         }
         self.revision += 1;
     }
@@ -518,6 +1004,256 @@ mod tests {
     /// The step every test builds into unless it says otherwise.
     const fn first() -> StepId {
         StepId::FIRST
+    }
+
+    /// A stack of `n` 2x4 bricks, one on top of the other.
+    fn stack(w: &mut Workspace, c: &Catalog, brick: PartId, n: i32) -> Vec<PartInstanceId> {
+        (0..n)
+            .map(|y| {
+                // A brick is three plates tall, and `from_cells` counts plates.
+                w.add_part(c, brick, 4, Pos::from_cells(0, y * 3, 0), Orientation::IDENTITY, first())
+                    .expect("stacks")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stack_moves_as_one_without_blocking_itself() {
+        // Moving them one at a time finds the upper brick blocked by the lower
+        // one, which has not moved yet. Every mover comes out of the grid
+        // before any of them is tested.
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 3);
+        let moves: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(y, id)| {
+                (*id, litor_model::Placement::Grid {
+                    pos: Pos::from_cells(4, y as i32 * 3, 0),
+                    orient: Orientation::IDENTITY,
+                })
+            })
+            .collect();
+        w.transform_many(&c, &moves).expect("the stack moves as one");
+        for (id, to) in &moves {
+            assert_eq!(w.model().get(*id).expect("still there").placement, *to);
+        }
+    }
+
+    #[test]
+    fn a_refused_group_move_leaves_every_part_where_it_was() {
+        // A half-applied group move is unrecoverable by eye, so it must not
+        // be possible to get one.
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 2);
+        let wall = w
+            .add_part(&c, brick, 4, Pos::from_cells(4, 0, 0), Orientation::IDENTITY, first())
+            .expect("places");
+        let before: Vec<_> =
+            ids.iter().map(|id| w.model().get(*id).expect("there").placement).collect();
+        let moves: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(y, id)| {
+                (*id, litor_model::Placement::Grid {
+                    pos: Pos::from_cells(4, y as i32 * 3, 0),
+                    orient: Orientation::IDENTITY,
+                })
+            })
+            .collect();
+        assert!(w.transform_many(&c, &moves).is_err(), "the wall is in the way");
+        for (id, was) in ids.iter().zip(&before) {
+            assert_eq!(w.model().get(*id).expect("still there").placement, *was);
+        }
+        assert!(w.model().get(wall).is_some());
+    }
+
+    #[test]
+    fn two_parts_cannot_be_moved_onto_the_same_cells() {
+        // The movers are tested against each other, not only against what
+        // stayed still.
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 2);
+        let same = litor_model::Placement::Grid { pos: Pos::from_cells(6, 0, 0), orient: Orientation::IDENTITY };
+        assert!(w.transform_many(&c, &[(ids[0], same), (ids[1], same)]).is_err());
+    }
+
+    #[test]
+    fn undoing_a_group_move_is_one_press() {
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 3);
+        let depth = w.history().depth();
+        let moves: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(y, id)| {
+                (*id, litor_model::Placement::Grid {
+                    pos: Pos::from_cells(4, y as i32 * 3, 0),
+                    orient: Orientation::IDENTITY,
+                })
+            })
+            .collect();
+        w.transform_many(&c, &moves).expect("moves");
+        assert_eq!(w.history().depth(), depth + 1, "one gesture, one entry");
+        assert!(w.undo(&c));
+        for (y, id) in ids.iter().enumerate() {
+            let back = litor_model::Placement::Grid {
+                pos: Pos::from_cells(0, y as i32 * 3, 0),
+                orient: Orientation::IDENTITY,
+            };
+            assert_eq!(w.model().get(*id).expect("still there").placement, back);
+        }
+    }
+
+    #[test]
+    fn a_preview_moves_the_parts_and_records_nothing() {
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 2);
+        let depth = w.history().depth();
+        let from: Vec<_> = ids
+            .iter()
+            .map(|id| (*id, w.model().get(*id).expect("there").placement))
+            .collect();
+        for step in 1..=3 {
+            let moves: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(y, id)| {
+                    (*id, litor_model::Placement::Grid {
+                        pos: Pos::from_cells(step, y as i32 * 3, 0),
+                        orient: Orientation::IDENTITY,
+                    })
+                })
+                .collect();
+            w.preview_transform(&c, &moves).expect("previews");
+        }
+        assert_eq!(w.history().depth(), depth, "a drag in progress is not history");
+        w.record_transform(&from);
+        assert_eq!(w.history().depth(), depth + 1, "and one gesture when it ends");
+        assert!(w.undo(&c));
+        for (id, was) in &from {
+            assert_eq!(w.model().get(*id).expect("still there").placement, *was);
+        }
+    }
+
+    #[test]
+    fn deleting_and_painting_several_parts_are_one_gesture_each() {
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 3);
+        assert_eq!(w.paint_many(&c, &ids, 1), 3);
+        assert!(w.model().iter().all(|i| i.color == 1));
+        assert!(w.undo(&c));
+        assert!(w.model().iter().all(|i| i.color == 4), "one press puts all three back");
+
+        assert_eq!(w.remove_parts(&c, &ids), 3);
+        assert_eq!(w.model().len(), 0);
+        assert!(w.undo(&c));
+        assert_eq!(w.model().len(), 3, "and one press brings all three back");
+    }
+
+    #[test]
+    fn the_journal_is_what_happened_including_the_undo() {
+        // Not what is left on the undo stack: a document's history records
+        // that somebody undid something, because they did.
+        let (mut w, c, brick) = setup();
+        w.add_part(&c, brick, 4, Pos::from_cells(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        assert!(w.undo(&c));
+        let journal = w.take_journal();
+        assert_eq!(journal.len(), 2, "the add and the taking-back");
+        assert!(matches!(journal[0], Edit::Add(_)));
+        assert!(matches!(journal[1], Edit::Remove(_)));
+        assert!(w.take_journal().is_empty(), "draining empties it");
+    }
+
+    #[test]
+    fn a_journal_of_a_session_replays_to_the_same_model() {
+        let (mut w, c, brick) = setup();
+        for x in 0..4 {
+            w.add_part(&c, brick, 4, Pos::from_cells(x * 5, 0, 0), Orientation::IDENTITY, first())
+                .unwrap();
+        }
+        let ids: Vec<_> = w.model().iter().map(|i| i.id).collect();
+        w.paint_many(&c, &ids[..2], 1);
+        w.remove_parts(&c, &ids[3..]);
+
+        let name = |_: PartId| "3001".to_owned();
+        let ops: Vec<_> = w
+            .take_journal()
+            .iter()
+            .flat_map(|e| crate::revision::to_delta(e, &name))
+            .collect();
+        assert!(!ops.is_empty());
+
+        // Replaying those ops onto an empty workspace gives the same model.
+        let mut replay = Workspace::new();
+        let lookup = |_: &str| Some(brick);
+        for op in &ops {
+            if let Some(edit) = crate::revision::from_delta(op, &lookup) {
+                replay.apply(&c, edit);
+            }
+        }
+        let mut theirs: Vec<u64> = replay.model().iter().map(|i| i.id.0).collect();
+        let mut ours: Vec<u64> = w.model().iter().map(|i| i.id.0).collect();
+        theirs.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(theirs, ours);
+    }
+
+    #[test]
+    fn every_step_edit_inverts_to_itself() {
+        let (mut w, c, brick) = setup();
+        w.add_part(&c, brick, 4, Pos::from_cells(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        let before: Vec<String> = w.model().steps().iter().map(|s| s.name.clone()).collect();
+
+        let second = w.add_step("Two");
+        w.rename_step(second, "Renamed");
+        w.move_step(second, 0);
+        let part = w.model().iter().next().expect("a part").id;
+        assert!(w.set_part_step(part, second));
+
+        for _ in 0..4 {
+            assert!(w.undo(&c));
+        }
+        let after: Vec<String> = w.model().steps().iter().map(|s| s.name.clone()).collect();
+        assert_eq!(before, after, "four edits, four presses, back where it started");
+    }
+
+    #[test]
+    fn undoing_a_step_removal_puts_its_parts_back_where_they_were() {
+        // The heir rule is not invertible from the result, so the edit has to
+        // carry what it moved.
+        let (mut w, c, brick) = setup();
+        let second = w.add_step("Two");
+        let id = w
+            .add_part(&c, brick, 4, Pos::from_cells(0, 0, 0), Orientation::IDENTITY, second)
+            .unwrap();
+        assert_eq!(w.model().get(id).expect("there").step, second);
+
+        assert!(w.remove_step(second));
+        assert_ne!(w.model().get(id).expect("still there").step, second, "it went to the heir");
+
+        assert!(w.undo(&c));
+        assert_eq!(w.model().get(id).expect("there").step, second, "and came back");
+        assert_eq!(w.model().steps().len(), 2);
+    }
+
+    #[test]
+    fn redo_reuses_the_step_id_it_minted() {
+        // Otherwise a part placed into the step before the undo comes back
+        // naming an id nothing has.
+        let (mut w, c, _brick) = setup();
+        let made = w.add_step("Two");
+        assert!(w.undo(&c));
+        assert!(w.redo(&c));
+        assert!(w.model().step(made).is_some(), "the same step, not a new one");
+    }
+
+    #[test]
+    fn the_last_step_cannot_be_removed_and_nothing_is_recorded() {
+        let (mut w, _c, _brick) = setup();
+        let depth = w.history().depth();
+        assert!(!w.remove_step(w.model().first_step()));
+        assert_eq!(w.history().depth(), depth, "a refused edit is not history");
     }
 
     #[test]
@@ -671,8 +1407,8 @@ mod snap_tests {
         pick::Ray { origin: glam::Vec3::new(x, 400.0, z), dir: -glam::Vec3::Y }
     }
 
-    fn library_catalog() -> Option<Catalog> {
-        let c = Catalog::with_default_ldraw();
+    fn library_catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
         c.has_ldraw().then_some(c)
     }
 

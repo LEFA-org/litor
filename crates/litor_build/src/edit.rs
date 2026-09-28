@@ -7,7 +7,7 @@
 //! Every variant addresses parts by [`PartInstanceId`], never by index — see
 //! v0.2 §9.1 for why that matters for undo.
 
-use litor_model::{PartInstance, PartInstanceId, Placement};
+use litor_model::{PartInstance, PartInstanceId, Placement, Step, StepId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -26,6 +26,48 @@ pub enum Edit {
         from: u16,
         to: u16,
     },
+    /// A part moved to another step.
+    SetPartStep {
+        id: PartInstanceId,
+        from: StepId,
+        to: StepId,
+    },
+    /// A step added at a place in the build order.
+    ///
+    /// The id is minted when the edit is made and carried here, so redo puts
+    /// the *same* step back — otherwise a part placed into it before the undo
+    /// would come back pointing at an id nothing has.
+    AddStep {
+        step: Step,
+        at: usize,
+    },
+    /// A step removed, and every part it sent to a neighbour.
+    ///
+    /// `moved` is the part that makes this invertible at all:
+    /// [`litor_model::Model::remove_step`] hands the departing step's parts to
+    /// the step before it, or the one after when the first step goes, and that
+    /// rule cannot be run backwards from the result.
+    RemoveStep {
+        step: Step,
+        at: usize,
+        moved: Vec<(PartInstanceId, StepId)>,
+    },
+    RenameStep {
+        id: StepId,
+        from: String,
+        to: String,
+    },
+    MoveStep {
+        id: StepId,
+        from: usize,
+        to: usize,
+    },
+    /// Several edits that happened as one gesture and must come back as one.
+    ///
+    /// Dragging twenty parts is twenty [`Edit::Transform`]s, and a builder who
+    /// presses undo once means all twenty — pressing it twenty times to
+    /// unpick one drag is not an undo history, it is a punishment.
+    Batch(Vec<Edit>),
 }
 
 impl Edit {
@@ -35,6 +77,14 @@ impl Edit {
             Self::Remove(_) => "Delete part",
             Self::Transform { .. } => "Move part",
             Self::Paint { .. } => "Paint part",
+            Self::SetPartStep { .. } => "Move part to step",
+            Self::AddStep { .. } => "Add step",
+            Self::RemoveStep { .. } => "Delete step",
+            Self::RenameStep { .. } => "Rename step",
+            Self::MoveStep { .. } => "Reorder steps",
+            // Named for what it is made of. A batch is one gesture, and the
+            // gesture is whatever its edits were.
+            Self::Batch(edits) => edits.first().map_or("Edit", Self::label),
         }
     }
 
@@ -45,6 +95,38 @@ impl Edit {
             Self::Remove(i) => Self::Add(i),
             Self::Transform { id, from, to } => Self::Transform { id, from: to, to: from },
             Self::Paint { id, from, to } => Self::Paint { id, from: to, to: from },
+            Self::SetPartStep { id, from, to } => Self::SetPartStep { id, from: to, to: from },
+            Self::AddStep { step, at } => Self::RemoveStep { step, at, moved: Vec::new() },
+            Self::RemoveStep { step, at, moved } => {
+                // Put the step back first, then the parts — the other order
+                // sends them to a step that is not there yet.
+                Self::Batch(vec![
+                    Self::AddStep { step, at },
+                    Self::Batch(
+                        moved
+                            .into_iter()
+                            .map(|(id, to)| Self::SetPartStep { id, from: to, to })
+                            .collect(),
+                    ),
+                ])
+            }
+            Self::RenameStep { id, from, to } => Self::RenameStep { id, from: to, to: from },
+            Self::MoveStep { id, from, to } => Self::MoveStep { id, from: to, to: from },
+            // **Reversed**, not merely inverted one by one. Adding a part and
+            // then moving it undoes as "move it back, then take it away"; the
+            // other order tries to move a part that is no longer there.
+            Self::Batch(edits) => {
+                Self::Batch(edits.iter().rev().map(Self::inverse).collect())
+            }
+        }
+    }
+
+    /// One edit, or a batch of however many — never an empty batch.
+    pub fn of(mut edits: Vec<Self>) -> Option<Self> {
+        match edits.len() {
+            0 => None,
+            1 => edits.pop(),
+            _ => Some(Self::Batch(edits)),
         }
     }
 }
@@ -99,6 +181,14 @@ impl History {
     pub fn clear(&mut self) {
         self.done.clear();
         self.undone.clear();
+    }
+
+    /// Drop the last recorded edit without undoing it.
+    ///
+    /// For a preview: the parts have moved and the history must not say so
+    /// yet, because the gesture that moved them is not over.
+    pub fn forget_last(&mut self) {
+        self.done.pop();
     }
 
     pub fn depth(&self) -> usize {

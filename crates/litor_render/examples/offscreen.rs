@@ -62,7 +62,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // exercises the lazy path.
             let mut w = litor_build::Workspace::new();
             let step = w.model().first_step();
-            let picks = [
+            let asked: Vec<String> = std::env::args().skip(5).collect();
+            let owned: Vec<(String, u16)> =
+                asked.iter().map(|d| (d.clone(), 71u16)).collect();
+            let picks: Vec<(&str, u16)> = if owned.is_empty() {
+                DEFAULT_PICKS.to_vec()
+            } else {
+                owned.iter().map(|(d, c)| (d.as_str(), *c)).collect()
+            };
+            const DEFAULT_PICKS: &[(&str, u16)] = &[
                 ("3958", 71),   // Plate 6 x 6
                 ("3001", 4),    // Brick 2 x 4
                 ("3040b", 14),  // Slope Brick 45 2 x 1
@@ -86,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &catalog,
                     id,
                     color,
-                    litor_model::Pos::new(x, 0, z),
+                    litor_model::Pos::from_cells(x, 0, z),
                     litor_model::Orientation::IDENTITY,
                     step,
                 ) {
@@ -99,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ),
                     Err(e) => eprintln!("  {designation}: {e}"),
                 }
-                x += size.w + 1;
+                x += size.w + 4;
                 column += 1;
                 if column == 5 {
                     column = 0;

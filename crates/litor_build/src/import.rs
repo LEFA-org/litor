@@ -21,6 +21,11 @@ pub struct Report {
     pub steps: usize,
     /// Parts the catalog does not have, and how many of each were wanted.
     pub unknown_parts: BTreeMap<String, usize>,
+    /// Where each of those would have gone. A part that is in no library is
+    /// still a part the builder put there: dropping it silently leaves a hole
+    /// nobody can see, and a hole is indistinguishable from a part that
+    /// rendered badly — which is exactly what it was taken for.
+    pub missing_at: Vec<MissingPart>,
     /// Lines the reader could not understand.
     pub skipped: Vec<String>,
     /// Colour codes outside anything LDraw defines.
@@ -29,6 +34,17 @@ pub struct Report {
     pub lifted_ldu: f32,
     /// Assemblies brought in, not counting the model itself.
     pub submodels: usize,
+}
+
+/// A part reference the catalog could not resolve, and where it belongs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MissingPart {
+    /// The name the file used, without `.dat`.
+    pub designation: String,
+    /// Where it sits, in the same world the placed parts are in.
+    pub at: glam::Vec3,
+    pub color: u16,
+    pub submodel: SubmodelId,
 }
 
 impl Report {
@@ -120,6 +136,15 @@ pub fn into_workspace(
     for part in &imported.parts {
         let Some(id) = catalog.find_redirecting(&part.designation) else {
             *report.unknown_parts.entry(part.designation.clone()).or_default() += 1;
+            // No geometry, so no origin offset to apply: the part's own
+            // origin is the best this can say about where it is.
+            let at = litor_io::ldr::to_litor(part.transform, [0.0; 3]);
+            report.missing_at.push(MissingPart {
+                designation: part.designation.clone(),
+                at: glam::Vec3::from(at.cols[3]),
+                color: part.color,
+                submodel: SubmodelId(part.submodel as u32),
+            });
             continue;
         };
         let transform = litor_io::ldr::to_litor(part.transform, catalog.origin_offset(id));
@@ -131,11 +156,16 @@ pub fn into_workspace(
             placement: Placement::Free(transform),
             step: steps[part.step.min(steps.len() - 1)],
             submodel: SubmodelId(part.submodel as u32),
+            hidden: false,
         });
         report.placed += 1;
     }
 
     report.lifted_ldu = rest_on_plate(&mut model, catalog);
+    // The lift moved every placed part; the markers have to come with it.
+    for missing in &mut report.missing_at {
+        missing.at.y += report.lifted_ldu;
+    }
     workspace.load_model(catalog, model);
     report
 }
@@ -176,8 +206,8 @@ pub fn rest_on_plate(model: &mut Model, catalog: &Catalog) -> f32 {
 mod tests {
     use super::*;
 
-    fn catalog() -> Option<Catalog> {
-        let c = Catalog::with_default_ldraw();
+    fn catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
         c.has_ldraw().then_some(c)
     }
 

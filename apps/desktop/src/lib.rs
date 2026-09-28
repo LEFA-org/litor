@@ -9,6 +9,11 @@
 
 pub mod app;
 pub mod camera;
+pub mod icon;
+pub mod selection;
 pub mod settings;
+pub mod storage;
+pub mod svg;
+pub mod theme;
 pub mod thumbnails;
 pub mod ui;

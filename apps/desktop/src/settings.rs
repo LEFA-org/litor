@@ -204,7 +204,12 @@ impl Default for Build {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Parts {
-    pub max_results: usize,
+    // `max_results` was here. The browser shows every match now: the list is
+    // drawn a screenful at a time, so a hundred and fifty rows and twenty-five
+    // thousand cost the same to draw, and `Catalog::search` ranked the whole
+    // library either way. A preference whose only effect was to stop the
+    // scroll early is not a preference. A file that still names it opens
+    // fine — an unknown field is ignored.
     pub show_thumbnail: bool,
     pub show_number: bool,
     pub show_name: bool,
@@ -219,7 +224,6 @@ pub struct Parts {
 impl Default for Parts {
     fn default() -> Self {
         Self {
-            max_results: 150,
             show_thumbnail: true,
             show_number: true,
             show_name: true,
@@ -284,6 +288,14 @@ impl Default for Steps {
 pub struct Photo {
     /// Where photographs are written. Empty means the default below.
     pub directory: String,
+    /// Ask for a path on every photograph rather than writing into the folder
+    /// above with a generated name.
+    ///
+    /// Off by default: taking a photograph is a thing people do in bursts
+    /// while nudging a light, and a dialog between every one of them is a
+    /// tax on the common case. The dialog is there for the shot that is
+    /// going somewhere in particular.
+    pub ask_where: bool,
 }
 
 impl Photo {
@@ -328,25 +340,62 @@ pub struct Settings {
     pub parts: Parts,
     pub viewport: Viewport,
     pub steps: Steps,
+    pub general: General,
     pub photo: Photo,
     pub analyze: Analyze,
+    pub files: Files,
     pub advanced: Advanced,
+}
+
+/// Things that belong to no one workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct General {
+    /// Where Save As starts. Empty means the documents folder.
+    pub project_directory: String,
+}
+
+impl General {
+    pub fn resolved_directory(&self) -> std::path::PathBuf {
+        if !self.project_directory.trim().is_empty() {
+            return std::path::PathBuf::from(self.project_directory.trim());
+        }
+        match std::env::var_os("HOME") {
+            Some(home) => std::path::PathBuf::from(home).join("Documents"),
+            None => std::path::PathBuf::from("."),
+        }
+    }
+}
+
+/// Saving and recovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Files {
+    /// Keep a copy of the open document while it is unsaved, so a crash does
+    /// not take the session with it.
+    pub autosave: bool,
+    pub interval_minutes: u32,
+    /// How many recovery snapshots to keep when the builder chooses "keep for
+    /// later" rather than recovering or discarding.
+    pub keep_backups: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self { autosave: true, interval_minutes: 2, keep_backups: 10 }
+    }
+}
+
+impl Files {
+    pub fn interval(self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.interval_minutes.clamp(1, 60)) * 60)
+    }
 }
 
 impl Settings {
     /// Where preferences live.
     pub fn path() -> Option<std::path::PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        let home = std::path::PathBuf::from(home);
-        let dir = if cfg!(target_os = "macos") {
-            home.join("Library/Application Support/Litor")
-        } else {
-            match std::env::var_os("XDG_CONFIG_HOME") {
-                Some(config) => std::path::PathBuf::from(config).join("litor"),
-                None => home.join(".config/litor"),
-            }
-        };
-        Some(dir.join("settings.json"))
+        Some(crate::storage::support_dir()?.join("settings.json"))
     }
 
     /// Read the saved preferences, falling back to the defaults.
@@ -370,11 +419,8 @@ impl Settings {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::path().ok_or("no home directory")?;
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        std::fs::write(&path, json).map_err(|e| e.to_string())
+        crate::storage::write_atomic(&path, json.as_bytes()).map_err(|e| e.to_string())
     }
 }
 
@@ -388,7 +434,6 @@ mod tests {
         assert!(s.build.snap, "snapping was on");
         assert_eq!(s.build.collision, Collision::Prevent, "collision could not be turned off");
         assert_eq!(s.build.grid_studs, 1.0);
-        assert_eq!(s.parts.max_results, 150);
         assert!(s.parts.only_part_colors);
         assert_eq!(s.parts.unknown_colors, UnknownColors::ShowAll, "unknown is not none");
         assert!(!s.advanced.diagnostics, "draw calls are not a user's business");
@@ -399,7 +444,7 @@ mod tests {
     fn preferences_survive_a_round_trip() {
         let mut s = Settings::default();
         s.build.collision = Collision::Allow;
-        s.parts.max_results = 42;
+        s.parts.show_thumbnail = false;
         s.photo.directory = "/tmp/pics".into();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
@@ -412,7 +457,7 @@ mod tests {
         let old = r#"{"build":{"snap":false}}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.build.snap, "what it did say is honoured");
-        assert_eq!(s.parts.max_results, 150, "what it did not say falls back");
+        assert!(s.parts.show_thumbnail, "what it did not say falls back");
     }
 
     #[test]

@@ -302,6 +302,23 @@ impl Catalog {
         }
     }
 
+    /// The default library, opened once per process and shared thereafter.
+    ///
+    /// [`Catalog::with_default_ldraw`] reads the header of every part file —
+    /// some twenty thousand of them, several seconds. A suite that opens one
+    /// catalog per test pays that per test; sharing turns the whole suite's
+    /// cost back into a single scan. Nothing here is mutated after
+    /// construction — `resolved` is a cache behind its own lock — so one
+    /// instance serves every reader, in parallel, safely.
+    ///
+    /// Use this anywhere a read-only catalog against the real library will do;
+    /// call `with_default_ldraw` only when a *fresh* one is the point, as in
+    /// the test that asserts listing resolves nothing.
+    pub fn shared() -> &'static Self {
+        static SHARED: std::sync::OnceLock<Catalog> = std::sync::OnceLock::new();
+        SHARED.get_or_init(Self::with_default_ldraw)
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -375,18 +392,25 @@ impl Catalog {
         limit: usize,
     ) -> (Vec<PartId>, usize) {
         let needle = query.trim().to_lowercase();
-        let mut ranked: Vec<(u8, usize, &str, PartId)> = self
+        let mut ranked: Vec<(u8, u8, usize, &str, PartId)> = self
             .browse()
             .filter(|(id, _, _)| category.is_none_or(|c| c == self.category(*id)))
             .filter_map(|(id, designation, description)| {
-                rank_match(&needle, designation, description)
-                    .map(|rank| (rank, description.len(), designation, id))
+                rank_match(&needle, designation, description).map(|rank| {
+                    // **Certified first, before anything about the words.**
+                    // A part no official library has usually has no
+                    // description either, so it is the shortest text there
+                    // is — which, on an empty query, floated every one of
+                    // them to the top of the browser and buried the bricks.
+                    let certified = u8::from(self.is_unofficial(id));
+                    (rank, certified, description.len(), designation, id)
+                })
             })
             .collect();
 
-        ranked.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        ranked.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
         let total = ranked.len();
-        (ranked.into_iter().take(limit).map(|(_, _, _, id)| id).collect(), total)
+        (ranked.into_iter().take(limit).map(|(.., id)| id).collect(), total)
     }
 
     /// Look a part up by designation, with or without the `.dat` suffix.
@@ -1027,9 +1051,26 @@ pub fn find_upward(relative: &str, probe: &str) -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
 
-    fn ldraw_catalog() -> Option<Catalog> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ldraw");
-        root.join("parts").is_dir().then(|| Catalog::with_ldraw(&root))
+    /// The real library, scanned once for the whole binary.
+    ///
+    /// Every test below wants the same read-only view of it, and the scan is
+    /// seconds; see [`Catalog::shared`].
+    fn ldraw_catalog() -> Option<&'static Catalog> {
+        // The guard asks the same question `shared` does, so a library that
+        // is found here is the one the catalog holds; otherwise every test
+        // below would run against the built-in fallback and fail rather than
+        // skip.
+        default_ldraw_path().is_some().then(Catalog::shared)
+    }
+
+    /// A catalog of this library that nothing else has touched.
+    ///
+    /// Only for the two tests below that assert on `resolved_count`: they are
+    /// about the lazy-resolve cache itself, so a catalog another test has
+    /// already pulled a brick out of would tell them nothing. Everything else
+    /// wants [`ldraw_catalog`], which is shared and therefore free.
+    fn fresh_ldraw_catalog() -> Option<Catalog> {
+        default_ldraw_path().is_some().then(Catalog::with_default_ldraw)
     }
 
     #[test]
@@ -1289,7 +1330,7 @@ mod tests {
 
     #[test]
     fn the_library_catalog_lists_everything_without_loading_it() {
-        let Some(c) = ldraw_catalog() else { return };
+        let Some(c) = fresh_ldraw_catalog() else { return };
         assert!(c.len() > 15_000, "only {} parts listed", c.len());
         assert_eq!(c.resolved_count(), 0, "listing must not load geometry");
 
@@ -1301,7 +1342,7 @@ mod tests {
 
     #[test]
     fn a_part_resolves_on_first_use_and_is_then_cached() {
-        let Some(c) = ldraw_catalog() else { return };
+        let Some(c) = fresh_ldraw_catalog() else { return };
         let id = c.find("3001").expect("2x4 brick");
         assert_eq!(c.resolved_count(), 0);
 

@@ -73,6 +73,34 @@ pub fn paint_guides(painter: &egui::Painter, rect: egui::Rect, scene: &Scene) {
     );
 }
 
+/// A colour picker over a linear RGB triple.
+///
+/// egui works in sRGB bytes and the backdrop is stored linear, so the two
+/// conversions here are the whole reason this is a function rather than a
+/// line at the call site.
+fn edit_linear(ui: &mut egui::Ui, label: &str, colour: &mut [f32; 3]) -> bool {
+    let to_srgb = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    let to_linear = |b: u8| {
+        let s = b as f32 / 255.0;
+        if s <= 0.040_45 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+    };
+    let mut bytes = [to_srgb(colour[0]), to_srgb(colour[1]), to_srgb(colour[2])];
+    let changed = ui
+        .horizontal(|ui| {
+            ui.label(RichText::new(label).color(MUTED).size(11.0));
+            ui.color_edit_button_srgb(&mut bytes).changed()
+        })
+        .inner;
+    if changed {
+        *colour = [to_linear(bytes[0]), to_linear(bytes[1]), to_linear(bytes[2])];
+    }
+    changed
+}
+
 /// Dim everything outside the photo frame.
 pub fn paint_letterbox(painter: &egui::Painter, available: egui::Rect, frame: egui::Rect) {
     let shade = Color32::from_black_alpha(150);
@@ -103,6 +131,32 @@ pub struct PanelAction {
     pub apply_camera: Option<CameraPreset>,
     /// The user asked for the photo to be written out.
     pub export: bool,
+    pub shot: Option<ShotAction>,
+}
+
+/// What the shot list asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShotAction {
+    /// Remember everything about the picture as it stands.
+    Capture,
+    /// Put a saved one back — camera, light, backdrop, pose and visibility at
+    /// once, because that is what a shot *is*.
+    Apply(usize),
+    Duplicate(usize),
+    Rename(usize),
+    Delete(usize),
+}
+
+/// What the PHOTO panel is editing between frames.
+#[derive(Debug, Default, Clone)]
+pub struct Draft {
+    /// The name being typed for the next shot, or for the one being renamed.
+    pub shot_name: String,
+    pub renaming: Option<usize>,
+    /// The last colours a custom backdrop was given, so switching away and
+    /// back does not throw them away.
+    pub solid: Option<[f32; 3]>,
+    pub gradient: Option<([f32; 3], [f32; 3])>,
 }
 
 use super::{ACCENT, MUTED};
@@ -112,17 +166,70 @@ pub fn panel(
     ui: &mut egui::Ui,
     chrome: &Chrome,
     scene: &mut Scene,
+    draft: &mut Draft,
+    shots: &[litor_photo::Shot],
     status: &str,
 ) -> PanelAction {
     let mut action = PanelAction::default();
 
     let heading = |ui: &mut egui::Ui, text: &str| {
         ui.add_space(8.0);
-        ui.label(RichText::new(text).strong().color(MUTED).size(11.0));
+        ui.label(RichText::new(text).color(MUTED).size(crate::theme::text::LABEL));
         ui.add_space(3.0);
     };
 
     egui::ScrollArea::vertical().id_salt("litor.photo.panel").show(ui, |ui| {
+        heading(ui, "SHOTS");
+        chrome.live(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.shot_name)
+                        .hint_text("Shot name")
+                        .desired_width(140.0),
+                );
+                if ui
+                    .button("Save")
+                    .on_hover_text("Camera, light, backdrop, pose and what is hidden")
+                    .clicked()
+                {
+                    action.shot = Some(match draft.renaming {
+                        Some(index) => ShotAction::Rename(index),
+                        None => ShotAction::Capture,
+                    });
+                }
+            });
+            for (index, shot) in shots.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui
+                        .selectable_label(false, &shot.name)
+                        .on_hover_text("Put this shot back")
+                        .clicked()
+                    {
+                        action.shot = Some(ShotAction::Apply(index));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("x").on_hover_text("Delete").clicked() {
+                            action.shot = Some(ShotAction::Delete(index));
+                        }
+                        if ui.small_button("dup").on_hover_text("Duplicate").clicked() {
+                            action.shot = Some(ShotAction::Duplicate(index));
+                        }
+                        if ui.small_button("name").on_hover_text("Rename to the box above").clicked() {
+                            draft.renaming = Some(index);
+                            draft.shot_name = shot.name.clone();
+                        }
+                    });
+                });
+            }
+        });
+        if shots.is_empty() {
+            ui.label(
+                RichText::new("No shots yet. Frame a picture and press Save.")
+                    .color(MUTED)
+                    .size(11.0),
+            );
+        }
+
         heading(ui, "CAMERA");
         chrome.live(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -133,11 +240,53 @@ pub fn panel(
                 }
             });
         });
-        chrome.planned(ui, Tier::P0, |ui| {
+        chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut perspective = true;
-                ui.selectable_value(&mut perspective, true, "Perspective");
-                ui.selectable_value(&mut perspective, false, "Orthographic");
+                for projection in litor_photo::Projection::ALL {
+                    ui.selectable_value(
+                        &mut scene.camera.projection,
+                        projection,
+                        projection.label(),
+                    );
+                }
+            })
+            .response
+            .on_hover_text("Both frame the same thing at the subject, so switching is not a cut");
+        });
+
+        ui.add_space(6.0);
+        ui.label(RichText::new("Position").color(MUTED).size(11.0));
+        chrome.live(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (label, value) in
+                    ["X", "Y", "Z"].into_iter().zip(scene.camera.target.iter_mut())
+                {
+                    ui.add(egui::DragValue::new(value).prefix(format!("{label} ")).speed(2.0));
+                }
+            })
+            .response
+            .on_hover_text("What the camera looks at, in LDU");
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::DragValue::new(&mut scene.camera.distance)
+                        .range(40.0..=4000.0)
+                        .speed(4.0)
+                        .prefix("dist "),
+                );
+                let mut yaw = scene.camera.yaw.to_degrees();
+                let mut pitch = scene.camera.pitch.to_degrees();
+                if ui
+                    .add(egui::DragValue::new(&mut yaw).suffix("°").prefix("yaw ").speed(1.0))
+                    .changed()
+                {
+                    scene.camera.yaw = yaw.to_radians();
+                }
+                if ui
+                    .add(egui::DragValue::new(&mut pitch).suffix("°").prefix("tilt ").speed(1.0))
+                    .changed()
+                {
+                    scene.camera.pitch = pitch.to_radians();
+                }
             });
         });
 
@@ -175,10 +324,10 @@ pub fn panel(
 
         heading(ui, "LIGHT");
         for preset in LightingPreset::ALL {
-            if ui
-                .selectable_label(scene.lighting_preset == preset, preset.label())
-                .clicked()
-            {
+            // Lit only while the lights still *are* the preset. See
+            // `Lighting::matches`.
+            let on = scene.lighting.matches(preset);
+            if ui.selectable_label(on, preset.label()).clicked() {
                 scene.apply_lighting_preset(preset);
             }
         }
@@ -191,11 +340,24 @@ pub fn panel(
         ui.add(
             egui::Slider::new(&mut scene.lighting.shadow_strength, 0.0..=1.0).text("shadow"),
         );
-        ui.add(
-            egui::Slider::new(&mut scene.lighting.key.temperature_k, 2000.0..=10_000.0)
-                .suffix(" K")
-                .text("key temp"),
-        );
+        // Key, fill and rim have always reached the renderer; only the
+        // controls were missing, so editing one meant swapping the whole
+        // preset.
+        for (label, light) in [
+            ("key", &mut scene.lighting.key),
+            ("fill", &mut scene.lighting.fill),
+            ("rim", &mut scene.lighting.rim),
+        ] {
+            ui.add(
+                egui::Slider::new(&mut light.intensity, 0.0..=4.0)
+                    .text(format!("{label} strength")),
+            );
+            ui.add(
+                egui::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
+                    .suffix(" K")
+                    .text(format!("{label} temp")),
+            );
+        }
 
         heading(ui, "BACKDROP");
         chrome.planned(ui, Tier::P1, |ui| {
@@ -207,9 +369,36 @@ pub fn panel(
             // straight equality test fail once the user edits them.
             let on = std::mem::discriminant(&scene.backdrop) == std::mem::discriminant(&backdrop);
             if ui.selectable_label(on, backdrop.label()).clicked() {
-                scene.backdrop = backdrop;
+                // Coming back to a custom backdrop returns the colours that
+                // were chosen for it, not the swatch it started as.
+                scene.backdrop = match backdrop {
+                    Backdrop::Solid(default) => Backdrop::Solid(draft.solid.unwrap_or(default)),
+                    Backdrop::Gradient { top, bottom } => {
+                        let (top, bottom) = draft.gradient.unwrap_or((top, bottom));
+                        Backdrop::Gradient { top, bottom }
+                    }
+                    other => other,
+                };
             }
         }
+        // `Backdrop` colours are **linear**; egui's picker is not. Converting
+        // on the way in and out is the difference between a swatch that looks
+        // like the render and one that is mysteriously washed out.
+        chrome.live(ui, |ui| match &mut scene.backdrop {
+            Backdrop::Solid(colour) => {
+                if edit_linear(ui, "Colour", colour) {
+                    draft.solid = Some(*colour);
+                }
+            }
+            Backdrop::Gradient { top, bottom } => {
+                let mut touched = edit_linear(ui, "Top", top);
+                touched |= edit_linear(ui, "Bottom", bottom);
+                if touched {
+                    draft.gradient = Some((*top, *bottom));
+                }
+            }
+            _ => {}
+        });
 
         heading(ui, "DEPTH OF FIELD");
         chrome.planned(ui, Tier::P1, |ui| {
@@ -228,17 +417,20 @@ pub fn panel(
                 }
             });
         });
-        chrome.planned(ui, Tier::P0, |ui| {
-            let mut format = 0usize;
+        chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut format, 0, "PNG");
-                ui.selectable_value(&mut format, 1, "WebP");
-            });
+                for format in litor_photo::ImageFormat::ALL {
+                    ui.selectable_value(&mut scene.export_format, format, format.label());
+                }
+            })
+            .response
+            .on_hover_text("Both are lossless and both keep transparency");
         });
         let (w, h) = scene.export_resolution();
         ui.label(
             RichText::new(format!(
-                "{w} × {h}{}",
+                "{w} × {h} · {}{}",
+                scene.export_format.label(),
                 if scene.export_has_alpha() { " · transparent" } else { "" }
             ))
             .monospace()
@@ -325,7 +517,7 @@ pub fn export(
         &mut encoder,
         litor_render::CameraView {
             view_proj: export_camera.view_projection(aspect),
-            eye: export_camera.eye(),
+            eye: export_camera.shading_eye(),
             light_dir: Vec3::Y,
         },
     );
@@ -335,24 +527,104 @@ pub fn export(
         .read_pixels(device, queue)
         .ok_or_else(|| "could not read the frame back".to_owned())?;
 
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .and_then(|mut w| w.write_image_data(&pixels))
-        .map_err(|e| e.to_string())?;
-
+    // What the file is called decides the format, and the scene decides what
+    // the file is called — so a path that already says `.webp` wins, which is
+    // what a builder who typed it into the save dialog meant.
+    let format = litor_photo::ImageFormat::of_path(path).unwrap_or(scene.export_format);
+    write_image(path, format, &pixels, width, height)?;
     Ok((width, height))
+}
+
+/// Write RGBA8 pixels out, in either format Litor exports.
+///
+/// Both are lossless — see [`litor_photo::ImageFormat`] for why there is no
+/// quality dial — and both carry the alpha a transparent backdrop needs.
+pub fn write_image(
+    path: &std::path::Path,
+    format: litor_photo::ImageFormat,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    use litor_photo::ImageFormat;
+
+    let bytes = match format {
+        ImageFormat::Png => {
+            let mut out = Vec::new();
+            let mut encoder = png::Encoder::new(&mut out, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .and_then(|mut w| w.write_image_data(pixels))
+                .map_err(|e| e.to_string())?;
+            out
+        }
+        ImageFormat::WebP => {
+            let mut out = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut out)
+                .encode(pixels, width, height, image::ExtendedColorType::Rgba8)
+                .map_err(|e| e.to_string())?;
+            out
+        }
+    };
+    // Same rule as a project save: never truncate a file that is already
+    // there. Somebody re-shooting over an existing photograph should not be
+    // able to lose it to a crash.
+    crate::storage::write_atomic(path, &bytes).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Four pixels, one of them see-through, so a format that drops alpha
+    /// fails rather than merely looking different.
+    fn swatch() -> (Vec<u8>, u32, u32) {
+        #[rustfmt::skip]
+        let pixels = vec![
+            255, 0, 0, 255,   0, 255, 0, 255,
+            0, 0, 255, 255,   9, 9, 9, 0,
+        ];
+        (pixels, 2, 2)
+    }
+
+    #[test]
+    fn both_formats_write_a_file_the_world_can_read() {
+        let (pixels, w, h) = swatch();
+        let dir = std::env::temp_dir().join(format!("litor-photo-{}", std::process::id()));
+        for format in litor_photo::ImageFormat::ALL {
+            let path = dir.join(format!("swatch.{}", format.extension()));
+            write_image(&path, format, &pixels, w, h).expect("writes");
+            let bytes = std::fs::read(&path).expect("reads");
+            assert!(!bytes.is_empty(), "{} wrote nothing", format.label());
+            match format {
+                litor_photo::ImageFormat::Png => {
+                    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "not a PNG");
+                }
+                litor_photo::ImageFormat::WebP => {
+                    assert_eq!(&bytes[..4], b"RIFF", "not a RIFF container");
+                    assert_eq!(&bytes[8..12], b"WEBP", "not a WebP");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lossless_webp_gives_back_exactly_what_it_was_given() {
+        // The reason there is no quality dial: the file is the render, alpha
+        // and all. If this ever starts failing, the encoder was changed to a
+        // lossy one and transparent exports have silently stopped working.
+        let (pixels, w, h) = swatch();
+        let mut encoded = Vec::new();
+        image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
+            .encode(&pixels, w, h, image::ExtendedColorType::Rgba8)
+            .expect("encodes");
+        let decoded = image::load_from_memory(&encoded).expect("decodes").to_rgba8();
+        assert_eq!(decoded.dimensions(), (w, h));
+        assert_eq!(decoded.into_raw(), pixels);
+    }
 
     #[test]
     fn the_frame_keeps_its_shape_inside_any_viewport() {

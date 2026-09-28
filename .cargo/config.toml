@@ -1,0 +1,29 @@
+# Shortcuts for the edit-build-test cycle. `cargo t` while editing, `cargo tw`
+# before a commit.
+#
+# Why they exist: `cargo test` builds *every* target in the workspace, and 73
+# of those are the diagnostic probes under `examples/` that no test runs.
+# Building and linking them costs about thirteen seconds on top of every test
+# run and buys nothing. None of the aliases below select them — that is the
+# point — and `cargo probe <name>` is there for when you do want one.
+#
+# Deliberately absent: cargo-nextest. It runs each test in its own process,
+# and the fixture nearly every test here wants is a `Catalog` over the real
+# LDraw library, which costs over a second to build and is shared for free
+# between threads of one process. Measured on this workspace, the whole suite
+# is 49s under `cargo test` and 287s under nextest.
+[alias]
+# The whole suite, minus the probes.
+t = "test --workspace --lib --tests"
+# One crate — the fastest useful loop: `cargo t1 litor_snap`.
+t1 = "test --lib --tests -p"
+# Type-check only: no codegen, no linking, the quickest answer to "does it
+# still build".
+c = "check --workspace --lib --tests"
+# Plain `cargo test`: the same tests, plus a compile of every probe under
+# `examples/`, so a rotted one is still caught. Run it before a commit and in
+# CI. (Not `--all-targets`, which additionally runs all 73 probes as empty test
+# harnesses and buys nothing for the time.)
+tw = "test --workspace"
+# Run a diagnostic probe: `cargo probe ball_check`.
+probe = "run -p litor_build --example"

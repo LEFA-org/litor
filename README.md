@@ -12,14 +12,33 @@ assemble them, and see the weight, connections and balance update as you build.
 
 ```sh
 cargo run -p litor-desktop        # the editor
-cargo test --workspace            # 211 tests, incl. a headless GPU render
+cargo t                           # 545 tests, incl. a headless GPU render
                                   # and Korean IME composition
+cargo t1 litor_snap               # one crate — the loop to work in
+cargo c                           # type-check only, no linking
+cargo tw                          # everything, examples included; run before a commit
+```
+
+`cargo t` and friends are aliases defined in [`.cargo/config.toml`](.cargo/config.toml).
+They exist because plain `cargo test` also builds the seventy-odd diagnostic
+programs under `examples/`, which no test runs and which cost more to link than
+the tests cost to run. `cargo tw` is the one that does build them, so a rotted
+example is still caught before it is committed.
+
+The tests want the real LDraw library, and reading the header of all 26 000
+part files takes about four seconds. That scan is cached under
+`~/Library/Caches/litor`, keyed on a fingerprint of the library, so only the
+first run after the library changes pays for it. Delete the directory to force
+a rescan, or set `LITOR_NO_SCAN_CACHE=1` to bypass the cache entirely.
+
+```sh
 cargo run -p litor_render --example offscreen -- out.png 1600 1000 showcase
 cargo run --release -p litor_ldraw --example survey    # pipeline report
 cargo run --release -p litor_ldraw --example weights   # weight calibration
 cargo run --release -p litor_render --example stress   # frame cost vs part count
 cargo run --release -p litor_render --example contactsheet -- sheet.png brick
 cargo run --release -p litor_photo --example lighting_sheet -- lights.png
+cargo probe ball_check                                 # a litor_build probe
 ```
 
 The offscreen example renders the sample model to a PNG without opening a

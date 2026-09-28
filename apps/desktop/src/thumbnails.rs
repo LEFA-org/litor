@@ -91,6 +91,16 @@ impl Thumbnails {
         self.queued.push_back(part);
     }
 
+    /// Throw the cache away.
+    ///
+    /// Thumbnails are keyed by `PartId`, which is an index into whichever
+    /// catalog drew them — so when the catalog is replaced, every one of them
+    /// is a picture of the wrong part.
+    pub fn forget_all(&mut self) {
+        self.cache.clear();
+        self.queued.clear();
+    }
+
     pub fn cached(&self) -> usize {
         self.cache.len()
     }

@@ -13,11 +13,15 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub mod backdrop;
+pub mod camera;
+pub mod shot;
 pub mod lens;
 pub mod lighting;
 
 pub use backdrop::Backdrop;
-pub use lens::{AspectRatio, ExportSize, Lens};
+pub use camera::{Camera, Projection};
+pub use shot::Shot;
+pub use lens::{AspectRatio, ExportSize, ImageFormat, Lens};
 pub use lighting::{Light, Lighting, LightingPreset, kelvin_to_linear_rgb};
 
 /// Composition overlays. Guides, not crops — they never affect the export.
@@ -91,6 +95,9 @@ impl CameraPreset {
 /// Everything that defines a photograph except the model itself.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
+    /// Where the photograph is taken from. See [`camera`].
+    #[serde(default)]
+    pub camera: Camera,
     pub lens: Lens,
     pub aspect: AspectRatio,
     pub guides: Guides,
@@ -100,11 +107,16 @@ pub struct Scene {
     /// Stops of exposure compensation, as on a camera dial.
     pub exposure_ev: f32,
     pub export: ExportSize,
+    /// What the file is written as. Part of the scene rather than a setting,
+    /// because a shot has to remember the format it was taken in.
+    #[serde(default)]
+    pub export_format: ImageFormat,
 }
 
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            camera: Camera::default(),
             lens: Lens::NORMAL,
             aspect: AspectRatio::Landscape169,
             guides: Guides::default(),
@@ -113,6 +125,7 @@ impl Default for Scene {
             backdrop: Backdrop::InfiniteWhite,
             exposure_ev: 0.0,
             export: ExportSize::Hd1080,
+            export_format: ImageFormat::Png,
         }
     }
 }

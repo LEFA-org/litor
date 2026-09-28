@@ -146,9 +146,60 @@ impl ExportSize {
     }
 }
 
+/// What an exported photograph is written as.
+///
+/// Two, and both lossless. A render of flat-shaded bricks is exactly the kind
+/// of image lossy compression ruins — large flat fields with hard edges, where
+/// a quality dial buys a little size and costs visible ringing along every
+/// stud — and a transparent backdrop needs an alpha channel that lossy WebP
+/// does not carry. So there is no quality setting, on purpose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ImageFormat {
+    #[default]
+    Png,
+    WebP,
+}
+
+impl ImageFormat {
+    pub const ALL: [Self; 2] = [Self::Png, Self::WebP];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Png => "PNG",
+            Self::WebP => "WebP",
+        }
+    }
+
+    /// The extension, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::WebP => "webp",
+        }
+    }
+
+    /// The format a filename asks for.
+    ///
+    /// Somebody who types `.webp` into a save dialog means WebP, and every
+    /// image application on the machine behaves that way.
+    pub fn of_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Self::ALL.into_iter().find(|f| ext.eq_ignore_ascii_case(f.extension()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filename_says_what_format_it_wants() {
+        use std::path::Path;
+        assert_eq!(ImageFormat::of_path(Path::new("a/b.webp")), Some(ImageFormat::WebP));
+        assert_eq!(ImageFormat::of_path(Path::new("a/b.PNG")), Some(ImageFormat::Png));
+        assert_eq!(ImageFormat::of_path(Path::new("a/b.tiff")), None);
+        assert_eq!(ImageFormat::of_path(Path::new("nameless")), None);
+    }
 
     #[test]
     fn focal_lengths_match_their_real_angles() {

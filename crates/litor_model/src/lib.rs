@@ -497,6 +497,14 @@ pub struct PartInstance {
     /// The assembly this part belongs to. `ROOT` is the model itself.
     #[serde(default = "root_submodel")]
     pub submodel: SubmodelId,
+    /// Put out of the way by the builder.
+    ///
+    /// **This changes nothing about the model.** A hidden part weighs the
+    /// same, occupies the same cells, holds up whatever it held up and comes
+    /// out in an export. It is not there to take a part out of the build; it
+    /// is there so a builder can reach what is behind it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 fn first_step() -> StepId {
@@ -524,6 +532,7 @@ impl PartInstance {
             placement: Placement::Grid { pos, orient },
             step,
             submodel: SubmodelId::ROOT,
+            hidden: false,
         }
     }
 
@@ -705,6 +714,37 @@ impl Model {
         id
     }
 
+    pub fn rename_submodel(&mut self, id: SubmodelId, name: impl Into<String>) -> bool {
+        // The model itself is not an assembly somebody named, and letting it
+        // be renamed would put a second name on the document.
+        if id == SubmodelId::ROOT {
+            return false;
+        }
+        match self.submodels.iter_mut().find(|s| s.id == id) {
+            Some(s) => {
+                s.name = name.into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Move parts into an assembly.
+    pub fn set_part_submodel(&mut self, ids: &[PartInstanceId], to: SubmodelId) -> usize {
+        if self.submodels.iter().all(|s| s.id != to) {
+            return 0;
+        }
+        let want: std::collections::HashSet<PartInstanceId> = ids.iter().copied().collect();
+        let mut moved = 0;
+        for inst in self.instances.iter_mut().filter(|i| want.contains(&i.id)) {
+            if inst.submodel != to {
+                inst.submodel = to;
+                moved += 1;
+            }
+        }
+        moved
+    }
+
     /// Replace the whole set. The caller owns the ids; the root must be first.
     pub fn set_submodels(&mut self, submodels: Vec<Submodel>) {
         self.next_submodel =
@@ -863,6 +903,21 @@ impl Model {
         true
     }
 
+    /// Put a step back at a given place in the build order.
+    ///
+    /// The one primitive undo needs that building does not: `add_step`
+    /// appends and mints an id, `set_steps` replaces the lot, and neither can
+    /// return a particular step to a particular index.
+    pub fn insert_step_at(&mut self, step: Step, index: usize) -> bool {
+        if self.steps.iter().any(|s| s.id == step.id) {
+            return false;
+        }
+        let index = index.min(self.steps.len());
+        self.next_step = self.next_step.max(step.id.0 + 1);
+        self.steps.insert(index, step);
+        true
+    }
+
     /// Move a step to another place in the build order.
     pub fn move_step(&mut self, id: StepId, to: usize) -> bool {
         let Some(from) = self.step_index(id) else { return false };
@@ -908,6 +963,32 @@ impl Model {
     }
 
     /// Reserve a fresh id. Ids are never recycled (see the type docs).
+    /// The next part id this model would hand out.
+    ///
+    /// Saved with the document, and that is not a nicety. `insert` only keeps
+    /// the counter ahead of parts that are *present*, so a model where part
+    /// 400 was deleted before saving would reissue 400 after a reload — and
+    /// anything outside the file still naming the old 400 would then be
+    /// quietly pointing at a different brick. **A never-reused id has to be
+    /// durable to mean anything.**
+    pub fn next_instance_id(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Restore the allocator's high-water mark. Never lowers it.
+    pub fn set_next_instance_id(&mut self, next: u64) {
+        self.next_id = self.next_id.max(next);
+    }
+
+    /// The next step id, for the same reason.
+    pub fn next_step_id(&self) -> u32 {
+        self.next_step
+    }
+
+    pub fn set_next_step_id(&mut self, next: u32) {
+        self.next_step = self.next_step.max(next);
+    }
+
     pub fn allocate_id(&mut self) -> PartInstanceId {
         let id = PartInstanceId(self.next_id);
         self.next_id += 1;
@@ -1173,6 +1254,7 @@ mod placement_tests {
             placement: Placement::Free(t),
             step: StepId::FIRST,
             submodel: SubmodelId::ROOT,
+            hidden: false,
         }
     }
 

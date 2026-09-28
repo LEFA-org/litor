@@ -143,13 +143,21 @@ fn contribution(
 ) -> vec3<f32> {
     let l = normalize(dir);
     let lambert = max(dot(n, l), 0.0);
-    let h = normalize(l + view);
-    // ABS is a smooth plastic: a tight, weak highlight, not a metal one.
-    let spec = pow(max(dot(n, h), 0.0), gloss) * 0.35;
-    return radiance * (lambert + spec);
+    return radiance * lambert;
 }
 
-fn shade(base: vec3<f32>, n: vec3<f32>, view: vec3<f32>, shadow: f32) -> vec3<f32> {
+/// One light's specular highlight. Kept apart from the diffuse term because
+/// it is *not* tinted by the part's colour: ABS is a dielectric, and its
+/// highlight is the colour of the light. Multiplying it by the albedo left
+/// black parts with no highlight at all — flat black with white edges, which
+/// reads as a part that failed to load.
+fn highlight(n: vec3<f32>, view: vec3<f32>, dir: vec3<f32>, radiance: vec3<f32>, gloss: f32) -> vec3<f32> {
+    let h = normalize(normalize(dir) + view);
+    // ABS is a smooth plastic: a tight, weak highlight, not a metal one.
+    return radiance * pow(max(dot(n, h), 0.0), gloss) * 0.35;
+}
+
+fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32) -> vec3<f32> {
     // Hemisphere ambient: sky above, bounce off the sweep below.
     let ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
 
@@ -159,12 +167,19 @@ fn shade(base: vec3<f32>, n: vec3<f32>, view: vec3<f32>, shadow: f32) -> vec3<f3
     light += contribution(n, view, photo.fill_dir.xyz, photo.fill_color.rgb, 24.0);
     light += contribution(n, view, photo.rim_dir.xyz, photo.rim_color.rgb, 64.0);
 
-    // A grazing-angle lift, which is what actually separates a dark part from a
-    // dark backdrop.
-    let fresnel = pow(1.0 - max(dot(n, view), 0.0), 4.0);
-    light += photo.rim_color.rgb * fresnel * 0.35;
+    var gloss = highlight(n, view, photo.key_dir.xyz, photo.key_color.rgb, 48.0) * shadow;
+    gloss += highlight(n, view, photo.fill_dir.xyz, photo.fill_color.rgb, 24.0);
+    gloss += highlight(n, view, photo.rim_dir.xyz, photo.rim_color.rgb, 64.0);
 
-    return base * (ambient + light);
+    // A grazing-angle lift, which is what actually separates a dark part from a
+    // dark backdrop. Untinted, for the same reason as the highlight.
+    let fresnel = pow(1.0 - max(dot(n, view), 0.0), 4.0);
+    gloss += photo.rim_color.rgb * fresnel * 0.35;
+
+    // A transparent part's surface is only part of what the eye sees through
+    // it, so its highlight is scaled by its opacity: untinted at full
+    // strength it put a bright speck on every stud edge under a trans brick.
+    return base * (ambient + light) + gloss * alpha;
 }
 
 @fragment
@@ -177,7 +192,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         base = mix(base, vec3<f32>(0.85, 0.12, 0.10), 0.75);
     }
 
-    var lit = shade(base, n, view, shadow_factor(in.world, n));
+    var lit = shade(base, in.color.a, n, view, shadow_factor(in.world, n));
 
     if (in.flags & FLAG_SELECTED) != 0u {
         // Fresnel-weighted highlight reads as an outline without a second pass.
@@ -291,7 +306,7 @@ fn fs_sweep(in: SweepOut) -> @location(0) vec4<f32> {
 
     // The sweep is where the cast shadow actually lands, and that contact
     // shadow is what stops the subject looking as if it is floating.
-    let lit = shade(photo.sweep.rgb, n, view, shadow_factor(in.world, n));
+    let lit = shade(photo.sweep.rgb, 1.0, n, view, shadow_factor(in.world, n));
 
     // Dissolve into the backdrop with distance from the subject, so the floor
     // is floor where it matters — under the model, holding the shadow — and

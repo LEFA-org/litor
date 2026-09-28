@@ -6,13 +6,16 @@ license.workspace = true
 
 [dependencies]
 litor_render.workspace = true
+# §15 allows photo -> model; it forbids build -> photo, which is why `Shot`
+# lives here rather than beside the pose library.
+litor_model.workspace = true
 glam.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 litor_parts.workspace = true
 litor_build.workspace = true
-litor_model.workspace = true
 wgpu.workspace = true
 pollster = "0.4"
 png = "0.18"

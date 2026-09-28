@@ -5,8 +5,12 @@
 //! index in step with the model the same way [`crate::Occupancy`] keeps the
 //! collision index in step: one place, updated on every edit.
 
+use std::collections::HashSet;
+
+use litor_ldraw::ConnectorKind;
 use litor_model::{Model, PartId, PartInstance, PartInstanceId};
 use litor_snap::engine::LocalSocket;
+use litor_snap::mating::Freedom;
 use litor_snap::{Index, Socket};
 
 /// What the index needs from the catalog.
@@ -62,35 +66,609 @@ pub fn remove(index: &mut Index, id: PartInstanceId) {
     index.remove_owner(id);
 }
 
-/// Part pairs held together by a connection that cannot move.
+/// Two connectors that could be one join, and what was decided about them.
 ///
-/// Studs in tubes and axles in axle holes — the joins that make a group of
-/// bricks one rigid body. Rigging uses this to decide what moves as one; see
-/// [`crate::rig`]. Sorted and deduplicated, so two runs give the same rig.
-pub fn welded_pairs(index: &Index) -> Vec<(PartInstanceId, PartInstanceId)> {
-    use litor_snap::mating::{Freedom, mating};
+/// **Near is not mated.** A candidate is only two compatible connectors close
+/// together; it becomes a connection when it passes every check below, and a
+/// candidate that fails is kept with the reason rather than thrown away, so a
+/// wrong answer can be traced to the rule that gave it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mate {
+    /// The protruding half: the stud, the pin, the axle.
+    pub male: (PartInstanceId, ConnectorKind),
+    /// The receiving half.
+    pub female: (PartInstanceId, ConnectorKind),
+    pub freedom: Freedom,
+    /// World LDU, between the two connectors — or, for a pin or an axle,
+    /// how far the hole is off its line.
+    pub distance: f32,
+    /// For a pin or an axle: how far past the stretch its connectors mark the
+    /// hole lies, 0 when inside it.
+    pub along: f32,
+    /// How well the two axes agree, 0 to 1. For a stud in a tube the axes
+    /// point at each other; for a hole the axis is a line, so either sign.
+    pub alignment: f32,
+    /// Midway between the two connectors.
+    pub pos: glam::Vec3,
+    /// Where the male connector itself is.
+    pub male_pos: glam::Vec3,
+    pub axis: glam::Vec3,
+    pub verdict: Verdict,
+}
 
-    let mut out: Vec<(PartInstanceId, PartInstanceId)> = Vec::new();
-    for (_, socket) in index.iter() {
-        for (_, other) in index.near(socket.pos, TOLERANCE_LDU) {
+/// What became of a candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Confirmed,
+    /// The two lie side by side, or cross: close, but not one inside the other.
+    Misaligned,
+    /// One of the two connectors was already taken by a better candidate. A
+    /// stud goes into one tube.
+    Occupied,
+}
+
+/// How closely two axes must agree to be one join: about 11°.
+///
+/// Measured before it was chosen: every stud-in-tube pair within reach in the
+/// shipped sample, 4,048 of them, agrees to within rounding (−1.000). The rule
+/// costs nothing there and exists for the dense places — a torso studded on
+/// four faces — where a connector on one face sits next to a receiver on
+/// another.
+pub const MIN_ALIGNMENT: f32 = 0.98;
+
+/// Every candidate join in the index, each with its verdict.
+///
+/// Candidates are ranked **nearest and straightest first**, and each
+/// connector is given to the first candidate that wants it. That is what
+/// makes occupancy mean something: in a dense corner a tube has several studs
+/// within reach, and exactly one of them is in it.
+///
+/// Sorted, so two runs give the same answer.
+pub fn mates(index: &Index) -> Vec<Mate> {
+    use litor_snap::mating::mating;
+
+    // (male id, female id, occupancy key of the male, mate)
+    let mut out: Vec<(u32, u32, u32, Mate)> = Vec::new();
+    // How many receivers each male may take. A stud goes into one tube; a pin
+    // rod into one hole per half; an axle through as many as it is long.
+    let mut capacity: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+
+    // Studs: a point on a point.
+    for (id, socket) in index.iter() {
+        if socket.kind != ConnectorKind::Stud {
+            continue;
+        }
+        for (other_id, other) in index.near(socket.pos, TOLERANCE_LDU) {
             if other.owner == socket.owner {
                 continue;
             }
-            let Some(m) = mating(socket.kind, other.kind) else { continue };
-            if m.freedom != Freedom::Fixed {
-                continue;
-            }
-            let pair = if socket.owner.0 < other.owner.0 {
-                (socket.owner, other.owner)
-            } else {
-                (other.owner, socket.owner)
-            };
-            out.push(pair);
+            let Some(rule) = mating(socket.kind, other.kind) else { continue };
+            let alignment = -socket.axis.dot(other.axis);
+            out.push((
+                id,
+                other_id,
+                id,
+                Mate {
+                    male: (socket.owner, socket.kind),
+                    female: (other.owner, other.kind),
+                    freedom: rule.freedom,
+                    distance: socket.pos.distance(other.pos),
+                    along: 0.0,
+                    alignment,
+                    pos: (socket.pos + other.pos) * 0.5,
+                    male_pos: socket.pos,
+                    axis: socket.axis,
+                    verdict: if alignment >= MIN_ALIGNMENT {
+                        Verdict::Confirmed
+                    } else {
+                        Verdict::Misaligned
+                    },
+                },
+            ));
         }
     }
+
+    // Pins and axles: a line through a hole.
+    //
+    // Measured on the shipped sample: every pin and axle within reach of a
+    // hole of its kind sat **exactly** on that hole's axis — 0.00 LDU off it —
+    // and between 1 and 30 LDU along it. A pin is recorded at the middle of
+    // its half and an axle at its tip, and a hole is recorded at its centre,
+    // so "within 2 LDU" could never be true of the joins that matter; the
+    // two halves of the model were held together by pins and nothing saw it.
+    //
+    // So a pin or an axle is the stretch of line its part occupies, and a
+    // hole mates with it when it lies on that line and inside that stretch.
+    {
+        struct Rod {
+            first: u32,
+            owner: PartInstanceId,
+            kind: ConnectorKind,
+            axis: glam::Vec3,
+            origin: glam::Vec3,
+            /// Along `axis` from `origin`.
+            lo: f32,
+            hi: f32,
+            ends: usize,
+        }
+        let mut rods: Vec<Rod> = Vec::new();
+        for (id, socket) in index.iter() {
+            if !matches!(socket.kind, ConnectorKind::Pin | ConnectorKind::Axle) {
+                continue;
+            }
+            let found = rods.iter_mut().find(|r| {
+                if r.owner != socket.owner || r.kind != socket.kind || r.axis.dot(socket.axis).abs() < MIN_ALIGNMENT {
+                    return false;
+                }
+                let d = socket.pos - r.origin;
+                (d - r.axis * d.dot(r.axis)).length() <= LINE_LDU
+            });
+            match found {
+                Some(rod) => {
+                    let t = (socket.pos - rod.origin).dot(rod.axis);
+                    rod.lo = rod.lo.min(t);
+                    rod.hi = rod.hi.max(t);
+                    rod.ends += 1;
+                }
+                None => rods.push(Rod {
+                    first: id,
+                    owner: socket.owner,
+                    kind: socket.kind,
+                    axis: socket.axis,
+                    origin: socket.pos,
+                    lo: 0.0,
+                    hi: 0.0,
+                    ends: 1,
+                }),
+            }
+        }
+        for rod in &rods {
+            capacity.insert(rod.first, if rod.kind == ConnectorKind::Pin { rod.ends } else { usize::MAX });
+            // How far past its recorded points a rod reaches. A pin is
+            // recorded mid-half, and a half is one stud long. An axle is
+            // recorded at its tips: between two of them is the axle; past a
+            // lone tip, the axle runs back into its part for a length this
+            // cannot know, so it is allowed two studs.
+            let (lo, hi) = match (rod.kind, rod.ends) {
+                (ConnectorKind::Pin, _) => (rod.lo - PIN_HALF, rod.hi + PIN_HALF),
+                (_, 1) => (-2.0 * LATTICE_LDU, TOLERANCE_LDU),
+                _ => (rod.lo - TOLERANCE_LDU, rod.hi + TOLERANCE_LDU),
+            };
+            // A lone axle tip points out of the axle, so "back into its part"
+            // is the negative direction; with two tips the sign is moot.
+            for (other_id, other) in index.iter() {
+                if other.owner == rod.owner {
+                    continue;
+                }
+                let Some(rule) = mating(rod.kind, other.kind) else { continue };
+                if other.kind.is_male() {
+                    continue;
+                }
+                let alignment = rod.axis.dot(other.axis).abs();
+                let d = other.pos - rod.origin;
+                let t = d.dot(rod.axis);
+                let lateral = (d - rod.axis * t).length();
+                if lateral > LINE_LDU || t < lo || t > hi {
+                    continue;
+                }
+                out.push((
+                    rod.first,
+                    other_id,
+                    rod.first,
+                    Mate {
+                        male: (rod.owner, rod.kind),
+                        female: (other.owner, other.kind),
+                        freedom: rule.freedom,
+                        distance: lateral,
+                        along: t.clamp(rod.lo, rod.hi) - t,
+                        alignment,
+                        pos: other.pos,
+                        male_pos: rod.origin,
+                        axis: rod.axis,
+                        verdict: if alignment >= MIN_ALIGNMENT {
+                            Verdict::Confirmed
+                        } else {
+                            Verdict::Misaligned
+                        },
+                    },
+                ));
+            }
+        }
+    }
+
+    out.sort_by(|(ia, ja, _, a), (ib, jb, _, b)| {
+        (a.verdict != Verdict::Confirmed)
+            .cmp(&(b.verdict != Verdict::Confirmed))
+            .then(a.distance.total_cmp(&b.distance))
+            .then(a.along.abs().total_cmp(&b.along.abs()))
+            .then(b.alignment.total_cmp(&a.alignment))
+            .then((ia, ja).cmp(&(ib, jb)))
+    });
+    let mut used: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+    let mut females: HashSet<u32> = HashSet::new();
+    for (_, female, male_key, mate) in &mut out {
+        if mate.verdict != Verdict::Confirmed {
+            continue;
+        }
+        let limit = capacity.get(male_key).copied().unwrap_or(1);
+        let count = used.entry(*male_key).or_default();
+        if *count >= limit || females.contains(female) {
+            mate.verdict = Verdict::Occupied;
+            continue;
+        }
+        *count += 1;
+        females.insert(*female);
+    }
+    out.into_iter().map(|(_, _, _, m)| m).collect()
+}
+
+/// How far off a hole's axis a pin or axle may be: rounding, not play.
+const LINE_LDU: f32 = 1.0;
+/// Half a Technic pin: one stud.
+const PIN_HALF: f32 = 11.0;
+const LATTICE_LDU: f32 = 20.0;
+
+/// Part pairs held together by a confirmed connection that does not turn.
+///
+/// Studs in tubes, and axles in axle holes: an axle slides, but it holds its
+/// angle, and posing has no sliders — for a rig it is as rigid as a stud.
+/// Sorted and deduplicated, so two runs give the same rig.
+pub fn welded_pairs(index: &Index) -> Vec<(PartInstanceId, PartInstanceId)> {
+    welded_pairs_of(&mates(index))
+}
+
+/// The same, from mates already worked out.
+pub fn welded_pairs_of(mates: &[Mate]) -> Vec<(PartInstanceId, PartInstanceId)> {
+    let mut out: Vec<(PartInstanceId, PartInstanceId)> = mates
+        .iter()
+        .filter(|m| m.verdict == Verdict::Confirmed && !m.freedom.rotates())
+        .map(|m| {
+            let (a, b) = (m.male.0, m.female.0);
+            if a < b { (a, b) } else { (b, a) }
+        })
+        .collect();
     out.sort_unstable();
     out.dedup();
     out
+}
+
+/// Confirmed connections that turn: a pin in a hole, an axle through a beam.
+///
+/// The position and the axis are the connector's own, measured from the
+/// part's geometry rather than inferred from a box.
+pub fn turning_pairs(index: &Index) -> Vec<TurningPair> {
+    turning_pairs_of(&mates(index))
+}
+
+/// The same, from mates already worked out.
+pub fn turning_pairs_of(mates: &[Mate]) -> Vec<TurningPair> {
+    let mut out: Vec<TurningPair> = mates
+        .iter()
+        .filter(|m| m.verdict == Verdict::Confirmed && m.freedom.rotates())
+        .map(|m| TurningPair {
+            // The male half is the one that moves, as everywhere else.
+            held: m.female.0,
+            moves: m.male.0,
+            pivot: m.pos,
+            axis: m.axis,
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (a.held, a.moves).cmp(&(b.held, b.moves)).then_with(|| {
+            a.pivot.to_array().partial_cmp(&b.pivot.to_array()).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    out.dedup_by_key(|p| (p.held, p.moves));
+    out
+}
+
+/// A part that is not connected to anything, with the move that would seat
+/// it: the offset from one of its connectors to the mate it stopped short of.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seating {
+    pub part: PartInstanceId,
+    /// World LDU to move the part by.
+    pub by: glam::Vec3,
+    /// How many of its connectors agree on that move.
+    pub agreeing: usize,
+}
+
+/// How far off a part may sit and still be seated by moving it.
+pub const SEAT_REACH: f32 = 4.0;
+
+/// Parts joined to nothing whose connectors stop just short of a mate, and
+/// the move that would join them.
+///
+/// Studio lets a part be dropped near a connection without making it, and a
+/// model carries a few of those: a bracket 0.8 LDU short of the studs it
+/// was meant to sit on. Nothing connects to it, so the rig has to guess.
+/// Rather than guess, offer to move it. Only a part in **no** confirmed
+/// mating is offered — moving a connected part would break what holds it —
+/// and only where every near mate it has agrees on the same move within a
+/// quarter LDU, so a part between two different answers is left alone.
+pub fn seatings(index: &Index) -> Vec<Seating> {
+    use litor_snap::mating::mating;
+    use std::collections::HashMap;
+
+    let confirmed: HashSet<PartInstanceId> = mates(index)
+        .iter()
+        .filter(|m| m.verdict == Verdict::Confirmed)
+        .flat_map(|m| [m.male.0, m.female.0])
+        .collect();
+
+    let mut moves: HashMap<PartInstanceId, Vec<glam::Vec3>> = HashMap::new();
+    for (_, socket) in index.iter() {
+        if confirmed.contains(&socket.owner) {
+            continue;
+        }
+        for (_, other) in index.near(socket.pos, SEAT_REACH) {
+            if other.owner == socket.owner || mating(socket.kind, other.kind).is_none() {
+                continue;
+            }
+            let alignment = if socket.kind.axis_is_directional() && other.kind.axis_is_directional() {
+                -socket.axis.dot(other.axis)
+            } else {
+                socket.axis.dot(other.axis).abs()
+            };
+            if alignment < MIN_ALIGNMENT {
+                continue;
+            }
+            let by = other.pos - socket.pos;
+            if by.length() <= TOLERANCE_LDU {
+                continue; // already close enough to count as mated
+            }
+            moves.entry(socket.owner).or_default().push(by);
+        }
+    }
+
+    let mut out: Vec<Seating> = moves
+        .into_iter()
+        .filter_map(|(part, list)| {
+            let first = list[0];
+            if list.iter().all(|m| m.distance(first) <= 0.25) {
+                Some(Seating { part, by: first, agreeing: list.len() })
+            } else {
+                None
+            }
+        })
+        .collect();
+    out.sort_by_key(|s| s.part);
+    out
+}
+
+/// What stud insertion needs from the catalog: a part's triangles and the
+/// box they occupy, both in part space.
+pub trait PartMeshes {
+    fn triangles(&self, part: PartId) -> Vec<[glam::Vec3; 3]>;
+    fn mesh_box(&self, part: PartId) -> (glam::Vec3, glam::Vec3);
+}
+
+impl PartMeshes for litor_parts::Catalog {
+    fn triangles(&self, part: PartId) -> Vec<[glam::Vec3; 3]> {
+        let mesh = self.mesh(part);
+        let at = |k: u32| glam::Vec3::from(mesh.vertices[k as usize].position);
+        mesh.indices.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])]).collect()
+    }
+    fn mesh_box(&self, part: PartId) -> (glam::Vec3, glam::Vec3) {
+        let (lo, hi) = self.mesh(part).bounds();
+        (glam::Vec3::from(lo), glam::Vec3::from(hi))
+    }
+}
+
+/// A stud that has gone into another part, found by looking rather than by
+/// matching it to a socket.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Insertion {
+    pub stud: PartInstanceId,
+    pub into: PartInstanceId,
+    /// World LDU: the stud's base.
+    pub pos: glam::Vec3,
+    pub axis: glam::Vec3,
+    /// How far above the stud's base the receiving part's ceiling is.
+    pub ceiling: f32,
+    /// How many of the eight directions around the stud meet that part's
+    /// walls or tubes close by.
+    pub grip: u8,
+}
+
+/// How a stud in a cavity looks from inside it, in LDU.
+///
+/// A stud is 4 tall and 6 in radius. Seated, the part above has nothing in
+/// the stud's own height — its ceiling is at least that far up — and
+/// something close around it: the walls of a 1 x 1, the tubes of a 2 x 4.
+/// Solid material at the stud means the two parts overlap, not that one
+/// holds the other.
+const STUD_CEILING: std::ops::RangeInclusive<f32> = 3.3..=24.0;
+const STUD_GRIP: std::ops::RangeInclusive<f32> = 5.0..=10.0;
+const MIN_GRIP: u8 = 2;
+
+/// Studs that went into another part, where no socket was matched to them.
+///
+/// **The socket is where the stud is.** The receptacles a part offers are
+/// derived one part at a time on a lattice laid under its bottom face, and
+/// that guess is wrong wherever a part is not a box: measured on the shipped
+/// sample, 413 of the 528 places held by nothing confirmed had a stud and a
+/// derived socket 8 to 20 LDU apart — a curved slope's socket 4 LDU to the
+/// side, a tile's 7.8 LDU up. Rather than guess better, this asks each stud
+/// that nothing claimed what it has gone into: a ceiling above it, and walls
+/// or tubes around it, belonging to one part.
+///
+/// Studs already in a confirmed mate are not asked again.
+pub fn insertions(model: &Model, index: &Index, parts: &impl PartMeshes) -> Vec<Insertion> {
+    insertions_given(model, index, parts, &mates(index))
+}
+
+/// The same, from mates already worked out.
+pub fn insertions_given(
+    model: &Model,
+    index: &Index,
+    parts: &impl PartMeshes,
+    mates: &[Mate],
+) -> Vec<Insertion> {
+    let taken: HashSet<(PartInstanceId, [i32; 3])> = mates
+        .iter()
+        .filter(|m| m.verdict == Verdict::Confirmed)
+        .map(|m| (m.male.0, key(m.male_pos)))
+        .collect();
+    insertions_except(model, index, parts, &taken)
+}
+
+/// The same test run on every stud, matched or not — for checking the test
+/// against the studs whose tube is already known.
+pub fn insertions_of_every_stud(model: &Model, index: &Index, parts: &impl PartMeshes) -> Vec<Insertion> {
+    insertions_except(model, index, parts, &HashSet::new())
+}
+
+fn insertions_except(
+    model: &Model,
+    index: &Index,
+    parts: &impl PartMeshes,
+    taken: &HashSet<(PartInstanceId, [i32; 3])>,
+) -> Vec<Insertion> {
+    use std::collections::HashMap;
+
+    // World boxes of every part, bucketed, for "what is this stud inside".
+    const CELL: f32 = 40.0;
+    struct Placed {
+        id: PartInstanceId,
+        part: PartId,
+        inverse: glam::Mat4,
+        lo: glam::Vec3,
+        hi: glam::Vec3,
+    }
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut buckets: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    for inst in model.iter() {
+        let (lo, hi) = parts.mesh_box(inst.part);
+        let (lo, hi) = (lo.min(hi), lo.max(hi));
+        let matrix = glam::Mat4::from_cols_array(&inst.transform().to_mat4());
+        let (mut min, mut max) = (glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+        for i in 0..8 {
+            let c = matrix.transform_point3(glam::Vec3::new(
+                if i & 1 == 0 { lo.x } else { hi.x },
+                if i & 2 == 0 { lo.y } else { hi.y },
+                if i & 4 == 0 { lo.z } else { hi.z },
+            ));
+            min = min.min(c);
+            max = max.max(c);
+        }
+        let n = placed.len();
+        placed.push(Placed { id: inst.id, part: inst.part, inverse: matrix.inverse(), lo, hi });
+        let (a, b) = ((min / CELL).floor().as_ivec3(), (max / CELL).floor().as_ivec3());
+        for x in a.x..=b.x {
+            for y in a.y..=b.y {
+                for z in a.z..=b.z {
+                    buckets.entry([x, y, z]).or_default().push(n);
+                }
+            }
+        }
+    }
+
+    let mut triangles: HashMap<PartId, Vec<[glam::Vec3; 3]>> = HashMap::new();
+    let mut out: Vec<Insertion> = Vec::new();
+    for (_, stud) in index.iter() {
+        if stud.kind != ConnectorKind::Stud || taken.contains(&(stud.owner, key(stud.pos))) {
+            continue;
+        }
+        // The middle of the stud: the point that is inside whatever holds it.
+        let probe = stud.pos + stud.axis * 2.0;
+        let cell = (probe / CELL).floor().as_ivec3();
+        let mut best: Option<Insertion> = None;
+        for &n in buckets.get(&[cell.x, cell.y, cell.z]).into_iter().flatten() {
+            let other = &placed[n];
+            if other.id == stud.owner {
+                continue;
+            }
+            let local = other.inverse.transform_point3(probe);
+            if (0..3).any(|k| local[k] < other.lo[k] - 0.5 || local[k] > other.hi[k] + 0.5) {
+                continue;
+            }
+            let axis = other.inverse.transform_vector3(stud.axis).normalize_or(glam::Vec3::Y);
+            let tris = triangles.entry(other.part).or_insert_with(|| parts.triangles(other.part));
+            let base = other.inverse.transform_point3(stud.pos + stud.axis * 0.5);
+            let Some(ceiling) = first_hit(tris, base, axis) else { continue };
+            let ceiling = ceiling + 0.5;
+            if !STUD_CEILING.contains(&ceiling) {
+                continue;
+            }
+            // Eight directions square to the stud, at its mid-height.
+            let side = axis.any_orthonormal_vector();
+            let other_side = axis.cross(side);
+            let mut grip = 0u8;
+            for i in 0..8 {
+                // Enough is enough: the count only has to clear the bar.
+                if grip >= MIN_GRIP + 2 {
+                    break;
+                }
+                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = side * angle.cos() + other_side * angle.sin();
+                if first_hit(tris, local, dir).is_some_and(|d| STUD_GRIP.contains(&d)) {
+                    grip += 1;
+                }
+            }
+            if grip < MIN_GRIP {
+                continue;
+            }
+            let found = Insertion { stud: stud.owner, into: other.id, pos: stud.pos, axis: stud.axis, ceiling, grip };
+            // Where two parts both qualify, the one that closes in tighter.
+            if best.is_none_or(|b| (grip, std::cmp::Reverse(other.id)) > (b.grip, std::cmp::Reverse(b.into))) {
+                best = Some(found);
+            }
+        }
+        out.extend(best);
+    }
+    out.sort_by(|a, b| {
+        (a.stud, a.into)
+            .cmp(&(b.stud, b.into))
+            .then(a.pos.to_array().partial_cmp(&b.pos.to_array()).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    out
+}
+
+/// A connector's position to a tenth of an LDU, for set membership.
+fn key(pos: glam::Vec3) -> [i32; 3] {
+    (pos * 10.0).round().as_ivec3().to_array()
+}
+
+/// Distance along `dir` to the first triangle, either side facing.
+fn first_hit(triangles: &[[glam::Vec3; 3]], origin: glam::Vec3, dir: glam::Vec3) -> Option<f32> {
+    const EPS: f32 = 1e-5;
+    let mut nearest = f32::INFINITY;
+    for t in triangles {
+        let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+        let p = dir.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < EPS {
+            continue;
+        }
+        let inv = 1.0 / det;
+        let s = origin - t[0];
+        let u = s.dot(p) * inv;
+        if !(-EPS..=1.0 + EPS).contains(&u) {
+            continue;
+        }
+        let q = s.cross(e1);
+        let v = dir.dot(q) * inv;
+        if v < -EPS || u + v > 1.0 + EPS {
+            continue;
+        }
+        let d = e2.dot(q) * inv;
+        if d > EPS && d < nearest {
+            nearest = d;
+        }
+    }
+    nearest.is_finite().then_some(nearest)
+}
+
+/// One turning connection, in world LDU.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurningPair {
+    /// The part with the hole, which stays put.
+    pub held: PartInstanceId,
+    /// The part with the pin, which turns.
+    pub moves: PartInstanceId,
+    pub pivot: glam::Vec3,
+    pub axis: glam::Vec3,
 }
 
 /// How far apart two connectors may be and still count as joined.
@@ -103,7 +681,6 @@ const TOLERANCE_LDU: f32 = 2.0;
 mod tests {
     use super::*;
     use glam::Vec3;
-    use litor_ldraw::ConnectorKind;
     use litor_model::{Orientation, PartId, Pos, Rotation, StepId};
 
     struct Parts;
@@ -145,6 +722,63 @@ mod tests {
             .expect("some rotation stands a part on its side");
         let sockets = world_sockets(&inst(2, Pos::default(), on_side), &Parts.connectors(PartId(0)));
         assert_eq!(sockets[0].axis, Vec3::X);
+    }
+
+    fn socket(owner: u64, kind: ConnectorKind, pos: Vec3, axis: Vec3) -> Socket {
+        Socket::new(PartInstanceId(owner), kind, pos, axis)
+    }
+
+    #[test]
+    fn a_stud_in_a_tube_is_a_connection() {
+        // Stud up out of the lower part, tube down out of the upper: they
+        // point at each other.
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Stud, Vec3::new(0.0, 24.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::StudTube, Vec3::new(0.0, 24.0, 0.0), Vec3::NEG_Y));
+        let found = mates(&index);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].verdict, Verdict::Confirmed);
+        assert_eq!(welded_pairs(&index), vec![(PartInstanceId(1), PartInstanceId(2))]);
+    }
+
+    #[test]
+    fn near_is_not_mated() {
+        // A stud and a tube within reach of each other, on faces at right
+        // angles — the corner of a torso studded on two sides. Close enough
+        // to be a candidate; not one inside the other.
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Stud, Vec3::new(0.0, 24.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::StudTube, Vec3::new(1.0, 24.0, 0.0), Vec3::X));
+        let found = mates(&index);
+        assert_eq!(found.len(), 1, "it is a candidate");
+        assert_eq!(found[0].verdict, Verdict::Misaligned);
+        assert!(welded_pairs(&index).is_empty(), "and not a connection");
+    }
+
+    #[test]
+    fn a_tube_takes_one_stud() {
+        // Two studs within reach of one tube. The nearer one is in it; the
+        // other is kept as a candidate that lost, with the reason.
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Stud, Vec3::new(0.0, 24.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::Stud, Vec3::new(1.5, 24.0, 0.0), Vec3::Y));
+        index.insert(socket(3, ConnectorKind::StudTube, Vec3::new(0.2, 24.0, 0.0), Vec3::NEG_Y));
+        let found = mates(&index);
+        assert_eq!(found.len(), 2);
+        let winner = found.iter().find(|m| m.verdict == Verdict::Confirmed).expect("one is in");
+        assert_eq!(winner.male.0, PartInstanceId(1), "the nearer stud");
+        assert!(found.iter().any(|m| m.verdict == Verdict::Occupied && m.male.0 == PartInstanceId(2)));
+        assert_eq!(welded_pairs(&index), vec![(PartInstanceId(1), PartInstanceId(3))]);
+    }
+
+    #[test]
+    fn a_pin_hole_is_a_line_so_either_end_will_do() {
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Pin, Vec3::ZERO, Vec3::X));
+        index.insert(socket(2, ConnectorKind::PinHole, Vec3::ZERO, Vec3::X));
+        let found = mates(&index);
+        assert_eq!(found[0].verdict, Verdict::Confirmed);
+        assert_eq!(turning_pairs(&index).len(), 1);
     }
 
     #[test]

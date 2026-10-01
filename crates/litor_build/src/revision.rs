@@ -173,6 +173,7 @@ pub fn from_delta(op: &DeltaOp, lookup: &impl Fn(&str) -> Option<PartId>) -> Opt
             step: StepId(step),
             submodel: litor_model::SubmodelId(submodel),
             hidden: false,
+            slot: None,
         })
     };
     Some(match op {

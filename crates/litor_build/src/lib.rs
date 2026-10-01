@@ -11,6 +11,7 @@ pub mod rig;
 pub mod edit;
 pub mod hull;
 pub mod import;
+mod link;
 pub mod occupancy;
 pub mod pick;
 pub mod posed;
@@ -63,6 +64,8 @@ pub enum BuildError {
     Collision(Vec<PartInstanceId>),
     /// No such instance.
     NotFound(PartInstanceId),
+    /// No such assembly, or the model itself where an assembly was wanted.
+    NoSubmodel,
 }
 
 impl std::fmt::Display for BuildError {
@@ -70,6 +73,7 @@ impl std::fmt::Display for BuildError {
         match self {
             Self::Collision(ids) => write!(f, "blocked by {} part(s)", ids.len()),
             Self::NotFound(id) => write!(f, "no part with id {}", id.0),
+            Self::NoSubmodel => write!(f, "pick an assembly first"),
         }
     }
 }
@@ -477,15 +481,13 @@ impl Workspace {
             return Err(BuildError::Collision(blockers));
         }
 
-        self.apply(catalog, Edit::Add(inst));
-        self.history.record(Edit::Add(self.model.get(id).unwrap().clone()));
+        self.commit(catalog, Edit::Add(inst));
         Ok(id)
     }
 
     pub fn remove_part(&mut self, catalog: &Catalog, id: PartInstanceId) -> Result<(), BuildError> {
         let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
-        self.apply(catalog, Edit::Remove(inst.clone()));
-        self.history.record(Edit::Remove(inst));
+        self.commit(catalog, Edit::Remove(inst));
         Ok(())
     }
 
@@ -515,8 +517,7 @@ impl Workspace {
         }
 
         let e = Edit::Transform { id, from: inst.placement, to };
-        self.apply(catalog, e.clone());
-        self.history.record(e);
+        self.commit(catalog, e);
         Ok(())
     }
 
@@ -706,6 +707,20 @@ impl Workspace {
             Edit::MoveStep { id, to, .. } => {
                 self.model.move_step(id, to);
             }
+            Edit::SetSlot { id, to, .. } => {
+                if let Some(inst) = self.model.get_mut(id) {
+                    inst.slot = to;
+                }
+            }
+            Edit::AddSubmodel(sub) => {
+                self.model.insert_submodel(sub);
+            }
+            Edit::RemoveSubmodel(sub) => {
+                self.model.remove_submodel(sub.id);
+            }
+            Edit::SetLink { submodel, to, .. } => {
+                self.model.set_submodel_link(submodel, to);
+            }
             Edit::Batch(edits) => {
                 for e in edits {
                     self.apply_structural(e);
@@ -796,8 +811,7 @@ impl Workspace {
         }
 
         let e = Edit::Transform { id: inst.id, from: inst.placement, to };
-        self.apply(catalog, e.clone());
-        self.history.record(e);
+        self.commit(catalog, e);
         Ok(())
     }
 
@@ -844,8 +858,7 @@ impl Workspace {
             edits.push(Edit::Transform { id: inst.id, from: inst.placement, to: *to });
         }
         let Some(e) = Edit::of(edits) else { return Ok(()) };
-        self.apply(catalog, e.clone());
-        self.history.record(e);
+        self.commit(catalog, e);
         Ok(())
     }
 
@@ -882,6 +895,9 @@ impl Workspace {
             })
             .collect();
         if let Some(e) = Edit::of(edits) {
+            // The previews already carried the move to any linked copies;
+            // what is written down is the whole of it.
+            let e = self.with_links(e, true);
             self.history.record(e);
         }
     }
@@ -910,8 +926,7 @@ impl Workspace {
             edits.push(Edit::Add(inst));
         }
         if let Some(e) = Edit::of(edits) {
-            self.apply(catalog, e.clone());
-            self.history.record(e);
+            self.commit(catalog, e);
         }
         Ok(made)
     }
@@ -948,8 +963,7 @@ impl Workspace {
         let mut edits: Vec<Edit> = olds.iter().map(|(old, _)| Edit::Remove(old.clone())).collect();
         edits.extend(olds.into_iter().map(|(_, new)| Edit::Add(new)));
         if let Some(e) = Edit::of(edits) {
-            self.apply(catalog, e.clone());
-            self.history.record(e);
+            self.commit(catalog, e);
         }
         Ok(n)
     }
@@ -962,8 +976,7 @@ impl Workspace {
             .collect();
         let n = edits.len();
         if let Some(e) = Edit::of(edits) {
-            self.apply(catalog, e.clone());
-            self.history.record(e);
+            self.commit(catalog, e);
         }
         n
     }
@@ -983,8 +996,7 @@ impl Workspace {
             .collect();
         let n = edits.len();
         if let Some(e) = Edit::of(edits) {
-            self.apply(catalog, e.clone());
-            self.history.record(e);
+            self.commit(catalog, e);
         }
         n
     }
@@ -1000,8 +1012,7 @@ impl Workspace {
             return Ok(());
         }
         let e = Edit::Paint { id, from: inst.color, to: color };
-        self.apply(catalog, e.clone());
-        self.history.record(e);
+        self.commit(catalog, e);
         Ok(())
     }
 
@@ -1060,6 +1071,10 @@ impl Workspace {
                 | Edit::RemoveStep { .. }
                 | Edit::RenameStep { .. }
                 | Edit::MoveStep { .. }
+                | Edit::SetSlot { .. }
+                | Edit::AddSubmodel(_)
+                | Edit::RemoveSubmodel(_)
+                | Edit::SetLink { .. }
         ) {
             self.note(&edit);
         }
@@ -1098,7 +1113,11 @@ impl Workspace {
             | Edit::AddStep { .. }
             | Edit::RemoveStep { .. }
             | Edit::RenameStep { .. }
-            | Edit::MoveStep { .. }) => {
+            | Edit::MoveStep { .. }
+            | Edit::SetSlot { .. }
+            | Edit::AddSubmodel(_)
+            | Edit::RemoveSubmodel(_)
+            | Edit::SetLink { .. }) => {
                 self.apply_structural(e);
                 // `apply_structural` already counted it.
                 self.revision -= 1;

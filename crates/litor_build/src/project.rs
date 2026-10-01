@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -147,6 +147,9 @@ pub struct SavedSubmodel {
     /// Absent for the model itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
+    /// The linked group this assembly is an instance of. Version 9 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<litor_model::Link>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,6 +198,9 @@ pub struct SavedInstance {
     /// Put out of the way by the builder. Version 8 on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Its place in a linked definition. Version 9 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -277,6 +283,7 @@ pub fn to_json_full(
                     id: s.id.0,
                     name: s.name.clone(),
                     parent: s.parent.map(|p| p.0),
+                    link: s.link,
                 })
                 .collect()
         } else {
@@ -366,6 +373,7 @@ pub fn to_json_full(
             .map(|i| SavedInstance {
                 id: Some(i.id.0),
                 hidden: i.hidden,
+                slot: i.slot,
                 part: designation(i.part),
                 color: i.color,
                 x: i.grid().map_or(0, |(pos, _)| pos.x),
@@ -427,6 +435,7 @@ pub fn from_json(
                     id: SubmodelId(s.id),
                     name: s.name.clone(),
                     parent: s.parent.map(SubmodelId),
+                    link: s.link,
                 })
                 .collect(),
         );
@@ -472,6 +481,7 @@ pub fn from_json(
                 step,
                 submodel,
                 hidden: saved.hidden,
+                slot: saved.slot,
             });
             continue;
         }
@@ -493,6 +503,7 @@ pub fn from_json(
         model.insert(PartInstance {
             submodel,
             hidden: saved.hidden,
+            slot: saved.slot,
             ..PartInstance::on_grid(id, part, saved.color, pos, orient, step)
         });
     }
@@ -628,6 +639,28 @@ mod tests {
 
     fn extent_of(_: PartId) -> Extent {
         BRICK.extent()
+    }
+
+    #[test]
+    fn links_and_slots_survive_a_round_trip() {
+        let mut m = model();
+        let arm = m.add_submodel("arm", None);
+        let copy = m.add_submodel("arm (linked)", None);
+        let group = m.next_link_id();
+        let shift = litor_model::Transform::translation_of(glam::Vec3::new(200.0, 0.0, 0.0));
+        m.set_submodel_link(arm, Some(litor_model::Link { group, frame: litor_model::Transform::IDENTITY }));
+        m.set_submodel_link(copy, Some(litor_model::Link { group, frame: shift }));
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        m.get_mut(ids[0]).unwrap().submodel = arm;
+        m.get_mut(ids[0]).unwrap().slot = Some(0);
+        m.get_mut(ids[1]).unwrap().submodel = copy;
+        m.get_mut(ids[1]).unwrap().slot = Some(0);
+
+        let json = to_json(&m, "linked", |_| "3001".into());
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.link_members(group), vec![arm, copy]);
+        assert_eq!(back.submodel(copy).unwrap().link.unwrap().frame, shift);
+        assert!(back.iter().all(|i| i.slot == Some(0)));
     }
 
     #[test]

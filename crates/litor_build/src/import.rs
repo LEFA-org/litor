@@ -121,6 +121,7 @@ pub fn into_workspace(
                     sub.name.clone()
                 },
                 parent: sub.parent.map(|p| SubmodelId(p as u32)),
+                link: None,
             })
             .collect(),
     );
@@ -157,6 +158,7 @@ pub fn into_workspace(
             step: steps[part.step.min(steps.len() - 1)],
             submodel: SubmodelId(part.submodel as u32),
             hidden: false,
+            slot: None,
         });
         report.placed += 1;
     }

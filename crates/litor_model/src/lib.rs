@@ -71,6 +71,31 @@ pub struct Submodel {
     pub name: String,
     /// `None` only for [`SubmodelId::ROOT`].
     pub parent: Option<SubmodelId>,
+    /// Set when this assembly is one instance of a linked definition: every
+    /// instance in the group is the same parts, and an edit to one is made
+    /// to all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+}
+
+/// Which group of linked instances an assembly belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LinkId(pub u32);
+
+/// One instance of a linked definition.
+///
+/// **There is no stored definition.** The parts of every instance are real
+/// parts at world placements — the renderer, collision and analysis never
+/// hear of links — and the definition is what they have in common: the part
+/// in slot 3 of one instance is the part in slot 3 of every other, placed by
+/// that instance's `frame`. Taking `frame⁻¹` off a part's placement gives its
+/// placement in the definition; putting another instance's `frame` on gives
+/// where that instance's copy goes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    pub group: LinkId,
+    /// Where this instance sits relative to the definition.
+    pub frame: Transform,
 }
 
 /// One step of the build.
@@ -439,6 +464,42 @@ impl Transform {
         out
     }
 
+    pub const IDENTITY: Self = Self { cols: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]] };
+
+    pub fn translation_of(delta: glam::Vec3) -> Self {
+        Self::IDENTITY.translated(delta)
+    }
+
+    /// `self` after `other`: the transform that applies `other` first.
+    pub fn then(&self, other: &Self) -> Self {
+        // self · other
+        let mut out = *self;
+        for k in 0..3 {
+            out.cols[k] = self.transform_vector(glam::Vec3::from(other.cols[k])).to_array();
+        }
+        out.cols[3] = self.transform_point(other.translation()).to_array();
+        out
+    }
+
+    /// The inverse of a rigid transform — a rotation and a translation, which
+    /// is every transform a part can have.
+    pub fn inverse(&self) -> Self {
+        let r = glam::Mat3::from_cols(self.cols[0].into(), self.cols[1].into(), self.cols[2].into());
+        let inv = r.transpose();
+        let t = -(inv * self.translation());
+        Self { cols: [inv.x_axis.to_array(), inv.y_axis.to_array(), inv.z_axis.to_array(), t.to_array()] }
+    }
+
+    /// Whether two transforms are the same to within `tolerance` LDU.
+    pub fn approx_eq(&self, other: &Self, tolerance: f32) -> bool {
+        self.cols
+            .iter()
+            .flatten()
+            .zip(other.cols.iter().flatten())
+            .enumerate()
+            .all(|(i, (a, b))| (a - b).abs() <= if i < 9 { 1e-3 } else { tolerance })
+    }
+
     /// Turn about the part's own origin by a lattice rotation.
     pub fn rotated(&self, orient: Orientation) -> Self {
         let mut out = *self;
@@ -463,6 +524,24 @@ pub enum Placement {
 }
 
 impl Placement {
+    /// A transform as a placement: back on the grid when it is a lattice
+    /// rotation at whole LDU, free otherwise.
+    pub fn from_transform(t: Transform) -> Self {
+        let near = |v: f32| (v - v.round()).abs() < 1e-3;
+        let rot: Vec<f32> = t.cols[..3].iter().flatten().copied().collect();
+        if rot.iter().all(|v| near(*v)) && t.cols[3].iter().all(|v| near(*v)) {
+            let m: Vec<i8> = rot.iter().map(|v| v.round() as i8).collect();
+            if let Some(orient) = Orientation::from_matrix([m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]]) {
+                let p = t.cols[3];
+                return Self::Grid {
+                    pos: Pos::new(p[0].round() as i32, p[1].round() as i32, p[2].round() as i32),
+                    orient,
+                };
+            }
+        }
+        Self::Free(t)
+    }
+
     pub fn transform(&self) -> Transform {
         match self {
             Self::Grid { pos, orient } => Transform::from_grid(*pos, *orient),
@@ -505,6 +584,10 @@ pub struct PartInstance {
     /// is there so a builder can reach what is behind it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Its place in a linked definition, when it belongs to a linked
+    /// instance. See [`Link`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u32>,
 }
 
 fn first_step() -> StepId {
@@ -533,6 +616,7 @@ impl PartInstance {
             step,
             submodel: SubmodelId::ROOT,
             hidden: false,
+            slot: None,
         }
     }
 
@@ -684,6 +768,7 @@ impl Model {
                 id: SubmodelId::ROOT,
                 name: "Model".into(),
                 parent: None,
+                link: None,
             }],
             next_id: 0,
             next_step: 1,
@@ -704,14 +789,86 @@ impl Model {
 
     /// Add an assembly under `parent`, or under the model when `None`.
     pub fn add_submodel(&mut self, name: impl Into<String>, parent: Option<SubmodelId>) -> SubmodelId {
-        let id = SubmodelId(self.next_submodel);
-        self.next_submodel += 1;
+        let id = self.allocate_submodel_id();
         self.submodels.push(Submodel {
             id,
             name: name.into(),
             parent: Some(parent.unwrap_or(SubmodelId::ROOT)),
+            link: None,
         });
         id
+    }
+
+    /// An id for an assembly about to be made. Never reused.
+    pub fn allocate_submodel_id(&mut self) -> SubmodelId {
+        let id = SubmodelId(self.next_submodel);
+        self.next_submodel += 1;
+        id
+    }
+
+    /// Put an assembly back whole, id and all — undoing its removal.
+    pub fn insert_submodel(&mut self, submodel: Submodel) -> bool {
+        if self.submodel(submodel.id).is_some() {
+            return false;
+        }
+        self.next_submodel = self.next_submodel.max(submodel.id.0 + 1);
+        self.submodels.push(submodel);
+        true
+    }
+
+    /// Take an assembly out. The model itself cannot be.
+    pub fn remove_submodel(&mut self, id: SubmodelId) -> Option<Submodel> {
+        if id == SubmodelId::ROOT {
+            return None;
+        }
+        let at = self.submodels.iter().position(|s| s.id == id)?;
+        Some(self.submodels.remove(at))
+    }
+
+    pub fn set_submodel_link(&mut self, id: SubmodelId, link: Option<Link>) -> bool {
+        match self.submodels.iter_mut().find(|s| s.id == id) {
+            Some(s) if id != SubmodelId::ROOT => {
+                s.link = link;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The linked instance that governs an assembly: itself if it is one, or
+    /// the nearest one it sits inside.
+    pub fn governing_instance(&self, id: SubmodelId) -> Option<SubmodelId> {
+        let mut current = id;
+        for _ in 0..64 {
+            let s = self.submodel(current)?;
+            if s.link.is_some() {
+                return Some(current);
+            }
+            current = s.parent?;
+        }
+        None
+    }
+
+    /// Every instance in a linked group.
+    pub fn link_members(&self, group: LinkId) -> Vec<SubmodelId> {
+        self.submodels.iter().filter(|s| s.link.is_some_and(|l| l.group == group)).map(|s| s.id).collect()
+    }
+
+    /// A group id nothing uses yet.
+    pub fn next_link_id(&self) -> LinkId {
+        LinkId(self.submodels.iter().filter_map(|s| s.link).map(|l| l.group.0 + 1).max().unwrap_or(0))
+    }
+
+    /// An assembly and every assembly inside it, parents before children.
+    pub fn submodel_subtree(&self, id: SubmodelId) -> Vec<SubmodelId> {
+        let mut out = vec![id];
+        let mut i = 0;
+        while i < out.len() && out.len() < 4096 {
+            let current = out[i];
+            out.extend(self.children_of(current).map(|s| s.id));
+            i += 1;
+        }
+        out
     }
 
     pub fn rename_submodel(&mut self, id: SubmodelId, name: impl Into<String>) -> bool {
@@ -755,6 +912,7 @@ impl Model {
                 id: SubmodelId::ROOT,
                 name: "Model".into(),
                 parent: None,
+                link: None,
             });
         }
     }
@@ -1255,6 +1413,7 @@ mod placement_tests {
             step: StepId::FIRST,
             submodel: SubmodelId::ROOT,
             hidden: false,
+            slot: None,
         }
     }
 

@@ -32,6 +32,7 @@ fn main() {
             step: model.first_step(),
             submodel: litor_model::SubmodelId(p.submodel as u32),
             hidden: false,
+            slot: None,
         });
         added.push(id);
     }

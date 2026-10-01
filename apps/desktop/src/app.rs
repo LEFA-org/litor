@@ -3784,6 +3784,41 @@ impl LitorApp {
                 self.rebuild_rig_quietly();
                 self.status = format!("Moved {moved} part(s) into the assembly.");
             }
+            ui::build::SubmodelAction::DuplicateLinked => {
+                let Some(id) = self.active_submodel else { return };
+                // Beside the original, one stud clear of it along X.
+                let model = self.workspace.model();
+                let span = model
+                    .iter()
+                    .filter(|i| model.submodel_contains(id, i.submodel))
+                    .map(|i| i.aabb(self.catalog.size(i.part).extent()))
+                    .map(|b| b.max[0] - b.min[0])
+                    .fold(0.0f32, f32::max);
+                let offset = Vec3::new((span / LDU_PER_STUD).ceil() * LDU_PER_STUD + LDU_PER_STUD, 0.0, 0.0);
+                match self.workspace.duplicate_linked(&self.catalog, id, offset) {
+                    Ok(copy) => {
+                        self.focus_submodel(Some(copy));
+                        self.status = "Linked copy made — an edit to either is made to both.".into();
+                    }
+                    Err(e) => self.status = format!("Blocked — {e}"),
+                }
+            }
+            ui::build::SubmodelAction::Release => {
+                if let Some(id) = self.active_submodel
+                    && self.workspace.release_instance(&self.catalog, id)
+                {
+                    self.status = "Released — this assembly no longer follows the others.".into();
+                }
+            }
+            ui::build::SubmodelAction::SelectInstance => {
+                let Some(id) = self.active_submodel else { return };
+                let model = self.workspace.model();
+                let ids: Vec<PartInstanceId> =
+                    model.iter().filter(|i| model.submodel_contains(id, i.submodel)).map(|i| i.id).collect();
+                self.selection.clear();
+                self.selection.extend(ids.iter().copied());
+                self.status = format!("{} parts selected.", ids.len());
+            }
             ui::build::SubmodelAction::Focus(id) => {
                 // Clicking the assembly already in focus lets it go, so there
                 // is always a way back to the whole model.

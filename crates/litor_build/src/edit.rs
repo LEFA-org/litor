@@ -7,7 +7,7 @@
 //! Every variant addresses parts by [`PartInstanceId`], never by index — see
 //! v0.2 §9.1 for why that matters for undo.
 
-use litor_model::{PartInstance, PartInstanceId, Placement, Step, StepId};
+use litor_model::{Link, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -62,6 +62,21 @@ pub enum Edit {
         from: usize,
         to: usize,
     },
+    /// A part's place in a linked definition.
+    SetSlot {
+        id: PartInstanceId,
+        from: Option<u32>,
+        to: Option<u32>,
+    },
+    /// An assembly made, id and all, so redo makes the same one.
+    AddSubmodel(Submodel),
+    RemoveSubmodel(Submodel),
+    /// An assembly joined to a linked group, moved as an instance, or let go.
+    SetLink {
+        submodel: SubmodelId,
+        from: Option<Link>,
+        to: Option<Link>,
+    },
     /// Several edits that happened as one gesture and must come back as one.
     ///
     /// Dragging twenty parts is twenty [`Edit::Transform`]s, and a builder who
@@ -82,6 +97,10 @@ impl Edit {
             Self::RemoveStep { .. } => "Delete step",
             Self::RenameStep { .. } => "Rename step",
             Self::MoveStep { .. } => "Reorder steps",
+            Self::SetSlot { .. } => "Link part",
+            Self::AddSubmodel(_) => "Add submodel",
+            Self::RemoveSubmodel(_) => "Remove submodel",
+            Self::SetLink { .. } => "Link submodel",
             // Named for what it is made of. A batch is one gesture, and the
             // gesture is whatever its edits were.
             Self::Batch(edits) => edits.first().map_or("Edit", Self::label),
@@ -112,6 +131,10 @@ impl Edit {
             }
             Self::RenameStep { id, from, to } => Self::RenameStep { id, from: to, to: from },
             Self::MoveStep { id, from, to } => Self::MoveStep { id, from: to, to: from },
+            Self::SetSlot { id, from, to } => Self::SetSlot { id, from: to, to: from },
+            Self::AddSubmodel(s) => Self::RemoveSubmodel(s),
+            Self::RemoveSubmodel(s) => Self::AddSubmodel(s),
+            Self::SetLink { submodel, from, to } => Self::SetLink { submodel, from: to, to: from },
             // **Reversed**, not merely inverted one by one. Adding a part and
             // then moving it undoes as "move it back, then take it away"; the
             // other order tries to move a part that is no longer there.

@@ -278,6 +278,12 @@ pub enum SubmodelAction {
     Rename,
     /// Put the selection into the assembly in focus.
     MoveSelection,
+    /// Another instance of the assembly in focus, linked to it.
+    DuplicateLinked,
+    /// Stop the assembly in focus following its linked group.
+    Release,
+    /// Select every part of the assembly in focus.
+    SelectInstance,
 }
 
 /// Submodel tree — checklist section 11.
@@ -327,8 +333,32 @@ pub fn submodels(
                 .desired_width(ui.available_width()),
         );
     });
-    chrome.planned(ui, Tier::P1, |ui| {
-        let _ = ui.button("Release instance");
+    let linked = active.and_then(|id| model.submodel(id)).is_some_and(|s| s.link.is_some());
+    let real = active.is_some_and(|id| id != litor_model::SubmodelId::ROOT);
+    chrome.live(ui, |ui| {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(real, egui::Button::new("Duplicate linked"))
+                .on_hover_text("Another copy of this assembly beside it; an edit to either is made to both")
+                .clicked()
+            {
+                action = Some(SubmodelAction::DuplicateLinked);
+            }
+            if ui
+                .add_enabled(linked, egui::Button::new("Release"))
+                .on_hover_text("Keep the parts, stop following the other instances")
+                .clicked()
+            {
+                action = Some(SubmodelAction::Release);
+            }
+        });
+        if ui
+            .add_enabled(active.is_some(), egui::Button::new("Select instance"))
+            .on_hover_text("Select every part in this assembly — then move it, or hide it")
+            .clicked()
+        {
+            action = Some(SubmodelAction::SelectInstance);
+        }
     });
 
     ui.add_space(4.0);
@@ -355,11 +385,14 @@ pub fn submodels(
                     let parts = model.parts_in(*id);
                     ui.horizontal(|ui| {
                         ui.add_space(*depth as f32 * 12.0);
-                        let label = if parts == 0 {
+                        let mut label = if parts == 0 {
                             sub.name.clone()
                         } else {
                             format!("{}  ·  {parts}", sub.name)
                         };
+                        if let Some(link) = sub.link {
+                            label.push_str(&format!("  ·  linked ×{}", model.link_members(link.group).len()));
+                        }
                         if ui.selectable_label(active == Some(*id), label).clicked() {
                             action = Some(SubmodelAction::Focus(*id));
                         }

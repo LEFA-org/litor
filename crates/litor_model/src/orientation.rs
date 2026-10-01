@@ -180,7 +180,9 @@ impl Orientation {
         self.apply(IVec3::Y)
     }
 
-    fn from_matrix(m: Mat3i) -> Option<Self> {
+    /// The table entry with this column-major matrix, if it is a lattice
+    /// rotation at all — a mirror image is not.
+    pub fn from_matrix(m: [i8; 9]) -> Option<Self> {
         TABLE.iter().position(|t| *t == m).map(|i| Self(i as u8))
     }
 

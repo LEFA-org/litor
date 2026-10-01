@@ -14,6 +14,8 @@ pub mod occupancy;
 pub mod pick;
 pub mod posed;
 pub mod project;
+pub mod mirror;
+pub mod replace;
 pub mod revision;
 pub mod select;
 pub mod unionfind;
@@ -831,6 +833,44 @@ impl Workspace {
         Ok(made)
     }
 
+    /// Swap parts for others **under the same ids** — a replace, or a mirror
+    /// made in place.
+    ///
+    /// The id is the part's identity: poses, rig corrections and shots all
+    /// name it, so a brick swapped for a different brick in the same spot is
+    /// still the brick they meant. One gesture, one undo, and either every
+    /// swap lands or none does.
+    pub fn replace_parts(&mut self, catalog: &Catalog, swaps: &[PartInstance]) -> Result<usize, BuildError> {
+        let mut probe = self.occ.clone();
+        let mut olds = Vec::with_capacity(swaps.len());
+        for new in swaps {
+            let old = self.model.get(new.id).ok_or(BuildError::NotFound(new.id))?.clone();
+            if old == *new {
+                continue;
+            }
+            probe.remove(&old, catalog.size(old.part).extent());
+            olds.push((old, new.clone()));
+        }
+        for (_, new) in &olds {
+            let extent = catalog.size(new.part).extent();
+            let blockers = probe.blockers(new, extent);
+            if !blockers.is_empty() && !self.allow_overlap {
+                return Err(BuildError::Collision(blockers));
+            }
+            probe.insert(new, extent);
+        }
+        let n = olds.len();
+        // Every removal before any addition, so two parts trading places do
+        // not meet in the middle.
+        let mut edits: Vec<Edit> = olds.iter().map(|(old, _)| Edit::Remove(old.clone())).collect();
+        edits.extend(olds.into_iter().map(|(_, new)| Edit::Add(new)));
+        if let Some(e) = Edit::of(edits) {
+            self.apply(catalog, e.clone());
+            self.history.record(e);
+        }
+        Ok(n)
+    }
+
     /// Delete several parts at once.
     pub fn remove_parts(&mut self, catalog: &Catalog, ids: &[PartInstanceId]) -> usize {
         let edits: Vec<Edit> = ids
@@ -1475,6 +1515,47 @@ mod snap_tests {
             .expect("a pin should find a hole");
         assert!(snap.freedom.rotates(), "a pin turns in its hole");
         assert_ne!(snap.orient, Orientation::IDENTITY, "the pin had to be turned to fit");
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+    use litor_model::{Orientation, Pos};
+
+    #[test]
+    fn a_replace_keeps_the_id_and_undoes_in_one() {
+        let catalog = Catalog::new();
+        let mut ws = Workspace::new();
+        let brick = catalog.find("3001").expect("procedural brick");
+        let plate = catalog.find("3020").unwrap_or(brick);
+        let id = ws
+            .add_part(&catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+            .expect("room");
+        let mut swapped = ws.model().get(id).unwrap().clone();
+        swapped.part = plate;
+        swapped.color = 1;
+        assert_eq!(ws.replace_parts(&catalog, &[swapped.clone()]).expect("fits"), 1);
+        assert_eq!(ws.model().get(id), Some(&swapped));
+        assert_eq!(ws.model().len(), 1);
+        assert!(ws.undo(&catalog));
+        assert_eq!(ws.model().get(id).unwrap().part, brick);
+        assert!(ws.undo(&catalog), "then the add");
+        assert!(ws.model().is_empty(), "two edits, two undos");
+    }
+
+    #[test]
+    fn a_replace_that_would_collide_changes_nothing() {
+        let catalog = Catalog::new();
+        let mut ws = Workspace::new();
+        let brick = catalog.find("3001").expect("procedural brick");
+        let a = ws.add_part(&catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let _b = ws.add_part(&catalog, brick, 4, Pos::new(200, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let mut moved = ws.model().get(a).unwrap().clone();
+        moved.placement = litor_model::Placement::Grid { pos: Pos::new(200, 0, 0), orient: Orientation::IDENTITY };
+        let before = ws.model().get(a).cloned();
+        assert!(ws.replace_parts(&catalog, &[moved]).is_err());
+        assert_eq!(ws.model().get(a).cloned(), before);
     }
 }
 

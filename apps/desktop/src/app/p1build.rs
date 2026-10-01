@@ -2,11 +2,68 @@
 //! mirror and replace — the app side of `litor_build::{select, mirror,
 //! replace}`.
 
+use litor_build::{mirror, replace};
 use litor_build::select::{self, SelectBy};
 use litor_model::PartInstanceId;
 
 use super::command::{Axis, Command};
 use super::{LitorApp, Shown, Tab};
+
+/// Where a mirror's plane sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MirrorPlane {
+    /// The middle of everything that is not selected: the body an arm hangs
+    /// off, which is what "mirror this arm to the other side" means.
+    RestOfModel,
+    /// The middle of the selection itself.
+    Selection,
+    /// The world's own plane through the origin.
+    World,
+}
+
+impl MirrorPlane {
+    pub const ALL: [Self; 3] = [Self::RestOfModel, Self::Selection, Self::World];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RestOfModel => "model centre",
+            Self::Selection => "selection centre",
+            Self::World => "origin",
+        }
+    }
+}
+
+/// An edit worked out and shown, waiting for Apply.
+///
+/// Mirror and Replace both change many parts at once in ways that are easy
+/// to get wrong by a plane or a part number, so both show their result as
+/// ghosts first (PRD §6, §7: "Preview before commit").
+#[derive(Debug, Clone)]
+pub struct Preview {
+    pub title: String,
+    /// Lines under the title; `true` marks a warning.
+    pub notes: Vec<(String, bool)>,
+    pub ghosts: Vec<litor_model::PartInstance>,
+    pub apply: PreviewApply,
+    /// How to work it out again with a different option.
+    pub redo: Option<Redo>,
+    /// The workspace revision it was worked out at. A preview of a model
+    /// that has since changed is a preview of nothing.
+    pub at: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum PreviewApply {
+    /// New parts, made from `sources`.
+    Add { parts: Vec<litor_model::PartInstance>, sources: Vec<PartInstanceId> },
+    /// The same ids, changed.
+    Replace(Vec<litor_model::PartInstance>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Redo {
+    Mirror { axis: Axis, copy: bool, plane: MirrorPlane },
+}
 
 impl LitorApp {
     /// The rig as the model stands now, read afresh only when the model has
@@ -101,12 +158,384 @@ impl LitorApp {
         }
     }
 
+    /// Work out a mirror of the selection and show it, waiting for Apply.
     pub(super) fn mirror_selection(&mut self, axis: Axis, copy: bool) {
-        let _ = (axis, copy);
-        self.status = "Mirror is not wired up yet.".into();
+        // A copy goes to the other side of the model; a mirror in place turns
+        // the selection over where it is.
+        let plane = if copy { MirrorPlane::RestOfModel } else { MirrorPlane::Selection };
+        self.preview = self.mirror_preview(axis, copy, plane);
+    }
+
+    fn mirror_preview(&self, axis: Axis, copy: bool, plane: MirrorPlane) -> Option<Preview> {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let model = self.workspace.model();
+        let k = axis.index();
+        let bounds = |pick: &dyn Fn(PartInstanceId) -> bool| -> Option<(f32, f32)> {
+            model
+                .iter()
+                .filter(|i| pick(i.id) && !i.hidden)
+                .map(|i| i.aabb(self.catalog.size(i.part).extent()))
+                .map(|b| (b.min[k], b.max[k]))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        };
+        let selected = |id| self.selection.contains(id);
+        let rest = |id| !self.selection.contains(id);
+        let (lo, hi) = match plane {
+            MirrorPlane::Selection => bounds(&selected)?,
+            MirrorPlane::RestOfModel => bounds(&rest).or_else(|| bounds(&selected))?,
+            MirrorPlane::World => (0.0, 0.0),
+        };
+        let twice = mirror::plane_through(lo, hi);
+        let parts = mirror::CatalogParts::new(&self.catalog);
+        let result = mirror::mirror(model, &parts, &ids, k, twice);
+
+        let mut notes = Vec::new();
+        let swapped = result.count(mirror::How::Counterpart);
+        if swapped > 0 {
+            notes.push((format!("{swapped} swapped for their left/right counterpart"), false));
+        }
+        let wrong = result.count(mirror::How::Asymmetric);
+        if wrong > 0 {
+            notes.push((format!("{wrong} have no mirror-image part — placed turned, not mirrored"), true));
+        }
+        let parts = if copy { result.copies(model) } else { result.in_place(model) };
+        let title = format!(
+            "{} {} {} part(s) across {} — plane at {:.1} LDU",
+            if copy { "Mirror" } else { "Mirror in place" },
+            axis.label(),
+            parts.len(),
+            plane.label(),
+            twice as f32 / 2.0
+        );
+        Some(Preview {
+            title,
+            notes,
+            ghosts: parts.clone(),
+            apply: if copy {
+                PreviewApply::Add { parts, sources: ids }
+            } else {
+                PreviewApply::Replace(parts)
+            },
+            redo: Some(Redo::Mirror { axis, copy, plane }),
+            at: self.workspace.revision(),
+        })
+    }
+
+    /// Carry out what is being previewed.
+    pub(super) fn apply_preview(&mut self) {
+        let Some(preview) = self.preview.take() else { return };
+        match preview.apply {
+            PreviewApply::Add { parts, sources } => {
+                // Whole assemblies come out as assemblies: a mirrored wing
+                // belongs in its own "Wing mirror", not loose in the model.
+                let model = self.workspace.model();
+                let whole: Vec<litor_model::SubmodelId> = model
+                    .submodels()
+                    .iter()
+                    .map(|s| s.id)
+                    .filter(|id| *id != litor_model::SubmodelId::ROOT)
+                    .filter(|id| {
+                        let members: Vec<_> = model.iter().filter(|i| i.submodel == *id).map(|i| i.id).collect();
+                        !members.is_empty() && members.iter().all(|m| sources.contains(m))
+                    })
+                    .collect();
+                match self.workspace.add_parts(&self.catalog, parts.clone()) {
+                    Ok(made) => {
+                        for sub in whole {
+                            let (name, parent) = match self.workspace.model().submodel(sub) {
+                                Some(s) => (format!("{} mirror", s.name), s.parent),
+                                None => continue,
+                            };
+                            let mirrored = self.workspace.add_submodel(&name, parent);
+                            let ids: Vec<PartInstanceId> = parts
+                                .iter()
+                                .zip(&made)
+                                .filter(|(p, _)| p.submodel == sub)
+                                .map(|(_, id)| *id)
+                                .collect();
+                            self.workspace.set_part_submodel(&ids, mirrored);
+                        }
+                        self.selection.clear();
+                        self.selection.extend(made.iter().copied());
+                        self.status = format!("{} — done.", preview.title);
+                    }
+                    Err(e) => self.status = format!("Blocked — {e}"),
+                }
+            }
+            PreviewApply::Replace(parts) => match self.workspace.replace_parts(&self.catalog, &parts) {
+                Ok(n) => self.status = format!("Changed {n} part(s)."),
+                Err(e) => self.status = format!("Blocked — {e}"),
+            },
+        }
+    }
+
+    /// The bar over the viewport that says what Apply will do.
+    pub(super) fn preview_bar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        if self.preview.as_ref().is_some_and(|p| p.at != self.workspace.revision()) {
+            self.preview = None;
+        }
+        let Some(preview) = &self.preview else { return };
+        let mut apply = false;
+        let mut cancel = false;
+        let mut replan: Option<MirrorPlane> = None;
+        egui::Area::new(egui::Id::new("litor.preview"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(viewport.center_top() + egui::vec2(-210.0, 12.0))
+            .show(ctx, |ui| {
+                crate::theme::bare_frame(crate::theme::RAISED)
+                    .stroke(egui::Stroke::new(1.0, crate::theme::HAIRLINE))
+                    .corner_radius(6.0)
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(420.0);
+                        ui.label(egui::RichText::new(&preview.title).size(crate::theme::text::BODY));
+                        for (note, warn) in &preview.notes {
+                            let color = if *warn { crate::theme::WARN } else { crate::theme::INK_MUTED };
+                            ui.label(egui::RichText::new(note).size(crate::theme::text::LABEL).color(color));
+                        }
+                        ui.horizontal(|ui| {
+                            if let Some(Redo::Mirror { plane, .. }) = preview.redo {
+                                for option in MirrorPlane::ALL {
+                                    if ui.selectable_label(plane == option, option.label()).clicked() {
+                                        replan = Some(option);
+                                    }
+                                }
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Apply").on_hover_text("Enter").clicked() {
+                                    apply = true;
+                                }
+                                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                                    cancel = true;
+                                }
+                            });
+                        });
+                    });
+            });
+        if let (Some(plane), Some(Redo::Mirror { axis, copy, .. })) = (replan, preview.redo) {
+            self.preview = self.mirror_preview(axis, copy, plane);
+        }
+        if apply {
+            self.apply_preview();
+        } else if cancel {
+            self.preview = None;
+            self.status = "Cancelled.".into();
+        }
+    }
+
+    /// The previewed parts, drawn as ghosts.
+    pub(super) fn preview_ghosts(&self) -> Vec<(litor_model::PartId, litor_render::Instance)> {
+        let Some(preview) = &self.preview else { return Vec::new() };
+        preview
+            .ghosts
+            .iter()
+            .map(|inst| {
+                let extent = self.catalog.size(inst.part).extent();
+                let mut color = self.catalog.color(inst.color).linear();
+                color[3] = self.settings.viewport.ghost_opacity.max(0.45);
+                (inst.part, litor_render::Instance::new(inst.model_matrix(extent), color, 0))
+            })
+            .collect()
     }
 
     pub(super) fn open_replace(&mut self) {
-        self.status = "Replace is not wired up yet.".into();
+        let Some(from) = self.selection.primary().and_then(|id| self.workspace.model().get(id)) else {
+            return;
+        };
+        self.replace.open = true;
+        self.replace.from = Some(from.part);
+        self.replace.ranked_for = None;
+    }
+
+    /// Rank stand-ins for the part being replaced, once per query.
+    fn refresh_replace(&mut self) {
+        let Some(from) = self.replace.from else { return };
+        let key = (self.replace.query.clone(), from);
+        if self.replace.ranked_for.as_ref() == Some(&key) {
+            return;
+        }
+        // The pool is what the builder typed, or the part's own category when
+        // they typed nothing. Ranking loads every part in it, so it is kept to
+        // what a list can show.
+        let (pool, _) = if self.replace.query.trim().is_empty() {
+            self.catalog.search("", Some(self.catalog.category(from)), REPLACE_POOL)
+        } else {
+            self.catalog.search(&self.replace.query, None, REPLACE_POOL)
+        };
+        let shapes: Vec<(litor_model::PartId, replace::Shape)> =
+            pool.into_iter().map(|p| (p, replace::shape_of(&self.catalog, p))).collect();
+        let from_shape = replace::shape_of(&self.catalog, from);
+        self.replace.ranked = replace::rank(from, &from_shape, &shapes);
+        self.replace.ranked_for = Some(key);
+    }
+
+    /// The parts a replace would change.
+    fn replace_targets(&self) -> Vec<PartInstanceId> {
+        let model = self.workspace.model();
+        match (self.replace.scope, self.replace.from) {
+            (ReplaceScope::SameType, Some(from)) => {
+                model.iter().filter(|i| i.part == from).map(|i| i.id).collect()
+            }
+            _ => self.selection.iter().collect(),
+        }
+    }
+
+    fn replace_preview(&self, to: &replace::Candidate) -> Option<Preview> {
+        let model = self.workspace.model();
+        let targets = self.replace_targets();
+        let swaps: Vec<litor_model::PartInstance> = targets
+            .iter()
+            .filter_map(|id| model.get(*id))
+            .map(|inst| litor_model::PartInstance {
+                part: to.part,
+                color: if self.replace.keep_color { inst.color } else { self.active_color },
+                ..inst.clone()
+            })
+            .collect();
+        if swaps.is_empty() {
+            return None;
+        }
+        let mut notes = Vec::new();
+        // Only meaningful when every target is the part ranked against.
+        let mixed = targets.iter().filter_map(|id| model.get(*id)).any(|i| Some(i.part) != self.replace.from);
+        if mixed {
+            notes.push(("The selection holds more than one kind of part; all become this one".into(), true));
+        }
+        if to.lost() > 0 {
+            notes.push((
+                format!(
+                    "{} of {} connectors have no match on the new part — connections there may break",
+                    to.lost(),
+                    to.total
+                ),
+                true,
+            ));
+        } else if to.total > 0 {
+            notes.push((format!("Every connector kept ({} of {})", to.kept, to.total), false));
+        }
+        Some(Preview {
+            title: format!(
+                "Replace {} part(s) with {} {}",
+                swaps.len(),
+                self.catalog.designation(to.part),
+                self.catalog.description(to.part)
+            ),
+            notes,
+            ghosts: swaps.clone(),
+            apply: PreviewApply::Replace(swaps),
+            redo: None,
+            at: self.workspace.revision(),
+        })
+    }
+
+    pub(super) fn replace_window(&mut self, ctx: &egui::Context) {
+        if !self.replace.open {
+            return;
+        }
+        self.refresh_replace();
+        let Some(from) = self.replace.from else { return };
+        let mut open = true;
+        let mut chosen: Option<usize> = None;
+        let from_name = format!("{} {}", self.catalog.designation(from), self.catalog.description(from));
+        let targets = self.replace_targets().len();
+        egui::Window::new("Replace")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(360.0)
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new(format!("Replacing {from_name}")).size(crate::theme::text::BODY));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.replace.scope, ReplaceScope::Selection, "Selected parts");
+                    ui.selectable_value(&mut self.replace.scope, ReplaceScope::SameType, "Every one in the model");
+                });
+                ui.checkbox(&mut self.replace.keep_color, "Keep each part's colour")
+                    .on_hover_text("Off: every replacement takes the colour picked in the palette");
+                ui.label(
+                    egui::RichText::new(format!("{targets} part(s) will change"))
+                        .size(crate::theme::text::LABEL)
+                        .color(crate::theme::INK_MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.replace.query)
+                        .hint_text("Search, or leave empty for the same category")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (row, c) in self.replace.ranked.iter().enumerate().take(80) {
+                        let connectors = if c.total == 0 {
+                            "no connectors".to_owned()
+                        } else {
+                            format!("{}/{} connectors", c.kept, c.total)
+                        };
+                        let text = format!(
+                            "{}  {}\n{} · shape {:.0}%{}",
+                            self.catalog.designation(c.part),
+                            self.catalog.description(c.part),
+                            connectors,
+                            c.fit * 100.0,
+                            if c.same_category { " · same category" } else { "" },
+                        );
+                        let color = if c.lost() == 0 { crate::theme::INK } else { crate::theme::INK_MUTED };
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(text).size(crate::theme::text::BODY).color(color))
+                                    .min_size(egui::vec2(ui.available_width(), 0.0)),
+                            )
+                            .clicked()
+                        {
+                            chosen = Some(row);
+                        }
+                    }
+                    if self.replace.ranked.is_empty() {
+                        ui.label(egui::RichText::new("Nothing matches").color(crate::theme::INK_MUTED));
+                    }
+                });
+            });
+        if let Some(row) = chosen
+            && let Some(candidate) = self.replace.ranked.get(row).cloned()
+        {
+            self.preview = self.replace_preview(&candidate);
+            open = false;
+        }
+        self.replace.open = open;
+    }
+}
+
+/// How many parts a replace search ranks. Each is loaded to be measured.
+const REPLACE_POOL: usize = 150;
+
+/// Which parts a replace changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ReplaceScope {
+    #[default]
+    Selection,
+    /// Every part of the primary selection's type, anywhere in the model.
+    SameType,
+}
+
+#[derive(Debug)]
+pub struct ReplaceDialog {
+    pub open: bool,
+    pub from: Option<litor_model::PartId>,
+    pub query: String,
+    pub scope: ReplaceScope,
+    pub keep_color: bool,
+    ranked: Vec<replace::Candidate>,
+    ranked_for: Option<(String, litor_model::PartId)>,
+}
+
+impl Default for ReplaceDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            from: None,
+            query: String::new(),
+            scope: ReplaceScope::Selection,
+            keep_color: true,
+            ranked: Vec::new(),
+            ranked_for: None,
+        }
     }
 }

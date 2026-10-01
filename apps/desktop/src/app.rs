@@ -451,6 +451,9 @@ pub struct LitorApp {
     /// The workspace revision `rig` was read at, so a structural selection
     /// can tell whether it may use it.
     rig_at: u64,
+    /// A mirror or replace worked out and drawn, waiting for Apply.
+    preview: Option<p1build::Preview>,
+    replace: p1build::ReplaceDialog,
 }
 
 impl LitorApp {
@@ -560,6 +563,8 @@ impl LitorApp {
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
             rig_at: u64::MAX,
+            preview: None,
+            replace: p1build::ReplaceDialog::default(),
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -2936,6 +2941,11 @@ impl LitorApp {
                 Color32::WHITE,
             );
         }
+        if self.tab == Tab::Build {
+            self.preview_bar(ui.ctx(), rect);
+        } else {
+            self.preview = None;
+        }
         if self.tab.is_photo() {
             photo::paint_letterbox(ui.painter(), rect, frame);
             photo::paint_guides(ui.painter(), frame, &self.scene);
@@ -3368,6 +3378,18 @@ impl LitorApp {
             )
         });
 
+        // A preview waiting for an answer takes Enter and Esc first.
+        if self.preview.is_some() {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.apply_preview();
+                return;
+            }
+            if pressed.contains(&Key::Escape) {
+                self.preview = None;
+                self.status = "Cancelled.".into();
+                return;
+            }
+        }
         for key in pressed {
             match key {
                 Key::R if modifiers.command => {}
@@ -3975,6 +3997,7 @@ impl LitorApp {
         // under the cursor.
         let mut ghosts = self.future.clone();
         ghosts.extend(ghost);
+        ghosts.extend(self.preview_ghosts());
         self.renderer
             .set_ghosts(&self.device, &self.queue, &self.catalog, &ghosts);
 
@@ -4922,6 +4945,7 @@ impl eframe::App for LitorApp {
         self.run_shortcuts(ui.ctx(), typing);
         self.undo_log.sync(&self.workspace);
         self.palette_window(ui.ctx());
+        self.replace_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -5365,6 +5389,10 @@ mod tests {
     fn every_label_uses_a_character_the_font_has() {
         for (name, source) in [
             ("app.rs", include_str!("app.rs")),
+            ("app/command.rs", include_str!("app/command.rs")),
+            ("app/palette.rs", include_str!("app/palette.rs")),
+            ("app/p1build.rs", include_str!("app/p1build.rs")),
+            ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),
             ("ui/photo.rs", include_str!("ui/photo.rs")),

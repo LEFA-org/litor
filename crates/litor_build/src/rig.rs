@@ -64,6 +64,9 @@ impl Limits {
     /// Anything, in either direction.
     pub const FREE: Self = Self { min: -std::f32::consts::PI, max: std::f32::consts::PI, step: None };
 
+    /// Nothing: held where it was built.
+    pub const HELD: Self = Self { min: 0.0, max: 0.0, step: None };
+
     /// What a port turns like before anybody says otherwise.
     pub fn of(port: Port) -> Self {
         let deg = std::f32::consts::PI / 180.0;
@@ -122,6 +125,15 @@ pub struct Joint {
     /// larger side was anchored instead. Worth surfacing: it is the case most
     /// likely to hold the wrong end still.
     pub anchored_by_size: bool,
+    /// Kept as a joint, held at its built angle. Not a weld: the pieces stay
+    /// two, and unlocking gives the joint back.
+    pub locked: bool,
+    /// Per control, held at zero — a ball that only tilts, say.
+    pub axis_locked: [bool; 3],
+    /// How far a ball twists about its stalk; `None` is freely.
+    pub twist: Option<Limits>,
+    /// A builder looked at this joint and said it is right.
+    pub checked: bool,
 }
 
 impl Joint {
@@ -147,7 +159,76 @@ impl Joint {
     /// stopped the twist at the cone's forty-five degrees, which is a limit no
     /// ball joint has ever had.
     pub fn limits_of(self, axis: usize) -> Limits {
-        if self.is_ball() && axis == TWIST { Limits::FREE } else { self.limits }
+        if self.locked || self.axis_locked.get(axis).copied().unwrap_or(false) {
+            return Limits::HELD;
+        }
+        if self.is_ball() && axis == TWIST { self.twist.unwrap_or(Limits::FREE) } else { self.limits }
+    }
+
+    /// How sure auto-rigging is about this joint, and why — PRD §18: a word,
+    /// not a percentage nobody measured.
+    pub fn confidence(&self, rig: &Rig) -> (Confidence, &'static str) {
+        if self.checked {
+            return (Confidence::High, "checked by hand");
+        }
+        let key = pair(self.parts.0, self.parts.1);
+        let link = rig.links.iter().find(|l| pair(l.parts.0, l.parts.1) == key && l.verdict == LinkVerdict::Joint);
+        let (level, why) = match link.map(|l| (l.kind, l.depth)) {
+            None => (Confidence::Review, "no joint was found here — the tree was hung on it"),
+            Some((LinkKind::Cut(_), _)) => (Confidence::High, "cut by hand"),
+            Some((LinkKind::Turning, _)) => (Confidence::High, "a pin, its axis measured"),
+            Some((LinkKind::Port(_), Some(depth))) if depth < MIN_INSERTION => {
+                (Confidence::Review, "the ball is not seated in its socket")
+            }
+            Some((LinkKind::Port(p), _)) if p.is_ball() => (Confidence::High, "a seated ball"),
+            Some((LinkKind::Port(_), _)) => (Confidence::Medium, "its axis is read off the part's box"),
+            Some(_) => (Confidence::Medium, "found from contact"),
+        };
+        if self.anchored_by_size && level == Confidence::High {
+            return (Confidence::Medium, "neither half says which holds still");
+        }
+        (level, why)
+    }
+}
+
+/// How far to trust a joint auto-rigging found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Confidence {
+    High,
+    Medium,
+    Review,
+}
+
+impl Confidence {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Medium => "Medium",
+            Self::Review => "Review",
+        }
+    }
+}
+
+/// What the rig as a whole came out as, for the review panel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Review {
+    pub joints: usize,
+    pub high: usize,
+    pub medium: usize,
+    pub review: usize,
+}
+
+impl Rig {
+    pub fn review(&self) -> Review {
+        let mut out = Review { joints: self.joints.len(), ..Review::default() };
+        for j in &self.joints {
+            match j.confidence(self).0 {
+                Confidence::High => out.high += 1,
+                Confidence::Medium => out.medium += 1,
+                Confidence::Review => out.review += 1,
+            }
+        }
+        out
     }
 }
 
@@ -386,6 +467,11 @@ pub struct JointTuning {
     pub pivot: Option<Vec3>,
     pub axis: Option<Vec3>,
     pub limits: Option<Limits>,
+    /// See [`Joint::locked`].
+    pub locked: bool,
+    pub axis_locked: [bool; 3],
+    pub twist: Option<Limits>,
+    pub checked: bool,
 }
 
 impl JointTuning {
@@ -418,6 +504,9 @@ pub struct RigEdits {
     pub bonds: Vec<PartPair>,
     /// Per-joint overrides.
     pub tuning: HashMap<PartPair, JointTuning>,
+    /// The part the builder said holds still. Saved, so the next session
+    /// hangs the model from the same place.
+    pub root: Option<PartInstanceId>,
 }
 
 impl RigEdits {
@@ -426,6 +515,7 @@ impl RigEdits {
             && self.welds.is_empty()
             && self.bonds.is_empty()
             && self.tuning.values().all(JointTuning::is_empty)
+            && self.root.is_none()
     }
 
     /// Cut here: an articulated edge between two parts. Splits whatever body
@@ -473,6 +563,9 @@ impl RigEdits {
         self.welds.retain(keep);
         self.bonds.retain(keep);
         self.tuning.retain(|k, _| keep(k));
+        if self.root.is_some_and(|r| !present.contains(&r)) {
+            self.root = None;
+        }
     }
 }
 
@@ -2378,6 +2471,10 @@ pub fn auto_rig_measured(
                     parts: j.parts,
                     limits: tuning.limits.unwrap_or_else(|| Limits::of(port)),
                     anchored_by_size: by_size,
+                    locked: tuning.locked,
+                    axis_locked: tuning.axis_locked,
+                    twist: tuning.twist,
+                    checked: tuning.checked,
                 });
                 children.entry(parent_segment).or_default().push(id);
                 queue.push_back(other);
@@ -2470,6 +2567,10 @@ pub fn auto_rig_measured(
                 parts: j.parts,
                 limits: tuning.limits.unwrap_or_else(|| Limits::of(port)),
                 anchored_by_size: by_size,
+                locked: tuning.locked,
+                axis_locked: tuning.axis_locked,
+                twist: tuning.twist,
+                checked: tuning.checked,
             };
             children.entry(anchor).or_default().push(old_id);
             used.insert(slot);
@@ -2567,6 +2668,10 @@ impl Pose {
 pub struct NamedPose {
     pub name: String,
     pub angles: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>,
+    /// What the builder wrote about it.
+    pub note: String,
+    /// Seconds since the Unix epoch, 0 when not known.
+    pub created: u64,
 }
 
 impl NamedPose {
@@ -2576,7 +2681,10 @@ impl NamedPose {
             .turned_joints()
             .filter_map(|(id, a)| rig.joint(id).map(|j| (j.parts, a)))
             .collect();
-        Self { name: name.into(), angles }
+        let created = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        Self { name: name.into(), angles, note: String::new(), created }
     }
 
     /// Read it back onto a rig, matching joints by the parts they join.
@@ -2621,11 +2729,43 @@ impl PoseLibrary {
     /// Save the current pose. A name already in use is replaced, because a
     /// library with two "Landing"s is worse than one that overwrites.
     pub fn save(&mut self, name: impl Into<String>, rig: &Rig, pose: &Pose) {
-        let entry = NamedPose::capture(name, rig, pose);
+        let mut entry = NamedPose::capture(name, rig, pose);
         match self.position(&entry.name) {
-            Some(index) => self.poses[index] = entry,
+            Some(index) => {
+                // Overwriting keeps what was written about it.
+                entry.note = std::mem::take(&mut self.poses[index].note);
+                self.poses[index] = entry;
+            }
             None => self.poses.push(entry),
         }
+    }
+
+    /// Rename one. Refused when the name is empty or taken by another.
+    pub fn rename(&mut self, index: usize, name: &str) -> bool {
+        let name = name.trim();
+        if name.is_empty() || self.position(name).is_some_and(|i| i != index) {
+            return false;
+        }
+        match self.poses.get_mut(index) {
+            Some(p) => {
+                p.name = name.to_owned();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Copy one under a name nothing else has, right after it.
+    pub fn duplicate(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.poses.get(index)?.clone();
+        let mut n = 2;
+        let base = copy.name.clone();
+        while self.position(&format!("{base} {n}")).is_some() {
+            n += 1;
+        }
+        copy.name = format!("{base} {n}");
+        self.poses.insert(index + 1, copy);
+        Some(index + 1)
     }
 
     /// Read one back onto a rig. See [`NamedPose::apply`].
@@ -2636,6 +2776,95 @@ impl PoseLibrary {
     pub fn remove(&mut self, index: usize) -> Option<NamedPose> {
         (index < self.poses.len()).then(|| self.poses.remove(index))
     }
+}
+
+/// The world axis each of a joint's controls turns about: one for a hinge,
+/// tilt, swing and twist for a ball.
+pub fn control_axes(joint: &Joint) -> Vec<Vec3> {
+    if joint.is_ball() {
+        let (tilt, swing) = joint.swing_axes();
+        vec![tilt, swing, joint.axis.normalize_or(Vec3::Y)]
+    } else {
+        vec![joint.axis.normalize_or(Vec3::Y)]
+    }
+}
+
+/// The same pose, reflected left for right across the plane
+/// `x[axis] = plane`.
+///
+/// Each joint takes the angles of the joint at its mirror image — matched by
+/// where the pivots are, so the left elbow takes the right elbow's bend — and
+/// every angle changes sign where the two axes are mirror images, because a
+/// reflection turns a clockwise turn into an anticlockwise one. A joint on
+/// the plane, a waist, mirrors onto itself.
+///
+/// `centre_of` gives the middle of a piece, which says which side of a joint
+/// moves; two mirror joints rigged with their ends swapped turn the other way.
+///
+/// Returns the pose and how many turned joints found no mirror image.
+pub fn mirror_pose(
+    rig: &Rig,
+    pose: &Pose,
+    axis: usize,
+    plane: f32,
+    centre_of: &dyn Fn(SegmentId) -> Option<Vec3>,
+) -> (Pose, usize) {
+    /// How far apart, in LDU, a pivot and the reflection of another may be.
+    const NEAR: f32 = 6.0;
+    let reflect = |mut v: Vec3| {
+        v[axis] = 2.0 * plane - v[axis];
+        v
+    };
+    let flip = |mut v: Vec3| {
+        v[axis] = -v[axis];
+        v
+    };
+    let mut out = Pose::default();
+    let mut lost = 0;
+    for joint in &rig.joints {
+        let angles = pose.get(joint.id);
+        let turned = angles.iter().any(|a| *a != 0.0);
+        let target = reflect(joint.pivot);
+        let Some(mirror) = rig
+            .joints
+            .iter()
+            .filter(|m| m.is_ball() == joint.is_ball())
+            .map(|m| (m, m.pivot.distance(target)))
+            .filter(|(_, d)| *d <= NEAR)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(m, _)| *m)
+        else {
+            lost += usize::from(turned);
+            continue;
+        };
+        if !turned {
+            continue;
+        }
+        // Which way round the two are rigged: the reflection of this joint's
+        // moving side should be the mirror joint's moving side.
+        let same_way = match (centre_of(joint.child), centre_of(mirror.child)) {
+            (Some(a), Some(b)) => (reflect(a) - mirror.pivot).dot(b - mirror.pivot) >= 0.0,
+            _ => true,
+        };
+        let ours = control_axes(joint);
+        let theirs = control_axes(&mirror);
+        let mut mirrored = [0.0f32; 3];
+        let mut ok = true;
+        for k in 0..ours.len() {
+            let agree = flip(ours[k]).dot(theirs[k]);
+            if agree.abs() < 0.7 {
+                ok = false;
+                continue;
+            }
+            let sign = if agree > 0.0 { -1.0 } else { 1.0 };
+            mirrored[k] = angles[k] * sign * if same_way { 1.0 } else { -1.0 };
+        }
+        if !ok {
+            lost += 1;
+        }
+        out.set(&mirror, mirrored);
+    }
+    (out, lost)
 }
 
 /// Where every moved part ends up, as a world transform.
@@ -3236,6 +3465,102 @@ mod tests {
             "a part on both sides of the joint",
         );
         assert_eq!(parent.parts.len() + child.parts.len(), 5, "a part went missing");
+    }
+
+    #[test]
+    fn a_pose_mirrors_onto_the_other_side() {
+        // Two arms, each a brick with a ball under a socket, either side of
+        // x = 0 — the left arm's mirror image is the right arm.
+        let m = model_of(&[(0, -100, 0, 0), (1, -100, 24, 0), (2, -100, 48, 0), (0, 100, 0, 0), (1, 100, 24, 0), (2, 100, 48, 0)]);
+        let p = ids(&m);
+        let welded = vec![(p[0], p[1]), (p[3], p[4])];
+        let rig = auto_rig(&m, &Parts, &welded);
+        assert_eq!(rig.joints.len(), 2);
+        let left = *rig.joints.iter().find(|j| j.pivot.x < 0.0).unwrap();
+        let right = *rig.joints.iter().find(|j| j.pivot.x > 0.0).unwrap();
+
+        let mut pose = Pose::default();
+        pose.set(&left, [0.3, -0.2, 0.5]);
+        let centre = |seg: SegmentId| {
+            let s = rig.segment(seg)?;
+            let pts: Vec<Vec3> = s.parts.iter().filter_map(|id| m.get(*id)).map(|i| i.origin()).collect();
+            Some(pts.iter().copied().sum::<Vec3>() / pts.len().max(1) as f32)
+        };
+        let (mirrored, lost) = mirror_pose(&rig, &pose, 0, 0.0, &centre);
+        assert_eq!(lost, 0);
+        assert_eq!(mirrored.get(left.id), [0.0; 3], "the left arm itself is not posed");
+        let got = mirrored.get(right.id);
+        assert!(got.iter().any(|a| *a != 0.0), "the right arm takes the pose: {got:?}");
+
+        // And the right arm ends up where the left arm's reflection is: a
+        // point on every moved part lands on the mirror of its twin's.
+        let moved_left = pose_transforms(&m, &rig, &pose);
+        let moved_right = pose_transforms(&m, &rig, &mirrored);
+        assert!(!moved_left.is_empty() && moved_left.len() == moved_right.len());
+        for (id, t) in &moved_left {
+            let inst = m.get(*id).unwrap();
+            let twin = m.iter().find(|i| i.part == inst.part && (i.origin().x + inst.origin().x).abs() < 1e-3).unwrap();
+            let probe = Vec3::new(7.0, 11.0, 5.0);
+            let here = t.transform_point(probe);
+            let there = moved_right[&twin.id].transform_point(Vec3::new(-7.0, 11.0, 5.0));
+            assert!((Vec3::new(-here.x, here.y, here.z) - there).length() < 1e-3, "{here:?} vs {there:?}");
+        }
+
+        // Mirroring twice is the pose it started as.
+        let (back, _) = mirror_pose(&rig, &mirrored, 0, 0.0, &centre);
+        let again = back.get(left.id);
+        for k in 0..3 {
+            assert!((again[k] - pose.get(left.id)[k]).abs() < 1e-5, "{again:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_joint_holds_and_a_locked_axis_holds_only_itself() {
+        let m = model_of(&[(1, 0, 0, 0), (2, 0, 24, 0)]);
+        let p = ids(&m);
+        let mut edits = RigEdits::default();
+        edits.tune(p[0], p[1]).axis_locked = [false, true, false];
+        let rig = auto_rig_edited(&m, &Parts, &[], &[], None, &edits);
+        let joint = rig.joints[0];
+        let mut pose = Pose::default();
+        pose.set(&joint, [0.3, 0.3, 0.3]);
+        let got = pose.get(joint.id);
+        assert!(got[0] != 0.0 && got[1] == 0.0 && got[2] != 0.0, "{got:?}");
+
+        edits.tune(p[0], p[1]).locked = true;
+        let rig = auto_rig_edited(&m, &Parts, &[], &[], None, &edits);
+        let mut pose = Pose::default();
+        pose.set(&rig.joints[0], [0.3, 0.3, 0.3]);
+        assert!(pose.is_empty(), "locked holds every control");
+        assert_eq!(rig.joints.len(), 1, "and is still a joint, not a weld");
+    }
+
+    #[test]
+    fn a_seated_ball_is_confident_and_a_checked_joint_always_is() {
+        let m = model_of(&[(1, 0, 0, 0), (2, 0, 24, 0)]);
+        let rig = auto_rig(&m, &Parts, &[]);
+        let review = rig.review();
+        assert_eq!(review.joints, 1);
+        assert_eq!(review.high + review.medium + review.review, 1);
+        let p = ids(&m);
+        let mut edits = RigEdits::default();
+        edits.tune(p[0], p[1]).checked = true;
+        let rig = auto_rig_edited(&m, &Parts, &[], &[], None, &edits);
+        assert_eq!(rig.joints[0].confidence(&rig).0, Confidence::High);
+    }
+
+    #[test]
+    fn library_rename_refuses_a_taken_name_and_duplicate_finds_a_free_one() {
+        let mut lib = PoseLibrary::default();
+        let rig = Rig::default();
+        lib.save("Attack", &rig, &Pose::default());
+        lib.save("Rest", &rig, &Pose::default());
+        assert!(!lib.rename(1, "Attack"));
+        assert!(lib.rename(1, "Kneel"));
+        assert_eq!(lib.duplicate(0), Some(1));
+        assert_eq!(lib.poses[1].name, "Attack 2");
+        assert_eq!(lib.duplicate(0), Some(1));
+        assert_eq!(lib.poses[1].name, "Attack 3");
     }
 
     #[test]

@@ -56,6 +56,21 @@ pub enum PoseAction {
     SavePose,
     LoadPose(usize),
     DeletePose(usize),
+    /// Rename a saved pose to what the name box says.
+    RenamePose(usize),
+    DuplicatePose(usize),
+    /// Write the note box into a saved pose.
+    SetPoseNote(usize),
+    /// Turn the current pose over, left for right.
+    MirrorPose,
+    /// Hold a joint at its built angle, or let it go.
+    SetLocked(JointId, bool),
+    /// Hold one control of a joint at zero.
+    SetAxisLocked(JointId, usize, bool),
+    /// How far a ball twists; `None` is freely.
+    SetTwist(JointId, Option<Limits>),
+    /// The builder has looked at this joint and it is right.
+    MarkChecked(JointId, bool),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -81,6 +96,12 @@ pub struct Draft {
     pub cut_port: Option<Port>,
     /// Open the rig review list at the top of the rig panel.
     pub show_review: bool,
+    /// The saved pose under the pointer, shown in the viewport while it is.
+    pub hovered_pose: Option<usize>,
+    /// The note being written for the selected saved pose.
+    pub pose_note: String,
+    /// Which pose the note box was filled from.
+    pub pose_note_for: Option<usize>,
 }
 
 /// Everything the panel reads and does not change.
@@ -184,6 +205,55 @@ pub fn panel(
                     .size(10.0),
                 );
             });
+
+            // PRD §18: what came out, in words — how many joints, how many
+            // to trust, how many to look at — and the ones to look at, first.
+            if !rig.joints.is_empty() {
+                section(ui, "review");
+                chrome.live(ui, |ui| {
+                    let review = rig.review();
+                    ui.label(
+                        RichText::new(format!(
+                            "{} joints · {} high · {} medium · {} review",
+                            review.joints, review.high, review.medium, review.review
+                        ))
+                        .size(11.0)
+                        .color(if review.review > 0 { super::WARN } else { super::MUTED }),
+                    );
+                    let doubtful: Vec<_> = rig
+                        .joint_tree()
+                        .into_iter()
+                        .filter_map(|(id, _)| rig.joint(id))
+                        .map(|j| (j, j.confidence(rig)))
+                        .filter(|(_, (c, _))| *c != litor_build::rig::Confidence::High)
+                        .collect();
+                    if !doubtful.is_empty() {
+                        let label = if draft.show_review { "Hide the doubtful ones" } else { "Show the doubtful ones" };
+                        if ui.small_button(label).clicked() {
+                            draft.show_review = !draft.show_review;
+                        }
+                    }
+                    if draft.show_review {
+                        // Review first, then medium: the order to look at them in.
+                        let mut doubtful = doubtful;
+                        doubtful.sort_by_key(|(_, (c, _))| std::cmp::Reverse(*c));
+                        for (joint, (level, why)) in doubtful.iter().take(40) {
+                            let carries = rig
+                                .segment(joint.child)
+                                .map(|s| s.name.as_str())
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or(joint.port.label());
+                            let text = RichText::new(format!("{} · {carries} — {why}", level.label()))
+                                .size(10.0)
+                                .color(if *level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED });
+                            if ui.selectable_label(draft.selected == Some(joint.id), text).clicked() {
+                                draft.selected = Some(joint.id);
+                                action = Some(PoseAction::Select(joint.id));
+                            }
+                        }
+                    }
+                });
+            }
 
             // What auto-rigging is not sure about. A rig always comes out of a
             // model; these are the ways it can be worth arguing with, and hiding
@@ -657,6 +727,20 @@ pub fn panel(
                         .size(10.0),
                 );
             }
+            let (level, why) = selected.confidence(rig);
+            ui.label(
+                RichText::new(format!("Confidence {} — {why}", level.label()))
+                    .color(if level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED })
+                    .size(10.0),
+            );
+            let mut checked = selected.checked;
+            if ui
+                .checkbox(&mut checked, "Looks right")
+                .on_hover_text("Mark this joint as checked; it stops being listed for review")
+                .changed()
+            {
+                action = Some(PoseAction::MarkChecked(selected.id, checked));
+            }
 
             let mut angles = pose.get(selected.id).map(f32::to_degrees);
             let mut changed = false;
@@ -831,11 +915,48 @@ pub fn panel(
                 limits.step = ratchets.then(|| step.to_radians());
                 action = Some(PoseAction::SetLimits(selected.id, limits));
             }
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!("Usual for a {}", selected.port.label()))
+                    .clicked()
+                {
+                    action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
+                }
+                if ui.button("Free").on_hover_text("Turns any amount either way").clicked() {
+                    action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
+                }
+            });
+
+            let mut locked = selected.locked;
             if ui
-                .button(format!("Back to the usual for a {}", selected.port.label()))
-                .clicked()
+                .checkbox(&mut locked, "Locked")
+                .on_hover_text("Held at its built angle; still a joint, so unlocking gives it back")
+                .changed()
             {
-                action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
+                action = Some(PoseAction::SetLocked(selected.id, locked));
+            }
+            if selected.is_ball() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Hold").color(super::MUTED).size(11.0));
+                    for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
+                        let mut held = selected.axis_locked[k];
+                        if ui.checkbox(&mut held, name).changed() {
+                            action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
+                        }
+                    }
+                });
+                let mut limited = selected.twist.is_some();
+                let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
+                let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
+                let mut edited = ui.checkbox(&mut limited, "Limit the twist").changed();
+                if limited {
+                    edited |= ui.add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
+                    edited |= ui.add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+                }
+                if edited {
+                    let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
+                    action = Some(PoseAction::SetTwist(selected.id, limits));
+                }
             }
         });
         super::empty_note(
@@ -847,6 +968,13 @@ pub fn panel(
 
         section(ui, "pose");
         chrome.live(ui, |ui| {
+            if ui
+                .add_enabled(!pose.is_empty(), egui::Button::new("Mirror left and right"))
+                .on_hover_text("Each joint takes the angles of the one at its mirror image")
+                .clicked()
+            {
+                action = Some(PoseAction::MirrorPose);
+            }
             if ui
                 .add_enabled(!pose.is_empty(), egui::Button::new("Apply to the model"))
                 .on_hover_text("Writes the pose into the parts, so it can be saved and exported")
@@ -880,19 +1008,59 @@ pub fn panel(
             });
 
             ui.add_space(2.0);
+            draft.hovered_pose = None;
             for (index, saved) in library.poses.iter().enumerate() {
                 ui.horizontal(|ui| {
                     let label = format!("{}  ·  {} joints", saved.name, saved.angles.len());
-                    if ui.selectable_label(draft.selected_pose == Some(index), label).clicked() {
+                    let row = ui
+                        .selectable_label(draft.selected_pose == Some(index), label)
+                        .on_hover_text(if saved.note.is_empty() { "Hover to preview, click to apply" } else { &saved.note });
+                    // Pointing at a pose shows it; moving off puts the
+                    // current pose back. Clicking is what keeps it.
+                    if row.hovered() {
+                        draft.hovered_pose = Some(index);
+                    }
+                    if row.clicked() {
                         draft.selected_pose = Some(index);
                         action = Some(PoseAction::LoadPose(index));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
-                            action = Some(PoseAction::DeletePose(index));
-                        }
+                        ui.menu_button("···", |ui| {
+                            if ui
+                                .add_enabled(!draft.pose_name.trim().is_empty(), egui::Button::new("Rename to the typed name"))
+                                .clicked()
+                            {
+                                action = Some(PoseAction::RenamePose(index));
+                                ui.close();
+                            }
+                            if ui.button("Duplicate").clicked() {
+                                action = Some(PoseAction::DuplicatePose(index));
+                                ui.close();
+                            }
+                            if ui.button("Delete").clicked() {
+                                action = Some(PoseAction::DeletePose(index));
+                                ui.close();
+                            }
+                        });
                     });
                 });
+            }
+            if let Some(index) = draft.selected_pose
+                && let Some(saved) = library.poses.get(index)
+            {
+                if draft.pose_note_for != Some(index) {
+                    draft.pose_note = saved.note.clone();
+                    draft.pose_note_for = Some(index);
+                }
+                let note = ui.add(
+                    egui::TextEdit::multiline(&mut draft.pose_note)
+                        .hint_text("A note about this pose")
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
+                if note.lost_focus() && draft.pose_note != saved.note {
+                    action = Some(PoseAction::SetPoseNote(index));
+                }
             }
         });
         if library.is_empty() {

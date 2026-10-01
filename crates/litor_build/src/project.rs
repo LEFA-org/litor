@@ -95,6 +95,9 @@ pub struct SavedRigEdits {
     pub bonds: Vec<(u64, u64)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tuning: Vec<SavedTuning>,
+    /// The part the builder said holds still. Version 9 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<u64>,
 }
 
 impl SavedRigEdits {
@@ -103,6 +106,7 @@ impl SavedRigEdits {
             && self.welds.is_empty()
             && self.bonds.is_empty()
             && self.tuning.is_empty()
+            && self.root.is_none()
     }
 }
 
@@ -125,6 +129,16 @@ pub struct SavedTuning {
     /// Radians between the positions the joint holds, if it ratchets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<f32>,
+    /// Held at its built angle. Version 9 on, as are the three below.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis_locked: Option<[bool; 3]>,
+    /// A ball's twist, `[least, most]` in radians.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub twist: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checked: bool,
 }
 
 /// A named pose.
@@ -138,6 +152,15 @@ pub struct SavedPose {
     pub name: String,
     /// `[part a, part b, turn, lift, roll]` — two indices and three radians.
     pub joints: Vec<(u64, u64, f32, f32, f32)>,
+    /// Version 9 on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub created: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -299,6 +322,8 @@ pub fn to_json_full(
                     .iter()
                     .map(|((a, b), r)| (a.0, b.0, r[0], r[1], r[2]))
                     .collect(),
+                note: pose.note.clone(),
+                created: pose.created,
             })
             .filter(|p| !p.joints.is_empty())
             .collect(),
@@ -347,10 +372,15 @@ pub fn to_json_full(
                             axis: t.axis.map(|v| v.to_array()),
                             limits: t.limits.map(|l| [l.min, l.max]),
                             step: t.limits.and_then(|l| l.step),
+                            locked: t.locked,
+                            axis_locked: t.axis_locked.iter().any(|b| *b).then_some(t.axis_locked),
+                            twist: t.twist.map(|l| [l.min, l.max]),
+                            checked: t.checked,
                         })
                     })
                     .collect()
                 },
+                root: edits.root.map(|r| r.0),
             }
         },
         doc_id: None,
@@ -577,6 +607,8 @@ pub fn from_json_full(
             .poses
             .iter()
             .map(|pose| crate::rig::NamedPose {
+                note: pose.note.clone(),
+                created: pose.created,
                 name: pose.name.clone(),
                 angles: pose
                     .joints
@@ -614,10 +646,15 @@ pub fn from_json_full(
                             max,
                             step: t.step,
                         }),
+                        locked: t.locked,
+                        axis_locked: t.axis_locked.unwrap_or_default(),
+                        twist: t.twist.map(|[min, max]| crate::rig::Limits { min, max, step: None }),
+                        checked: t.checked,
                     },
                 ))
             })
             .collect(),
+        root: file.rig.root.and_then(at_one),
     };
     Ok(Loaded {
         model,
@@ -696,6 +733,8 @@ mod tests {
         library.poses.push(crate::rig::NamedPose {
             name: "Landing".into(),
             angles: vec![((ids[0], ids[1]), [0.25, 0.0, -0.5])],
+            note: "for the hero shot".into(),
+            created: 1_790_000_000,
         });
 
         let json = to_json_with(&m, "posed", |_| "3001".into(), &library, &RigEdits::default());

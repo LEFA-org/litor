@@ -179,7 +179,7 @@ mod tests {
         SideState {
             rig_edits: RigEdits::default(),
             held: Some(PartInstanceId(n)),
-            pose: NamedPose { name: String::new(), angles: Vec::new() },
+            pose: NamedPose { name: String::new(), angles: Vec::new(), note: String::new(), created: 0 },
             library: PoseLibrary::default(),
         }
     }

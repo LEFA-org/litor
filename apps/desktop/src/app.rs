@@ -31,6 +31,7 @@ pub mod command;
 mod palette;
 mod undo;
 mod p1build;
+mod p1pose;
 
 use command::Command;
 
@@ -456,6 +457,8 @@ pub struct LitorApp {
     replace: p1build::ReplaceDialog,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
+    /// The saved pose being shown because the pointer is over it.
+    pose_preview: Option<usize>,
 }
 
 impl LitorApp {
@@ -568,6 +571,7 @@ impl LitorApp {
             preview: None,
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
+            pose_preview: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -3533,6 +3537,7 @@ impl LitorApp {
     }
 
     fn refresh_pose(&mut self) {
+        self.pose_preview = None;
         self.posed = litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &self.pose);
         self.uploaded = None;
     }
@@ -3546,10 +3551,14 @@ impl LitorApp {
             PoseAction::Rebuild => self.rebuild_rig(),
             PoseAction::HoldSelected => {
                 self.held_part = self.selection.single();
+                self.rig_edits.root = self.held_part;
+                self.touched();
                 self.rebuild_rig();
             }
             PoseAction::ReleaseHold => {
                 self.held_part = None;
+                self.rig_edits.root = None;
+                self.touched();
                 self.rebuild_rig();
             }
             PoseAction::Select(_) => self.refresh_highlight(),
@@ -3710,6 +3719,14 @@ impl LitorApp {
                 self.refresh_pose();
                 self.status = "Pose cleared.".into();
             }
+            PoseAction::RenamePose(_)
+            | PoseAction::DuplicatePose(_)
+            | PoseAction::SetPoseNote(_)
+            | PoseAction::MirrorPose
+            | PoseAction::SetLocked(..)
+            | PoseAction::SetAxisLocked(..)
+            | PoseAction::SetTwist(..)
+            | PoseAction::MarkChecked(..) => self.pose_action_p1(action),
             PoseAction::Bake => {
                 let moved = self.posed.len();
                 self.workspace.apply_pose(&self.catalog, &self.posed);
@@ -3748,6 +3765,14 @@ impl LitorApp {
             PoseAction::SavePose => ("save pose", 0),
             PoseAction::LoadPose(_) => ("load pose", 0),
             PoseAction::DeletePose(_) => ("delete pose", 0),
+            PoseAction::RenamePose(_) => ("rename pose", 0),
+            PoseAction::DuplicatePose(_) => ("duplicate pose", 0),
+            PoseAction::SetPoseNote(_) => ("pose note", 0),
+            PoseAction::MirrorPose => ("mirror pose", 0),
+            PoseAction::SetLocked(..) => ("lock joint", 0),
+            PoseAction::SetAxisLocked(..) => ("hold axis", 0),
+            PoseAction::SetTwist(j, _) => ("set twist", key(j)),
+            PoseAction::MarkChecked(..) => ("check joint", 0),
         })
     }
 
@@ -4577,6 +4602,8 @@ impl LitorApp {
                 self.workspace.load_model(&self.catalog, model);
                 self.undo_log.clear(&self.workspace);
                 self.rig_edits = edits;
+                // Hang the model from the part it was hung from last time.
+                self.held_part = self.rig_edits.root;
                 // A file from before version 8 has no scene, and the default
                 // is what it meant.
                 self.scene = scene
@@ -4701,6 +4728,7 @@ impl LitorApp {
         if let Some(action) = action {
             self.pose_action(action);
         }
+        self.preview_hovered_pose();
     }
 
     /// Right dock: what is selected, and how the model is organised.
@@ -5439,6 +5467,7 @@ mod tests {
             ("app/command.rs", include_str!("app/command.rs")),
             ("app/palette.rs", include_str!("app/palette.rs")),
             ("app/p1build.rs", include_str!("app/p1build.rs")),
+            ("app/p1pose.rs", include_str!("app/p1pose.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

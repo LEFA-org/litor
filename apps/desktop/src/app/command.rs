@@ -117,6 +117,7 @@ pub enum Command {
     OpenRigReview,
     SavePose,
     ToggleCentreOfMass,
+    ToggleCollisions,
     CreateShot,
     TakePhoto,
 }
@@ -156,6 +157,7 @@ impl Command {
             Self::OpenRigReview,
             Self::SavePose,
             Self::ToggleCentreOfMass,
+            Self::ToggleCollisions,
             Self::CreateShot,
             Self::TakePhoto,
         ]);
@@ -194,6 +196,7 @@ impl Command {
             Self::OpenRigReview => "Open rig review".into(),
             Self::SavePose => "Save pose".into(),
             Self::ToggleCentreOfMass => "Show centre of mass".into(),
+            Self::ToggleCollisions => "Show collisions".into(),
             Self::CreateShot => "Create shot".into(),
             Self::TakePhoto => "Take photo".into(),
         }
@@ -335,6 +338,15 @@ impl LitorApp {
             Command::ToggleCentreOfMass => {
                 let on = &mut self.settings.viewport.show_centre_of_mass;
                 *on = !*on;
+            }
+            Command::ToggleCollisions => {
+                let on = &mut self.settings.viewport.show_collisions;
+                *on = !*on;
+                if *on {
+                    self.refresh_inspection();
+                    let n = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
+                    self.status = format!("{n} colliding pair(s).");
+                }
             }
             Command::CreateShot => {
                 self.tab = Tab::Photo;

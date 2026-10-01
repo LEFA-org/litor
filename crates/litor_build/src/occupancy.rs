@@ -12,7 +12,8 @@
 
 use std::collections::HashMap;
 
-use litor_model::{Extent, PartInstance, PartInstanceId, Pos};
+use glam::Vec3;
+use litor_model::{Extent, PartInstance, PartInstanceId, Placement, Pos};
 
 #[derive(Debug, Clone, Default)]
 pub struct Occupancy {
@@ -20,7 +21,82 @@ pub struct Occupancy {
     boxes: HashMap<PartInstanceId, (Pos, Pos)>,
     /// Broad phase: which instances touch which stud-sized cell.
     cells: HashMap<Pos, Vec<PartInstanceId>>,
+    /// The real, turned box of every part off the lattice.
+    ///
+    /// The axis-aligned box of a part turned 15° is much larger than the
+    /// part, and comparing those alone reported two imported parts as
+    /// colliding when they only sat near each other. Boxes that overlap are
+    /// tested again here, as they really lie.
+    turned: HashMap<PartInstanceId, Obb>,
 }
+
+/// A box in any orientation: a centre, three unit axes and half the size
+/// along each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Obb {
+    pub centre: Vec3,
+    pub axes: [Vec3; 3],
+    pub half: Vec3,
+}
+
+impl Obb {
+    /// An axis-aligned box, as one of these.
+    pub fn aligned(lo: Pos, hi: Pos) -> Self {
+        let (lo, hi) = (Vec3::new(lo.x as f32, lo.y as f32, lo.z as f32), Vec3::new(hi.x as f32, hi.y as f32, hi.z as f32));
+        Self { centre: (lo + hi) * 0.5, axes: [Vec3::X, Vec3::Y, Vec3::Z], half: (hi - lo) * 0.5 }
+    }
+
+    pub fn of(inst: &PartInstance, extent: Extent) -> Self {
+        let t = inst.transform();
+        let (lo, hi) = (extent.local_min(), extent.local_max());
+        let (lo, hi) = (Vec3::new(lo.x as f32, lo.y as f32, lo.z as f32), Vec3::new(hi.x as f32, hi.y as f32, hi.z as f32));
+        let mut axes = [Vec3::X; 3];
+        let mut half = (hi - lo) * 0.5;
+        for k in 0..3 {
+            let col = Vec3::from(t.cols[k]);
+            let len = col.length().max(1e-6);
+            axes[k] = col / len;
+            half[k] *= len;
+        }
+        Self { centre: t.transform_point((lo + hi) * 0.5), axes, half }
+    }
+
+    /// Whether two boxes overlap by more than `slack` LDU, by the separating
+    /// axis test: fifteen candidate axes, and the boxes are apart if their
+    /// shadows on any one of them are.
+    pub fn overlaps(&self, other: &Self, slack: f32) -> bool {
+        self.depth(other) > slack
+    }
+
+    /// How far the two boxes go into each other along the axis where they go
+    /// in least — negative when they are apart.
+    pub fn depth(&self, other: &Self) -> f32 {
+        let d = other.centre - self.centre;
+        let mut candidates: Vec<Vec3> = Vec::with_capacity(15);
+        candidates.extend(self.axes);
+        candidates.extend(other.axes);
+        for a in self.axes {
+            for b in other.axes {
+                let c = a.cross(b);
+                if c.length_squared() > 1e-6 {
+                    candidates.push(c.normalize());
+                }
+            }
+        }
+        let radius = |obb: &Self, axis: Vec3| -> f32 {
+            (0..3).map(|k| obb.half[k] * obb.axes[k].dot(axis).abs()).sum()
+        };
+        candidates
+            .into_iter()
+            .map(|axis| radius(self, axis) + radius(other, axis) - d.dot(axis).abs())
+            .fold(f32::INFINITY, f32::min)
+    }
+}
+
+/// How far two parts off the lattice may run into each other before it is
+/// called a collision, in LDU: what rounding an imported model leaves behind,
+/// not a gap anybody built.
+pub const NEAR_TOUCH: f32 = 0.5;
 
 /// Half-open overlap: parts that merely touch do not collide, which is what
 /// stacking is.
@@ -41,10 +117,14 @@ impl Occupancy {
     pub fn clear(&mut self) {
         self.boxes.clear();
         self.cells.clear();
+        self.turned.clear();
     }
 
     pub fn insert(&mut self, inst: &PartInstance, extent: Extent) {
         self.boxes.insert(inst.id, inst.bounds(extent));
+        if matches!(inst.placement, Placement::Free(_)) {
+            self.turned.insert(inst.id, Obb::of(inst, extent));
+        }
         for cell in inst.cells(extent) {
             let slot = self.cells.entry(cell).or_default();
             if !slot.contains(&inst.id) {
@@ -55,6 +135,7 @@ impl Occupancy {
 
     pub fn remove(&mut self, inst: &PartInstance, extent: Extent) {
         self.boxes.remove(&inst.id);
+        self.turned.remove(&inst.id);
         for cell in inst.cells(extent) {
             if let Some(slot) = self.cells.get_mut(&cell) {
                 slot.retain(|id| *id != inst.id);
@@ -91,6 +172,58 @@ impl Occupancy {
         self.blockers(inst, extent).is_empty()
     }
 
+    /// The narrow phase, for two parts whose boxes overlap. Two parts on the
+    /// lattice are exact already; once either is turned off it, their real
+    /// boxes decide.
+    fn really_overlaps(&self, inst: &PartInstance, extent: Extent, other: PartInstanceId) -> bool {
+        let other_box = self.turned.get(&other);
+        let free = matches!(inst.placement, Placement::Free(_));
+        if !free && other_box.is_none() {
+            return true;
+        }
+        let mine = Obb::of(inst, extent);
+        let theirs = match other_box {
+            Some(b) => *b,
+            None => match self.boxes.get(&other) {
+                Some((lo, hi)) => Obb::aligned(*lo, *hi),
+                None => return true,
+            },
+        };
+        mine.overlaps(&theirs, NEAR_TOUCH)
+    }
+
+    /// Every pair of parts whose boxes run into each other, with how far.
+    ///
+    /// For inspection rather than placement: [`Occupancy::blockers`] answers
+    /// for one part about to move, this answers for the whole model.
+    pub fn overlapping_pairs(&self) -> Vec<(PartInstanceId, PartInstanceId, f32)> {
+        let mut seen: std::collections::HashSet<(PartInstanceId, PartInstanceId)> = Default::default();
+        let mut out = Vec::new();
+        for ids in self.cells.values() {
+            for (i, a) in ids.iter().enumerate() {
+                for b in &ids[i + 1..] {
+                    let key = if a < b { (*a, *b) } else { (*b, *a) };
+                    if !seen.insert(key) {
+                        continue;
+                    }
+                    let (Some(ba), Some(bb)) = (self.boxes.get(a), self.boxes.get(b)) else { continue };
+                    if !overlaps(*ba, *bb) {
+                        continue;
+                    }
+                    let oa = self.turned.get(a).copied().unwrap_or_else(|| Obb::aligned(ba.0, ba.1));
+                    let ob = self.turned.get(b).copied().unwrap_or_else(|| Obb::aligned(bb.0, bb.1));
+                    let depth = oa.depth(&ob);
+                    let both_on_grid = !self.turned.contains_key(a) && !self.turned.contains_key(b);
+                    if both_on_grid || depth > NEAR_TOUCH {
+                        out.push((key.0, key.1, depth));
+                    }
+                }
+            }
+        }
+        out.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
+        out
+    }
+
     /// Ids of everything blocking `inst`.
     pub fn blockers(&self, inst: &PartInstance, extent: Extent) -> Vec<PartInstanceId> {
         let bounds = inst.bounds(extent);
@@ -101,7 +234,9 @@ impl Occupancy {
                 if *id == inst.id || out.contains(id) {
                     continue;
                 }
-                if self.boxes.get(id).is_some_and(|other| overlaps(bounds, *other)) {
+                if self.boxes.get(id).is_some_and(|other| overlaps(bounds, *other))
+                    && self.really_overlaps(inst, extent, *id)
+                {
                     out.push(*id);
                 }
             }
@@ -193,5 +328,58 @@ mod tests {
         occ.insert(&turned, BRICK.extent());
         let (lo, hi) = turned.bounds(BRICK.extent());
         assert_eq!((hi.x - lo.x, hi.z - lo.z), (40, 80));
+    }
+
+    fn free(id: u64, at: Vec3, yaw_degrees: f32) -> PartInstance {
+        let (sin, cos) = yaw_degrees.to_radians().sin_cos();
+        let t = litor_model::Transform {
+            cols: [[cos, 0.0, -sin], [0.0, 1.0, 0.0], [sin, 0.0, cos], at.to_array()],
+        };
+        PartInstance { placement: Placement::Free(t), ..inst(id, Pos::new(0, 0, 0), Orientation::IDENTITY) }
+    }
+
+    #[test]
+    fn turned_parts_near_each_other_are_not_a_collision() {
+        // Two 2 x 4 bricks turned 45°, side by side along their short sides.
+        // Their axis-aligned boxes overlap a lot; the bricks do not.
+        let mut occ = Occupancy::new();
+        let along = Vec3::new(1.0, 0.0, 1.0).normalize(); // the bricks' own Z
+        let a = free(1, Vec3::ZERO, 45.0);
+        let b = free(2, along * 41.0, 45.0);
+        occ.insert(&a, BRICK.extent());
+        assert!(occ.blockers(&b, BRICK.extent()).is_empty(), "they only sit side by side");
+        let c = free(3, along * 30.0, 45.0);
+        assert_eq!(occ.blockers(&c, BRICK.extent()), vec![PartInstanceId(1)], "this one goes 10 LDU in");
+    }
+
+    #[test]
+    fn rounding_noise_is_not_a_collision() {
+        let mut occ = Occupancy::new();
+        let a = free(1, Vec3::ZERO, 0.0);
+        let b = free(2, Vec3::new(79.7, 0.0, 0.0), 0.0);
+        occ.insert(&a, BRICK.extent());
+        assert!(occ.blockers(&b, BRICK.extent()).is_empty(), "0.3 LDU in is the import's rounding");
+    }
+
+    #[test]
+    fn the_whole_model_reports_its_overlaps_once() {
+        let mut occ = Occupancy::new();
+        let a = inst(1, Pos::from_cells(0, 0, 0), Orientation::IDENTITY);
+        let b = inst(2, Pos::from_cells(1, 0, 0), Orientation::IDENTITY);
+        occ.insert(&a, BRICK.extent());
+        occ.insert(&b, BRICK.extent());
+        let pairs = occ.overlapping_pairs();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!((pairs[0].0, pairs[0].1), (PartInstanceId(1), PartInstanceId(2)));
+        assert!(pairs[0].2 > 0.0);
+    }
+
+    #[test]
+    fn separating_axis_depth_is_the_least_overlap() {
+        let a = Obb::aligned(Pos::new(0, 0, 0), Pos::new(10, 10, 10));
+        let b = Obb::aligned(Pos::new(8, 0, 0), Pos::new(18, 10, 10));
+        assert!((a.depth(&b) - 2.0).abs() < 1e-5);
+        let c = Obb::aligned(Pos::new(12, 0, 0), Pos::new(22, 10, 10));
+        assert!(a.depth(&c) < 0.0);
     }
 }

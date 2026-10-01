@@ -9,6 +9,7 @@ pub mod connect;
 pub mod demo;
 pub mod rig;
 pub mod edit;
+pub mod hull;
 pub mod import;
 pub mod occupancy;
 pub mod pick;
@@ -74,6 +75,15 @@ impl std::fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
+
+/// Two parts in each other's space, and by how much.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collision {
+    pub parts: (PartInstanceId, PartInstanceId),
+    /// LDU along the axis where they go in least.
+    pub depth: f32,
+    pub reason: String,
+}
 
 pub struct Workspace {
     model: Model,
@@ -264,6 +274,79 @@ impl Workspace {
 
     /// Parts joined to nothing that a small move would join. See
     /// [`connect::seatings`].
+    /// Every pair of parts with connectors between them, and what was
+    /// decided about each. See [`connect::relations`].
+    pub fn relations(&self) -> Vec<connect::Relation> {
+        connect::relations(&connect::mates(&self.sockets))
+    }
+
+    /// Every pair of parts that run into each other.
+    ///
+    /// Boxes first, then the parts' bodies as convex shapes ([`hull`]): a box
+    /// is a poor fit for a ball joint or a pin, and on a real model most box
+    /// overlaps are parts that do not touch.
+    ///
+    /// **Connected parts are exempt**, and so is anything in `exempt` — the
+    /// rig's joints, say. A pin goes inside the beam it holds and a ball
+    /// inside its socket: their shapes overlap because that is what a
+    /// connection is, not because anything is wrong.
+    pub fn collisions(
+        &self,
+        catalog: &Catalog,
+        exempt: &std::collections::HashSet<(PartInstanceId, PartInstanceId)>,
+    ) -> Vec<Collision> {
+        let connected: std::collections::HashSet<(PartInstanceId, PartInstanceId)> = self
+            .relations()
+            .into_iter()
+            .filter(|r| r.state == connect::RelationState::Confirmed)
+            .map(|r| r.parts)
+            .collect();
+        let mut shapes: std::collections::HashMap<PartId, hull::Shape> = std::collections::HashMap::new();
+        let mut shape_of = |part: PartId| -> hull::Shape {
+            shapes
+                .entry(part)
+                .or_insert_with(|| {
+                    // The body only: studs go into the next part's tubes
+                    // and an underside's tubes surround the studs below, and
+                    // neither is a collision.
+                    let mesh = catalog.mesh(part);
+                    let body = mesh.lod_indices[mesh.lod_indices.len() - 1] as usize;
+                    let mut points: Vec<glam::Vec3> = mesh.indices[..body.min(mesh.indices.len())]
+                        .iter()
+                        .map(|i| glam::Vec3::from(mesh.vertices[*i as usize].position))
+                        .collect();
+                    points.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
+                    points.dedup();
+                    hull::Shape::shrunk(&points, occupancy::NEAR_TOUCH)
+                })
+                .clone()
+        };
+        let placed = |inst: &PartInstance| -> (glam::Mat3, glam::Vec3) {
+            let t = inst.transform();
+            (glam::Mat3::from_cols(t.cols[0].into(), t.cols[1].into(), t.cols[2].into()), t.translation())
+        };
+        self.occ
+            .overlapping_pairs()
+            .into_iter()
+            .filter(|(a, b, _)| !connected.contains(&(*a, *b)) && !exempt.contains(&(*a, *b)))
+            .filter_map(|(a, b, depth)| {
+                let (ia, ib) = (self.model.get(a)?, self.model.get(b)?);
+                let (sa, sb) = (shape_of(ia.part), shape_of(ib.part));
+                let (ra, ta) = placed(ia);
+                let (rb, tb) = placed(ib);
+                let meet = hull::intersects(
+                    &hull::Placed { shape: &sa, rotation: ra, translation: ta },
+                    &hull::Placed { shape: &sb, rotation: rb, translation: tb },
+                );
+                meet.then(|| Collision {
+                    parts: (a, b),
+                    depth,
+                    reason: format!("bodies intersect; boxes overlap by up to {depth:.1} LDU"),
+                })
+            })
+            .collect()
+    }
+
     pub fn seatings(&self) -> Vec<connect::Seating> {
         connect::seatings(&self.sockets)
     }

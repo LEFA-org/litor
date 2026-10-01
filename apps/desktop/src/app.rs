@@ -454,6 +454,8 @@ pub struct LitorApp {
     /// A mirror or replace worked out and drawn, waiting for Apply.
     preview: Option<p1build::Preview>,
     replace: p1build::ReplaceDialog,
+    /// Connections and collisions, and the revision they were read at.
+    inspection: Option<(u64, p1build::Inspection)>,
 }
 
 impl LitorApp {
@@ -565,6 +567,7 @@ impl LitorApp {
             rig_at: u64::MAX,
             preview: None,
             replace: p1build::ReplaceDialog::default(),
+            inspection: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -1134,6 +1137,8 @@ impl LitorApp {
                     self.renderer.set_show_edges(self.settings.viewport.show_edges);
                 }
                 ui.checkbox(&mut self.settings.viewport.show_centre_of_mass, "Centre of mass overlay");
+                ui.checkbox(&mut self.settings.viewport.show_collisions, "Collision overlay")
+                    .on_hover_text("Outline every pair of parts whose bodies run into each other");
             });
             ui.separator();
             chrome.live(ui, |ui| {
@@ -2657,6 +2662,7 @@ impl LitorApp {
                     kv(ui, "Made in", &made);
                 }
                 kv(ui, "Geometry", self.catalog.source(inst.part).label());
+                self.inspect_part(ui, inst.id);
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -4001,7 +4007,13 @@ impl LitorApp {
         self.renderer
             .set_ghosts(&self.device, &self.queue, &self.catalog, &ghosts);
 
-        let lines = self.overlay_lines(placement);
+        if self.settings.viewport.show_collisions {
+            self.refresh_inspection();
+        }
+        let mut lines = self.overlay_lines(placement);
+        if self.settings.viewport.show_collisions {
+            lines.extend(self.collision_lines());
+        }
         self.renderer.set_overlay(&self.device, &self.queue, &lines);
     }
 

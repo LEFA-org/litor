@@ -302,6 +302,124 @@ pub fn mates(index: &Index) -> Vec<Mate> {
     out.into_iter().map(|(_, _, _, m)| m).collect()
 }
 
+/// Where a relation between two parts stands (PRD §13: nearby, candidate,
+/// validated, confirmed or rejected).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RelationState {
+    /// At least one connector pair passed every check.
+    Confirmed,
+    /// Compatible connectors close together, every one of them turned down.
+    Rejected,
+}
+
+/// How two confirmed-connected parts move against each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationKind {
+    /// Held: studs, axles.
+    Rigid,
+    /// Joined only by things that turn.
+    Articulated,
+    /// Something turns, and something else holds — PRD §14: the rigid
+    /// connection wins, and the pair does not move.
+    Locked,
+}
+
+/// Every connector pair between two parts, added up.
+///
+/// Connectors make connections; parts are what a builder points at. A 2 x 4
+/// brick on a plate is eight studs and one relation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Relation {
+    pub parts: (PartInstanceId, PartInstanceId),
+    pub state: RelationState,
+    pub kind: RelationKind,
+    /// Pairs that passed, by connector kind of the male half.
+    pub confirmed: Vec<(ConnectorKind, usize)>,
+    /// Pairs that lay side by side or crossed.
+    pub misaligned: usize,
+    /// Pairs whose connector was already taken.
+    pub occupied: usize,
+}
+
+impl Relation {
+    pub fn confirmed_count(&self) -> usize {
+        self.confirmed.iter().map(|(_, n)| n).sum()
+    }
+
+    /// One line on why the two parts are, or are not, connected.
+    pub fn explain(&self) -> String {
+        let mut parts: Vec<String> = self
+            .confirmed
+            .iter()
+            .map(|(kind, n)| format!("{n} {}", kind.label().to_lowercase()))
+            .collect();
+        if parts.is_empty() {
+            parts.push("no connector seated".into());
+        }
+        let mut out = parts.join(", ");
+        match (self.state, self.kind) {
+            (RelationState::Rejected, _) => out.push_str(" — near, not connected"),
+            (_, RelationKind::Locked) => out.push_str(" — turns, but held rigid"),
+            (_, RelationKind::Articulated) => out.push_str(" — turns"),
+            _ => {}
+        }
+        if self.misaligned > 0 {
+            out.push_str(&format!("; {} misaligned", self.misaligned));
+        }
+        if self.occupied > 0 {
+            out.push_str(&format!("; {} already taken", self.occupied));
+        }
+        out
+    }
+}
+
+/// Every pair of parts with a connector candidate between them, aggregated.
+/// Sorted by the pair, so two runs agree.
+pub fn relations(mates: &[Mate]) -> Vec<Relation> {
+    use std::collections::BTreeMap;
+    #[derive(Default)]
+    struct Tally {
+        confirmed: BTreeMap<u8, (ConnectorKind, usize)>,
+        fixed: bool,
+        turns: bool,
+        misaligned: usize,
+        occupied: usize,
+    }
+    let mut by_pair: BTreeMap<(PartInstanceId, PartInstanceId), Tally> = BTreeMap::new();
+    for m in mates {
+        let (a, b) = (m.male.0, m.female.0);
+        let key = if a < b { (a, b) } else { (b, a) };
+        let t = by_pair.entry(key).or_default();
+        match m.verdict {
+            Verdict::Confirmed => {
+                t.confirmed.entry(m.male.1 as u8).or_insert((m.male.1, 0)).1 += 1;
+                if m.freedom.rotates() {
+                    t.turns = true;
+                } else {
+                    t.fixed = true;
+                }
+            }
+            Verdict::Misaligned => t.misaligned += 1,
+            Verdict::Occupied => t.occupied += 1,
+        }
+    }
+    by_pair
+        .into_iter()
+        .map(|(parts, t)| Relation {
+            parts,
+            state: if t.confirmed.is_empty() { RelationState::Rejected } else { RelationState::Confirmed },
+            kind: match (t.fixed, t.turns) {
+                (true, true) => RelationKind::Locked,
+                (false, true) => RelationKind::Articulated,
+                _ => RelationKind::Rigid,
+            },
+            confirmed: t.confirmed.into_values().collect(),
+            misaligned: t.misaligned,
+            occupied: t.occupied,
+        })
+        .collect()
+}
+
 /// How far off a hole's axis a pin or axle may be: rounding, not play.
 const LINE_LDU: f32 = 1.0;
 /// Half a Technic pin: one stud.
@@ -790,5 +908,44 @@ mod tests {
         assert_eq!(index.len(), 1);
         remove(&mut index, id);
         assert_eq!(index.len(), 0);
+    }
+}
+
+#[cfg(test)]
+mod relation_tests {
+    use super::*;
+
+    fn mate(a: u64, b: u64, kind: ConnectorKind, freedom: Freedom, verdict: Verdict) -> Mate {
+        Mate {
+            male: (PartInstanceId(a), kind),
+            female: (PartInstanceId(b), kind.mate()),
+            freedom,
+            distance: 0.0,
+            along: 0.0,
+            alignment: 1.0,
+            pos: glam::Vec3::ZERO,
+            male_pos: glam::Vec3::ZERO,
+            axis: glam::Vec3::Y,
+            verdict,
+        }
+    }
+
+    #[test]
+    fn eight_studs_are_one_relation_and_a_pin_beside_a_stud_is_locked() {
+        let mut mates = vec![mate(1, 2, ConnectorKind::Stud, Freedom::Fixed, Verdict::Confirmed); 8];
+        mates.push(mate(3, 2, ConnectorKind::Pin, Freedom::Rotate, Verdict::Confirmed));
+        mates.push(mate(2, 3, ConnectorKind::Stud, Freedom::Fixed, Verdict::Confirmed));
+        mates.push(mate(4, 2, ConnectorKind::Pin, Freedom::Rotate, Verdict::Confirmed));
+        mates.push(mate(5, 2, ConnectorKind::Stud, Freedom::Fixed, Verdict::Misaligned));
+        let r = relations(&mates);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r[0].parts, (PartInstanceId(1), PartInstanceId(2)));
+        assert_eq!(r[0].confirmed_count(), 8);
+        assert_eq!(r[0].kind, RelationKind::Rigid);
+        assert_eq!(r[1].kind, RelationKind::Locked, "a pin that a stud also holds does not turn");
+        assert_eq!(r[2].kind, RelationKind::Articulated);
+        assert_eq!(r[3].state, RelationState::Rejected);
+        assert!(r[3].explain().contains("near, not connected"), "{}", r[3].explain());
+        assert!(r[0].explain().starts_with("8 stud"), "{}", r[0].explain());
     }
 }

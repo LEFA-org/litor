@@ -65,7 +65,124 @@ pub enum Redo {
     Mirror { axis: Axis, copy: bool, plane: MirrorPlane },
 }
 
+/// What the connection engine and the collision test say about the model,
+/// worked out once per edit.
+#[derive(Debug, Default)]
+pub struct Inspection {
+    pub relations: Vec<litor_build::connect::Relation>,
+    pub collisions: Vec<litor_build::Collision>,
+}
+
 impl LitorApp {
+    /// Bring the inspection up to date, unless a drag is under way — it is
+    /// O(model) and a drag changes the model every frame.
+    pub(super) fn refresh_inspection(&mut self) {
+        let revision = self.workspace.revision();
+        if self.inspection.as_ref().is_some_and(|(at, _)| *at == revision) || self.gizmo_drag.is_some() {
+            return;
+        }
+        let exempt: std::collections::HashSet<_> = self
+            .rig
+            .links
+            .iter()
+            .filter(|l| select::is_confirmed(l.verdict))
+            .map(|l| litor_build::rig::pair(l.parts.0, l.parts.1))
+            .collect();
+        let inspection = Inspection {
+            relations: self.workspace.relations(),
+            collisions: self.workspace.collisions(&self.catalog, &exempt),
+        };
+        self.inspection = Some((revision, inspection));
+    }
+
+    /// The inspector's connection and collision rows for one part.
+    pub(super) fn inspect_part(&mut self, ui: &mut egui::Ui, id: PartInstanceId) {
+        self.refresh_inspection();
+        let Some((_, inspection)) = &self.inspection else { return };
+        let name = |other: PartInstanceId| {
+            self.workspace
+                .model()
+                .get(other)
+                .map(|i| self.catalog.designation(i.part).to_owned())
+                .unwrap_or_default()
+        };
+        let mine: Vec<_> = inspection.relations.iter().filter(|r| r.parts.0 == id || r.parts.1 == id).collect();
+        let hits: Vec<_> = inspection.collisions.iter().filter(|c| c.parts.0 == id || c.parts.1 == id).collect();
+        let mut pick: Option<PartInstanceId> = None;
+
+        ui.add_space(crate::theme::space::SM);
+        crate::theme::label(ui, "connections");
+        if mine.is_empty() {
+            ui.label(egui::RichText::new("None found").size(crate::theme::text::LABEL).color(crate::theme::INK_MUTED));
+        }
+        for r in mine.iter().take(12) {
+            let other = if r.parts.0 == id { r.parts.1 } else { r.parts.0 };
+            let color = match r.state {
+                litor_build::connect::RelationState::Confirmed => crate::theme::INK,
+                litor_build::connect::RelationState::Rejected => crate::theme::INK_MUTED,
+            };
+            let text = format!("{} — {}", name(other), r.explain());
+            if ui
+                .add(egui::Label::new(egui::RichText::new(text).size(crate::theme::text::LABEL).color(color)).sense(egui::Sense::click()))
+                .on_hover_text("Click to select it")
+                .clicked()
+            {
+                pick = Some(other);
+            }
+        }
+        if !hits.is_empty() {
+            ui.add_space(crate::theme::space::XS);
+            crate::theme::label(ui, "collisions");
+            for c in hits.iter().take(12) {
+                let other = if c.parts.0 == id { c.parts.1 } else { c.parts.0 };
+                let text = format!("{} — {}", name(other), c.reason);
+                if ui
+                    .add(
+                        egui::Label::new(egui::RichText::new(text).size(crate::theme::text::LABEL).color(crate::theme::BAD))
+                            .sense(egui::Sense::click()),
+                    )
+                    .clicked()
+                {
+                    pick = Some(other);
+                }
+            }
+        }
+        if let Some(other) = pick {
+            self.selection.set_one(Some(other));
+        }
+    }
+
+    /// Outlines of every colliding pair, for the overlay.
+    pub(super) fn collision_lines(&self) -> Vec<litor_render::LineVertex> {
+        let Some((_, inspection)) = &self.inspection else { return Vec::new() };
+        let model = self.workspace.model();
+        let mut lines = Vec::new();
+        let color = [0.93, 0.24, 0.24, 1.0];
+        for c in &inspection.collisions {
+            for id in [c.parts.0, c.parts.1] {
+                let Some(inst) = model.get(id) else { continue };
+                let b = inst.aabb(self.catalog.size(inst.part).extent());
+                let (lo, hi) = (glam::Vec3::from(b.min), glam::Vec3::from(b.max));
+                let corner = |i: usize| {
+                    glam::Vec3::new(
+                        if i & 1 == 0 { lo.x } else { hi.x },
+                        if i & 2 == 0 { lo.y } else { hi.y },
+                        if i & 4 == 0 { lo.z } else { hi.z },
+                    )
+                };
+                for i in 0..8usize {
+                    for bit in [1usize, 2, 4] {
+                        if i & bit == 0 {
+                            lines.push(litor_render::LineVertex::new(corner(i), color));
+                            lines.push(litor_render::LineVertex::new(corner(i | bit), color));
+                        }
+                    }
+                }
+            }
+        }
+        lines
+    }
+
     /// The rig as the model stands now, read afresh only when the model has
     /// changed since `self.rig` was.
     ///

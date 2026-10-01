@@ -241,6 +241,8 @@ pub struct Viewport {
     pub show_grid: bool,
     pub show_edges: bool,
     pub show_centre_of_mass: bool,
+    /// Outline every pair of parts that run into each other.
+    pub show_collisions: bool,
     pub highlight_hovered: bool,
     pub highlight_selected: bool,
     /// Opacity of the part following the cursor.
@@ -255,6 +257,7 @@ impl Default for Viewport {
             show_grid: true,
             show_edges: true,
             show_centre_of_mass: false,
+            show_collisions: false,
             highlight_hovered: true,
             highlight_selected: true,
             ghost_opacity: 0.55,

@@ -71,7 +71,17 @@ pub enum PoseAction {
     SetTwist(JointId, Option<Limits>),
     /// The builder has looked at this joint and it is right.
     MarkChecked(JointId, bool),
+    /// Name the selected part as something to pull by, with this label.
+    AddEffector(usize),
+    RemoveEffector(usize),
+    /// How many joints above an effector may turn.
+    SetChain(usize, u8),
+    /// Which effector a drag in the viewport moves, if any.
+    ArmIk(Option<usize>),
 }
+
+/// What an effector can be called. The last is for anything else.
+pub const EFFECTOR_LABELS: [&str; 6] = ["Hand L", "Hand R", "Foot L", "Foot R", "Head", "Target"];
 
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
@@ -102,6 +112,13 @@ pub struct Draft {
     pub pose_note: String,
     /// Which pose the note box was filled from.
     pub pose_note_for: Option<usize>,
+    /// The effector a viewport drag moves.
+    pub ik_armed: Option<usize>,
+    /// The label the next effector gets, as an index into
+    /// [`EFFECTOR_LABELS`].
+    pub ik_label: usize,
+    /// What the last drag came to, for the panel.
+    pub ik_status: String,
 }
 
 /// Everything the panel reads and does not change.
@@ -988,6 +1005,62 @@ pub fn panel(
             "A pose is a way of looking at the build, not a change to it — \
              until you apply it.",
         );
+
+        // PRD §22: pull a hand or a foot, and let the joints above it work
+        // out the rest.
+        section(ui, "reach");
+        chrome.live(ui, |ui| {
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("litor.pose.ik.label")
+                    .width(80.0)
+                    .selected_text(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)])
+                    .show_ui(ui, |ui| {
+                        for (i, label) in EFFECTOR_LABELS.iter().enumerate() {
+                            ui.selectable_value(&mut draft.ik_label, i, *label);
+                        }
+                    });
+                if ui
+                    .add_enabled(selection.is_some(), egui::Button::new("Pull by selected"))
+                    .on_hover_text("Name the selected part as a hand, a foot or a target to drag")
+                    .clicked()
+                {
+                    action = Some(PoseAction::AddEffector(draft.ik_label));
+                }
+            });
+            for (index, effector) in edits.effectors.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let armed = draft.ik_armed == Some(index);
+                    if ui
+                        .selectable_label(armed, &effector.label)
+                        .on_hover_text("Armed: drag it in the viewport")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::ArmIk(if armed { None } else { Some(index) }));
+                    }
+                    let mut chain = effector.chain;
+                    if ui
+                        .add(egui::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
+                        .on_hover_text("How many joints above it may turn")
+                        .changed()
+                    {
+                        action = Some(PoseAction::SetChain(index, chain));
+                    }
+                    if ui.small_button("Remove").clicked() {
+                        action = Some(PoseAction::RemoveEffector(index));
+                    }
+                });
+            }
+            if !draft.ik_status.is_empty() {
+                ui.label(RichText::new(&draft.ik_status).size(10.0).color(super::MUTED));
+            }
+        });
+        if edits.effectors.is_empty() {
+            super::empty_note(
+                ui,
+                "Select a hand or a foot in the viewport, name it here, then \
+                 arm it and drag: the joints above it follow, within their limits.",
+            );
+        }
 
         section(ui, "pose library");
         chrome.live(ui, |ui| {

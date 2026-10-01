@@ -10,6 +10,7 @@ pub mod demo;
 pub mod rig;
 pub mod edit;
 pub mod hull;
+pub mod ik;
 pub mod import;
 mod link;
 pub mod occupancy;

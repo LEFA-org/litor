@@ -507,6 +507,19 @@ pub struct RigEdits {
     /// The part the builder said holds still. Saved, so the next session
     /// hangs the model from the same place.
     pub root: Option<PartInstanceId>,
+    /// Parts named as places to pull the model by — a hand, a foot — for
+    /// inverse kinematics. See [`crate::ik`].
+    pub effectors: Vec<Effector>,
+}
+
+/// A part named as something to pull the model by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Effector {
+    pub part: PartInstanceId,
+    /// What the builder calls it: "Hand L", "Foot R".
+    pub label: String,
+    /// How many joints above it may turn.
+    pub chain: u8,
 }
 
 impl RigEdits {
@@ -516,6 +529,7 @@ impl RigEdits {
             && self.bonds.is_empty()
             && self.tuning.values().all(JointTuning::is_empty)
             && self.root.is_none()
+            && self.effectors.is_empty()
     }
 
     /// Cut here: an articulated edge between two parts. Splits whatever body
@@ -566,6 +580,7 @@ impl RigEdits {
         if self.root.is_some_and(|r| !present.contains(&r)) {
             self.root = None;
         }
+        self.effectors.retain(|e| present.contains(&e.part));
     }
 }
 
@@ -3465,6 +3480,83 @@ mod tests {
             "a part on both sides of the joint",
         );
         assert_eq!(parent.parts.len() + child.parts.len(), 5, "a part went missing");
+    }
+
+    /// brick + ball | socket + brick + ball | socket + brick: an arm with a
+    /// shoulder and an elbow, held at the first brick.
+    fn arm() -> (Model, Rig, Vec<PartInstanceId>) {
+        let m = model_of(&[
+            (0, 0, 0, 0),
+            (1, 0, 24, 0),
+            (2, 0, 48, 0),
+            (0, 0, 72, 0),
+            (1, 0, 96, 0),
+            (2, 0, 120, 0),
+            (0, 0, 144, 0),
+        ]);
+        let p = ids(&m);
+        let welded = vec![(p[0], p[1]), (p[2], p[3]), (p[3], p[4]), (p[5], p[6])];
+        let rig = auto_rig_held(&m, &Parts, &welded, Some(p[0]));
+        (m, rig, p)
+    }
+
+    #[test]
+    fn ik_reaches_a_target_the_arm_can_reach() {
+        use crate::ik;
+        let (m, rig, p) = arm();
+        assert_eq!(rig.joints.len(), 2);
+        let hand = rig.segment_of(p[6]).unwrap();
+        let point = m.get(p[6]).unwrap().origin() + Vec3::new(0.0, 24.0, 0.0);
+        // A target made by posing the arm by hand: certainly reachable.
+        let mut by_hand = Pose::default();
+        for j in &rig.joints {
+            by_hand.set(j, [0.4, -0.3, 0.2]);
+        }
+        let goal = ik::effector_position(&rig, &by_hand, hand, point);
+        // The solver's forward kinematics are the viewport's, or a reached
+        // target would not be where the hand is drawn.
+        let drawn = pose_transforms(&m, &rig, &by_hand)[&p[6]].transform_point(Vec3::new(0.0, 24.0, 0.0));
+        assert!(drawn.distance(goal) < 1e-3, "{drawn:?} vs {goal:?}");
+        let start = ik::effector_position(&rig, &Pose::default(), hand, point);
+        assert!(start.distance(goal) > 20.0, "the target is somewhere else to begin with");
+
+        let solved = ik::solve(&rig, &Pose::default(), hand, point, goal, 4, None);
+        assert_eq!(solved.reach, ik::Reach::Reached, "{}", solved.distance);
+        assert_eq!(solved.chain.len(), 2);
+        let got = ik::effector_position(&rig, &solved.pose, hand, point);
+        assert!(got.distance(goal) <= ik::REACHED);
+    }
+
+    #[test]
+    fn ik_out_of_reach_points_and_stays_within_limits() {
+        use crate::ik;
+        let (m, rig, p) = arm();
+        let hand = rig.segment_of(p[6]).unwrap();
+        let point = m.get(p[6]).unwrap().origin() + Vec3::new(0.0, 24.0, 0.0);
+        let goal = Vec3::new(2000.0, 300.0, 0.0);
+        let start = ik::effector_position(&rig, &Pose::default(), hand, point).distance(goal);
+        let solved = ik::solve(&rig, &Pose::default(), hand, point, goal, 4, None);
+        assert_eq!(solved.reach, ik::Reach::Partial);
+        assert!(solved.distance.is_finite() && solved.distance < start, "{start} -> {}", solved.distance);
+        for j in &rig.joints {
+            let a = solved.pose.get(j.id);
+            for k in 0..3 {
+                let l = j.limits_of(k);
+                assert!(a[k].is_finite() && a[k] >= l.min - 1e-4 && a[k] <= l.max + 1e-4, "{a:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn ik_turns_only_the_chain_it_is_given() {
+        use crate::ik;
+        let (m, rig, p) = arm();
+        let hand = rig.segment_of(p[6]).unwrap();
+        let point = m.get(p[6]).unwrap().origin();
+        let solved = ik::solve(&rig, &Pose::default(), hand, point, point + Vec3::new(60.0, -20.0, 0.0), 1, None);
+        assert_eq!(solved.chain.len(), 1);
+        let shoulder = ik::path_to(&rig, hand)[0];
+        assert_eq!(solved.pose.get(shoulder), [0.0; 3], "the shoulder is outside the chain");
     }
 
     #[test]

@@ -98,6 +98,9 @@ pub struct SavedRigEdits {
     /// The part the builder said holds still. Version 9 on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<u64>,
+    /// `[part, label, chain]` — parts to pull the model by. Version 9 on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effectors: Vec<(u64, String, u8)>,
 }
 
 impl SavedRigEdits {
@@ -107,6 +110,7 @@ impl SavedRigEdits {
             && self.bonds.is_empty()
             && self.tuning.is_empty()
             && self.root.is_none()
+            && self.effectors.is_empty()
     }
 }
 
@@ -381,6 +385,7 @@ pub fn to_json_full(
                     .collect()
                 },
                 root: edits.root.map(|r| r.0),
+                effectors: edits.effectors.iter().map(|e| (e.part.0, e.label.clone(), e.chain)).collect(),
             }
         },
         doc_id: None,
@@ -655,6 +660,14 @@ pub fn from_json_full(
             })
             .collect(),
         root: file.rig.root.and_then(at_one),
+        effectors: file
+            .rig
+            .effectors
+            .iter()
+            .filter_map(|(part, label, chain)| {
+                Some(crate::rig::Effector { part: at_one(*part)?, label: label.clone(), chain: *chain })
+            })
+            .collect(),
     };
     Ok(Loaded {
         model,

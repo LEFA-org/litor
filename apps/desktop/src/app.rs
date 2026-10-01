@@ -459,6 +459,8 @@ pub struct LitorApp {
     inspection: Option<(u64, p1build::Inspection)>,
     /// The saved pose being shown because the pointer is over it.
     pose_preview: Option<usize>,
+    /// An inverse-kinematics drag in progress.
+    ik_drag: Option<p1pose::IkDrag>,
 }
 
 impl LitorApp {
@@ -572,6 +574,7 @@ impl LitorApp {
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
             pose_preview: None,
+            ik_drag: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -3220,6 +3223,12 @@ impl LitorApp {
             return;
         }
 
+        // An armed effector in POSE takes the primary drag from the camera.
+        if self.tab == Tab::Pose && self.ik_input(response, rect, aspect) {
+            self.handle_keys(ui);
+            return;
+        }
+
         // **The drag budget.** Three things want the primary button in BUILD
         // and there is one of it, so the order below is the whole answer:
         // dragging a box around parts is the commoner gesture and gets the
@@ -3726,7 +3735,11 @@ impl LitorApp {
             | PoseAction::SetLocked(..)
             | PoseAction::SetAxisLocked(..)
             | PoseAction::SetTwist(..)
-            | PoseAction::MarkChecked(..) => self.pose_action_p1(action),
+            | PoseAction::MarkChecked(..)
+            | PoseAction::AddEffector(_)
+            | PoseAction::RemoveEffector(_)
+            | PoseAction::SetChain(..)
+            | PoseAction::ArmIk(_) => self.pose_action_p1(action),
             PoseAction::Bake => {
                 let moved = self.posed.len();
                 self.workspace.apply_pose(&self.catalog, &self.posed);
@@ -3773,6 +3786,9 @@ impl LitorApp {
             PoseAction::SetAxisLocked(..) => ("hold axis", 0),
             PoseAction::SetTwist(j, _) => ("set twist", key(j)),
             PoseAction::MarkChecked(..) => ("check joint", 0),
+            PoseAction::ArmIk(_) => return None,
+            PoseAction::AddEffector(_) | PoseAction::RemoveEffector(_) => ("effector", 0),
+            PoseAction::SetChain(i, _) => ("chain length", *i as u64 + 1),
         })
     }
 
@@ -4071,6 +4087,7 @@ impl LitorApp {
             self.refresh_inspection();
         }
         let mut lines = self.overlay_lines(placement);
+        lines.extend(self.ik_lines());
         if self.settings.viewport.show_collisions {
             lines.extend(self.collision_lines());
         }

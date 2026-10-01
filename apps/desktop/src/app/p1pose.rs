@@ -5,6 +5,23 @@ use crate::ui::pose::PoseAction;
 
 use super::LitorApp;
 
+/// A drag of an effector in progress.
+#[derive(Debug, Clone)]
+pub struct IkDrag {
+    segment: litor_build::rig::SegmentId,
+    /// The point being pulled, where the model was built.
+    point: glam::Vec3,
+    chain: usize,
+    /// The pose when the drag began: every frame solves from here, so the
+    /// arm does not wander as the pointer goes back and forth.
+    start: litor_build::rig::Pose,
+    /// The plane the pointer moves the target in: through the effector,
+    /// facing the camera.
+    plane: (glam::Vec3, glam::Vec3),
+    goal: glam::Vec3,
+    reached: bool,
+}
+
 impl LitorApp {
     pub(super) fn pose_action_p1(&mut self, action: PoseAction) {
         match action {
@@ -61,6 +78,33 @@ impl LitorApp {
             }
             PoseAction::SetTwist(joint, limits) => self.tune_joint(joint, |t| t.twist = limits),
             PoseAction::MarkChecked(joint, on) => self.tune_joint(joint, |t| t.checked = on),
+            PoseAction::AddEffector(label) => {
+                let Some(part) = self.selection.single() else { return };
+                let label = crate::ui::pose::EFFECTOR_LABELS
+                    .get(label)
+                    .copied()
+                    .unwrap_or("Target")
+                    .to_owned();
+                self.rig_edits.effectors.retain(|e| e.part != part);
+                self.rig_edits.effectors.push(litor_build::rig::Effector { part, label: label.clone(), chain: 3 });
+                self.pose_draft.ik_armed = Some(self.rig_edits.effectors.len() - 1);
+                self.touched();
+                self.status = format!("{label} set — drag it in the viewport.");
+            }
+            PoseAction::RemoveEffector(index) => {
+                if index < self.rig_edits.effectors.len() {
+                    self.rig_edits.effectors.remove(index);
+                    self.pose_draft.ik_armed = None;
+                    self.touched();
+                }
+            }
+            PoseAction::SetChain(index, chain) => {
+                if let Some(e) = self.rig_edits.effectors.get_mut(index) {
+                    e.chain = chain.clamp(1, 8);
+                    self.touched();
+                }
+            }
+            PoseAction::ArmIk(index) => self.pose_draft.ik_armed = index,
             _ => {}
         }
     }
@@ -101,5 +145,81 @@ impl LitorApp {
             }
             None => self.refresh_pose(),
         }
+    }
+
+    /// Handle the pointer for an armed effector. Returns whether it took
+    /// the gesture.
+    pub(super) fn ik_input(&mut self, response: &egui::Response, rect: egui::Rect, aspect: f32) -> bool {
+        let Some(index) = self.pose_draft.ik_armed else {
+            self.ik_drag = None;
+            return false;
+        };
+        let Some(effector) = self.rig_edits.effectors.get(index).cloned() else {
+            self.pose_draft.ik_armed = None;
+            return false;
+        };
+        let view_proj = self.camera.view_projection(aspect);
+        if self.ik_drag.is_none() && response.drag_started_by(egui::PointerButton::Primary) {
+            let Some(segment) = self.rig.segment_of(effector.part) else {
+                self.status = "That part is in no piece of the rig — re-rig first.".into();
+                return false;
+            };
+            let Some(point) = self.workspace.model().get(effector.part).map(|i| i.origin()) else { return false };
+            let now = litor_build::ik::effector_position(&self.rig, &self.pose, segment, point);
+            let normal = (self.camera.eye() - now).normalize_or(glam::Vec3::Z);
+            self.side_edit("drag with ik", 0);
+            self.ik_drag = Some(IkDrag {
+                segment,
+                point,
+                chain: effector.chain as usize,
+                start: self.pose.clone(),
+                plane: (now, normal),
+                goal: now,
+                reached: true,
+            });
+        }
+        let Some(mut drag) = self.ik_drag.take() else { return false };
+        if !response.dragged_by(egui::PointerButton::Primary) {
+            // Let go: the pose stays, and the panel says how it ended.
+            self.pose_draft.ik_status = if drag.reached {
+                format!("{} reached", effector.label)
+            } else {
+                format!("{} out of reach — as near as its joints allow", effector.label)
+            };
+            return true;
+        }
+        if let Some(pos) = response.interact_pointer_pos() {
+            let ray = self.ray_at(pos, rect, view_proj);
+            if let Some(goal) = super::plane_hit(&ray, drag.plane.0, drag.plane.1) {
+                drag.goal = goal;
+                let root = self.held_part.and_then(|p| self.rig.segment_of(p));
+                let solved =
+                    litor_build::ik::solve(&self.rig, &drag.start, drag.segment, drag.point, goal, drag.chain, root);
+                drag.reached = solved.reach == litor_build::ik::Reach::Reached;
+                self.pose = solved.pose;
+                self.refresh_pose();
+                self.status = if drag.reached {
+                    format!("{} — reached", effector.label)
+                } else {
+                    format!("{} — {:.0} LDU short", effector.label, solved.distance)
+                };
+            }
+        }
+        self.ik_drag = Some(drag);
+        true
+    }
+
+    /// The target and the line to it, while a drag is on.
+    pub(super) fn ik_lines(&self) -> Vec<litor_render::LineVertex> {
+        let Some(drag) = &self.ik_drag else { return Vec::new() };
+        let at = litor_build::ik::effector_position(&self.rig, &self.pose, drag.segment, drag.point);
+        let color = if drag.reached { [0.4, 0.85, 0.5, 1.0] } else { [0.95, 0.55, 0.2, 1.0] };
+        let mut out = vec![litor_render::LineVertex::new(at, color), litor_render::LineVertex::new(drag.goal, color)];
+        let r = 6.0;
+        for axis in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
+            out.push(litor_render::LineVertex::new(drag.goal - axis * r, color));
+            out.push(litor_render::LineVertex::new(drag.goal + axis * r, color));
+        }
+        out
     }
 }

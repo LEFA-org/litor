@@ -296,6 +296,8 @@ pub struct FrameStats {
     pub draw_calls: u32,
     pub instances: u32,
     pub triangles: u32,
+    /// Instances skipped because nothing of them was in view.
+    pub culled: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -311,6 +313,8 @@ struct PartGeometry {
     /// Hard edges, drawn instanced alongside the surface.
     edges: wgpu::Buffer,
     lod_edges: [u32; litor_parts::geometry::LOD_LEVELS],
+    /// The geometry's box in part space, for culling.
+    bounds: (Vec3, Vec3),
 }
 
 /// An instance buffer that grows but never shrinks, so steady-state editing
@@ -319,6 +323,124 @@ struct InstanceBatch {
     buffer: wgpu::Buffer,
     capacity: usize,
     len: u32,
+    /// Runs of instances near each other, with the box around each run.
+    ///
+    /// The instances are written in space-filling-curve order, so a run is a
+    /// patch of the model, and a patch out of view is skipped by drawing the
+    /// ranges either side of it. Nothing is re-uploaded to cull.
+    clusters: Vec<Cluster>,
+    /// The box around all of them: the first, cheapest test.
+    bounds: Option<(Vec3, Vec3)>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Cluster {
+    start: u32,
+    len: u32,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+/// How many instances share one culling box. Small enough that a close-up
+/// skips most of a big model, large enough that the boxes cost nothing to
+/// test.
+const CLUSTER: usize = 64;
+
+/// The six planes of a view, for throwing away what cannot be seen.
+#[derive(Debug, Clone, Copy)]
+pub struct Frustum {
+    planes: [glam::Vec4; 6],
+}
+
+impl Frustum {
+    /// From a view-projection with depth in 0..1, as wgpu has it.
+    pub fn of(view_proj: Mat4) -> Self {
+        let row = |i: usize| glam::Vec4::new(view_proj.x_axis[i], view_proj.y_axis[i], view_proj.z_axis[i], view_proj.w_axis[i]);
+        let (r0, r1, r2, r3) = (row(0), row(1), row(2), row(3));
+        let planes = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2].map(|p| {
+            let n = p.truncate().length();
+            if n > 0.0 { p / n } else { p }
+        });
+        Self { planes }
+    }
+
+    /// Whether any of a box might be in view. Conservative: a box that is
+    /// out of view but straddles two planes' corners can say yes.
+    pub fn sees(&self, lo: Vec3, hi: Vec3) -> bool {
+        self.planes.iter().all(|p| {
+            let n = p.truncate();
+            let far = Vec3::new(
+                if n.x >= 0.0 { hi.x } else { lo.x },
+                if n.y >= 0.0 { hi.y } else { lo.y },
+                if n.z >= 0.0 { hi.z } else { lo.z },
+            );
+            n.dot(far) + p.w >= 0.0
+        })
+    }
+}
+
+/// A part-space box under an instance's transform, as a world box.
+fn world_box(transform: &[f32; 16], lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+    let m = Mat4::from_cols_array(transform);
+    let centre = m.transform_point3((lo + hi) * 0.5);
+    let half = (hi - lo) * 0.5;
+    let extent = Vec3::new(
+        m.x_axis.x.abs() * half.x + m.y_axis.x.abs() * half.y + m.z_axis.x.abs() * half.z,
+        m.x_axis.y.abs() * half.x + m.y_axis.y.abs() * half.y + m.z_axis.y.abs() * half.z,
+        m.x_axis.z.abs() * half.x + m.y_axis.z.abs() * half.y + m.z_axis.z.abs() * half.z,
+    );
+    (centre - extent, centre + extent)
+}
+
+/// Interleave the bits of three 10-bit cells: nearby in space, nearby in
+/// the order.
+fn morton(p: Vec3, origin: Vec3, cell: f32) -> u32 {
+    let spread = |v: f32| -> u32 {
+        let mut x = (((v / cell).max(0.0)) as u32).min(1023);
+        x = (x | (x << 16)) & 0x030000FF;
+        x = (x | (x << 8)) & 0x0300F00F;
+        x = (x | (x << 4)) & 0x030C30C3;
+        (x | (x << 2)) & 0x09249249
+    };
+    let d = p - origin;
+    spread(d.x) | (spread(d.y) << 1) | (spread(d.z) << 2)
+}
+
+impl InstanceBatch {
+    /// The instance ranges to draw: whole when culling is off, otherwise the
+    /// runs whose boxes are in view, adjacent ones merged into one draw.
+    fn ranges(&self, frustum: Option<&Frustum>, out: &mut Vec<std::ops::Range<u32>>) {
+        match frustum {
+            Some(f) => self.ranges_where(Some(&|lo, hi| f.sees(lo, hi)), out),
+            None => self.ranges_where(None, out),
+        }
+    }
+
+    /// The same, with any test of a box.
+    fn ranges_where(&self, sees: Option<&dyn Fn(Vec3, Vec3) -> bool>, out: &mut Vec<std::ops::Range<u32>>) {
+        out.clear();
+        if self.len == 0 {
+            return;
+        }
+        let Some(sees) = sees.filter(|_| !self.clusters.is_empty()) else {
+            out.push(0..self.len);
+            return;
+        };
+        if let Some((lo, hi)) = self.bounds
+            && !sees(lo, hi)
+        {
+            return;
+        }
+        for c in &self.clusters {
+            if !sees(c.lo, c.hi) {
+                continue;
+            }
+            match out.last_mut() {
+                Some(last) if last.end == c.start => last.end = c.start + c.len,
+                _ => out.push(c.start..c.start + c.len),
+            }
+        }
+    }
 }
 
 struct Targets {
@@ -372,6 +494,9 @@ pub struct Renderer {
     show_grid: bool,
     clear: wgpu::Color,
     lod: usize,
+    /// Skip what is out of view. On by default; off only to measure what
+    /// it buys.
+    culling: bool,
     photo: PhotoParams,
     show_backdrop: bool,
 }
@@ -690,6 +815,7 @@ impl Renderer {
             show_grid: true,
             clear: wgpu::Color { r: 0.043, g: 0.047, b: 0.055, a: 1.0 },
             lod: 0,
+            culling: true,
             photo: PhotoParams::default(),
             show_backdrop: false,
         }
@@ -738,6 +864,10 @@ impl Renderer {
     /// The level of detail currently in use, 0 being full.
     pub fn lod(&self) -> usize {
         self.lod
+    }
+
+    pub fn set_culling(&mut self, on: bool) {
+        self.culling = on;
     }
 
     /// Whether to draw the ground grid. Off for part thumbnails.
@@ -914,8 +1044,9 @@ impl Renderer {
             let (opaque, blended): (Vec<Instance>, Vec<Instance>) =
                 instances.iter().partition(|i| i.is_opaque());
 
-            upload(device, queue, &mut self.batches, part.0, &opaque);
-            upload(device, queue, &mut self.blended_batches, part.0, &blended);
+            let bounds = self.geometry.get(&part.0).map_or((Vec3::ZERO, Vec3::ZERO), |g| g.bounds);
+            upload(device, queue, &mut self.batches, part.0, &opaque, bounds);
+            upload(device, queue, &mut self.blended_batches, part.0, &blended, bounds);
         }
     }
 
@@ -962,6 +1093,8 @@ impl Renderer {
                 buffer: alloc_instance_buffer(device, instances.len()),
                 capacity: instances.len(),
                 len: instances.len() as u32,
+                clusters: Vec::new(),
+                bounds: None,
             };
             queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(&instances));
             self.ghost_batches.insert(part, batch);
@@ -1052,6 +1185,20 @@ impl Renderer {
             if self.photo.shadow_strength > 0.001 {
                 shadow_pass.set_pipeline(&self.shadow);
                 shadow_pass.set_bind_group(0, &self.camera_bind, &[]);
+                // **A caster matters if its shadow can reach the view.** A
+                // part out of shot can still throw a shadow into it, so the
+                // camera's frustum alone is wrong here; the part's box swept
+                // away from the light, as far as anything in the subject can
+                // throw, is the box to test.
+                let frustum = self.culling.then(|| Frustum::of(camera.view_proj));
+                let away = -self.photo.key.direction.normalize_or(Vec3::Y) * self.photo.subject_radius * 2.0;
+                let sees = frustum.map(|f| {
+                    move |lo: Vec3, hi: Vec3| f.sees(lo.min(lo + away), hi.max(hi + away))
+                });
+                // The underside tubes are never lit from above and never
+                // seen: level 1 is the shadow's whole outline for less.
+                let lod = self.lod.max(1);
+                let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
                 // Blended parts cast too: a trans brick is not a hole in the
                 // light. It casts a weaker shadow than an opaque one, which
                 // this pass does not model yet.
@@ -1060,15 +1207,21 @@ impl Renderer {
                         continue;
                     }
                     let Some(geo) = self.geometry.get(part) else { continue };
-                    let indices = geo.lod_indices[self.lod];
+                    let indices = geo.lod_indices[lod];
                     if indices == 0 {
+                        continue;
+                    }
+                    batch.ranges_where(sees.as_ref().map(|f| f as &dyn Fn(Vec3, Vec3) -> bool), &mut ranges);
+                    if ranges.is_empty() {
                         continue;
                     }
                     shadow_pass.set_vertex_buffer(0, geo.vertices.slice(..));
                     shadow_pass.set_vertex_buffer(1, batch.buffer.slice(..));
                     shadow_pass
                         .set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    shadow_pass.draw_indexed(0..indices, 0, 0..batch.len);
+                    for r in &ranges {
+                        shadow_pass.draw_indexed(0..indices, 0, r.clone());
+                    }
                 }
             }
         }
@@ -1121,6 +1274,12 @@ impl Renderer {
             stats.draw_calls += 1;
         }
 
+        // What is out of view is not drawn: a box test per batch, then per
+        // run of instances inside it. The shadow pass above draws everything,
+        // because a part behind the camera can still cast into the picture.
+        let frustum = self.culling.then(|| Frustum::of(camera.view_proj));
+        let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+
         // Opaque parts.
         pass.set_pipeline(&self.solid);
         for (part, batch) in &self.batches {
@@ -1128,17 +1287,25 @@ impl Renderer {
                 continue;
             }
             let Some(geo) = self.geometry.get(part) else { continue };
-            pass.set_vertex_buffer(0, geo.vertices.slice(..));
-            pass.set_vertex_buffer(1, batch.buffer.slice(..));
             let indices = geo.lod_indices[self.lod];
             if indices == 0 {
                 continue;
             }
+            batch.ranges(frustum.as_ref(), &mut ranges);
+            let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+            stats.culled += batch.len - drawn;
+            if ranges.is_empty() {
+                continue;
+            }
+            pass.set_vertex_buffer(0, geo.vertices.slice(..));
+            pass.set_vertex_buffer(1, batch.buffer.slice(..));
             pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..indices, 0, 0..batch.len);
-            stats.draw_calls += 1;
-            stats.instances += batch.len;
-            stats.triangles += indices / 3 * batch.len;
+            for r in &ranges {
+                pass.draw_indexed(0..indices, 0, r.clone());
+                stats.draw_calls += 1;
+            }
+            stats.instances += drawn;
+            stats.triangles += indices / 3 * drawn;
         }
 
         // Part outlines, instanced exactly like the surfaces they belong to.
@@ -1153,10 +1320,16 @@ impl Renderer {
                 if edge_vertices == 0 {
                     continue;
                 }
+                batch.ranges(frustum.as_ref(), &mut ranges);
+                if ranges.is_empty() {
+                    continue;
+                }
                 pass.set_vertex_buffer(0, geo.edges.slice(..));
                 pass.set_vertex_buffer(1, batch.buffer.slice(..));
-                pass.draw(0..edge_vertices, 0..batch.len);
-                stats.draw_calls += 1;
+                for r in &ranges {
+                    pass.draw(0..edge_vertices, r.clone());
+                    stats.draw_calls += 1;
+                }
             }
         }
 
@@ -1188,14 +1361,22 @@ impl Renderer {
                     if indices == 0 {
                         continue;
                     }
+                    batch.ranges(frustum.as_ref(), &mut ranges);
+                    let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+                    if index == 0 {
+                        stats.culled += batch.len - drawn;
+                        stats.instances += drawn;
+                        stats.triangles += indices / 3 * drawn;
+                    }
+                    if ranges.is_empty() {
+                        continue;
+                    }
                     pass.set_vertex_buffer(0, geo.vertices.slice(..));
                     pass.set_vertex_buffer(1, batch.buffer.slice(..));
                     pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..indices, 0, 0..batch.len);
-                    stats.draw_calls += 1;
-                    if index == 0 {
-                        stats.instances += batch.len;
-                        stats.triangles += indices / 3 * batch.len;
+                    for r in &ranges {
+                        pass.draw_indexed(0..indices, 0, r.clone());
+                        stats.draw_calls += 1;
                     }
                 }
             }
@@ -1232,10 +1413,13 @@ fn upload(
     batches: &mut BTreeMap<u16, InstanceBatch>,
     part: u16,
     instances: &[Instance],
+    bounds: (Vec3, Vec3),
 ) {
     if instances.is_empty() {
         if let Some(batch) = batches.get_mut(&part) {
             batch.len = 0;
+            batch.clusters.clear();
+            batch.bounds = None;
         }
         return;
     }
@@ -1243,13 +1427,42 @@ fn upload(
         buffer: alloc_instance_buffer(device, instances.len().max(64)),
         capacity: instances.len().max(64),
         len: 0,
+        clusters: Vec::new(),
+        bounds: None,
     });
     if batch.capacity < instances.len() {
         let cap = instances.len().next_power_of_two();
         batch.buffer = alloc_instance_buffer(device, cap);
         batch.capacity = cap;
     }
-    queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(instances));
+    // Space-filling order, so each run of `CLUSTER` is one patch of the
+    // model. Stable on ties, so the same model always draws the same way.
+    let boxes: Vec<(Vec3, Vec3)> = instances.iter().map(|i| world_box(&i.transform, bounds.0, bounds.1)).collect();
+    let (lo, hi) = boxes.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), (l, h)| (a.min(*l), b.max(*h)));
+    let cell = ((hi - lo).max_element() / 1023.0).max(1.0);
+    // Keys first and an unstable sort on (key, index): the index breaks
+    // ties, so the order is still the same every time, and no key is
+    // worked out twice.
+    let mut keyed: Vec<(u32, u32)> = boxes
+        .iter()
+        .enumerate()
+        .map(|(i, (l, h))| (morton((*l + *h) * 0.5, lo, cell), i as u32))
+        .collect();
+    keyed.sort_unstable();
+    let order: Vec<usize> = keyed.into_iter().map(|(_, i)| i as usize).collect();
+    let sorted: Vec<Instance> = order.iter().map(|i| instances[*i]).collect();
+    batch.clusters = order
+        .chunks(CLUSTER)
+        .enumerate()
+        .map(|(n, run)| {
+            let (lo, hi) = run.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), i| {
+                (a.min(boxes[*i].0), b.max(boxes[*i].1))
+            });
+            Cluster { start: (n * CLUSTER) as u32, len: run.len() as u32, lo, hi }
+        })
+        .collect();
+    batch.bounds = Some((lo, hi));
+    queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(&sorted));
     batch.len = instances.len() as u32;
 }
 
@@ -1317,6 +1530,10 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry 
         edges: ebuf,
         // Two vertices per edge segment.
         lod_edges: mesh.lod_edges.map(|n| n * 2),
+        bounds: {
+            let (lo, hi) = mesh.bounds();
+            (Vec3::from(lo), Vec3::from(hi))
+        },
     }
 }
 
@@ -1542,3 +1759,43 @@ mod tests {
         assert_eq!(FLAG_HOVERED & FLAG_INVALID, 0);
     }
 }
+
+#[cfg(test)]
+mod culling_tests {
+    use super::*;
+
+    fn camera() -> Mat4 {
+        glam::camera::rh::proj::directx::perspective(0.8, 1.0, 1.0, 1000.0)
+            * glam::camera::rh::view::look_at_mat4(Vec3::new(0.0, 0.0, 100.0), Vec3::ZERO, Vec3::Y)
+    }
+
+    #[test]
+    fn the_frustum_sees_what_is_in_front_and_not_behind_or_beside() {
+        let f = Frustum::of(camera());
+        assert!(f.sees(Vec3::splat(-5.0), Vec3::splat(5.0)), "straight ahead");
+        assert!(!f.sees(Vec3::new(-5.0, -5.0, 200.0), Vec3::new(5.0, 5.0, 210.0)), "behind the camera");
+        assert!(!f.sees(Vec3::new(500.0, -5.0, -5.0), Vec3::new(510.0, 5.0, 5.0)), "far off to the side");
+        assert!(!f.sees(Vec3::new(-5.0, -5.0, -2000.0), Vec3::new(5.0, 5.0, -1990.0)), "past the far plane");
+        assert!(f.sees(Vec3::new(-1000.0, -5.0, -5.0), Vec3::new(1000.0, 5.0, 5.0)), "a box through the view");
+    }
+
+    #[test]
+    fn a_turned_box_is_still_contained() {
+        let m = Mat4::from_rotation_y(0.7) * Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0));
+        let (lo, hi) = world_box(&m.to_cols_array(), Vec3::new(-10.0, 0.0, -20.0), Vec3::new(10.0, 24.0, 20.0));
+        for corner in [Vec3::new(-10.0, 0.0, -20.0), Vec3::new(10.0, 24.0, 20.0), Vec3::new(10.0, 0.0, -20.0)] {
+            let p = m.transform_point3(corner);
+            assert!(p.cmpge(lo - 1e-4).all() && p.cmple(hi + 1e-4).all(), "{p:?} outside {lo:?}..{hi:?}");
+        }
+    }
+
+    #[test]
+    fn nearby_points_are_near_in_the_order() {
+        let o = Vec3::ZERO;
+        let a = morton(Vec3::new(1.0, 1.0, 1.0), o, 1.0);
+        let b = morton(Vec3::new(2.0, 1.0, 1.0), o, 1.0);
+        let far = morton(Vec3::new(900.0, 900.0, 900.0), o, 1.0);
+        assert!(a.abs_diff(b) < a.abs_diff(far));
+    }
+}
+

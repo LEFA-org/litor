@@ -39,6 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let args: Vec<usize> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
         if args.is_empty() { vec![2_000, 10_000, 50_000] } else { args }
     };
+    // `--closeup` frames one corner of the wall, the way an edit is made on
+    // a big model; `--no-cull` turns frustum culling off to compare.
+    let closeup = std::env::args().any(|a| a == "--closeup");
+    let cull = !std::env::args().any(|a| a == "--no-cull");
+    println!("view: {}  ·  culling {}", if closeup { "close-up" } else { "whole wall" }, if cull { "on" } else { "off" });
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -59,15 +64,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Calibrate the harness: one part is all geometry cost removed, leaving
     // submit plus the 8 MB readback.
-    let floor = measure(&device, &queue, &catalog, &HashMap::new(), 1).0;
+    let floor = measure(&device, &queue, &catalog, &HashMap::new(), 1, closeup, cull).0;
     println!(
         "readback floor: {floor:.2} ms/frame (amortised over batches of {BATCH}) \
          — subtracted from every row below\n"
     );
 
     println!(
-        "{:>8} {:>12} {:>7} {:>9} {:>9} {:>9}  verdict",
-        "parts", "tris/frame", "draws", "raw", "net", "fps"
+        "{:>8} {:>12} {:>7} {:>8} {:>9} {:>9} {:>9}  verdict",
+        "parts", "tris/frame", "draws", "culled", "raw", "net", "fps"
     );
     println!("{}", "─".repeat(74));
 
@@ -107,7 +112,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let build = build_start.elapsed();
 
         let _ = build;
-        let (raw, stats) = measure(&device, &queue, &catalog, &grouped, side);
+        let (raw, stats) = measure(&device, &queue, &catalog, &grouped, side, closeup, cull);
         let net = (raw - floor).max(0.01);
         let fps = 1000.0 / net;
         let target_fps = match count {
@@ -116,9 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => 30.0,
         };
         println!(
-            "{count:>8} {:>12} {:>7} {raw:>8.1}ms {net:>8.1}ms {fps:>8.0}  {} (target {target_fps:.0})",
+            "{count:>8} {:>12} {:>7} {:>8} {raw:>8.1}ms {net:>8.1}ms {fps:>8.0}  {} (target {target_fps:.0})",
             thousands(stats.triangles as u64),
             stats.draw_calls,
+            thousands(stats.culled as u64),
             if fps >= target_fps { "PASS" } else { "FAIL" }
         );
     }
@@ -132,14 +138,29 @@ fn measure(
     catalog: &Catalog,
     grouped: &HashMap<litor_model::PartId, Vec<Instance>>,
     side: i32,
+    closeup: bool,
+    cull: bool,
 ) -> (f64, litor_render::FrameStats) {
     let mut renderer = Renderer::new(device);
+    renderer.set_culling(cull);
     renderer.resize(device, W, H);
     renderer.set_instances(device, queue, catalog, grouped);
+    // Again, now the geometry is loaded: what a selection change costs.
+    let upload = std::time::Instant::now();
+    renderer.set_instances(device, queue, catalog, grouped);
+    if !grouped.is_empty() {
+        println!("  re-upload of {} instances: {:?}", grouped.values().map(Vec::len).sum::<usize>(), upload.elapsed());
+    }
 
     let span = (side.max(1) as f32 * 5.0 * 20.0).max(100.0);
-    let target = Vec3::new(span * 0.5, side.max(1) as f32 * 1.5 * 8.0, 0.0);
-    let eye = target + Vec3::new(0.2, 0.25, 1.0).normalize() * span * 1.2;
+    let (target, eye) = if closeup {
+        // A metre-ish patch near one corner: what editing a big model is.
+        let target = Vec3::new(400.0, 120.0, 0.0);
+        (target, target + Vec3::new(0.2, 0.25, 1.0).normalize() * 600.0)
+    } else {
+        let target = Vec3::new(span * 0.5, side.max(1) as f32 * 1.5 * 8.0, 0.0);
+        (target, target + Vec3::new(0.2, 0.25, 1.0).normalize() * span * 1.2)
+    };
     let view_proj =
         glam::camera::rh::proj::directx::perspective(0.7, W as f32 / H as f32, 4.0, 100_000.0)
             * glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);

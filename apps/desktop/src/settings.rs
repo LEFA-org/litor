@@ -243,6 +243,9 @@ pub struct Viewport {
     pub show_centre_of_mass: bool,
     /// Outline every pair of parts that run into each other.
     pub show_collisions: bool,
+    /// Draw the viewport at a lower resolution while frames are slow, and
+    /// back up when they are not.
+    pub dynamic_resolution: bool,
     pub highlight_hovered: bool,
     pub highlight_selected: bool,
     /// Opacity of the part following the cursor.
@@ -258,6 +261,7 @@ impl Default for Viewport {
             show_edges: true,
             show_centre_of_mass: false,
             show_collisions: false,
+            dynamic_resolution: true,
             highlight_hovered: true,
             highlight_selected: true,
             ghost_opacity: 0.55,

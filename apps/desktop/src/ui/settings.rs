@@ -319,6 +319,17 @@ fn viewport(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     changed |= ui
         .add(egui::Slider::new(&mut v.future_opacity, 0.05..=0.6).text("future steps"))
         .changed();
+
+    heading(ui, "PERFORMANCE");
+    changed |= ui
+        .checkbox(&mut v.dynamic_resolution, "Lower the resolution while frames are slow")
+        .changed();
+    changed |= ui.checkbox(&mut v.show_collisions, "Outline colliding parts").changed();
+    note(
+        ui,
+        "Parts out of view are never drawn, and far away ones are drawn with \
+         less detail. Frame rate and what was culled are in Advanced, Diagnostics.",
+    );
     changed
 }
 

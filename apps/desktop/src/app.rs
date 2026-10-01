@@ -461,6 +461,50 @@ pub struct LitorApp {
     pose_preview: Option<usize>,
     /// An inverse-kinematics drag in progress.
     ik_drag: Option<p1pose::IkDrag>,
+    /// Frame timing for the diagnostics and for dynamic resolution.
+    frame_clock: FrameClock,
+}
+
+/// How long frames are taking, smoothed, and the resolution that follows.
+#[derive(Debug)]
+struct FrameClock {
+    last: Option<std::time::Instant>,
+    /// Exponential moving average, in milliseconds.
+    ms: f32,
+    /// The fraction of full resolution the viewport is drawn at.
+    scale: f32,
+}
+
+impl Default for FrameClock {
+    fn default() -> Self {
+        Self { last: None, ms: 16.7, scale: 1.0 }
+    }
+}
+
+impl FrameClock {
+    /// Slower than this and the resolution comes down; faster than the other
+    /// and it goes back up. A gap between the two keeps it from hunting.
+    const SLOW_MS: f32 = 1000.0 / 40.0;
+    const FAST_MS: f32 = 1000.0 / 70.0;
+    const FLOOR: f32 = 0.5;
+
+    fn tick(&mut self, adapt: bool) {
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last {
+            // Clamped: a frame that waited on a file dialog says nothing
+            // about how fast the viewport draws.
+            let ms = (now - last).as_secs_f32() * 1000.0;
+            self.ms = self.ms * 0.9 + ms.min(250.0) * 0.1;
+        }
+        self.last = Some(now);
+        if !adapt {
+            self.scale = 1.0;
+        } else if self.ms > Self::SLOW_MS {
+            self.scale = (self.scale * 0.95).max(Self::FLOOR);
+        } else if self.ms < Self::FAST_MS {
+            self.scale = (self.scale * 1.02).min(1.0);
+        }
+    }
 }
 
 impl LitorApp {
@@ -575,6 +619,7 @@ impl LitorApp {
             inspection: None,
             pose_preview: None,
             ik_drag: None,
+            frame_clock: FrameClock::default(),
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -2831,8 +2876,14 @@ impl LitorApp {
             }
 
             if self.settings.advanced.diagnostics {
+                let ms = self.frame_clock.ms;
+                cell(ui, format!("{:.0} fps · {ms:.1} ms", 1000.0 / ms.max(0.1)));
+                if self.frame_clock.scale < 0.999 {
+                    cell(ui, format!("res {:.0}%", self.frame_clock.scale * 100.0));
+                }
                 cell(ui, format!("{} draw calls", stats.draw_calls));
                 cell(ui, format!("{} tris", thousands(stats.triangles as u64)));
+                cell(ui, format!("{} visible · {} culled", thousands(stats.instances as u64), thousands(stats.culled as u64)));
                 cell(ui, format!("LOD {}", self.renderer.lod()));
                 cell(
                     ui,
@@ -2916,8 +2967,11 @@ impl LitorApp {
         }
         self.configure_renderer();
 
-        let ppp = ui.ctx().pixels_per_point();
-        let (pw, ph) = ((frame.width() * ppp) as u32, (frame.height() * ppp) as u32);
+        // PHOTO is a photograph being framed, and a soft one would be judged
+        // as the photograph: it always draws at full resolution.
+        self.frame_clock.tick(self.settings.viewport.dynamic_resolution && !self.tab.is_photo());
+        let ppp = ui.ctx().pixels_per_point() * self.frame_clock.scale;
+        let (pw, ph) = (((frame.width() * ppp) as u32).max(1), ((frame.height() * ppp) as u32).max(1));
         if self.renderer.resize(&self.device, pw, ph) {
             self.register_viewport_texture();
         }

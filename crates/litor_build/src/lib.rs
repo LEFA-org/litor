@@ -15,6 +15,7 @@ pub mod pick;
 pub mod posed;
 pub mod project;
 pub mod revision;
+pub mod select;
 pub mod unionfind;
 
 pub use analyze::{Analysis, Balance, Connection, PartMetrics};

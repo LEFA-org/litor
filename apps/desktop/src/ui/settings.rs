@@ -427,13 +427,21 @@ fn input(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
     for (action, binding) in [
         ("Rotate", "R / Shift + R"),
         ("Move", "Arrow keys, Shift for up and down"),
-        ("Delete", "Del"),
         ("Stop placing / deselect", "Esc"),
-        ("Fit model", "F"),
-        ("Undo / Redo", "Cmd+Z / Shift+Cmd+Z"),
     ] {
         super::kv(ui, action, binding);
     }
+
+    // Read off the command table, so this list cannot drift from what the
+    // keyboard actually does.
+    heading(ui, "COMMANDS");
+    for command in crate::app::command::Command::all() {
+        let keys: Vec<String> = command.shortcuts().iter().map(|s| s.label()).collect();
+        if !keys.is_empty() {
+            super::kv(ui, &command.label(), &keys.join(" / "));
+        }
+    }
+    super::kv(ui, "Command palette", "Cmd+K");
 
     heading(ui, "REBINDING");
     chrome.planned(ui, Tier::P1, |ui| {

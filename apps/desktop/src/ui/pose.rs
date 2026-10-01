@@ -79,6 +79,8 @@ pub struct Draft {
     pub show_candidates: bool,
     /// The kind of joint the next hand-made cut will be.
     pub cut_port: Option<Port>,
+    /// Open the rig review list at the top of the rig panel.
+    pub show_review: bool,
 }
 
 /// Everything the panel reads and does not change.

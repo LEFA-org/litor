@@ -486,6 +486,11 @@ pub fn export(
     let mut bounds: Option<litor_model::Aabb> = None;
     let last = through_step.and_then(|s| model.step_index(s));
     for inst in model.iter() {
+        // Hidden is the builder saying "not in the picture", and a shot that
+        // remembers its hidden parts must come out without them.
+        if inst.hidden {
+            continue;
+        }
         if let Some(last) = last
             && model.part_step_index(inst).is_some_and(|index| index > last)
         {

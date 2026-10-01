@@ -240,6 +240,9 @@ pub enum TransformAction {
 }
 
 /// Selection menu — the checklist's section 2.
+///
+/// The modes are [`SelectBy::SIMPLE`], the same list the Edit menu, the
+/// viewport's context menu and the command palette offer.
 pub fn selection_menu(
     ui: &mut Ui,
     chrome: &Chrome,
@@ -247,41 +250,21 @@ pub fn selection_menu(
 ) -> Option<SelectBy> {
     section(ui, "select");
     let mut action = None;
-    ui.add_enabled_ui(has_selection, |ui| {
-        chrome.live(ui, |ui| {
-            for (label, by) in [
-                ("By colour", SelectBy::Colour),
-                ("By type", SelectBy::Type),
-                ("By type + colour", SelectBy::TypeAndColour),
-                ("Connected", SelectBy::Connected),
-            ] {
-                if ui
-                    .add_sized([ui.available_width(), 20.0], egui::Button::new(label))
-                    .clicked()
-                {
-                    action = Some(by);
-                }
+    chrome.live(ui, |ui| {
+        for by in SelectBy::SIMPLE {
+            let enabled = has_selection || !by.needs_seed();
+            if ui
+                .add_enabled(enabled, egui::Button::new(by.label()).min_size(egui::vec2(ui.available_width(), 20.0)))
+                .clicked()
+            {
+                action = Some(by);
             }
-        });
-        for label in ["By submodel", "By visibility"] {
-            chrome.planned(ui, Tier::P1, |ui| {
-                let _ = ui.add_sized([ui.available_width(), 20.0], egui::Button::new(label));
-            });
         }
     });
     action
 }
 
-/// Grow the selection to everything that matches it in some way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SelectBy {
-    Colour,
-    Type,
-    TypeAndColour,
-    /// Everything the rig says moves with it — which knows about pins, clips
-    /// and balls, where the stud-stacking connection count does not.
-    Connected,
-}
+pub use litor_build::select::SelectBy;
 
 /// What the submodel panel wants done.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -61,13 +61,24 @@ fn the_reference_panel_offers_what_working_from_a_photo_needs() {
 }
 
 #[test]
-fn the_selection_menu_covers_the_p0_select_modes() {
+fn the_selection_menu_covers_the_p1_select_modes() {
     let mut harness = Harness::new_ui(|ui| {
         build::selection_menu(ui, &Chrome::default(), true);
     });
     harness.run();
-    // Checklist §2 P0 — all six, whether or not they do anything yet.
-    for label in ["By colour", "By type", "By type + colour", "Connected"] {
+    // PRD P1 §8, every mode that takes no argument.
+    for label in [
+        "Same colour",
+        "Same type",
+        "Same type + colour",
+        "Connected",
+        "Same submodel",
+        "Same step",
+        "Visible only",
+        "Hidden only",
+        "Same rigid body",
+        "Same joint branch",
+    ] {
         assert!(harness.query_by_label(label).is_some(), "{label} is missing");
     }
 }

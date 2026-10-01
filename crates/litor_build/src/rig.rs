@@ -2569,6 +2569,40 @@ pub struct NamedPose {
     pub angles: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>,
 }
 
+impl NamedPose {
+    /// Write a pose down against the parts its joints join.
+    pub fn capture(name: impl Into<String>, rig: &Rig, pose: &Pose) -> Self {
+        let angles = pose
+            .turned_joints()
+            .filter_map(|(id, a)| rig.joint(id).map(|j| (j.parts, a)))
+            .collect();
+        Self { name: name.into(), angles }
+    }
+
+    /// Read it back onto a rig, matching joints by the parts they join.
+    ///
+    /// Returns the pose and how many entries had no joint to land on — a part
+    /// deleted, or a rig that no longer finds that joint. Dropping them
+    /// silently would leave a pose that looks applied and is not.
+    pub fn apply(&self, rig: &Rig) -> (Pose, usize) {
+        let by_parts: HashMap<(PartInstanceId, PartInstanceId), &Joint> =
+            rig.joints.iter().map(|j| (j.parts, j)).collect();
+
+        let mut pose = Pose::default();
+        let mut lost = 0;
+        for (parts, angles) in &self.angles {
+            // Either order: which part the rig calls the parent depends on
+            // where the root ended up, and that can move between rigs.
+            let flipped = (parts.1, parts.0);
+            match by_parts.get(parts).or_else(|| by_parts.get(&flipped)) {
+                Some(joint) => pose.set(joint, *angles),
+                None => lost += 1,
+            }
+        }
+        (pose, lost)
+    }
+}
+
 /// The poses saved for a model.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PoseLibrary {
@@ -2587,40 +2621,16 @@ impl PoseLibrary {
     /// Save the current pose. A name already in use is replaced, because a
     /// library with two "Landing"s is worse than one that overwrites.
     pub fn save(&mut self, name: impl Into<String>, rig: &Rig, pose: &Pose) {
-        let name = name.into();
-        let angles = pose
-            .turned_joints()
-            .filter_map(|(id, a)| rig.joint(id).map(|j| (j.parts, a)))
-            .collect();
-        let entry = NamedPose { name: name.clone(), angles };
-        match self.position(&name) {
+        let entry = NamedPose::capture(name, rig, pose);
+        match self.position(&entry.name) {
             Some(index) => self.poses[index] = entry,
             None => self.poses.push(entry),
         }
     }
 
-    /// Read one back onto a rig, matching joints by the parts they join.
-    ///
-    /// Returns the pose and how many entries had no joint to land on — a part
-    /// deleted, or a rig that no longer finds that joint. Dropping them
-    /// silently would leave a pose that looks applied and is not.
+    /// Read one back onto a rig. See [`NamedPose::apply`].
     pub fn load(&self, index: usize, rig: &Rig) -> Option<(Pose, usize)> {
-        let saved = self.poses.get(index)?;
-        let by_parts: HashMap<(PartInstanceId, PartInstanceId), &Joint> =
-            rig.joints.iter().map(|j| (j.parts, j)).collect();
-
-        let mut pose = Pose::default();
-        let mut lost = 0;
-        for (parts, angles) in &saved.angles {
-            // Either order: which part the rig calls the parent depends on
-            // where the root ended up, and that can move between rigs.
-            let flipped = (parts.1, parts.0);
-            match by_parts.get(parts).or_else(|| by_parts.get(&flipped)) {
-                Some(joint) => pose.set(joint, *angles),
-                None => lost += 1,
-            }
-        }
-        Some((pose, lost))
+        Some(self.poses.get(index)?.apply(rig))
     }
 
     pub fn remove(&mut self, index: usize) -> Option<NamedPose> {
@@ -3226,6 +3236,31 @@ mod tests {
             "a part on both sides of the joint",
         );
         assert_eq!(parent.parts.len() + child.parts.len(), 5, "a part went missing");
+    }
+
+    #[test]
+    fn selection_follows_bodies_branches_and_confirmed_links() {
+        use crate::select::{SelectBy, select};
+        // brick — ball | socket — brick, and a loose brick off to the side
+        // that nothing holds.
+        let m = model_of(&[(0, 0, 0, 0), (1, 0, 24, 0), (2, 0, 48, 0), (0, 0, 72, 0), (0, 400, 0, 0)]);
+        let p = ids(&m);
+        let welded = vec![(p[0], p[1]), (p[2], p[3])];
+        let rig = auto_rig(&m, &Parts, &welded);
+        assert_eq!(rig.joints.len(), 1);
+
+        let body = select(&m, Some(&rig), &[p[0]], SelectBy::RigidBody);
+        assert_eq!(body, vec![p[0], p[1]], "one side of the joint");
+
+        let connected = select(&m, Some(&rig), &[p[0]], SelectBy::Connected);
+        assert_eq!(connected, vec![p[0], p[1], p[2], p[3]], "across the joint, not to the loose brick");
+
+        // The branch is whatever hangs off the seed's body, so it depends on
+        // which side is the root — but either way it holds the seed's body
+        // and never the loose brick.
+        let branch = select(&m, Some(&rig), &[p[3]], SelectBy::JointBranch);
+        assert!(branch.contains(&p[2]) && branch.contains(&p[3]), "{branch:?}");
+        assert!(!branch.contains(&p[4]));
     }
 
     #[test]

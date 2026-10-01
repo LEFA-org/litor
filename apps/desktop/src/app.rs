@@ -27,6 +27,13 @@ use crate::ui::{self, Chrome, Tier};
 use crate::ui::photo;
 use crate::thumbnails::Thumbnails;
 
+pub mod command;
+mod palette;
+mod undo;
+mod p1build;
+
+use command::Command;
+
 // The palette lives in `theme.rs`, which is read off the exported design.
 // These are the names the rest of this file already used, kept so that
 // moving the source of truth did not turn into a thousand-line rename.
@@ -44,7 +51,7 @@ const MUTED: Color32 = theme::INK_MUTED;
 /// Named `Tab` rather than `Workspace` because [`litor_build::Workspace`] is
 /// the model being edited, which is a different thing entirely.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub enum Tab {
     Build,
     Pose,
     Analyze,
@@ -438,6 +445,12 @@ pub struct LitorApp {
     /// needs them every frame to size the sweep and fit the shadow map.
     model_bounds: Option<(Vec3, Vec3)>,
     status: String,
+    /// Model and side edits in one undo order. See `undo.rs`.
+    undo_log: undo::UndoLog,
+    palette: palette::Palette,
+    /// The workspace revision `rig` was read at, so a structural selection
+    /// can tell whether it may use it.
+    rig_at: u64,
 }
 
 impl LitorApp {
@@ -544,6 +557,9 @@ impl LitorApp {
             model_bounds: None,
             status: "Reading the part library…".into(),
             loading: Some(loading),
+            undo_log: undo::UndoLog::default(),
+            palette: palette::Palette::default(),
+            rig_at: u64::MAX,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -590,6 +606,7 @@ impl LitorApp {
         self.step_totals = None;
         self.active_submodel = None;
         self.future.clear();
+        self.undo_log.clear(&self.workspace);
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
@@ -1026,60 +1043,56 @@ impl LitorApp {
         });
 
         ui.menu_button("Edit", |ui| {
-            chrome.live(ui, |ui| {
-                let undo = egui::Button::new("Undo").shortcut_text("Cmd+Z");
-                if ui.add(undo).clicked() {
-                    self.undo(false);
-                    ui.close();
+            // Every row is a `Command`, so the shortcut printed is the one
+            // the keyboard runs and the palette lists the same thing.
+            let mut pressed: Option<Command> = None;
+            let groups: [&[Command]; 4] = [
+                &[Command::Undo, Command::Redo],
+                &[Command::Cut, Command::Copy, Command::Paste, Command::Duplicate, Command::Delete],
+                &[Command::SelectAll, Command::Deselect],
+                &[
+                    Command::MirrorCopy(command::Axis::X),
+                    Command::MirrorCopy(command::Axis::Z),
+                    Command::Replace,
+                ],
+            ];
+            for (n, group) in groups.into_iter().enumerate() {
+                if n > 0 {
+                    ui.separator();
                 }
-                let redo = egui::Button::new("Redo").shortcut_text("Shift+Cmd+Z");
-                if ui.add(redo).clicked() {
-                    self.undo(true);
-                    ui.close();
-                }
-            });
-            ui.separator();
-            let any = !self.selection.is_empty();
-            let pasteable = !self.clipboard.is_empty();
-            let mut pressed: Option<fn(&mut Self)> = None;
-            chrome.live(ui, |ui| {
-                for (label, shortcut, enabled, act) in [
-                    ("Cut", "Cmd+X", any, Self::cut_selection as fn(&mut Self)),
-                    ("Copy", "Cmd+C", any, Self::copy_selection),
-                    ("Paste", "Cmd+V", pasteable, Self::paste_clipboard),
-                    ("Duplicate", "Cmd+D", any, Self::duplicate_selection),
-                ] {
-                    let button = egui::Button::new(label).shortcut_text(shortcut);
-                    if ui.add_enabled(enabled, button).clicked() {
-                        pressed = Some(act);
+                chrome.live(ui, |ui| {
+                    for command in group {
+                        if self.command_item(ui, *command) {
+                            pressed = Some(*command);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.menu_button("Select", |ui| {
+                chrome.live(ui, |ui| {
+                    for by in litor_build::select::SelectBy::SIMPLE {
+                        let command = Command::Select(by);
+                        if self.command_item(ui, command) {
+                            pressed = Some(command);
+                            ui.close();
+                        }
+                    }
+                    if self.command_item(ui, Command::SelectThroughStep) {
+                        pressed = Some(Command::SelectThroughStep);
                         ui.close();
                     }
-                }
-            });
-            chrome.live(ui, |ui| {
-                let delete = egui::Button::new("Delete").shortcut_text("Del");
-                if ui.add_enabled(!self.selection.is_empty(), delete).clicked() {
-                    self.delete_selection();
-                    ui.close();
-                }
+                });
             });
             ui.separator();
             chrome.live(ui, |ui| {
-                if ui
-                    .add(egui::Button::new("Select All").shortcut_text("Cmd+A"))
-                    .on_hover_text("Everything on screen — hidden parts stay out of it")
-                    .clicked()
-                {
-                    pressed = Some(Self::select_all);
-                    ui.close();
-                }
-                if ui.add_enabled(any, egui::Button::new("Deselect")).clicked() {
-                    pressed = Some(|app| app.selection.clear());
+                if self.command_item(ui, Command::Palette) {
+                    pressed = Some(Command::Palette);
                     ui.close();
                 }
             });
-            if let Some(action) = pressed {
-                action(self);
+            if let Some(command) = pressed {
+                self.run(command);
             }
         });
 
@@ -1127,28 +1140,6 @@ impl LitorApp {
                 }
             });
         });
-    }
-
-    /// Undo or redo one step, keeping the selection honest.
-    fn undo(&mut self, forward: bool) {
-        let moved = if forward {
-            self.workspace.redo(&self.catalog)
-        } else {
-            self.workspace.undo(&self.catalog)
-        };
-        // A resurrected part keeps its id, but a deleted one must not stay
-        // selected.
-        // A batch undo can resurrect some of what it removed and not the
-        // rest, so this filters rather than clears.
-        let model = self.workspace.model();
-        self.selection.retain(|id| model.get(id).is_some());
-        self.status = if moved {
-            if forward { "Redo." } else { "Undo." }.into()
-        } else if forward {
-            "Nothing to redo.".into()
-        } else {
-            "Nothing to undo.".into()
-        };
     }
 
     /// Read the build log that sits beside the open document.
@@ -1421,6 +1412,7 @@ impl LitorApp {
 
     fn new_document(&mut self) {
         self.workspace.clear();
+        self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.shots.clear();
         self.poses = litor_build::rig::PoseLibrary::default();
@@ -1528,32 +1520,6 @@ impl LitorApp {
             hidden: self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect(),
         }
         .sorted()
-    }
-
-    /// Grow the selection to everything like what is already in it.
-    fn grow_selection(&mut self, by: ui::build::SelectBy) {
-        use ui::build::SelectBy;
-        let Some(primary) = self.selection.primary() else { return };
-        let model = self.workspace.model();
-        let Some(seed) = model.get(primary) else { return };
-        let (part, color) = (seed.part, seed.color);
-        // Connectedness comes from the rig, not from `Analysis::connections`:
-        // the rig knows pins, clips and balls and handles parts off the
-        // lattice, where the stud-stacking count knows neither.
-        let piece = self.rig.segment_of(primary);
-        let found: Vec<PartInstanceId> = model
-            .iter()
-            .filter(|i| matches!(self.shown(i), Shown::Solid))
-            .filter(|i| match by {
-                SelectBy::Colour => i.color == color,
-                SelectBy::Type => i.part == part,
-                SelectBy::TypeAndColour => i.part == part && i.color == color,
-                SelectBy::Connected => piece.is_some() && self.rig.segment_of(i.id) == piece,
-            })
-            .map(|i| i.id)
-            .collect();
-        self.selection.extend(found.iter().copied());
-        self.status = format!("{} parts selected.", self.selection.len());
     }
 
     /// Put the selection where the numeric panel says.
@@ -3274,11 +3240,24 @@ impl LitorApp {
             self.camera.zoom(scroll);
         }
 
-        if self.tab == Tab::Build
+        // POSE clicks too: picking a brick there picks its joint, and the
+        // rig panel's "hold this part" and "mark" act on the selection.
+        if matches!(self.tab, Tab::Build | Tab::Pose)
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
             self.act_at(pos, rect, aspect, mode);
+        }
+        if matches!(self.tab, Tab::Build | Tab::Pose)
+            && response.secondary_clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
+            let hit = self.pick_at(&ray).map(|h| h.id);
+            self.select_for_context(hit);
+        }
+        if matches!(self.tab, Tab::Build | Tab::Pose) {
+            response.context_menu(|ui| self.context_menu(ui));
         }
 
         self.handle_keys(ui);
@@ -3293,7 +3272,9 @@ impl LitorApp {
             self.status = "Still reading the part library…".into();
             return;
         }
-        match self.tool {
+        // Nothing is placed from POSE: a part armed in BUILD waits there.
+        let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
+        match tool {
             Tool::Place => {
                 let Some((p, snapped)) = self.placement_for(&ray) else {
                     self.status = "Nothing under the cursor to build on.".into();
@@ -3371,39 +3352,25 @@ impl LitorApp {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
         }
+        // Everything with a name is a `Command` and is run from the shortcut
+        // table once a frame — see `command.rs`. What is left here are the
+        // keys that act on the viewport itself.
+        if self.palette.open {
+            return;
+        }
         let (pressed, modifiers) = ui.input(|i| {
             (
-                [
-                    Key::R, Key::Delete, Key::Backspace, Key::Escape, Key::F,
-                    Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown,
-                    Key::Z, Key::Y, Key::A, Key::C, Key::V, Key::X, Key::D,
-                ]
-                .into_iter()
-                .filter(|k| i.key_pressed(*k))
-                .collect::<Vec<_>>(),
+                [Key::R, Key::Escape, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown]
+                    .into_iter()
+                    .filter(|k| i.key_pressed(*k))
+                    .collect::<Vec<_>>(),
                 i.modifiers,
             )
         });
 
         for key in pressed {
             match key {
-                Key::Z if modifiers.command => self.undo(modifiers.shift),
-                Key::A if modifiers.command => self.select_all(),
-                Key::C if modifiers.command => self.copy_selection(),
-                Key::X if modifiers.command => {
-                    self.copy_selection();
-                    self.delete_selection();
-                }
-                Key::V if modifiers.command => {
-                    let parts = std::mem::take(&mut self.clipboard);
-                    let offset = self.paste_offset();
-                    self.paste_parts(&parts, offset);
-                    self.clipboard = parts;
-                }
-                Key::D if modifiers.command => self.duplicate_selection(),
-                Key::Y if modifiers.command => {
-                    self.workspace.redo(&self.catalog);
-                }
+                Key::R if modifiers.command => {}
                 Key::R => {
                     let rot = if modifiers.shift {
                         self.active_orient.yaw_ccw()
@@ -3424,9 +3391,6 @@ impl LitorApp {
                         self.status = format!("Placing at {}.", rot.label());
                     }
                 }
-                Key::Delete | Key::Backspace => {
-                    self.delete_selection();
-                }
                 Key::Escape => {
                     // Whichever is in hand: the part being placed, then the
                     // selection. One key, in the order a builder expects.
@@ -3437,7 +3401,6 @@ impl LitorApp {
                         self.selection.clear();
                     }
                 }
-                Key::F => self.frame_model(),
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
                     self.nudge(key, modifiers.shift);
                 }
@@ -3522,6 +3485,7 @@ impl LitorApp {
             self.workspace.model().iter().map(|i| i.id).collect();
         self.rig_edits.retain_parts(&present);
         self.rig = self.workspace.rig_edited(&self.catalog, self.held_part, &self.rig_edits);
+        self.rig_at = self.workspace.revision();
         self.pose_draft.selected_pose = None;
         self.pose.clear();
         self.posed.clear();
@@ -3547,6 +3511,9 @@ impl LitorApp {
 
     fn pose_action(&mut self, action: ui::pose::PoseAction) {
         use ui::pose::PoseAction;
+        if let Some((label, key)) = Self::pose_undo_label(&action) {
+            self.side_edit(label, key);
+        }
         match action {
             PoseAction::Rebuild => self.rebuild_rig(),
             PoseAction::HoldSelected => {
@@ -3724,6 +3691,36 @@ impl LitorApp {
                 self.status = format!("Pose applied to {moved} parts.");
             }
         }
+    }
+
+    /// What a pose action is called in the undo history, and the key that
+    /// folds a run of them into one entry (0 never folds). `None` for the
+    /// actions that change nothing saved.
+    fn pose_undo_label(action: &ui::pose::PoseAction) -> Option<(&'static str, u64)> {
+        use ui::pose::PoseAction;
+        let key = |j: &litor_build::rig::JointId| u64::from(j.0) + 1;
+        Some(match action {
+            PoseAction::Select(_) | PoseAction::MarkPart | PoseAction::ClearMark => return None,
+            // Seating moves parts: that is a model edit and undoes as one.
+            PoseAction::SeatLoose => return None,
+            PoseAction::Rebuild => ("auto rig", 0),
+            PoseAction::HoldSelected | PoseAction::ReleaseHold => ("hold part", 0),
+            PoseAction::Turn(j, _) => ("turn joint", key(j)),
+            PoseAction::ResetJoint(_) => ("straighten joint", 0),
+            PoseAction::SetLimits(j, _) => ("set limits", key(j)),
+            PoseAction::SetPivot(j, _) => ("move pivot", key(j)),
+            PoseAction::SetAxis(j, _) => ("set axis", key(j)),
+            PoseAction::Cut(_) | PoseAction::CutPair(..) => ("cut joint", 0),
+            PoseAction::Bond => ("hold together", 0),
+            PoseAction::Weld(_) | PoseAction::WeldPair(_) => ("weld joint", 0),
+            PoseAction::SetPort(..) => ("change joint type", 0),
+            PoseAction::Forget(_) | PoseAction::ForgetAll => ("forget corrections", 0),
+            PoseAction::ResetAll => ("clear pose", 0),
+            PoseAction::Bake => ("bake pose", 0),
+            PoseAction::SavePose => ("save pose", 0),
+            PoseAction::LoadPose(_) => ("load pose", 0),
+            PoseAction::DeletePose(_) => ("delete pose", 0),
+        })
     }
 
     /// Focus or isolate an assembly.
@@ -4359,6 +4356,7 @@ impl LitorApp {
         };
         let report = litor_build::import::into_workspace(&mut self.workspace, &self.catalog, &model);
         self.missing_parts = report.missing_at.clone();
+        self.undo_log.clear(&self.workspace);
 
         self.selection.clear();
         self.hover = None;
@@ -4507,6 +4505,7 @@ impl LitorApp {
             Ok(loaded) => {
                 let project::Loaded { model, name, poses, edits, scene, shots } = loaded;
                 self.workspace.load_model(&self.catalog, model);
+                self.undo_log.clear(&self.workspace);
                 self.rig_edits = edits;
                 // A file from before version 8 has no scene, and the default
                 // is what it meant.
@@ -4652,7 +4651,7 @@ impl LitorApp {
         match self.build_draft.right_tab {
             ui::build::RightTab::Inspector => {
                 let mut moved: Option<ui::build::TransformAction> = None;
-                let mut grew: Option<ui::build::SelectBy> = None;
+                let mut grew: Option<litor_build::select::SelectBy> = None;
                 egui::ScrollArea::vertical()
                     .id_salt("litor.inspector.scroll")
                     .show(ui, |ui| {
@@ -4739,6 +4738,7 @@ impl LitorApp {
 
             let any = !self.selection.is_empty();
             let mut pressed: Option<fn(&mut Self)> = None;
+            let mut pressed_command: Option<Command> = None;
             self.chrome.live(ui, |ui| {
                 if ui
                     .add_enabled(any, egui::Button::new("Hide"))
@@ -4768,10 +4768,33 @@ impl LitorApp {
             if let Some(action) = pressed {
                 action(self);
             }
-            self.chrome.planned(ui, Tier::P1, |ui| {
-                let _ = ui.button("Mirror");
-                let _ = ui.button("Replace");
+            self.chrome.live(ui, |ui| {
+                let mirror = Command::MirrorCopy(command::Axis::X);
+                ui.add_enabled_ui(self.can_run(mirror), |ui| {
+                    ui.menu_button("Mirror", |ui| {
+                        for axis in command::Axis::ALL {
+                            for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
+                                if self.command_item(ui, command) {
+                                    pressed_command = Some(command);
+                                    ui.close();
+                                }
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Mirror the selection across a plane through its centre");
+                });
+                if ui
+                    .add_enabled(self.can_run(Command::Replace), egui::Button::new("Replace"))
+                    .on_hover_text("Swap the selected parts for another part, keeping where they are")
+                    .clicked()
+                {
+                    pressed_command = Some(Command::Replace);
+                }
             });
+            if let Some(command) = pressed_command.take() {
+                self.run(command);
+            }
             ui.separator();
 
             self.chrome.live(ui, |ui| {
@@ -4893,9 +4916,12 @@ impl eframe::App for LitorApp {
         self.scene.camera = self.camera.to_photo_camera();
         self.camera_written = self.scene.camera;
 
-        if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma)) {
-            self.settings_window.open = !self.settings_window.open;
-        }
+        // Named commands, from wherever the keyboard is. A text box being
+        // typed in keeps everything but the global ones.
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        self.run_shortcuts(ui.ctx(), typing);
+        self.undo_log.sync(&self.workspace);
+        self.palette_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {

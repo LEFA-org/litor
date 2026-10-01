@@ -1,0 +1,424 @@
+//! Every action the app can be asked for by name.
+//!
+//! One list, read by the keyboard, the menus, the viewport's context menu and
+//! the command palette, so a shortcut shown in a menu is the shortcut that
+//! works and the palette can never offer something no other door leads to.
+//! The architecture doc's rule — *the menu path and the keyboard shortcut must
+//! call the same function* — is this file.
+
+use litor_build::select::SelectBy;
+
+use super::{LitorApp, Tab, Tool};
+
+/// A key and the modifiers held with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shortcut {
+    pub key: egui::Key,
+    pub command: bool,
+    pub shift: bool,
+}
+
+impl Shortcut {
+    const fn cmd(key: egui::Key) -> Self {
+        Self { key, command: true, shift: false }
+    }
+
+    const fn cmd_shift(key: egui::Key) -> Self {
+        Self { key, command: true, shift: true }
+    }
+
+    const fn plain(key: egui::Key) -> Self {
+        Self { key, command: false, shift: false }
+    }
+
+    /// How a menu prints it.
+    pub fn label(self) -> String {
+        let mut out = String::new();
+        if self.shift {
+            out.push_str("Shift+");
+        }
+        if self.command {
+            out.push_str("Cmd+");
+        }
+        out.push_str(match self.key {
+            egui::Key::Delete => "Del",
+            egui::Key::Comma => ",",
+            key => key.name(),
+        });
+        out
+    }
+
+    /// Whether this was pressed with exactly these modifiers.
+    pub fn matches(self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
+        self.key == key && self.command == modifiers.command && self.shift == modifiers.shift
+    }
+}
+
+/// The three planes a selection can be mirrored across.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+impl Axis {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete,
+    SelectAll,
+    Deselect,
+    Select(SelectBy),
+    /// Every part from the first step through the one being worked on.
+    SelectThroughStep,
+    Hide,
+    Isolate,
+    ShowAll,
+    FrameModel,
+    /// Mirror a copy of the selection across a plane through its centre.
+    MirrorCopy(Axis),
+    /// Mirror the selection itself, where it stands.
+    MirrorInPlace(Axis),
+    Replace,
+    NewDocument,
+    Open,
+    Import,
+    Save,
+    SaveAs,
+    Preferences,
+    Palette,
+    Mode(Tab),
+    AutoRig,
+    OpenRigReview,
+    SavePose,
+    ToggleCentreOfMass,
+    CreateShot,
+    TakePhoto,
+}
+
+impl Command {
+    /// Every command, in the order the palette lists them when nothing is
+    /// typed.
+    pub fn all() -> Vec<Self> {
+        let mut out = vec![
+            Self::Undo,
+            Self::Redo,
+            Self::Cut,
+            Self::Copy,
+            Self::Paste,
+            Self::Duplicate,
+            Self::Delete,
+            Self::SelectAll,
+            Self::Deselect,
+        ];
+        out.extend(SelectBy::SIMPLE.into_iter().map(Self::Select));
+        out.push(Self::SelectThroughStep);
+        out.extend([Self::Hide, Self::Isolate, Self::ShowAll, Self::FrameModel]);
+        out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
+        out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
+        out.push(Self::Replace);
+        out.extend([
+            Self::NewDocument,
+            Self::Open,
+            Self::Import,
+            Self::Save,
+            Self::SaveAs,
+            Self::Preferences,
+        ]);
+        out.extend(Tab::ALL.into_iter().map(Self::Mode));
+        out.extend([
+            Self::AutoRig,
+            Self::OpenRigReview,
+            Self::SavePose,
+            Self::ToggleCentreOfMass,
+            Self::CreateShot,
+            Self::TakePhoto,
+        ]);
+        out
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Undo => "Undo".into(),
+            Self::Redo => "Redo".into(),
+            Self::Cut => "Cut".into(),
+            Self::Copy => "Copy".into(),
+            Self::Paste => "Paste".into(),
+            Self::Duplicate => "Duplicate".into(),
+            Self::Delete => "Delete".into(),
+            Self::SelectAll => "Select All".into(),
+            Self::Deselect => "Deselect".into(),
+            Self::Select(by) => format!("Select {}", by.label().to_lowercase()),
+            Self::SelectThroughStep => "Select through current step".into(),
+            Self::Hide => "Hide selection".into(),
+            Self::Isolate => "Isolate selection".into(),
+            Self::ShowAll => "Show all".into(),
+            Self::FrameModel => "Frame model".into(),
+            Self::MirrorCopy(axis) => format!("Mirror {}", axis.label()),
+            Self::MirrorInPlace(axis) => format!("Mirror {} in place", axis.label()),
+            Self::Replace => "Replace part…".into(),
+            Self::NewDocument => "New model".into(),
+            Self::Open => "Open…".into(),
+            Self::Import => "Import…".into(),
+            Self::Save => "Save".into(),
+            Self::SaveAs => "Save As…".into(),
+            Self::Preferences => "Preferences…".into(),
+            Self::Palette => "Command palette".into(),
+            Self::Mode(tab) => format!("Go to {}", tab.label()),
+            Self::AutoRig => "Auto rig".into(),
+            Self::OpenRigReview => "Open rig review".into(),
+            Self::SavePose => "Save pose".into(),
+            Self::ToggleCentreOfMass => "Show centre of mass".into(),
+            Self::CreateShot => "Create shot".into(),
+            Self::TakePhoto => "Take photo".into(),
+        }
+    }
+
+    /// The keys that run it. The first is the one menus print.
+    pub fn shortcuts(self) -> &'static [Shortcut] {
+        use egui::Key;
+        const UNDO: [Shortcut; 1] = [Shortcut::cmd(Key::Z)];
+        const REDO: [Shortcut; 2] = [Shortcut::cmd_shift(Key::Z), Shortcut::cmd(Key::Y)];
+        const CUT: [Shortcut; 1] = [Shortcut::cmd(Key::X)];
+        const COPY: [Shortcut; 1] = [Shortcut::cmd(Key::C)];
+        const PASTE: [Shortcut; 1] = [Shortcut::cmd(Key::V)];
+        const DUPLICATE: [Shortcut; 1] = [Shortcut::cmd(Key::D)];
+        const DELETE: [Shortcut; 2] = [Shortcut::plain(Key::Delete), Shortcut::plain(Key::Backspace)];
+        const SELECT_ALL: [Shortcut; 1] = [Shortcut::cmd(Key::A)];
+        const FRAME: [Shortcut; 1] = [Shortcut::plain(Key::F)];
+        const SAVE: [Shortcut; 1] = [Shortcut::cmd(Key::S)];
+        const SAVE_AS: [Shortcut; 1] = [Shortcut::cmd_shift(Key::S)];
+        const OPEN: [Shortcut; 1] = [Shortcut::cmd(Key::O)];
+        const PREFS: [Shortcut; 1] = [Shortcut::cmd(Key::Comma)];
+        const PALETTE: [Shortcut; 1] = [Shortcut::cmd(Key::K)];
+        const CONNECTED: [Shortcut; 1] = [Shortcut::cmd_shift(Key::C)];
+        const MIRROR_X: [Shortcut; 1] = [Shortcut::cmd_shift(Key::M)];
+        const HIDE: [Shortcut; 1] = [Shortcut::plain(Key::H)];
+        const SHOW_ALL: [Shortcut; 1] = [Shortcut::cmd_shift(Key::H)];
+        const REPLACE: [Shortcut; 1] = [Shortcut::cmd_shift(Key::R)];
+        match self {
+            Self::Undo => &UNDO,
+            Self::Redo => &REDO,
+            Self::Cut => &CUT,
+            Self::Copy => &COPY,
+            Self::Paste => &PASTE,
+            Self::Duplicate => &DUPLICATE,
+            Self::Delete => &DELETE,
+            Self::SelectAll => &SELECT_ALL,
+            Self::FrameModel => &FRAME,
+            Self::Save => &SAVE,
+            Self::SaveAs => &SAVE_AS,
+            Self::Open => &OPEN,
+            Self::Preferences => &PREFS,
+            Self::Palette => &PALETTE,
+            Self::Select(SelectBy::Connected) => &CONNECTED,
+            Self::MirrorCopy(Axis::X) => &MIRROR_X,
+            Self::Hide => &HIDE,
+            Self::ShowAll => &SHOW_ALL,
+            Self::Replace => &REPLACE,
+            _ => &[],
+        }
+    }
+
+    pub fn shortcut_label(self) -> String {
+        self.shortcuts().first().map(|s| s.label()).unwrap_or_default()
+    }
+
+    /// Whether it works from anywhere, even with a text box focused.
+    ///
+    /// The palette and the preferences have to open from wherever the
+    /// keyboard is; everything else must not fire while a name is typed.
+    pub fn is_global(self) -> bool {
+        matches!(self, Self::Palette | Self::Preferences | Self::Save | Self::SaveAs | Self::Open)
+    }
+}
+
+impl LitorApp {
+    /// Whether a command can do anything right now.
+    pub(super) fn can_run(&self, command: Command) -> bool {
+        let any = !self.selection.is_empty();
+        let building = self.tab == Tab::Build;
+        match command {
+            Command::Undo => self.undo_log.can_undo(&self.workspace),
+            Command::Redo => self.undo_log.can_redo(&self.workspace),
+            Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => any,
+            Command::Paste => !self.clipboard.is_empty(),
+            Command::Hide | Command::Isolate | Command::Deselect => any,
+            Command::Select(by) => !by.needs_seed() || any,
+            Command::ShowAll => self.workspace.hidden_count() > 0,
+            Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
+                any && building && self.loading.is_none()
+            }
+            Command::SavePose => !self.pose.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Do it.
+    pub(super) fn run(&mut self, command: Command) {
+        if !self.can_run(command) {
+            return;
+        }
+        match command {
+            Command::Undo => self.undo(false),
+            Command::Redo => self.undo(true),
+            Command::Cut => self.cut_selection(),
+            Command::Copy => self.copy_selection(),
+            Command::Paste => self.paste_clipboard(),
+            Command::Duplicate => self.duplicate_selection(),
+            Command::Delete => self.delete_selection(),
+            Command::SelectAll => self.select_all(),
+            Command::Deselect => self.selection.clear(),
+            Command::Select(by) => self.grow_selection(by),
+            Command::SelectThroughStep => {
+                let to = self.workspace.model().step_index(self.current_step).unwrap_or(0);
+                self.grow_selection(SelectBy::StepRange { from: 0, to });
+            }
+            Command::Hide => self.hide_selection(),
+            Command::Isolate => self.isolate_selection(),
+            Command::ShowAll => {
+                let n = self.workspace.show_all();
+                self.status = format!("Showing {n} part(s) again.");
+            }
+            Command::FrameModel => self.frame_model(),
+            Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
+            Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
+            Command::Replace => self.open_replace(),
+            Command::NewDocument => self.guard(super::Pending::New),
+            Command::Open => self.open_project(),
+            Command::Import => self.pick_and_import(),
+            Command::Save => self.save_project(),
+            Command::SaveAs => self.save_project_as(),
+            Command::Preferences => self.settings_window.open = !self.settings_window.open,
+            Command::Palette => self.palette.toggle(),
+            Command::Mode(tab) => self.tab = tab,
+            Command::AutoRig => {
+                self.tab = Tab::Pose;
+                self.rebuild_rig();
+            }
+            Command::OpenRigReview => {
+                self.tab = Tab::Pose;
+                self.pose_draft.show_review = true;
+            }
+            Command::SavePose => {
+                self.tab = Tab::Pose;
+                if self.pose_draft.pose_name.trim().is_empty() {
+                    self.pose_draft.pose_name = format!("Pose {}", self.poses.poses.len() + 1);
+                }
+                self.pose_action(crate::ui::pose::PoseAction::SavePose);
+            }
+            Command::ToggleCentreOfMass => {
+                let on = &mut self.settings.viewport.show_centre_of_mass;
+                *on = !*on;
+            }
+            Command::CreateShot => {
+                self.tab = Tab::Photo;
+                self.shot_action(crate::ui::photo::ShotAction::Capture);
+            }
+            Command::TakePhoto => {
+                self.tab = Tab::Photo;
+                self.take_photo();
+            }
+        }
+    }
+
+    /// Run whatever command the keys just pressed belong to.
+    ///
+    /// `typing` is whether a text box has the keyboard, in which case only
+    /// the global commands are listened for.
+    pub(super) fn run_shortcuts(&mut self, ctx: &egui::Context, typing: bool) {
+        let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, repeat: false, .. } => {
+                        Some((*key, *modifiers))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        for (key, modifiers) in pressed {
+            let found = Command::all()
+                .into_iter()
+                .chain([Command::Palette])
+                .find(|c| c.shortcuts().iter().any(|s| s.matches(key, modifiers)));
+            if let Some(command) = found
+                && (!typing || command.is_global())
+            {
+                // Placing a part, Delete means nothing to put down; the key
+                // belongs to the selection only while selecting.
+                if command == Command::Delete && self.tool == Tool::Place {
+                    continue;
+                }
+                self.run(command);
+            }
+        }
+    }
+
+    /// A menu row for a command: its label, its shortcut, greyed when it
+    /// cannot run. Returns whether it was clicked.
+    pub(super) fn command_item(&self, ui: &mut egui::Ui, command: Command) -> bool {
+        let button = egui::Button::new(command.label()).shortcut_text(command.shortcut_label());
+        ui.add_enabled(self.can_run(command), button).clicked()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_commands_share_a_shortcut() {
+        let mut seen: Vec<(Shortcut, Command)> = Vec::new();
+        for command in Command::all().into_iter().chain([Command::Palette]) {
+            for s in command.shortcuts() {
+                if let Some((_, other)) = seen.iter().find(|(t, _)| t == s) {
+                    panic!("{} is both {:?} and {:?}", s.label(), other, command);
+                }
+                seen.push((*s, command));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shortcut_needs_its_exact_modifiers() {
+        let redo = Shortcut::cmd_shift(egui::Key::Z);
+        let mods = |command, shift| egui::Modifiers { command, shift, mac_cmd: command, ..Default::default() };
+        assert!(redo.matches(egui::Key::Z, mods(true, true)));
+        assert!(!redo.matches(egui::Key::Z, mods(true, false)), "Cmd+Z is undo, not redo");
+        assert_eq!(redo.label(), "Shift+Cmd+Z");
+    }
+
+    #[test]
+    fn every_command_has_a_name() {
+        for command in Command::all() {
+            assert!(!command.label().is_empty(), "{command:?}");
+        }
+    }
+}

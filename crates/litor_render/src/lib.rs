@@ -43,6 +43,8 @@ pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrg
 pub const FLAG_SELECTED: u32 = 1;
 pub const FLAG_HOVERED: u32 = 2;
 pub const FLAG_INVALID: u32 = 4;
+/// A part this step adds, while steps are being reviewed.
+pub const FLAG_NEW: u32 = 8;
 
 // ---------------------------------------------------------------------------
 // GPU types

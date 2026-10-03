@@ -112,6 +112,10 @@ pub struct Step {
     /// instruction page would start from.
     #[serde(default)]
     pub note: String,
+    /// Where to look from for this step, when the builder set it: target
+    /// x, y, z, then yaw and pitch in radians, then distance in LDU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<[f32; 6]>,
 }
 
 /// Index into the part catalog. The on-disk project format stores the part
@@ -763,7 +767,7 @@ impl Model {
     pub fn new() -> Self {
         Self {
             instances: Vec::new(),
-            steps: vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new() }],
+            steps: vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new(), camera: None }],
             submodels: vec![Submodel {
                 id: SubmodelId::ROOT,
                 name: "Model".into(),
@@ -1012,7 +1016,7 @@ impl Model {
     pub fn add_step(&mut self, name: impl Into<String>) -> StepId {
         let id = StepId(self.next_step);
         self.next_step += 1;
-        self.steps.push(Step { id, name: name.into(), note: String::new() });
+        self.steps.push(Step { id, name: name.into(), note: String::new(), camera: None });
         id
     }
 
@@ -1038,6 +1042,12 @@ impl Model {
     pub fn set_step_note(&mut self, id: StepId, note: impl Into<String>) {
         if let Some(step) = self.steps.iter_mut().find(|s| s.id == id) {
             step.note = note.into();
+        }
+    }
+
+    pub fn set_step_camera(&mut self, id: StepId, camera: Option<[f32; 6]>) {
+        if let Some(step) = self.steps.iter_mut().find(|s| s.id == id) {
+            step.camera = camera;
         }
     }
 
@@ -1187,7 +1197,7 @@ impl Model {
     /// Empty the model, keeping one step to build into.
     pub fn clear(&mut self) {
         self.instances.clear();
-        self.steps = vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new() }];
+        self.steps = vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new(), camera: None }];
         self.next_step = 1;
     }
 }

@@ -149,6 +149,7 @@ const EDGE_OFFSET_LDU: f32 = 0.35;
 const FLAG_SELECTED: u32 = 1u;
 const FLAG_HOVERED: u32 = 2u;
 const FLAG_INVALID: u32 = 4u;
+const FLAG_NEW: u32 = 8u;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
@@ -407,6 +408,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = mix(lit, vec3<f32>(0.20, 0.65, 1.0), edge * 0.85 + 0.12);
     } else if (in.flags & FLAG_HOVERED) != 0u {
         lit = lit * 1.18;
+    } else if (in.flags & FLAG_NEW) != 0u {
+        // What this step adds: a warm edge, so it reads as new without
+        // losing its own colour.
+        let edge = pow(1.0 - max(dot(n, view), 0.0), 2.0);
+        lit = mix(lit, vec3<f32>(1.0, 0.72, 0.18), edge * 0.7 + 0.08);
     }
 
     return vec4<f32>(tonemap(lit * photo.params.x), in.color.a);

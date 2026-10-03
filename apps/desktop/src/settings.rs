@@ -277,6 +277,12 @@ pub struct Steps {
     pub add_to: AddTo,
     pub show_part_count: bool,
     pub show_cumulative: bool,
+    /// Mark what the step being reviewed adds.
+    pub highlight_new: bool,
+    /// Seconds a step is shown for in playback.
+    pub playback_seconds: f32,
+    /// Start again from the first step at the end.
+    pub playback_loop: bool,
 }
 
 impl Default for Steps {
@@ -286,6 +292,9 @@ impl Default for Steps {
             add_to: AddTo::default(),
             show_part_count: true,
             show_cumulative: true,
+            highlight_new: true,
+            playback_seconds: 1.0,
+            playback_loop: false,
         }
     }
 }

@@ -135,8 +135,23 @@ What `docs` and the P1 brief call Priority A, on branch `p1/priority-a`:
   reopened as a new model, thumbnails, a session summary. Nothing is sent
   anywhere: there is no LEFA service yet.
 
-Not in Priority A and not done: reference images, palettes, HDRI, depth of
-field, occlusion culling, step notes and playback, `.ldr`/`.mpd` export.
+Priority B, on top:
+
+- **Palette** — this model's parts and colours, favourites, recent parts,
+  named palettes from the selection or from any model file (an official
+  set's `.ldr` becomes its palette); a warning when a colour was never made.
+- **Reference images** — front / side / top / custom planes, calibrated by
+  two clicks and a known length.
+- **ANALYZE** — weight and centre of mass per body, a heatmap, and every
+  saved pose weighed side by side.
+- **PHOTO** — up to four more lights (directional, point, area; a
+  background role), an HDRI environment for light, reflection and
+  backdrop, depth of field from a real lens at the model's real size,
+  pose-sheet / colour-variant / comparison layouts, per-instance finishes.
+- **Steps** — notes and a view per step, what each step adds (highlighted
+  in the viewport), thumbnails, step-range selection, build playback.
+
+Still not done: occlusion culling, `.ldr`/`.mpd` export, Priority C.
 
 ## LDraw library
 

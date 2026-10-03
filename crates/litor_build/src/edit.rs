@@ -62,6 +62,18 @@ pub enum Edit {
         from: usize,
         to: usize,
     },
+    /// What a step says about itself.
+    SetStepNote {
+        id: StepId,
+        from: String,
+        to: String,
+    },
+    /// Where a step is looked at from.
+    SetStepCamera {
+        id: StepId,
+        from: Option<[f32; 6]>,
+        to: Option<[f32; 6]>,
+    },
     /// A part's place in a linked definition.
     SetSlot {
         id: PartInstanceId,
@@ -98,6 +110,8 @@ impl Edit {
             Self::RenameStep { .. } => "Rename step",
             Self::MoveStep { .. } => "Reorder steps",
             Self::SetSlot { .. } => "Link part",
+            Self::SetStepNote { .. } => "Step note",
+            Self::SetStepCamera { .. } => "Step view",
             Self::AddSubmodel(_) => "Add submodel",
             Self::RemoveSubmodel(_) => "Remove submodel",
             Self::SetLink { .. } => "Link submodel",
@@ -132,6 +146,8 @@ impl Edit {
             Self::RenameStep { id, from, to } => Self::RenameStep { id, from: to, to: from },
             Self::MoveStep { id, from, to } => Self::MoveStep { id, from: to, to: from },
             Self::SetSlot { id, from, to } => Self::SetSlot { id, from: to, to: from },
+            Self::SetStepNote { id, from, to } => Self::SetStepNote { id, from: to, to: from },
+            Self::SetStepCamera { id, from, to } => Self::SetStepCamera { id, from: to, to: from },
             Self::AddSubmodel(s) => Self::RemoveSubmodel(s),
             Self::RemoveSubmodel(s) => Self::AddSubmodel(s),
             Self::SetLink { submodel, from, to } => Self::SetLink { submodel, from: to, to: from },

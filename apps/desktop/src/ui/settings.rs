@@ -348,6 +348,13 @@ fn steps(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
         changed |= ui.radio_value(&mut s.add_to, add, add.label()).changed();
     }
 
+    heading(ui, "REVIEW");
+    changed |= ui.checkbox(&mut s.highlight_new, "Highlight what each step adds").changed();
+    changed |= ui
+        .add(egui::Slider::new(&mut s.playback_seconds, 0.2..=5.0).suffix(" s").text("playback, per step"))
+        .changed();
+    changed |= ui.checkbox(&mut s.playback_loop, "Loop playback").changed();
+
     heading(ui, "INFORMATION");
     changed |= ui.checkbox(&mut s.show_part_count, "Part count per step").changed();
     changed |= ui.checkbox(&mut s.show_cumulative, "Parts and weight so far").changed();

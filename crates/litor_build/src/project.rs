@@ -185,6 +185,9 @@ pub struct SavedStep {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Where the step is looked at from. Version 9 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<[f32; 6]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -298,7 +301,7 @@ pub fn to_json_full(
         steps: model
             .steps()
             .iter()
-            .map(|s| SavedStep { id: s.id.0, name: s.name.clone(), note: s.note.clone() })
+            .map(|s| SavedStep { id: s.id.0, name: s.name.clone(), note: s.note.clone(), camera: s.camera })
             .collect(),
         // A model that is one assembly says so by saying nothing, which keeps
         // a hand-built file the same size it was.
@@ -455,7 +458,7 @@ pub fn from_json(
         model.set_steps(
             file.steps
                 .iter()
-                .map(|s| Step { id: StepId(s.id), name: s.name.clone(), note: s.note.clone() })
+                .map(|s| Step { id: StepId(s.id), name: s.name.clone(), note: s.note.clone(), camera: s.camera })
                 .collect(),
         );
         steps = model.steps().iter().map(|s| s.id).collect();

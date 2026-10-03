@@ -37,6 +37,7 @@ mod p1history;
 mod p1palette;
 mod p1reference;
 mod p1analyze;
+mod p1steps;
 
 use command::Command;
 
@@ -496,6 +497,15 @@ pub struct LitorApp {
     /// The environment picture PHOTO lights with, and where it came from.
     env_image: Option<ui::photo::EnvImage>,
     env_path: Option<String>,
+    /// Build playback, while it runs.
+    playback: Option<p1steps::Playback>,
+    /// The note box's text, and which step it belongs to.
+    step_note: String,
+    step_note_for: Option<StepId>,
+    /// Steps to select between, one-based.
+    step_range: (usize, usize),
+    /// A picture of each step reviewed, and the revision it was drawn at.
+    step_thumbs: HashMap<StepId, (u64, egui::TextureHandle)>,
     /// Two clicks being taken on a reference image, to calibrate it.
     reference_measure: Option<(crate::reference::Plane, Vec<Vec3>)>,
 }
@@ -668,6 +678,11 @@ impl LitorApp {
             heatmap: false,
             env_image: None,
             env_path: None,
+            playback: None,
+            step_note: String::new(),
+            step_note_for: None,
+            step_range: (1, 1),
+            step_thumbs: HashMap::new(),
             reference_measure: None,
         };
         // The sample needs the real library, so it waits for it. See
@@ -2611,7 +2626,7 @@ impl LitorApp {
             });
         });
         if let Some(id) = select {
-            self.current_step = id;
+            self.go_to_step(id);
         }
 
         ui.add_space(4.0);
@@ -2702,6 +2717,8 @@ impl LitorApp {
                 }
             });
         }
+
+        self.steps_extra(ui);
 
         ui::empty_note(
             ui,
@@ -4218,6 +4235,13 @@ impl LitorApp {
                     flags |= FLAG_SELECTED;
                 } else if Some(inst.id) == self.hover && self.settings.viewport.highlight_hovered {
                     flags |= FLAG_HOVERED;
+                } else if self.step_view != StepView::Whole
+                    && self.settings.steps.highlight_new
+                    && inst.step == self.current_step
+                    && self.tab == Tab::Build
+                {
+                    // What this step adds.
+                    flags |= litor_render::FLAG_NEW;
                 } else if self.posing.contains(&inst.id) {
                     // What this joint moves. A joint is a place, not a part,
                     // and the only way to see which one you have hold of is to
@@ -5232,6 +5256,7 @@ impl eframe::App for LitorApp {
             self.batch_step();
             ui.ctx().request_repaint();
         }
+        self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
         self.session_window(ui.ctx());
 
@@ -5748,6 +5773,7 @@ mod tests {
             ("app/p1palette.rs", include_str!("app/p1palette.rs")),
             ("app/p1reference.rs", include_str!("app/p1reference.rs")),
             ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
+            ("app/p1steps.rs", include_str!("app/p1steps.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

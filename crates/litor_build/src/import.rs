@@ -102,6 +102,7 @@ pub fn into_workspace(
                 id: *id,
                 name: format!("Step {}", index + 1),
                 note: String::new(),
+                camera: None,
             })
             .collect(),
     );

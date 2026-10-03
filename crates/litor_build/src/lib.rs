@@ -616,7 +616,7 @@ impl Workspace {
         // undo would come back naming a step nothing has.
         let id = StepId(self.model.next_step_id());
         self.record_structural(Edit::AddStep {
-            step: litor_model::Step { id, name: name.into(), note: String::new() },
+            step: litor_model::Step { id, name: name.into(), note: String::new(), camera: None },
             at: self.model.steps().len(),
         });
         id
@@ -657,6 +657,28 @@ impl Workspace {
             return false;
         }
         self.record_structural(Edit::MoveStep { id, from, to });
+        true
+    }
+
+    /// Write a step's note. Undoable.
+    pub fn set_step_note(&mut self, id: StepId, note: &str) -> bool {
+        let Some(step) = self.model.step(id) else { return false };
+        if step.note == note {
+            return false;
+        }
+        let from = step.note.clone();
+        self.record_structural(Edit::SetStepNote { id, from, to: note.to_owned() });
+        true
+    }
+
+    /// Remember where a step is looked at from, or forget it. Undoable.
+    pub fn set_step_camera(&mut self, id: StepId, camera: Option<[f32; 6]>) -> bool {
+        let Some(step) = self.model.step(id) else { return false };
+        let from = step.camera;
+        if from == camera {
+            return false;
+        }
+        self.record_structural(Edit::SetStepCamera { id, from, to: camera });
         true
     }
 
@@ -713,6 +735,12 @@ impl Workspace {
                 if let Some(inst) = self.model.get_mut(id) {
                     inst.slot = to;
                 }
+            }
+            Edit::SetStepNote { id, to, .. } => {
+                self.model.set_step_note(id, to);
+            }
+            Edit::SetStepCamera { id, to, .. } => {
+                self.model.set_step_camera(id, to);
             }
             Edit::AddSubmodel(sub) => {
                 self.model.insert_submodel(sub);
@@ -1074,6 +1102,8 @@ impl Workspace {
                 | Edit::RenameStep { .. }
                 | Edit::MoveStep { .. }
                 | Edit::SetSlot { .. }
+                | Edit::SetStepNote { .. }
+                | Edit::SetStepCamera { .. }
                 | Edit::AddSubmodel(_)
                 | Edit::RemoveSubmodel(_)
                 | Edit::SetLink { .. }
@@ -1117,6 +1147,8 @@ impl Workspace {
             | Edit::RenameStep { .. }
             | Edit::MoveStep { .. }
             | Edit::SetSlot { .. }
+            | Edit::SetStepNote { .. }
+            | Edit::SetStepCamera { .. }
             | Edit::AddSubmodel(_)
             | Edit::RemoveSubmodel(_)
             | Edit::SetLink { .. }) => {
@@ -1626,6 +1658,22 @@ mod snap_tests {
 mod replace_tests {
     use super::*;
     use litor_model::{Orientation, Pos};
+
+    #[test]
+    fn a_step_note_and_view_undo() {
+        let catalog = Catalog::new();
+        let mut ws = Workspace::new();
+        let step = ws.model().first_step();
+        assert!(ws.set_step_note(step, "the base"));
+        assert!(!ws.set_step_note(step, "the base"), "the same note is not an edit");
+        assert!(ws.set_step_camera(step, Some([0.0, 0.0, 0.0, 0.5, 0.3, 400.0])));
+        assert!(ws.undo(&catalog));
+        assert_eq!(ws.model().step(step).unwrap().camera, None);
+        assert!(ws.undo(&catalog));
+        assert_eq!(ws.model().step(step).unwrap().note, "");
+        assert!(ws.redo(&catalog));
+        assert_eq!(ws.model().step(step).unwrap().note, "the base");
+    }
 
     #[test]
     fn a_replace_keeps_the_id_and_undoes_in_one() {

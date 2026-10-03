@@ -220,6 +220,8 @@ pub struct Draft {
     pub compare_pose: Option<String>,
     /// The name the next kept look is given.
     pub look_name: String,
+    /// The name the next kept export preset is given.
+    pub export_name: String,
 }
 
 use super::{ACCENT, MUTED};
@@ -342,7 +344,8 @@ pub fn panel(
                             .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
                             .desired_width(f32::INFINITY),
                     )
-                    .on_hover_text("File names: {project} {shot} {index} {w} {h} {date}");
+                    .on_hover_text("File names: {project} {shot} {index} {w} {h} {date} {preset}");
+                    batch_outputs(ui, settings);
                 }
             });
         }
@@ -659,12 +662,14 @@ pub fn panel(
         chrome.live(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for preset in litor_photo::batch::ExportPreset::ALL {
-                    if ui.small_button(preset.label()).clicked() {
+                    if ui.small_button(preset.label()).on_hover_text(preset.output().summary()).clicked() {
                         preset.apply(scene);
                     }
                 }
             });
+            kept_exports(ui, scene, draft, &mut settings.outputs);
         });
+
         chrome.live(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for size in ExportSize::ALL {
@@ -708,6 +713,68 @@ pub fn panel(
     });
 
     action
+}
+
+/// Which outputs a batch renders every shot in. None ticked renders each
+/// shot as it was saved.
+fn batch_outputs(ui: &mut egui::Ui, settings: &mut crate::settings::Photo) {
+    let names: Vec<String> = crate::settings::Photo::all_outputs(&settings.outputs).into_iter().map(|o| o.name).collect();
+    settings.batch_outputs.retain(|n| names.contains(n));
+    let label = match settings.batch_outputs.len() {
+        0 => "Each shot as saved".to_owned(),
+        1 => settings.batch_outputs[0].clone(),
+        n => format!("{n} outputs per shot"),
+    };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("litor.batch.outputs").width(170.0).selected_text(label).show_ui(ui, |ui| {
+            for name in &names {
+                let mut on = settings.batch_outputs.contains(name);
+                if ui.checkbox(&mut on, name).changed() {
+                    if on {
+                        settings.batch_outputs.push(name.clone());
+                    } else {
+                        settings.batch_outputs.retain(|n| n != name);
+                    }
+                }
+            }
+        });
+        ui.checkbox(&mut settings.folder_per_output, "Folders")
+            .on_hover_text("Each output in a folder of its own");
+    });
+}
+
+/// Export settings a builder kept, beside the built-in ones.
+fn kept_exports(ui: &mut egui::Ui, scene: &mut Scene, draft: &mut Draft, outputs: &mut Vec<litor_photo::batch::Output>) {
+    use litor_photo::batch::{Output, keep_output};
+    let mut forget = None;
+    ui.horizontal_wrapped(|ui| {
+        for (i, output) in outputs.iter().enumerate() {
+            let r = ui.small_button(&output.name).on_hover_text(output.summary());
+            if r.clicked() {
+                output.apply(scene);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Forget").clicked() {
+                    forget = Some(i);
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(i) = forget {
+        outputs.remove(i);
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut draft.export_name).hint_text("Export name").desired_width(140.0));
+        if ui
+            .small_button("Keep")
+            .on_hover_text("Keep this frame, size, format and Real Photo setting as an export preset")
+            .clicked()
+        {
+            keep_output(outputs, Output::capture(draft.export_name.clone(), scene));
+            draft.export_name.clear();
+        }
+    });
 }
 
 /// The looks a builder kept: click to put one on, right-click to replace

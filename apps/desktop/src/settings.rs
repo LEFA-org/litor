@@ -316,9 +316,26 @@ pub struct Photo {
     pub filename_template: String,
     /// Looks kept from the Real Photo panel, for any document.
     pub looks: Vec<litor_photo::real::Look>,
+    /// Export presets kept from the panel.
+    pub outputs: Vec<litor_photo::batch::Output>,
+    /// The outputs a batch renders every shot in, by name; none renders
+    /// each shot as saved.
+    pub batch_outputs: Vec<String>,
+    /// A batch puts each output in a folder of its own.
+    pub folder_per_output: bool,
 }
 
 impl Photo {
+    /// The built-in outputs, then the kept ones.
+    pub fn all_outputs(kept: &[litor_photo::batch::Output]) -> Vec<litor_photo::batch::Output> {
+        litor_photo::batch::ExportPreset::ALL.iter().map(|p| p.output()).chain(kept.iter().cloned()).collect()
+    }
+
+    /// The outputs ticked for a batch, in the order they are listed.
+    pub fn chosen_outputs(&self) -> Vec<litor_photo::batch::Output> {
+        Self::all_outputs(&self.outputs).into_iter().filter(|o| self.batch_outputs.contains(&o.name)).collect()
+    }
+
     /// The folder to save into: the chosen one, or `~/Pictures/Litor`.
     ///
     /// Photographs used to land in the project's own `litor-scratch/`, which

@@ -261,31 +261,20 @@ impl LitorApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "litor".into());
         let date = today();
-        let names = litor_photo::batch::distinct(
-            shots
-                .iter()
-                .enumerate()
-                .filter_map(|(n, i)| {
-                    let shot = self.shots.get(*i)?;
-                    let (width, height) = shot.scene.export_resolution();
-                    Some(litor_photo::batch::file_name(
-                        &self.settings.photo.filename_template,
-                        &litor_photo::batch::NameParts {
-                            project: &project,
-                            shot: &shot.name,
-                            index: n + 1,
-                            width,
-                            height,
-                            date: &date,
-                        },
-                        shot.scene.export_format.extension(),
-                    ))
-                })
-                .collect(),
+        let chosen: Vec<(usize, &litor_photo::Shot)> =
+            shots.iter().filter_map(|i| self.shots.get(*i).map(|s| (*i, s))).collect();
+        let outputs = self.settings.photo.chosen_outputs();
+        let queue = litor_photo::batch::plan(
+            &chosen,
+            &outputs,
+            &self.settings.photo.filename_template,
+            &project,
+            &date,
+            self.settings.photo.folder_per_output,
         );
-        let total = names.len();
-        self.batch = Some(Batch { queue: shots.into_iter().zip(names).collect(), total, done: 0, failed: Vec::new(), dir });
-        self.export_status = format!("Rendering {total} shot(s)…");
+        let total = queue.len();
+        self.batch = Some(Batch { queue, total, done: 0, failed: Vec::new(), dir });
+        self.export_status = format!("Rendering {total} picture(s)…");
     }
 
     /// Render the next shot in the queue, if there is one.
@@ -293,17 +282,26 @@ impl LitorApp {
         let Some(mut batch) = self.batch.take() else { return };
         if batch.queue.is_empty() {
             self.export_status = if batch.failed.is_empty() {
-                format!("Rendered {} shot(s) to {}", batch.done, batch.dir.display())
+                format!("Rendered {} picture(s) to {}", batch.done, batch.dir.display())
             } else {
                 format!("Rendered {} of {} — failed: {}", batch.done, batch.total, batch.failed.join(", "))
             };
             return;
         }
-        let (index, name) = batch.queue.remove(0);
-        if let Some(shot) = self.shots.get(index).cloned() {
-            match self.render_shot(&shot, &batch.dir.join(&name)) {
+        let job = batch.queue.remove(0);
+        if let Some(mut shot) = self.shots.get(job.shot).cloned() {
+            if let Some(output) = &job.output {
+                output.apply(&mut shot.scene);
+            }
+            let path = batch.dir.join(&job.path);
+            let result = match path.parent() {
+                Some(folder) => std::fs::create_dir_all(folder).map_err(|e| e.to_string()),
+                None => Ok(()),
+            }
+            .and_then(|()| self.render_shot(&shot, &path));
+            match result {
                 Ok(()) => batch.done += 1,
-                Err(e) => batch.failed.push(format!("{} ({e})", shot.name)),
+                Err(e) => batch.failed.push(format!("{} ({e})", job.path.display())),
             }
         }
         self.batch = Some(batch);
@@ -343,8 +341,8 @@ impl LitorApp {
 /// A batch render in progress.
 #[derive(Debug)]
 pub struct Batch {
-    /// Shot index and the file name it goes to, in order.
-    queue: Vec<(usize, String)>,
+    /// What is left to render, in order.
+    queue: Vec<litor_photo::batch::Job>,
     total: usize,
     done: usize,
     failed: Vec<String>,

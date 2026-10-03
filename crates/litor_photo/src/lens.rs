@@ -58,15 +58,27 @@ pub enum AspectRatio {
     /// 9:16 — full-screen vertical video and stories.
     Vertical916,
     Landscape32,
+    /// 4:3 — a listing photo, a slide.
+    Landscape43,
+    /// 3:4 — a portrait print.
+    Portrait34,
+    /// 2:3 — a tall pin.
+    Portrait23,
+    /// 21:9 — a cinema frame, a banner.
+    Cinema219,
 }
 
 impl AspectRatio {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 9] = [
         Self::Square,
         Self::Portrait45,
-        Self::Landscape169,
+        Self::Portrait34,
+        Self::Portrait23,
         Self::Vertical916,
+        Self::Landscape43,
         Self::Landscape32,
+        Self::Landscape169,
+        Self::Cinema219,
     ];
 
     /// Width divided by height.
@@ -82,6 +94,10 @@ impl AspectRatio {
             Self::Landscape169 => (16, 9),
             Self::Vertical916 => (9, 16),
             Self::Landscape32 => (3, 2),
+            Self::Landscape43 => (4, 3),
+            Self::Portrait34 => (3, 4),
+            Self::Portrait23 => (2, 3),
+            Self::Cinema219 => (21, 9),
         }
     }
 
@@ -92,6 +108,10 @@ impl AspectRatio {
             Self::Landscape169 => "16:9",
             Self::Vertical916 => "9:16",
             Self::Landscape32 => "3:2",
+            Self::Landscape43 => "4:3",
+            Self::Portrait34 => "3:4",
+            Self::Portrait23 => "2:3",
+            Self::Cinema219 => "21:9",
         }
     }
 
@@ -121,27 +141,35 @@ impl AspectRatio {
 /// Export size, by vertical resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ExportSize {
+    /// A thumbnail, a draft.
+    Hd720,
     Hd1080,
     Qhd1440,
     Uhd4K,
+    /// Enough for a print: 3000 pixels tall, 10 inches at 300 dpi.
+    Print3000,
 }
 
 impl ExportSize {
-    pub const ALL: [Self; 3] = [Self::Hd1080, Self::Qhd1440, Self::Uhd4K];
+    pub const ALL: [Self; 5] = [Self::Hd720, Self::Hd1080, Self::Qhd1440, Self::Uhd4K, Self::Print3000];
 
     pub fn height(self) -> u32 {
         match self {
+            Self::Hd720 => 720,
             Self::Hd1080 => 1080,
             Self::Qhd1440 => 1440,
             Self::Uhd4K => 2160,
+            Self::Print3000 => 3000,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Hd720 => "720p",
             Self::Hd1080 => "1080p",
             Self::Qhd1440 => "1440p",
             Self::Uhd4K => "4K",
+            Self::Print3000 => "Print",
         }
     }
 }
@@ -270,5 +298,16 @@ mod tests {
         }
         assert_eq!(AspectRatio::Landscape169.resolution(1080), (1920, 1080));
         assert_eq!(AspectRatio::Square.resolution(2160), (2160, 2160));
+    }
+
+    #[test]
+    fn every_export_fits_a_gpu_texture() {
+        // wgpu's default limit on a texture's side.
+        for size in ExportSize::ALL {
+            for aspect in AspectRatio::ALL {
+                let (w, h) = aspect.resolution(size.height());
+                assert!(w <= 8192 && h <= 8192, "{} {} is {w}x{h}", size.label(), aspect.label());
+            }
+        }
     }
 }

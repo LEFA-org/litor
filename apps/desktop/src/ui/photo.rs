@@ -218,6 +218,8 @@ pub struct Draft {
     pub keep_camera: bool,
     /// The pose a comparison sets beside the model as built.
     pub compare_pose: Option<String>,
+    /// The name the next kept look is given.
+    pub look_name: String,
 }
 
 use super::{ACCENT, MUTED};
@@ -232,7 +234,7 @@ pub fn panel(
     status: &str,
     stage: &mut litor_photo::stage::Stage,
     poses: &[String],
-    template: &mut String,
+    settings: &mut crate::settings::Photo,
     progress: Option<BatchProgress>,
 ) -> PanelAction {
     let mut action = PanelAction::default();
@@ -336,7 +338,7 @@ pub fn panel(
                         }
                     });
                     ui.add(
-                        egui::TextEdit::singleline(template)
+                        egui::TextEdit::singleline(&mut settings.filename_template)
                             .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
                             .desired_width(f32::INFINITY),
                     )
@@ -561,6 +563,7 @@ pub fn panel(
                     }
                 }
             });
+            looks_row(ui, scene, draft, &mut settings.looks);
             ui.add_enabled_ui(scene.real.enabled, |ui| {
                 ui.horizontal(|ui| {
                     for surface in litor_photo::real::Surface::ALL {
@@ -705,6 +708,48 @@ pub fn panel(
     });
 
     action
+}
+
+/// The looks a builder kept: click to put one on, right-click to replace
+/// or forget it, and a name box to keep the picture's look as it stands.
+fn looks_row(ui: &mut egui::Ui, scene: &mut Scene, draft: &mut Draft, looks: &mut Vec<litor_photo::real::Look>) {
+    use litor_photo::real::{Look, keep_look};
+    ui.add_space(4.0);
+    ui.label(RichText::new("My looks").color(MUTED).size(11.0));
+    let mut forget = None;
+    let mut replace = None;
+    ui.horizontal_wrapped(|ui| {
+        for (i, look) in looks.iter().enumerate() {
+            let r = ui.small_button(&look.name).on_hover_text("Light, backdrop and finish; the camera stays");
+            if r.clicked() {
+                look.apply(scene);
+            }
+            r.context_menu(|ui| {
+                if ui.button("Replace with the current look").clicked() {
+                    replace = Some(i);
+                    ui.close();
+                }
+                if ui.button("Forget").clicked() {
+                    forget = Some(i);
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(i) = replace {
+        let name = looks[i].name.clone();
+        keep_look(looks, Look::capture(name, scene), true);
+    }
+    if let Some(i) = forget {
+        looks.remove(i);
+    }
+    ui.horizontal(|ui| {
+        ui.add(egui::TextEdit::singleline(&mut draft.look_name).hint_text("Look name").desired_width(140.0));
+        if ui.small_button("Keep look").on_hover_text("Keep this light, backdrop and finish to use on any shot").clicked() {
+            keep_look(looks, Look::capture(draft.look_name.clone(), scene), false);
+            draft.look_name.clear();
+        }
+    });
 }
 
 /// The stage's instances: which one is being edited, and its controls.

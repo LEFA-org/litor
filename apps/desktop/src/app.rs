@@ -5385,7 +5385,7 @@ impl eframe::App for LitorApp {
                             &status,
                             &mut self.stage,
                             &poses,
-                            &mut self.settings.photo.filename_template,
+                            &mut self.settings.photo,
                             progress,
                         )
                     });

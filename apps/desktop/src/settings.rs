@@ -314,6 +314,8 @@ pub struct Photo {
     pub ask_where: bool,
     /// How batch-rendered files are named. See `litor_photo::batch::file_name`.
     pub filename_template: String,
+    /// Looks kept from the Real Photo panel, for any document.
+    pub looks: Vec<litor_photo::real::Look>,
 }
 
 impl Photo {

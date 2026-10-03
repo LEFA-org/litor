@@ -88,10 +88,12 @@ impl LitorApp {
             .filter(|l| select::is_confirmed(l.verdict))
             .map(|l| litor_build::rig::pair(l.parts.0, l.parts.1))
             .collect();
+        let started = std::time::Instant::now();
         let inspection = Inspection {
             relations: self.workspace.relations(),
             collisions: self.workspace.collisions(&self.catalog, &exempt),
         };
+        self.diag.timings.record("connections and collisions", started.elapsed());
         self.inspection = Some((revision, inspection));
     }
 

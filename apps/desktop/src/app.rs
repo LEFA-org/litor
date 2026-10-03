@@ -38,6 +38,7 @@ mod p1palette;
 mod p1reference;
 mod p1analyze;
 mod p1steps;
+mod p1diag;
 
 use command::Command;
 
@@ -472,6 +473,10 @@ pub struct LitorApp {
     ik_drag: Option<p1pose::IkDrag>,
     /// Frame timing for the diagnostics and for dynamic resolution.
     frame_clock: FrameClock,
+    /// Frame history and timings for the Diagnostics window.
+    diag: crate::diagnostics::Diagnostics,
+    /// The GPU the app draws with, for the diagnostics report.
+    adapter: wgpu::AdapterInfo,
     /// The model's instances in PHOTO, and the camera lock.
     stage: litor_photo::stage::Stage,
     /// The tab the instance buffers were last built for.
@@ -514,6 +519,8 @@ pub struct LitorApp {
 #[derive(Debug)]
 struct FrameClock {
     last: Option<std::time::Instant>,
+    /// The last frame alone, unsmoothed, in milliseconds.
+    raw: f32,
     /// Exponential moving average, in milliseconds.
     ms: f32,
     /// The fraction of full resolution the viewport is drawn at.
@@ -522,7 +529,7 @@ struct FrameClock {
 
 impl Default for FrameClock {
     fn default() -> Self {
-        Self { last: None, ms: 16.7, scale: 1.0 }
+        Self { last: None, raw: 0.0, ms: 16.7, scale: 1.0 }
     }
 }
 
@@ -539,6 +546,7 @@ impl FrameClock {
             // Clamped: a frame that waited on a file dialog says nothing
             // about how fast the viewport draws.
             let ms = (now - last).as_secs_f32() * 1000.0;
+            self.raw = ms;
             self.ms = self.ms * 0.9 + ms.min(250.0) * 0.1;
         }
         self.last = Some(now);
@@ -665,6 +673,8 @@ impl LitorApp {
             pose_preview: None,
             ik_drag: None,
             frame_clock: FrameClock::default(),
+            diag: Default::default(),
+            adapter: rs.adapter.get_info(),
             stage: litor_photo::stage::Stage::default(),
             uploaded_tab: None,
             batch: None,
@@ -1272,6 +1282,15 @@ impl LitorApp {
                     }
                 }
             });
+            ui.separator();
+            let mut diagnostics = false;
+            chrome.live(ui, |ui| {
+                diagnostics = self.command_item(ui, Command::Diagnostics);
+            });
+            if diagnostics {
+                self.run(Command::Diagnostics);
+                ui.close();
+            }
         });
     }
 
@@ -3110,6 +3129,7 @@ impl LitorApp {
         // PHOTO is a photograph being framed, and a soft one would be judged
         // as the photograph: it always draws at full resolution.
         self.frame_clock.tick(self.settings.viewport.dynamic_resolution && !self.tab.is_photo());
+        self.diag.frames.push(self.frame_clock.raw);
         let ppp = ui.ctx().pixels_per_point() * self.frame_clock.scale;
         let (pw, ph) = (((frame.width() * ppp) as u32).max(1), ((frame.height() * ppp) as u32).max(1));
         if self.renderer.resize(&self.device, pw, ph) {
@@ -3742,7 +3762,9 @@ impl LitorApp {
         let present: std::collections::HashSet<PartInstanceId> =
             self.workspace.model().iter().map(|i| i.id).collect();
         self.rig_edits.retain_parts(&present);
+        let started = std::time::Instant::now();
         self.rig = self.workspace.rig_edited(&self.catalog, self.held_part, &self.rig_edits);
+        self.diag.timings.record("auto rig", started.elapsed());
         self.rig_at = self.workspace.revision();
         self.pose_draft.selected_pose = None;
         self.pose.clear();
@@ -4198,10 +4220,12 @@ impl LitorApp {
             );
             if !dragging {
                 let joined = self.joined_links();
+                let started = std::time::Instant::now();
                 self.analysis =
                     self.workspace.analyze_posed_with(&self.catalog, &view, &joined);
                 // Weight by body, from the same posed model.
                 self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &self.catalog);
+                self.diag.timings.record("analysis", started.elapsed());
             }
 
             let mut bounds: Option<litor_model::Aabb> = None;
@@ -4271,8 +4295,10 @@ impl LitorApp {
                 grouped = staged;
                 bounds = staged_bounds;
             }
+            let started = std::time::Instant::now();
             self.renderer
                 .set_instances(&self.device, &self.queue, &self.catalog, &grouped);
+            self.diag.timings.record("upload to GPU", started.elapsed());
             self.model_bounds = bounds.map(|b| (Vec3::from(b.min), Vec3::from(b.max)));
         }
 
@@ -5259,6 +5285,7 @@ impl eframe::App for LitorApp {
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
         self.session_window(ui.ctx());
+        self.diagnostics_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {

@@ -124,6 +124,8 @@ pub enum Command {
     RenderShots,
     /// What this sitting did, and a revision to keep it.
     SyncProgress,
+    /// Frame times, timings, GPU memory and a report to copy.
+    Diagnostics,
 }
 
 impl Command {
@@ -166,6 +168,7 @@ impl Command {
             Self::TakePhoto,
             Self::RenderShots,
             Self::SyncProgress,
+            Self::Diagnostics,
         ]);
         out
     }
@@ -207,6 +210,7 @@ impl Command {
             Self::TakePhoto => "Take photo".into(),
             Self::RenderShots => "Render selected shots".into(),
             Self::SyncProgress => "Sync progress".into(),
+            Self::Diagnostics => "Diagnostics…".into(),
         }
     }
 
@@ -362,6 +366,7 @@ impl LitorApp {
                 self.shot_action(crate::ui::photo::ShotAction::Capture);
             }
             Command::SyncProgress => self.session.open = true,
+            Command::Diagnostics => self.diag.open = true,
             Command::RenderShots => {
                 self.tab = Tab::Photo;
                 let ticked: Vec<usize> = self.photo_draft.batch.iter().copied().collect();

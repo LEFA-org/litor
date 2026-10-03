@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod camera;
+pub mod diagnostics;
 pub mod icon;
 pub mod palettes;
 pub mod reference;

@@ -483,6 +483,27 @@ pub struct FrameStats {
     pub culled: u32,
 }
 
+/// What the renderer holds on the GPU, in bytes. Counted from the buffers
+/// and the targets' sizes, not asked of the driver, which does not say.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// Part meshes and their edges.
+    pub geometry: u64,
+    /// Distinct parts uploaded.
+    pub parts: u32,
+    /// Instance buffers, with their spare room.
+    pub instances: u64,
+    /// The frame's colour and depth, the post-processing frame, the shadow
+    /// map and the environment picture.
+    pub targets: u64,
+}
+
+impl GpuMemory {
+    pub fn total(&self) -> u64 {
+        self.geometry + self.instances + self.targets
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Buffers
 // ---------------------------------------------------------------------------
@@ -1592,6 +1613,26 @@ impl Renderer {
 
     pub fn stats(&self) -> FrameStats {
         self.stats
+    }
+
+    /// What is held on the GPU now. See [`GpuMemory`].
+    pub fn memory(&self) -> GpuMemory {
+        let geometry = self.geometry.values().map(|g| g.vertices.size() + g.indices.size() + g.edges.size()).sum();
+        let instances = [&self.batches, &self.ghost_batches, &self.blended_batches]
+            .iter()
+            .flat_map(|m| m.values())
+            .map(|b| b.buffer.size())
+            .sum();
+        // Colour 4 bytes and depth 4 a pixel; the post frame the same again.
+        let frame = self.targets.as_ref().map_or(0, |t| u64::from(t.width) * u64::from(t.height) * 8);
+        let post = self.post.target.as_ref().map_or(0, |t| u64::from(t.size.0) * u64::from(t.size.1) * 8);
+        let shadow = u64::from(SHADOW_RESOLUTION) * u64::from(SHADOW_RESOLUTION) * 4;
+        // Half-float RGBA, and a third more for the mips.
+        let env = self.env.as_ref().map_or(0, |e| {
+            let size = e._texture.size();
+            u64::from(size.width) * u64::from(size.height) * 8 * 4 / 3
+        });
+        GpuMemory { geometry, parts: self.geometry.len() as u32, instances, targets: frame + post + shadow + env }
     }
 
     /// Allocate or reuse the offscreen colour and depth targets.

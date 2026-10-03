@@ -120,6 +120,8 @@ pub enum Command {
     ToggleCollisions,
     CreateShot,
     TakePhoto,
+    /// Render the ticked shots, or every shot when none is ticked.
+    RenderShots,
 }
 
 impl Command {
@@ -160,6 +162,7 @@ impl Command {
             Self::ToggleCollisions,
             Self::CreateShot,
             Self::TakePhoto,
+            Self::RenderShots,
         ]);
         out
     }
@@ -199,6 +202,7 @@ impl Command {
             Self::ToggleCollisions => "Show collisions".into(),
             Self::CreateShot => "Create shot".into(),
             Self::TakePhoto => "Take photo".into(),
+            Self::RenderShots => "Render selected shots".into(),
         }
     }
 
@@ -278,6 +282,7 @@ impl LitorApp {
                 any && building && self.loading.is_none()
             }
             Command::SavePose => !self.pose.is_empty(),
+            Command::RenderShots => !self.shots.is_empty() && self.batch.is_none(),
             _ => true,
         }
     }
@@ -351,6 +356,12 @@ impl LitorApp {
             Command::CreateShot => {
                 self.tab = Tab::Photo;
                 self.shot_action(crate::ui::photo::ShotAction::Capture);
+            }
+            Command::RenderShots => {
+                self.tab = Tab::Photo;
+                let ticked: Vec<usize> = self.photo_draft.batch.iter().copied().collect();
+                let shots = if ticked.is_empty() { (0..self.shots.len()).collect() } else { ticked };
+                self.start_batch(shots);
             }
             Command::TakePhoto => {
                 self.tab = Tab::Photo;

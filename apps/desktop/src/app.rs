@@ -468,6 +468,8 @@ pub struct LitorApp {
     stage: litor_photo::stage::Stage,
     /// The tab the instance buffers were last built for.
     uploaded_tab: Option<Tab>,
+    /// Shots being rendered one per frame.
+    batch: Option<p1photo::Batch>,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -627,6 +629,7 @@ impl LitorApp {
             frame_clock: FrameClock::default(),
             stage: litor_photo::stage::Stage::default(),
             uploaded_tab: None,
+            batch: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -5160,6 +5163,10 @@ impl eframe::App for LitorApp {
         self.run_shortcuts(ui.ctx(), typing);
         self.undo_log.sync(&self.workspace);
         self.palette_window(ui.ctx());
+        if self.batch.is_some() {
+            self.batch_step();
+            ui.ctx().request_repaint();
+        }
         self.replace_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
@@ -5256,6 +5263,7 @@ impl eframe::App for LitorApp {
                 Tab::Photo => {
                     let status = self.export_status.clone();
                     let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
+                    let progress = self.batch_progress();
                     let action = Self::dock_section(ui, |ui| {
                         photo::panel(
                             ui,
@@ -5266,8 +5274,15 @@ impl eframe::App for LitorApp {
                             &status,
                             &mut self.stage,
                             &poses,
+                            &mut self.settings.photo.filename_template,
+                            progress,
                         )
                     });
+                    match action.batch.clone() {
+                        Some(ui::photo::BatchAction::Start(shots)) => self.start_batch(shots),
+                        Some(ui::photo::BatchAction::Cancel) => self.cancel_batch(),
+                        None => {}
+                    }
                     if let Some(stage) = action.stage {
                         self.stage_action(stage);
                     } else if action.stage_changed {

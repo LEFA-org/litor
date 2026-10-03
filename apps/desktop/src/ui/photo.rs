@@ -125,7 +125,7 @@ pub fn paint_letterbox(painter: &egui::Painter, available: egui::Rect, frame: eg
 }
 
 /// Outcome of the panel: which controls the user touched this frame.
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct PanelAction {
     /// A camera preset was chosen; the viewport should reframe.
     pub apply_camera: Option<CameraPreset>,
@@ -135,6 +135,22 @@ pub struct PanelAction {
     pub stage: Option<StageAction>,
     /// Something about the stage changed and the picture must be rebuilt.
     pub stage_changed: bool,
+    pub batch: Option<BatchAction>,
+}
+
+/// The batch render queue.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BatchAction {
+    /// Render these shots, in this order.
+    Start(Vec<usize>),
+    Cancel,
+}
+
+/// Where a running batch is: done, of how many.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BatchProgress {
+    pub done: usize,
+    pub total: usize,
 }
 
 /// What the stage section asked for.
@@ -180,6 +196,8 @@ pub struct Draft {
     pub gradient: Option<([f32; 3], [f32; 3])>,
     /// The stage instance the controls edit.
     pub stage_selected: usize,
+    /// Shots ticked for the next batch render.
+    pub batch: std::collections::BTreeSet<usize>,
 }
 
 use super::{ACCENT, MUTED};
@@ -194,6 +212,8 @@ pub fn panel(
     status: &str,
     stage: &mut litor_photo::stage::Stage,
     poses: &[String],
+    template: &mut String,
+    progress: Option<BatchProgress>,
 ) -> PanelAction {
     let mut action = PanelAction::default();
 
@@ -225,6 +245,14 @@ pub fn panel(
             });
             for (index, shot) in shots.iter().enumerate() {
                 ui.horizontal(|ui| {
+                    let mut ticked = draft.batch.contains(&index);
+                    if ui.checkbox(&mut ticked, "").on_hover_text("Include in the batch render").changed() {
+                        if ticked {
+                            draft.batch.insert(index);
+                        } else {
+                            draft.batch.remove(&index);
+                        }
+                    }
                     if ui
                         .selectable_label(false, &shot.name)
                         .on_hover_text("Put this shot back")
@@ -260,6 +288,41 @@ pub fn panel(
                     .color(MUTED)
                     .size(11.0),
             );
+        } else {
+            // PRD §39: every ticked shot rendered in one go, one per frame so
+            // the window keeps working, each to its own file.
+            draft.batch.retain(|i| *i < shots.len());
+            chrome.live(ui, |ui| match progress {
+                Some(p) => {
+                    ui.add(
+                        egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32)
+                            .text(format!("{} of {}", p.done, p.total)),
+                    );
+                    if ui.button("Cancel").clicked() {
+                        action.batch = Some(BatchAction::Cancel);
+                    }
+                }
+                None => {
+                    ui.horizontal(|ui| {
+                        let ticked: Vec<usize> = draft.batch.iter().copied().collect();
+                        if ui
+                            .add_enabled(!ticked.is_empty(), egui::Button::new(format!("Render {} ticked", ticked.len())))
+                            .clicked()
+                        {
+                            action.batch = Some(BatchAction::Start(ticked));
+                        }
+                        if ui.button("Render all").clicked() {
+                            action.batch = Some(BatchAction::Start((0..shots.len()).collect()));
+                        }
+                    });
+                    ui.add(
+                        egui::TextEdit::singleline(template)
+                            .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .on_hover_text("File names: {project} {shot} {index} {w} {h} {date}");
+                }
+            });
         }
 
         heading(ui, "STAGE");
@@ -486,6 +549,15 @@ pub fn panel(
         });
 
         heading(ui, "EXPORT");
+        chrome.live(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for preset in litor_photo::batch::ExportPreset::ALL {
+                    if ui.small_button(preset.label()).clicked() {
+                        preset.apply(scene);
+                    }
+                }
+            });
+        });
         chrome.live(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for size in ExportSize::ALL {

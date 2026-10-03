@@ -303,6 +303,8 @@ pub struct Photo {
     /// tax on the common case. The dialog is there for the shot that is
     /// going somewhere in particular.
     pub ask_where: bool,
+    /// How batch-rendered files are named. See `litor_photo::batch::file_name`.
+    pub filename_template: String,
 }
 
 impl Photo {

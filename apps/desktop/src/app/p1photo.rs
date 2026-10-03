@@ -14,6 +14,17 @@ impl LitorApp {
     /// Everything on the stage, posed and coloured per instance, grouped by
     /// part for the renderer. One model's geometry, drawn once per instance.
     pub(super) fn photo_instances(&self, stage: &Stage) -> Subject {
+        self.subject_of(stage, &self.posed, &|part| part.hidden)
+    }
+
+    /// The same, for any pose and any notion of hidden — a shot's own, say,
+    /// rendered in a batch without being applied.
+    fn subject_of(
+        &self,
+        stage: &Stage,
+        current: &HashMap<PartInstanceId, litor_model::Transform>,
+        hidden: &dyn Fn(&litor_model::PartInstance) -> bool,
+    ) -> Subject {
         let model = self.workspace.model();
         let last = match self.step_view {
             StepView::Whole => None,
@@ -42,10 +53,10 @@ impl LitorApp {
                     let (pose, _) = self.poses.load(index, &self.rig)?;
                     Some(litor_build::rig::pose_transforms(model, &self.rig, &pose))
                 });
-            let posed = named.as_ref().unwrap_or(&self.posed);
+            let posed = named.as_ref().unwrap_or(current);
             let place = inst.transform(pivot);
             for part in model.iter() {
-                if part.hidden || !inst.shows(part.id) {
+                if hidden(part) || !inst.shows(part.id) {
                     continue;
                 }
                 if let Some(last) = last
@@ -157,5 +168,136 @@ impl LitorApp {
     /// Whether the PHOTO camera may move.
     pub(super) fn camera_locked(&self) -> bool {
         self.tab.is_photo() && self.stage.camera_locked
+    }
+
+    /// Start rendering a list of shots, one per frame.
+    pub(super) fn start_batch(&mut self, shots: Vec<usize>) {
+        let dir = self.settings.photo.resolved_directory();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.export_status = format!("Cannot write to {} — {e}", dir.display());
+            return;
+        }
+        let project = self
+            .document
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "litor".into());
+        let date = today();
+        let names = litor_photo::batch::distinct(
+            shots
+                .iter()
+                .enumerate()
+                .filter_map(|(n, i)| {
+                    let shot = self.shots.get(*i)?;
+                    let (width, height) = shot.scene.export_resolution();
+                    Some(litor_photo::batch::file_name(
+                        &self.settings.photo.filename_template,
+                        &litor_photo::batch::NameParts {
+                            project: &project,
+                            shot: &shot.name,
+                            index: n + 1,
+                            width,
+                            height,
+                            date: &date,
+                        },
+                        shot.scene.export_format.extension(),
+                    ))
+                })
+                .collect(),
+        );
+        let total = names.len();
+        self.batch = Some(Batch { queue: shots.into_iter().zip(names).collect(), total, done: 0, failed: Vec::new(), dir });
+        self.export_status = format!("Rendering {total} shot(s)…");
+    }
+
+    /// Render the next shot in the queue, if there is one.
+    pub(super) fn batch_step(&mut self) {
+        let Some(mut batch) = self.batch.take() else { return };
+        if batch.queue.is_empty() {
+            self.export_status = if batch.failed.is_empty() {
+                format!("Rendered {} shot(s) to {}", batch.done, batch.dir.display())
+            } else {
+                format!("Rendered {} of {} — failed: {}", batch.done, batch.total, batch.failed.join(", "))
+            };
+            return;
+        }
+        let (index, name) = batch.queue.remove(0);
+        if let Some(shot) = self.shots.get(index).cloned() {
+            match self.render_shot(&shot, &batch.dir.join(&name)) {
+                Ok(()) => batch.done += 1,
+                Err(e) => batch.failed.push(format!("{} ({e})", shot.name)),
+            }
+        }
+        self.batch = Some(batch);
+    }
+
+    pub(super) fn cancel_batch(&mut self) {
+        if let Some(batch) = self.batch.take() {
+            self.export_status = format!("Stopped after {} of {}.", batch.done, batch.total);
+        }
+    }
+
+    pub(super) fn batch_progress(&self) -> Option<crate::ui::photo::BatchProgress> {
+        self.batch.as_ref().map(|b| crate::ui::photo::BatchProgress { done: b.total - b.queue.len(), total: b.total })
+    }
+
+    /// Render a shot as it was saved — camera, light, stage, pose and what it
+    /// hid — without putting any of it back into the open scene.
+    fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
+        let mut pose = litor_build::rig::Pose::default();
+        for (parts, angles) in &shot.pose {
+            let flipped = (parts.1, parts.0);
+            if let Some(joint) = self.rig.joints.iter().find(|j| j.parts == *parts || j.parts == flipped) {
+                pose.set(joint, *angles);
+            }
+        }
+        let posed = litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &pose);
+        let hidden: std::collections::HashSet<PartInstanceId> = shot.hidden.iter().copied().collect();
+        let stage = shot.stage.clone().unwrap_or_default();
+        let subject = self.subject_of(&stage, &posed, &|part| hidden.contains(&part.id));
+        let mut camera = self.camera;
+        camera.take_photo_camera(&shot.scene.camera);
+        crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path)
+            .map(|_| ())
+    }
+}
+
+/// A batch render in progress.
+#[derive(Debug)]
+pub struct Batch {
+    /// Shot index and the file name it goes to, in order.
+    queue: Vec<(usize, String)>,
+    total: usize,
+    done: usize,
+    failed: Vec<String>,
+    dir: std::path::PathBuf,
+}
+
+/// Today as `YYYYMMDD`, from the Unix clock, in UTC.
+fn today() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() / 86_400) as i64;
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}{m:02}{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn today_is_eight_digits() {
+        let t = super::today();
+        assert_eq!(t.len(), 8);
+        assert!(t.starts_with("20"), "{t}");
     }
 }

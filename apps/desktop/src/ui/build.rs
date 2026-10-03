@@ -96,6 +96,10 @@ pub struct Draft {
     pub submodel_name: String,
     /// The named palette the Palette tab shows.
     pub palette: usize,
+    /// What the Palette tab's filter box holds.
+    pub palette_filter: String,
+    /// The name being typed for the shown palette, while renaming it.
+    pub palette_rename: Option<String>,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
     pub local_axis: bool,
@@ -119,6 +123,8 @@ impl Default for Draft {
             right_tab: RightTab::default(),
             submodel_name: String::new(),
             palette: 0,
+            palette_filter: String::new(),
+            palette_rename: None,
             local_axis: false,
             rotation_step: RotationStep::default(),
             grid_studs: 1.0,

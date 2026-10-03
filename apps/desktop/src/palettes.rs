@@ -25,6 +25,83 @@ pub struct CustomPalette {
     pub colors: Vec<u16>,
 }
 
+impl CustomPalette {
+    /// Add a part, or take it out. Returns whether it is in now.
+    pub fn toggle_part(&mut self, designation: &str) -> bool {
+        toggle(&mut self.parts, designation.to_owned())
+    }
+
+    pub fn toggle_color(&mut self, code: u16) -> bool {
+        toggle(&mut self.colors, code)
+    }
+
+    /// Add whatever is not there yet, keeping the order it already has.
+    pub fn merge(&mut self, parts: impl IntoIterator<Item = String>, colors: impl IntoIterator<Item = u16>) -> usize {
+        let before = self.parts.len() + self.colors.len();
+        for p in parts {
+            if !self.parts.contains(&p) {
+                self.parts.push(p);
+            }
+        }
+        for c in colors {
+            if !self.colors.contains(&c) {
+                self.colors.push(c);
+            }
+        }
+        self.parts.len() + self.colors.len() - before
+    }
+
+    /// As a file another builder can import.
+    pub fn to_file(&self) -> String {
+        let file = PaletteFile { litor_palette: FILE_VERSION, palette: self.clone() };
+        serde_json::to_string_pretty(&file).expect("a palette serialises")
+    }
+
+    pub fn from_file(text: &str) -> Result<Self, String> {
+        let file: PaletteFile = serde_json::from_str(text).map_err(|e| format!("not a palette file ({e})"))?;
+        if file.litor_palette > FILE_VERSION {
+            return Err(format!("made by a newer Litor (palette format {})", file.litor_palette));
+        }
+        Ok(file.palette)
+    }
+}
+
+/// The palette file's own version.
+const FILE_VERSION: u32 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct PaletteFile {
+    litor_palette: u32,
+    palette: CustomPalette,
+}
+
+fn toggle<T: PartialEq>(list: &mut Vec<T>, item: T) -> bool {
+    if let Some(at) = list.iter().position(|x| *x == item) {
+        list.remove(at);
+        false
+    } else {
+        list.push(item);
+        true
+    }
+}
+
+/// Move an item from one place in a list to another, if both are in it.
+pub fn reorder<T>(list: &mut Vec<T>, from: usize, to: usize) -> bool {
+    if from >= list.len() || to >= list.len() || from == to {
+        return false;
+    }
+    let item = list.remove(from);
+    list.insert(to, item);
+    true
+}
+
+/// Whether a part matches what is typed in the palette's filter: every word
+/// somewhere in its designation or its description, any case.
+pub fn matches(query: &str, designation: &str, description: &str) -> bool {
+    let haystack = format!("{designation} {description}").to_lowercase();
+    query.split_whitespace().all(|word| haystack.contains(&word.to_lowercase()))
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Palettes {
@@ -69,16 +146,40 @@ impl Palettes {
 
     /// Add a palette under a name nothing else has.
     pub fn add_custom(&mut self, mut palette: CustomPalette) -> usize {
-        let base = if palette.name.trim().is_empty() { "Palette".to_owned() } else { palette.name.trim().to_owned() };
+        palette.name = self.free_name(&palette.name, None);
+        self.custom.push(palette);
+        self.custom.len() - 1
+    }
+
+    /// A name no palette but `except` has, from what was asked for.
+    fn free_name(&self, wanted: &str, except: Option<usize>) -> String {
+        let base = if wanted.trim().is_empty() { "Palette".to_owned() } else { wanted.trim().to_owned() };
+        let taken = |name: &str| self.custom.iter().enumerate().any(|(i, p)| Some(i) != except && p.name == name);
         let mut name = base.clone();
         let mut n = 2;
-        while self.custom.iter().any(|p| p.name == name) {
+        while taken(&name) {
             name = format!("{base} {n}");
             n += 1;
         }
-        palette.name = name;
-        self.custom.push(palette);
-        self.custom.len() - 1
+        name
+    }
+
+    /// Rename a palette, numbering the name if another has it.
+    pub fn rename_custom(&mut self, index: usize, name: &str) -> Option<String> {
+        let name = self.free_name(name, Some(index));
+        let palette = self.custom.get_mut(index)?;
+        palette.name = name.clone();
+        Some(name)
+    }
+
+    /// A copy beside it, named after it.
+    pub fn duplicate_custom(&mut self, index: usize) -> Option<usize> {
+        let mut copy = self.custom.get(index)?.clone();
+        copy.name = format!("{} copy", copy.name);
+        let at = index + 1;
+        copy.name = self.free_name(&copy.name, None);
+        self.custom.insert(at, copy);
+        Some(at)
     }
 }
 
@@ -158,6 +259,58 @@ mod tests {
         p.add_custom(CustomPalette::default());
         let names: Vec<&str> = p.custom.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["Castle", "Castle 2", "Palette"]);
+    }
+
+    #[test]
+    fn a_custom_palette_takes_and_gives_back_single_items() {
+        let mut c = CustomPalette { name: "Castle".into(), parts: vec!["3001".into()], colors: vec![71] };
+        assert!(c.toggle_part("3004"));
+        assert!(!c.toggle_part("3001"));
+        assert_eq!(c.parts, vec!["3004"]);
+        assert!(!c.toggle_color(71));
+        assert_eq!(c.merge(["3004".to_owned(), "3010".to_owned()], [72, 72]), 2, "one new part, one new colour");
+        assert_eq!(c.parts, vec!["3004", "3010"]);
+        assert_eq!(c.colors, vec![72]);
+    }
+
+    #[test]
+    fn renaming_and_duplicating_keep_names_distinct() {
+        let mut p = Palettes::default();
+        p.add_custom(CustomPalette { name: "Castle".into(), ..Default::default() });
+        p.add_custom(CustomPalette { name: "Space".into(), ..Default::default() });
+        assert_eq!(p.rename_custom(1, "Castle").as_deref(), Some("Castle 2"));
+        assert_eq!(p.rename_custom(0, "Castle").as_deref(), Some("Castle"), "its own name is not taken from itself");
+        assert_eq!(p.duplicate_custom(0), Some(1));
+        let names: Vec<&str> = p.custom.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["Castle", "Castle copy", "Castle 2"]);
+        assert_eq!(p.duplicate_custom(9), None);
+    }
+
+    #[test]
+    fn favourites_reorder() {
+        let mut list = vec!["a", "b", "c"];
+        assert!(reorder(&mut list, 2, 0));
+        assert_eq!(list, vec!["c", "a", "b"]);
+        assert!(!reorder(&mut list, 0, 3));
+        assert!(!reorder(&mut list, 1, 1));
+    }
+
+    #[test]
+    fn a_palette_file_round_trips_and_refuses_what_it_is_not() {
+        let c = CustomPalette { name: "Castle".into(), parts: vec!["3001".into()], colors: vec![71, 72] };
+        assert_eq!(CustomPalette::from_file(&c.to_file()), Ok(c));
+        assert!(CustomPalette::from_file("{\"parts\": []}").is_err());
+        assert!(CustomPalette::from_file("{\"litor_palette\": 99, \"palette\": {\"name\":\"x\",\"parts\":[],\"colors\":[]}}")
+            .unwrap_err()
+            .contains("newer"));
+    }
+
+    #[test]
+    fn the_filter_wants_every_word() {
+        assert!(matches("brick 2", "3001", "Brick 2 x 4"));
+        assert!(matches("", "3001", "Brick 2 x 4"));
+        assert!(matches("3001", "3001", "Brick 2 x 4"));
+        assert!(!matches("plate", "3001", "Brick 2 x 4"));
     }
 
     #[test]

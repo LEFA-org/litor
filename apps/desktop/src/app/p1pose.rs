@@ -222,4 +222,35 @@ impl LitorApp {
         }
         out
     }
+
+    /// Draw one missing pose thumbnail, if any is missing. One a frame, so
+    /// a library of twenty does not stall the window when POSE opens.
+    pub(super) fn refresh_pose_thumbnail(&mut self, ctx: &egui::Context) {
+        let revision = self.workspace.revision();
+        let missing = self.poses.poses.iter().find(|p| {
+            let key = (revision, format!("{:?}", p.angles));
+            self.pose_thumbs.get(&p.name).is_none_or(|(k, _)| *k != key)
+        });
+        let Some(saved) = missing.cloned() else { return };
+        let key = (revision, format!("{:?}", saved.angles));
+        let (pose, _) = saved.apply(&self.rig);
+        let posed = litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &pose);
+        let subject = self.subject_of(&litor_photo::stage::Stage::default(), &posed, &|part| part.hidden);
+        let size = (128, 72);
+        let mut scene = self.scene;
+        scene.aspect = litor_photo::AspectRatio::Landscape169;
+        if let Ok(pixels) =
+            crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &self.camera, size)
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
+            let texture = ctx.load_texture(format!("litor.pose.{}", saved.name), image, egui::TextureOptions::LINEAR);
+            self.pose_thumbs.insert(saved.name.clone(), (key, texture));
+        }
+        ctx.request_repaint();
+    }
+
+    /// The thumbnails the library shows, by pose name.
+    pub(super) fn pose_thumb_ids(&self) -> std::collections::HashMap<String, egui::TextureId> {
+        self.pose_thumbs.iter().map(|(name, (_, t))| (name.clone(), t.id())).collect()
+    }
 }

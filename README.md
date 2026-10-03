@@ -102,6 +102,42 @@ window — useful over SSH, and the seed of the PHOTO export path.
 - **Project I/O** — save/load JSON with a schema version and designation-keyed
   parts.
 
+## P1
+
+What `docs` and the P1 brief call Priority A, on branch `p1/priority-a`:
+
+- **Commands** — one table behind the keyboard, the menus, the viewport's
+  right-click menu and the **Cmd+K** palette. One undo history for the model
+  *and* the rig, the pose and the pose library.
+- **Selection** — same colour / type / both, connected (confirmed
+  connections only), submodel, step, step range, visible / hidden, rigid
+  body, joint branch.
+- **Mirror** (X/Y/Z, copy or in place) and **Replace** — previewed as ghosts
+  before Apply; mirrored parts swap for their Left/Right counterpart, and a
+  replace keeps part ids and warns about connectors it loses.
+- **Linked submodels** — duplicate an assembly linked; an edit to one
+  instance is made to every instance as one undo; moving a whole instance
+  moves only it; Release lets one go.
+- **Connections and collisions** — per-pair relations with explanations;
+  an oriented-box and convex-hull narrow phase; collision overlay.
+- **POSE** — High / Medium / Review confidence per joint, locks and axis
+  holds, pose rename / duplicate / notes / thumbnails / hover preview /
+  left-right mirror, and **IK**: name a hand or a foot and drag it.
+- **Large models** — Morton-clustered frustum culling of the model and of
+  shadow casters (a 50,000-part close-up went from 87 ms to 3.5 ms a frame,
+  `stress --closeup`), dynamic resolution, diagnostics.
+- **PHOTO** — a stage of model instances with their own pose and colours,
+  layouts, camera lock and shot variants; **Real Photo** (moulded-plastic
+  shading, clear coat, post-processing, five presets — see
+  `cargo run --release -p litor_photo --example real_photo -- out.png 640 sample`);
+  batch rendering of shots with export presets and file-name templates.
+- **History** — checkpoints plus deltas beside the project, any revision
+  reopened as a new model, thumbnails, a session summary. Nothing is sent
+  anywhere: there is no LEFA service yet.
+
+Not in Priority A and not done: reference images, palettes, HDRI, depth of
+field, occlusion culling, step notes and playback, `.ldr`/`.mpd` export.
+
 ## LDraw library
 
 Optional. Without one the app runs on procedural geometry; with one it uses real

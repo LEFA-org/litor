@@ -135,6 +135,8 @@ pub struct Scene<'a> {
     pub seatable: usize,
     /// Parts no library here has. See [`litor_build::import::MissingPart`].
     pub missing: &'a [litor_build::import::MissingPart],
+    /// A small picture of each saved pose, by name.
+    pub thumbs: &'a std::collections::HashMap<String, egui::TextureId>,
 }
 
 /// Which dock is being drawn.
@@ -156,7 +158,7 @@ pub fn panel(
     scene: Scene<'_>,
     side: Side,
 ) -> Option<PoseAction> {
-    let Scene { rig, pose, library, edits, selection, name_of, seatable, missing } = scene;
+    let Scene { rig, pose, library, edits, selection, name_of, seatable, missing, thumbs } = scene;
     let mut action = None;
 
     egui::ScrollArea::vertical().id_salt(("litor.pose", side)).show(ui, |ui| {
@@ -1084,6 +1086,9 @@ pub fn panel(
             draft.hovered_pose = None;
             for (index, saved) in library.poses.iter().enumerate() {
                 ui.horizontal(|ui| {
+                    if let Some(texture) = thumbs.get(&saved.name) {
+                        ui.add(egui::Image::new((*texture, egui::vec2(48.0, 27.0))).corner_radius(2.0));
+                    }
                     let label = format!("{}  ·  {} joints", saved.name, saved.angles.len());
                     let row = ui
                         .selectable_label(draft.selected_pose == Some(index), label)

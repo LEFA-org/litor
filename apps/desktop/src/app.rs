@@ -480,6 +480,8 @@ pub struct LitorApp {
     sink: litor_build::revision::LocalSink,
     /// This sitting: when it began and what the model was then.
     session: p1history::Session,
+    /// A small picture of each saved pose, and what it was drawn from.
+    pose_thumbs: HashMap<String, ((u64, String), egui::TextureHandle)>,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -643,6 +645,7 @@ impl LitorApp {
             last_side_digest: None,
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
+            pose_thumbs: HashMap::new(),
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -4887,7 +4890,10 @@ impl LitorApp {
     fn pose_dock(&mut self, ui: &mut egui::Ui, side: ui::pose::Side) {
         if side == ui::pose::Side::Left {
             self.dock_title(ui, Tab::Pose.title());
+        } else {
+            self.refresh_pose_thumbnail(ui.ctx());
         }
+        let thumbs = self.pose_thumb_ids();
         let action = Self::dock_section(ui, |ui| {
             ui::pose::panel(
                 ui,
@@ -4901,6 +4907,7 @@ impl LitorApp {
                     selection: self.selection.single(),
                     seatable: self.workspace.seatings().len(),
                     missing: &self.missing_parts,
+                    thumbs: &thumbs,
                     name_of: &|id| {
                         self.workspace.model().get(id).map_or_else(
                             || "?".to_owned(),

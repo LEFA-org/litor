@@ -19,7 +19,7 @@ impl LitorApp {
 
     /// The same, for any pose and any notion of hidden — a shot's own, say,
     /// rendered in a batch without being applied.
-    fn subject_of(
+    pub(super) fn subject_of(
         &self,
         stage: &Stage,
         current: &HashMap<PartInstanceId, litor_model::Transform>,

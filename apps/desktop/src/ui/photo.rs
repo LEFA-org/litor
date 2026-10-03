@@ -176,6 +176,12 @@ pub enum StageAction {
     Recolour(usize, bool),
     /// Fit the camera to everything on the stage.
     Frame,
+    /// One instance per saved pose.
+    PoseSheet,
+    /// One instance per colour.
+    ColorVariants,
+    /// As built beside the pose in `Draft::compare_pose`.
+    Comparison,
 }
 
 /// What the shot list asked for.
@@ -208,6 +214,10 @@ pub struct Draft {
     pub stage_selected: usize,
     /// Shots ticked for the next batch render.
     pub batch: std::collections::BTreeSet<usize>,
+    /// A layout leaves the camera where it is.
+    pub keep_camera: bool,
+    /// The pose a comparison sets beside the model as built.
+    pub compare_pose: Option<String>,
 }
 
 use super::{ACCENT, MUTED};
@@ -746,7 +756,37 @@ fn stage_section(
                     action.stage = Some(StageAction::Layout(layout));
                 }
             }
+            if ui
+                .add_enabled(!poses.is_empty(), egui::Button::new("Pose sheet").small())
+                .on_hover_text("One instance per saved pose")
+                .clicked()
+            {
+                action.stage = Some(StageAction::PoseSheet);
+            }
+            if ui
+                .small_button("Colour variants")
+                .on_hover_text("The main colour swapped for each pinned colour, or a few standard ones")
+                .clicked()
+            {
+                action.stage = Some(StageAction::ColorVariants);
+            }
         });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("litor.stage.compare")
+                .width(110.0)
+                .selected_text(draft.compare_pose.clone().unwrap_or_else(|| "Current pose".into()))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut draft.compare_pose, None, "Current pose");
+                    for name in poses {
+                        ui.selectable_value(&mut draft.compare_pose, Some(name.clone()), name);
+                    }
+                });
+            if ui.small_button("Compare").on_hover_text("As built beside this pose").clicked() {
+                action.stage = Some(StageAction::Comparison);
+            }
+        });
+        ui.checkbox(&mut draft.keep_camera, "Keep camera")
+            .on_hover_text("Lay out without reframing the shot");
 
         let index = draft.stage_selected;
         let Some(inst) = stage.instances.get_mut(index) else { return };
@@ -772,6 +812,22 @@ fn stage_section(
                 for name in poses {
                     if ui.selectable_label(inst.pose.as_deref() == Some(name), name).clicked() {
                         inst.pose = Some(name.clone());
+                        changed = true;
+                    }
+                }
+            });
+        changed |= ui.checkbox(&mut inst.unposed, "As built").on_hover_text("Ignore any pose: the model as it was built").changed();
+        egui::ComboBox::from_id_salt("litor.stage.finish")
+            .width(140.0)
+            .selected_text(inst.material.map_or("Own finish", |f| f.label()))
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(inst.material.is_none(), "Own finish").clicked() {
+                    inst.material = None;
+                    changed = true;
+                }
+                for finish in litor_photo::stage::Finish::ALL {
+                    if ui.selectable_label(inst.material == Some(finish), finish.label()).clicked() {
+                        inst.material = Some(finish);
                         changed = true;
                     }
                 }

@@ -82,7 +82,8 @@ impl LitorApp {
                     let (pose, _) = self.poses.load(index, &self.rig)?;
                     Some(litor_build::rig::pose_transforms(model, &self.rig, &pose))
                 });
-            let posed = named.as_ref().unwrap_or(current);
+            let none = HashMap::new();
+            let posed = if inst.unposed { &none } else { named.as_ref().unwrap_or(current) };
             let place = inst.transform(pivot);
             for part in model.iter() {
                 if hidden(part) || !inst.shows(part.id) {
@@ -112,8 +113,9 @@ impl LitorApp {
                 bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
                 let colour = self.catalog.color(inst.color_of(part.color));
                 grouped.entry(part.part).or_default().push(
-                    litor_render::Instance::new(world.to_cols_array(), colour.linear(), 0)
-                        .with_material(litor_render::material_of(colour.material)),
+                    litor_render::Instance::new(world.to_cols_array(), colour.linear(), 0).with_material(
+                        inst.material.map_or_else(|| litor_render::material_of(colour.material), |f| f.material()),
+                    ),
                 );
             }
         }
@@ -129,16 +131,46 @@ impl LitorApp {
                 let from = Some(self.photo_draft.stage_selected);
                 let spacing = model_size.0 * 1.2;
                 self.photo_draft.stage_selected = self.stage.add_copy(from, spacing);
+                // A layout in use takes the newcomer in.
+                self.stage.relayout(model_size);
+                self.frame_stage();
             }
             StageAction::Remove(index) => {
                 if self.stage.instances.len() > 1 && index < self.stage.instances.len() {
                     self.stage.instances.remove(index);
                     self.photo_draft.stage_selected = 0;
+                    self.stage.relayout(model_size);
+                    self.frame_stage();
                 }
             }
             StageAction::Layout(layout) => {
                 self.stage.layout(layout, model_size);
                 self.status = format!("{} layout.", layout.label());
+                self.frame_stage();
+            }
+            StageAction::PoseSheet => {
+                let names: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
+                self.stage.pose_sheet(&names, model_size);
+                self.photo_draft.stage_selected = 0;
+                self.status = format!("Pose sheet — {} poses.", names.len());
+                self.frame_stage();
+            }
+            StageAction::ColorVariants => {
+                let designation = |p: litor_model::PartId| self.catalog.designation(p).to_owned();
+                let (_, colors) = crate::palettes::of_model(self.workspace.model(), &designation);
+                let main = colors.first().map_or(4, |(c, _)| *c);
+                let pinned = &self.settings.palettes.favourite_colors;
+                // Pinned colours if there are any; otherwise the classic few.
+                let offered: Vec<u16> = if pinned.is_empty() { vec![4, 1, 14, 2, 0] } else { pinned.clone() };
+                self.stage.color_variants(main, &offered, model_size);
+                self.photo_draft.stage_selected = 0;
+                self.status = format!("{} colour variants of {}.", self.stage.instances.len() - 1, self.catalog.color_name(main));
+                self.frame_stage();
+            }
+            StageAction::Comparison => {
+                self.stage.comparison(self.photo_draft.compare_pose.clone(), model_size);
+                self.photo_draft.stage_selected = 0;
+                self.frame_stage();
             }
             StageAction::HideSelected(index) => {
                 let ids: Vec<PartInstanceId> = self.selection.iter().collect();
@@ -174,6 +206,22 @@ impl LitorApp {
             }
         }
         self.stage_changed();
+    }
+
+    /// Fit the camera to the stage after a layout, unless it is locked or
+    /// the builder asked to keep it.
+    fn frame_stage(&mut self) {
+        if self.stage.camera_locked || self.photo_draft.keep_camera {
+            return;
+        }
+        let (_, bounds) = self.photo_instances(&self.stage.clone());
+        if let Some(b) = bounds {
+            let aspect = {
+                let (w, h) = self.renderer.size();
+                w as f32 / h.max(1) as f32
+            };
+            self.camera.frame(Vec3::from(b.min), Vec3::from(b.max), aspect);
+        }
     }
 
     /// The stage changed: it is saved with the document and redrawn.

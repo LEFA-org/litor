@@ -35,6 +35,51 @@ pub struct StageInstance {
     /// Parts this instance leaves out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden: Vec<PartInstanceId>,
+    /// Shown as built, ignoring whatever the model is posed as now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unposed: bool,
+    /// Every part in one finish, whatever its colour says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Finish>,
+}
+
+/// A finish an instance can be given wholesale (PRD §35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Finish {
+    Matte,
+    Glossy,
+    Metallic,
+    Chrome,
+    Pearl,
+    Rubber,
+}
+
+impl Finish {
+    pub const ALL: [Self; 6] = [Self::Matte, Self::Glossy, Self::Metallic, Self::Chrome, Self::Pearl, Self::Rubber];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Matte => "Matte",
+            Self::Glossy => "Glossy",
+            Self::Metallic => "Metallic",
+            Self::Chrome => "Chrome",
+            Self::Pearl => "Pearl",
+            Self::Rubber => "Rubber",
+        }
+    }
+
+    /// The renderer's material class for it.
+    pub fn material(self) -> u32 {
+        use litor_render::material;
+        match self {
+            // Matte plastic reads as rubber-rough; glossy as the usual ABS.
+            Self::Matte | Self::Rubber => material::RUBBER,
+            Self::Glossy => material::SOLID,
+            Self::Metallic => material::METAL,
+            Self::Chrome => material::CHROME,
+            Self::Pearl => material::PEARL,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -52,6 +97,8 @@ impl StageInstance {
             color: None,
             swaps: Vec::new(),
             hidden: Vec::new(),
+            unposed: false,
+            material: None,
         }
     }
 
@@ -87,9 +134,17 @@ pub enum Layout {
     Grid,
     /// Four, turned a quarter each: front, side, back, side.
     Turntable,
+    /// One instance per saved pose, in a grid. See [`Stage::pose_sheet`].
+    PoseSheet,
+    /// One instance per colour, the model's main colour swapped. See
+    /// [`Stage::color_variants`].
+    ColorVariants,
+    /// As built beside a pose. See [`Stage::comparison`].
+    Comparison,
 }
 
 impl Layout {
+    /// The ones that only arrange what is there.
     pub const ALL: [Self; 4] = [Self::SingleHero, Self::Lineup, Self::Grid, Self::Turntable];
 
     pub fn label(self) -> &'static str {
@@ -98,6 +153,9 @@ impl Layout {
             Self::Lineup => "Lineup",
             Self::Grid => "Grid",
             Self::Turntable => "Turntable",
+            Self::PoseSheet => "Pose sheet",
+            Self::ColorVariants => "Colour variants",
+            Self::Comparison => "Comparison",
         }
     }
 }
@@ -112,6 +170,10 @@ pub struct Stage {
     /// leave it alone, so variants are compared in one composition (§38).
     #[serde(default)]
     pub camera_locked: bool,
+    /// The layout last used, so adding or removing an instance can lay them
+    /// out again the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<Layout>,
 }
 
 impl Stage {
@@ -153,6 +215,7 @@ impl Stage {
         if self.instances.is_empty() {
             self.instances.push(StageInstance::new("Main"));
         }
+        self.layout = Some(layout);
         let gap = size.0.max(size.1) * 0.2;
         let (step_x, step_z) = (size.0 + gap, size.1 + gap);
         match layout {
@@ -184,6 +247,16 @@ impl Stage {
                     ];
                 }
             }
+            // These make their own instances; laid out again they are a grid
+            // of whatever they made, or a lineup of two.
+            Layout::PoseSheet | Layout::ColorVariants => {
+                self.layout(Layout::Grid, size);
+                self.layout = Some(layout);
+            }
+            Layout::Comparison => {
+                self.layout(Layout::Lineup, size);
+                self.layout = Some(layout);
+            }
             Layout::Turntable => {
                 while self.instances.len() < 4 {
                     self.add_copy(Some(0), 0.0);
@@ -196,6 +269,47 @@ impl Stage {
                 }
             }
         }
+    }
+}
+
+impl Stage {
+    /// Lay out again in the last layout, after instances came or went.
+    pub fn relayout(&mut self, size: (f32, f32)) {
+        if let Some(layout) = self.layout {
+            self.layout(layout, size);
+        }
+    }
+
+    /// One instance per pose, named after it, in a grid.
+    pub fn pose_sheet(&mut self, poses: &[String], size: (f32, f32)) {
+        if poses.is_empty() {
+            return;
+        }
+        self.instances = poses
+            .iter()
+            .map(|name| StageInstance { pose: Some(name.clone()), ..StageInstance::new(name.clone()) })
+            .collect();
+        self.layout(Layout::PoseSheet, size);
+    }
+
+    /// The model once in its own colours, then once per colour with its
+    /// main colour swapped for it.
+    pub fn color_variants(&mut self, main: u16, colors: &[u16], size: (f32, f32)) {
+        let mut instances = vec![StageInstance::new("Original")];
+        for (i, c) in colors.iter().filter(|c| **c != main).enumerate() {
+            instances.push(StageInstance { swaps: vec![(main, *c)], ..StageInstance::new(format!("Variant {}", i + 1)) });
+        }
+        self.instances = instances;
+        self.layout(Layout::ColorVariants, size);
+    }
+
+    /// The model as built beside the model in a pose.
+    pub fn comparison(&mut self, pose: Option<String>, size: (f32, f32)) {
+        self.instances = vec![
+            StageInstance { unposed: true, ..StageInstance::new("As built") },
+            StageInstance { pose: pose.clone(), ..StageInstance::new(pose.unwrap_or_else(|| "Posed".into())) },
+        ];
+        self.layout(Layout::Comparison, size);
     }
 }
 
@@ -248,6 +362,40 @@ mod tests {
         assert_eq!(inst.color_of(2), 2);
         inst.color = Some(71);
         assert_eq!(inst.color_of(1), 71, "a whole-instance colour wins");
+    }
+
+    #[test]
+    fn a_pose_sheet_is_one_instance_per_pose_and_relays_out() {
+        let mut stage = Stage::default();
+        let poses: Vec<String> = ["Attack", "Flying", "Kneel", "Rest"].map(String::from).to_vec();
+        stage.pose_sheet(&poses, (100.0, 100.0));
+        assert_eq!(stage.instances.len(), 4);
+        assert_eq!(stage.instances[2].pose.as_deref(), Some("Kneel"));
+        let zs: std::collections::HashSet<i32> = stage.instances.iter().map(|i| i.offset[2] as i32).collect();
+        assert_eq!(zs.len(), 2, "two rows of two");
+        stage.add_copy(Some(0), 0.0);
+        stage.relayout((100.0, 100.0));
+        assert_eq!(stage.layout, Some(Layout::PoseSheet), "remembers what it was");
+        let xs: Vec<i32> = stage.instances.iter().map(|i| i.offset[0] as i32).collect();
+        assert!(xs.windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    fn colour_variants_swap_the_main_colour_and_skip_it() {
+        let mut stage = Stage::default();
+        stage.color_variants(4, &[4, 1, 14], (100.0, 50.0));
+        assert_eq!(stage.instances.len(), 3, "the original and two others");
+        assert_eq!(stage.instances[1].color_of(4), 1);
+        assert_eq!(stage.instances[2].color_of(4), 14);
+    }
+
+    #[test]
+    fn a_comparison_is_as_built_beside_the_pose() {
+        let mut stage = Stage::default();
+        stage.comparison(Some("Attack".into()), (100.0, 50.0));
+        assert!(stage.instances[0].unposed);
+        assert_eq!(stage.instances[1].pose.as_deref(), Some("Attack"));
+        assert!(stage.instances[0].offset[0] < stage.instances[1].offset[0]);
     }
 
     #[test]

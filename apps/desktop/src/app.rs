@@ -36,6 +36,7 @@ mod p1photo;
 mod p1history;
 mod p1palette;
 mod p1reference;
+mod p1analyze;
 
 use command::Command;
 
@@ -486,6 +487,12 @@ pub struct LitorApp {
     pose_thumbs: HashMap<String, ((u64, String), egui::TextureHandle)>,
     /// Reference images on planes, saved with the document.
     references: crate::reference::References,
+    /// Weight by rigid body, refreshed with the analysis.
+    bodies: Vec<litor_build::stability::BodyMass>,
+    /// The last "compare poses", and the revision it was worked out at.
+    pose_reports: Option<(u64, Vec<litor_build::stability::PoseReport>)>,
+    /// Paint each body by its share of the weight, in ANALYZE.
+    heatmap: bool,
     /// Two clicks being taken on a reference image, to calibrate it.
     reference_measure: Option<(crate::reference::Plane, Vec<Vec3>)>,
 }
@@ -653,6 +660,9 @@ impl LitorApp {
             session: p1history::Session::default(),
             pose_thumbs: HashMap::new(),
             references: crate::reference::References::default(),
+            bodies: Vec::new(),
+            pose_reports: None,
+            heatmap: false,
             reference_measure: None,
         };
         // The sample needs the real library, so it waits for it. See
@@ -4120,7 +4130,7 @@ impl LitorApp {
             // noise over a model somebody is building.
             (self.tab == Tab::Pose).then_some(self.pose_draft.selected).flatten(),
             self.pose.turned() as u64,
-            self.tab == Tab::Pose && self.pose_draft.show_bodies,
+            (self.tab == Tab::Pose && self.pose_draft.show_bodies) || (self.tab == Tab::Analyze && self.heatmap),
         );
         if self.uploaded_tab != Some(self.tab) {
             self.uploaded_tab = Some(self.tab);
@@ -4150,37 +4160,21 @@ impl LitorApp {
                 through,
             );
             if !dragging {
-                // What the rig measured, handed to the connection graph.
-                // Clips, bars, balls and sockets are not connectors and
-                // cannot honestly be made into them, so this is how ANALYZE
-                // comes to know about them at all.
-                let joined: Vec<litor_build::analyze::Joined> = self
-                    .rig
-                    .links
-                    .iter()
-                    .filter(|l| {
-                        matches!(
-                            l.verdict,
-                            litor_build::rig::LinkVerdict::Rigid
-                                | litor_build::rig::LinkVerdict::Joint
-                                | litor_build::rig::LinkVerdict::Locked
-                        )
-                    })
-                    .map(|l| {
-                        let freedom = match l.verdict {
-                            litor_build::rig::LinkVerdict::Joint => litor_snap::Freedom::Rotate,
-                            _ => litor_snap::Freedom::Fixed,
-                        };
-                        (l.parts.0, l.parts.1, freedom)
-                    })
-                    .collect();
+                let joined = self.joined_links();
                 self.analysis =
                     self.workspace.analyze_posed_with(&self.catalog, &view, &joined);
+                // Weight by body, from the same posed model.
+                self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &self.catalog);
             }
 
             let mut bounds: Option<litor_model::Aabb> = None;
             let mut grouped: HashMap<PartId, Vec<Instance>> = HashMap::new();
             self.future.clear();
+            // Each body's share of the heaviest body's weight, for the
+            // heatmap: the heaviest is hottest.
+            let heaviest = self.bodies.first().map_or(1.0, |b| b.mass_g.max(1e-3));
+            let heat: HashMap<Option<litor_build::rig::SegmentId>, f32> =
+                self.bodies.iter().map(|b| (b.segment, b.mass_g / heaviest)).collect();
             for inst in shown.iter() {
                 let extent = self.catalog.size(inst.part).extent();
                 // One rule, shared with the cursor and the marquee. See
@@ -4213,7 +4207,9 @@ impl LitorApp {
                 // In POSE a builder is looking at the rig, not at the model:
                 // which piece a part belongs to is the thing being judged,
                 // and the model's own colours say nothing about it.
-                let color = if key.9 {
+                let color = if key.9 && self.tab == Tab::Analyze {
+                    heat_color(heat.get(&self.rig.segment_of(inst.id)).copied().unwrap_or(0.0))
+                } else if key.9 {
                     piece_color(self.rig.segment_of(inst.id))
                 } else {
                     self.catalog.color(inst.color).linear()
@@ -4271,6 +4267,7 @@ impl LitorApp {
         let mut lines = self.overlay_lines(placement);
         lines.extend(self.ik_lines());
         lines.extend(self.reference_lines());
+        lines.extend(self.body_lines());
         self.place_references();
         if self.settings.viewport.show_collisions {
             lines.extend(self.collision_lines());
@@ -5297,7 +5294,13 @@ impl eframe::App for LitorApp {
                 Tab::Build => self.right_dock(ui),
                 Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
                 Tab::Analyze => {
-                    let open = Self::dock_section(ui, |ui| {
+                    let reports = self
+                        .pose_reports
+                        .as_ref()
+                        .filter(|(at, _)| *at == self.workspace.revision())
+                        .map(|(_, r)| r.clone());
+                    let mut heatmap = self.heatmap;
+                    let action = Self::dock_section(ui, |ui| {
                         self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
                         ui::analyze::panel(
                             ui,
@@ -5306,10 +5309,19 @@ impl eframe::App for LitorApp {
                             self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
                             self.settings.analyze,
                             &self.build_log,
+                            &self.bodies,
+                            reports.as_deref(),
+                            &mut heatmap,
                         )
                     });
-                    if let Some(revision) = open {
-                        self.ask_open_revision(revision);
+                    if heatmap != self.heatmap {
+                        self.heatmap = heatmap;
+                        self.uploaded = None;
+                    }
+                    match action {
+                        Some(ui::analyze::AnalyzeAction::OpenRevision(revision)) => self.ask_open_revision(revision),
+                        Some(ui::analyze::AnalyzeAction::ComparePoses) => self.compare_poses(),
+                        None => {}
                     }
                 }
                 Tab::Photo => {
@@ -5472,6 +5484,17 @@ fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// Blue for light, through green and yellow, to red for the heaviest.
+fn heat_color(t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let stops = [[0.10, 0.25, 0.90], [0.10, 0.80, 0.40], [0.95, 0.85, 0.15], [0.95, 0.20, 0.10]];
+    let x = t * 3.0;
+    let i = (x.floor() as usize).min(2);
+    let f = x - i as f32;
+    let c: Vec<f32> = (0..3).map(|k| stops[i][k] + (stops[i + 1][k] - stops[i][k]) * f).collect();
+    [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0]
 }
 
 /// A colour for one piece of the rig.
@@ -5689,6 +5712,7 @@ mod tests {
             ("app/p1history.rs", include_str!("app/p1history.rs")),
             ("app/p1palette.rs", include_str!("app/p1palette.rs")),
             ("app/p1reference.rs", include_str!("app/p1reference.rs")),
+            ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

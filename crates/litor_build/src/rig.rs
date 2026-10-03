@@ -3501,6 +3501,46 @@ mod tests {
     }
 
     #[test]
+    fn bodies_split_by_the_rig_and_poses_compare_by_how_far_the_weight_moves() {
+        use crate::stability;
+        let (m, rig, _) = arm();
+        struct Weights;
+        impl crate::analyze::PartMetrics for Weights {
+            fn extent(&self, part: PartId) -> litor_model::Extent {
+                Parts.extent(part)
+            }
+            fn weight_g(&self, _: PartId) -> f32 {
+                1.0
+            }
+            fn has_top_studs(&self, _: PartId) -> bool {
+                true
+            }
+        }
+        let bodies = stability::bodies(&m, &rig, &Weights);
+        assert_eq!(bodies.len(), 3, "shoulder, upper arm, forearm");
+        assert_eq!(bodies.iter().map(|b| b.parts).sum::<usize>(), 7);
+
+        let mut library = PoseLibrary::default();
+        let mut bent = Pose::default();
+        for j in &rig.joints {
+            bent.set(j, [0.6, 0.0, 0.0]);
+        }
+        library.save("Bent", &rig, &bent);
+        let weigh = |moved: &HashMap<PartInstanceId, litor_model::Transform>| {
+            let posed = crate::posed::posed_model(&m, moved);
+            let mut a = crate::Analysis::empty();
+            let pts: Vec<Vec3> = posed.iter().map(|i| i.origin()).collect();
+            a.centre_of_mass = (pts.iter().copied().sum::<Vec3>() / pts.len() as f32).to_array();
+            a
+        };
+        let reports = stability::compare(&m, &rig, &library, &weigh);
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].name, "As built");
+        assert_eq!(reports[0].shift_mm, 0.0);
+        assert!(reports[1].shift_mm > 1.0, "bending the arm moves the weight: {}", reports[1].shift_mm);
+    }
+
+    #[test]
     fn ik_reaches_a_target_the_arm_can_reach() {
         use crate::ik;
         let (m, rig, p) = arm();

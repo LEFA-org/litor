@@ -33,7 +33,10 @@ pub fn panel(
     bounds: Option<([f32; 3], [f32; 3])>,
     units: crate::settings::Analyze,
     log: &[litor_build::revision::BuildLogRecord],
-) -> Option<u64> {
+    bodies: &[litor_build::stability::BodyMass],
+    reports: Option<&[litor_build::stability::PoseReport]>,
+    heatmap: &mut bool,
+) -> Option<AnalyzeAction> {
     let mut open = None;
     egui::ScrollArea::vertical().id_salt("litor.analyze").show(ui, |ui| {
         section(ui, "model");
@@ -188,9 +191,64 @@ pub fn panel(
             );
         });
 
-        section(ui, "distribution");
-        chrome.planned(ui, Tier::P1, |ui| {
-            super::empty_note(ui, "Weight by submodel, once submodels exist.");
+        // PRD §24: where the weight is, body by body — the rig's pieces,
+        // heaviest first, each with its share.
+        section(ui, "weight by body");
+        chrome.live(ui, |ui| {
+            ui.checkbox(heatmap, "Heatmap").on_hover_text("Paint each body by its weight; crosses are each body's centre");
+            let total: f32 = bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
+            for body in bodies.iter().take(8) {
+                kv(
+                    ui,
+                    &format!("{} · {}", body.name, body.parts),
+                    &format!("{:.1} g · {:.0}%", body.mass_g, body.mass_g / total * 100.0),
+                );
+            }
+            if bodies.len() > 8 {
+                super::empty_note(ui, &format!("and {} lighter bodies", bodies.len() - 8));
+            }
+        });
+
+        section(ui, "poses compared");
+        chrome.live(ui, |ui| {
+            if ui
+                .button("Compare poses")
+                .on_hover_text("Weigh the model as built and in every saved pose")
+                .clicked()
+            {
+                open = Some(AnalyzeAction::ComparePoses);
+            }
+            match reports {
+                Some(reports) => {
+                    for r in reports {
+                        let tint = match r.balance {
+                            Balance::Stable => super::GOOD,
+                            Balance::Marginal => super::WARN,
+                            Balance::Unstable => super::BAD,
+                            _ => super::MUTED,
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&r.name).size(11.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {:+.1} mm · moved {:.1} mm",
+                                        r.balance.label(),
+                                        r.margin_mm,
+                                        r.shift_mm
+                                    ))
+                                    .size(11.0)
+                                    .color(tint),
+                                );
+                            });
+                        });
+                        if r.lost > 0 {
+                            super::empty_note(ui, &format!("{} joints of it no longer in the rig", r.lost));
+                        }
+                    }
+                }
+                None => super::empty_note(ui, "Margins and how far the centre of mass moves, pose by pose."),
+            }
         });
 
         section(ui, "history");
@@ -229,7 +287,7 @@ pub fn panel(
                         .on_hover_text("The model as it was at this revision, as a new unsaved model")
                         .clicked()
                     {
-                        open = Some(record.revision);
+                        open = Some(AnalyzeAction::OpenRevision(record.revision));
                     }
                     let s = &record.stats;
                     let mut what = Vec::new();
@@ -275,4 +333,11 @@ pub fn panel(
         );
     });
     open
+}
+
+/// What the ANALYZE panel asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AnalyzeAction {
+    OpenRevision(u64),
+    ComparePoses,
 }

@@ -21,6 +21,7 @@ pub mod mirror;
 pub mod replace;
 pub mod revision;
 pub mod select;
+pub mod stability;
 pub mod unionfind;
 
 pub use analyze::{Analysis, Balance, Connection, PartMetrics};

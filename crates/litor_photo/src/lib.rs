@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 pub mod backdrop;
 pub mod camera;
 pub mod shot;
+pub mod stage;
 pub mod lens;
 pub mod lighting;
 

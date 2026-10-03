@@ -32,6 +32,7 @@ mod palette;
 mod undo;
 mod p1build;
 mod p1pose;
+mod p1photo;
 
 use command::Command;
 
@@ -463,6 +464,10 @@ pub struct LitorApp {
     ik_drag: Option<p1pose::IkDrag>,
     /// Frame timing for the diagnostics and for dynamic resolution.
     frame_clock: FrameClock,
+    /// The model's instances in PHOTO, and the camera lock.
+    stage: litor_photo::stage::Stage,
+    /// The tab the instance buffers were last built for.
+    uploaded_tab: Option<Tab>,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -620,6 +625,8 @@ impl LitorApp {
             pose_preview: None,
             ik_drag: None,
             frame_clock: FrameClock::default(),
+            stage: litor_photo::stage::Stage::default(),
+            uploaded_tab: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -666,6 +673,7 @@ impl LitorApp {
         self.step_totals = None;
         self.active_submodel = None;
         self.future.clear();
+        self.stage = litor_photo::stage::Stage::default();
         self.undo_log.clear(&self.workspace);
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
@@ -677,6 +685,10 @@ impl LitorApp {
     }
 
     fn frame_model(&mut self) {
+        if self.camera_locked() {
+            self.status = "The camera is locked.".into();
+            return;
+        }
         let aspect = {
             let (w, h) = self.renderer.size();
             w as f32 / h.max(1) as f32
@@ -753,20 +765,18 @@ impl LitorApp {
         // Photograph what is on screen. The export used to build its instances
         // from the unposed model, so a model posed for the picture came out
         // standing to attention.
-        let shown = litor_build::posed::posed_model(self.workspace.model(), &self.posed);
+        // The whole stage, each instance posed as it is set: the same
+        // instances the viewport draws. PHOTO honours the step being
+        // reviewed, so "render up to step 8" is the same gesture as looking
+        // at step 8.
+        let subject = self.photo_instances(&self.stage);
         self.export_status = match photo::export(
             &self.device,
             &self.queue,
             &self.catalog,
-            &shown,
+            &subject,
             &self.scene,
             &self.camera,
-            // PHOTO honours the step being reviewed, so "render up to step 8"
-            // is the same gesture as looking at step 8.
-            match self.step_view {
-                StepView::Whole => None,
-                _ => Some(self.current_step),
-            },
             &path,
         ) {
             Ok((w, h)) => format!("Saved {w} × {h} to {}", path.display()),
@@ -1289,7 +1299,14 @@ impl LitorApp {
             |p| self.catalog.designation(p).to_string(),
             &self.poses,
             &self.rig_edits,
-            serde_json::to_value(self.scene).ok(),
+            // The stage rides inside the scene object: older builds read a
+            // scene and ignore a field they do not know.
+            serde_json::to_value(self.scene).ok().map(|mut scene| {
+                if let (Some(object), Ok(stage)) = (scene.as_object_mut(), serde_json::to_value(&self.stage)) {
+                    object.insert("stage".into(), stage);
+                }
+                scene
+            }),
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
         )
     }
@@ -1477,6 +1494,7 @@ impl LitorApp {
         self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.shots.clear();
+        self.stage = litor_photo::stage::Stage::default();
         self.poses = litor_build::rig::PoseLibrary::default();
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.active_submodel = None;
@@ -1530,6 +1548,20 @@ impl LitorApp {
                     self.touched();
                 }
             }
+            ShotAction::Variant(index) => {
+                // The same picture to change one thing in: same camera, and
+                // the camera locked so that it stays the same picture.
+                if let Some(shot) = self.shots.get(index) {
+                    let mut copy = shot.clone();
+                    copy.name = format!("{} variant", shot.name);
+                    let mut stage = copy.stage.take().unwrap_or_else(|| self.stage.clone());
+                    stage.camera_locked = true;
+                    copy.stage = Some(stage);
+                    self.shots.insert(index + 1, copy);
+                    self.touched();
+                    self.shot_action(ShotAction::Apply(index + 1));
+                }
+            }
             ShotAction::Delete(index) => {
                 if index < self.shots.len() {
                     let gone = self.shots.remove(index);
@@ -1539,9 +1571,19 @@ impl LitorApp {
             }
             ShotAction::Apply(index) => {
                 let Some(shot) = self.shots.get(index).cloned() else { return };
+                // With the camera locked, a shot brings back everything but
+                // where the camera stands.
+                let keep = self.stage.camera_locked.then_some(self.scene.camera);
                 self.scene = shot.scene;
+                if let Some(camera) = keep {
+                    self.scene.camera = camera;
+                }
                 self.camera.take_photo_camera(&self.scene.camera);
                 self.camera_written = self.scene.camera;
+                let locked = self.stage.camera_locked;
+                self.stage = shot.stage.clone().unwrap_or_default();
+                self.stage.camera_locked |= locked;
+                self.uploaded = None;
 
                 // Visibility, then the pose. Both are restored by name rather
                 // than by index, so a shot survives the model being edited
@@ -1580,6 +1622,7 @@ impl LitorApp {
                 .filter_map(|(id, angles)| Some((self.rig.joint(id)?.parts, angles)))
                 .collect(),
             hidden: self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect(),
+            stage: (!self.stage.is_plain() || self.stage.camera_locked).then(|| self.stage.clone()),
         }
         .sorted()
     }
@@ -3307,6 +3350,14 @@ impl LitorApp {
             self.last_pointer = Some(pos);
         }
 
+        // A locked camera is the composition variants are compared in.
+        if self.camera_locked() {
+            if response.dragged() || (response.hovered() && scroll.abs() > 0.0) {
+                self.status = "The camera is locked — PHOTO, Camera lock.".into();
+            }
+            self.handle_keys(ui);
+            return;
+        }
         if response.dragged_by(egui::PointerButton::Middle)
             || (shift && response.dragged_by(egui::PointerButton::Secondary))
         {
@@ -4006,6 +4057,10 @@ impl LitorApp {
             self.pose.turned() as u64,
             self.tab == Tab::Pose && self.pose_draft.show_bodies,
         );
+        if self.uploaded_tab != Some(self.tab) {
+            self.uploaded_tab = Some(self.tab);
+            self.uploaded = None;
+        }
         if self.uploaded != Some(key) {
             self.uploaded = Some(key);
             // A drag bumps the revision every frame, and analysis is O(model).
@@ -4102,6 +4157,14 @@ impl LitorApp {
                     .entry(inst.part)
                     .or_default()
                     .push(Instance::new(inst.model_matrix(extent), color, flags));
+            }
+            // PHOTO draws the stage: every instance, posed and coloured its
+            // own way. Everything above — the analysis above all — is about
+            // the one model, and stays so.
+            if self.tab.is_photo() {
+                let (staged, staged_bounds) = self.photo_instances(&self.stage);
+                grouped = staged;
+                bounds = staged_bounds;
             }
             self.renderer
                 .set_instances(&self.device, &self.queue, &self.catalog, &grouped);
@@ -4532,6 +4595,7 @@ impl LitorApp {
         self.active_submodel = None;
         // An imported model is not a project file yet, so Save has to ask.
         self.document = None;
+        self.stage = litor_photo::stage::Stage::default();
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
@@ -4677,6 +4741,11 @@ impl LitorApp {
                 self.held_part = self.rig_edits.root;
                 // A file from before version 8 has no scene, and the default
                 // is what it meant.
+                self.stage = scene
+                    .as_ref()
+                    .and_then(|v| v.get("stage").cloned())
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
                 self.scene = scene
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
@@ -5186,6 +5255,7 @@ impl eframe::App for LitorApp {
                 }),
                 Tab::Photo => {
                     let status = self.export_status.clone();
+                    let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
                     let action = Self::dock_section(ui, |ui| {
                         photo::panel(
                             ui,
@@ -5194,9 +5264,18 @@ impl eframe::App for LitorApp {
                             &mut self.photo_draft,
                             &self.shots,
                             &status,
+                            &mut self.stage,
+                            &poses,
                         )
                     });
-                    if let Some(preset) = action.apply_camera {
+                    if let Some(stage) = action.stage {
+                        self.stage_action(stage);
+                    } else if action.stage_changed {
+                        self.stage_changed();
+                    }
+                    if let Some(preset) = action.apply_camera
+                        && !self.camera_locked()
+                    {
                         self.apply_camera_preset(preset);
                     }
                     if action.export {
@@ -5539,6 +5618,7 @@ mod tests {
             ("app/palette.rs", include_str!("app/palette.rs")),
             ("app/p1build.rs", include_str!("app/p1build.rs")),
             ("app/p1pose.rs", include_str!("app/p1pose.rs")),
+            ("app/p1photo.rs", include_str!("app/p1photo.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

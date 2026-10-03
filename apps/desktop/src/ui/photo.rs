@@ -132,6 +132,24 @@ pub struct PanelAction {
     /// The user asked for the photo to be written out.
     pub export: bool,
     pub shot: Option<ShotAction>,
+    pub stage: Option<StageAction>,
+    /// Something about the stage changed and the picture must be rebuilt.
+    pub stage_changed: bool,
+}
+
+/// What the stage section asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StageAction {
+    /// Another instance, copied from the selected one.
+    Add,
+    Remove(usize),
+    Layout(litor_photo::stage::Layout),
+    /// Leave the parts selected in BUILD out of this instance.
+    HideSelected(usize),
+    /// Recolour an instance in the palette's colour, or give it its own back.
+    Recolour(usize, bool),
+    /// Fit the camera to everything on the stage.
+    Frame,
 }
 
 /// What the shot list asked for.
@@ -143,6 +161,9 @@ pub enum ShotAction {
     /// once, because that is what a shot *is*.
     Apply(usize),
     Duplicate(usize),
+    /// A copy that keeps the camera exactly, with the camera locked, for
+    /// changing the pose or the colours in the same composition.
+    Variant(usize),
     Rename(usize),
     Delete(usize),
 }
@@ -157,6 +178,8 @@ pub struct Draft {
     /// back does not throw them away.
     pub solid: Option<[f32; 3]>,
     pub gradient: Option<([f32; 3], [f32; 3])>,
+    /// The stage instance the controls edit.
+    pub stage_selected: usize,
 }
 
 use super::{ACCENT, MUTED};
@@ -169,6 +192,8 @@ pub fn panel(
     draft: &mut Draft,
     shots: &[litor_photo::Shot],
     status: &str,
+    stage: &mut litor_photo::stage::Stage,
+    poses: &[String],
 ) -> PanelAction {
     let mut action = PanelAction::default();
 
@@ -214,6 +239,13 @@ pub fn panel(
                         if ui.small_button("dup").on_hover_text("Duplicate").clicked() {
                             action.shot = Some(ShotAction::Duplicate(index));
                         }
+                        if ui
+                            .small_button("var")
+                            .on_hover_text("A variant: same camera, locked, for another pose or colour")
+                            .clicked()
+                        {
+                            action.shot = Some(ShotAction::Variant(index));
+                        }
                         if ui.small_button("name").on_hover_text("Rename to the box above").clicked() {
                             draft.renaming = Some(index);
                             draft.shot_name = shot.name.clone();
@@ -230,14 +262,29 @@ pub fn panel(
             );
         }
 
+        heading(ui, "STAGE");
+        stage_section(ui, chrome, stage, draft, poses, &mut action);
+
         heading(ui, "CAMERA");
         chrome.live(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for preset in CameraPreset::ALL {
-                    if ui.button(preset.label()).clicked() {
-                        action.apply_camera = Some(preset);
+            if ui
+                .checkbox(&mut stage.camera_locked, "Camera lock")
+                .on_hover_text("The camera stays put: change poses, colours and what is shown in one composition")
+                .changed()
+            {
+                action.stage_changed = true;
+            }
+        });
+        let locked = stage.camera_locked;
+        chrome.live(ui, |ui| {
+            ui.add_enabled_ui(!locked, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for preset in CameraPreset::ALL {
+                        if ui.button(preset.label()).clicked() {
+                            action.apply_camera = Some(preset);
+                        }
                     }
-                }
+                });
             });
         });
         chrome.live(ui, |ui| {
@@ -257,6 +304,9 @@ pub fn panel(
         ui.add_space(6.0);
         ui.label(RichText::new("Position").color(MUTED).size(11.0));
         chrome.live(ui, |ui| {
+            if locked {
+                ui.disable();
+            }
             ui.horizontal(|ui| {
                 for (label, value) in
                     ["X", "Y", "Z"].into_iter().zip(scene.camera.target.iter_mut())
@@ -453,27 +503,136 @@ pub fn panel(
     action
 }
 
-/// Write the photograph to a PNG at the scene's export resolution.
+/// The stage's instances: which one is being edited, and its controls.
+fn stage_section(
+    ui: &mut egui::Ui,
+    chrome: &Chrome,
+    stage: &mut litor_photo::stage::Stage,
+    draft: &mut Draft,
+    poses: &[String],
+    action: &mut PanelAction,
+) {
+    use litor_photo::stage::{Layout, StageInstance};
+    chrome.live(ui, |ui| {
+        if stage.instances.is_empty() {
+            stage.instances.push(StageInstance::new("Main"));
+        }
+        draft.stage_selected = draft.stage_selected.min(stage.instances.len() - 1);
+        for (index, inst) in stage.instances.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut inst.visible, "").on_hover_text("Shown").changed() {
+                    action.stage_changed = true;
+                }
+                let label = match &inst.pose {
+                    Some(pose) => format!("{} · {pose}", inst.name),
+                    None => inst.name.clone(),
+                };
+                if ui.selectable_label(draft.stage_selected == index, label).clicked() {
+                    draft.stage_selected = index;
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add").on_hover_text("Another instance of the model, beside the others").clicked() {
+                action.stage = Some(StageAction::Add);
+            }
+            if ui
+                .add_enabled(stage.instances.len() > 1, egui::Button::new("Remove"))
+                .clicked()
+            {
+                action.stage = Some(StageAction::Remove(draft.stage_selected));
+            }
+            if ui.button("Frame all").clicked() {
+                action.stage = Some(StageAction::Frame);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for layout in Layout::ALL {
+                if ui.small_button(layout.label()).on_hover_text("Set the instances out and re-space them").clicked() {
+                    action.stage = Some(StageAction::Layout(layout));
+                }
+            }
+        });
+
+        let index = draft.stage_selected;
+        let Some(inst) = stage.instances.get_mut(index) else { return };
+        ui.add_space(4.0);
+        let mut changed = false;
+        changed |= ui.add(egui::TextEdit::singleline(&mut inst.name).desired_width(f32::INFINITY)).changed();
+        ui.horizontal(|ui| {
+            for (label, value) in ["X", "Y", "Z"].into_iter().zip(inst.offset.iter_mut()) {
+                changed |= ui.add(egui::DragValue::new(value).prefix(format!("{label} ")).speed(2.0)).changed();
+            }
+        });
+        changed |= ui
+            .add(egui::Slider::new(&mut inst.yaw_degrees, -180.0..=180.0).suffix("°").text("turn"))
+            .changed();
+        egui::ComboBox::from_id_salt("litor.stage.pose")
+            .width(140.0)
+            .selected_text(inst.pose.clone().unwrap_or_else(|| "Current pose".into()))
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(inst.pose.is_none(), "Current pose").clicked() {
+                    inst.pose = None;
+                    changed = true;
+                }
+                for name in poses {
+                    if ui.selectable_label(inst.pose.as_deref() == Some(name), name).clicked() {
+                        inst.pose = Some(name.clone());
+                        changed = true;
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            if ui.small_button("Recolour").on_hover_text("Every part in the palette's colour").clicked() {
+                action.stage = Some(StageAction::Recolour(index, true));
+            }
+            if (inst.color.is_some() || !inst.swaps.is_empty()) && ui.small_button("Own colours").clicked() {
+                action.stage = Some(StageAction::Recolour(index, false));
+            }
+            if ui
+                .small_button("Hide selected")
+                .on_hover_text("Leave the parts selected in BUILD out of this instance")
+                .clicked()
+            {
+                action.stage = Some(StageAction::HideSelected(index));
+            }
+        });
+        if !inst.hidden.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("{} parts left out", inst.hidden.len())).size(10.0).color(MUTED));
+                if ui.small_button("Show them").clicked() {
+                    inst.hidden.clear();
+                    changed = true;
+                }
+            });
+        }
+        action.stage_changed |= changed;
+    });
+}
+
+/// What a photograph is of: instances grouped by part, and the box around
+/// them. Built by the app from the stage — see `LitorApp::photo_instances`.
+pub type Subject = (
+    std::collections::HashMap<litor_model::PartId, Vec<litor_render::Instance>>,
+    Option<litor_model::Aabb>,
+);
+
+/// Render a photograph to RGBA8 pixels at `size`.
 ///
-/// Renders into its own target rather than the viewport's: a 4K export must not
-/// depend on how big the window happens to be.
-#[allow(clippy::too_many_arguments)]
-pub fn export(
+/// Renders into its own target rather than the viewport's: a 4K export must
+/// not depend on how big the window happens to be. Used by the export, the
+/// batch queue and the pose thumbnails alike.
+pub fn render_photo(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     catalog: &litor_parts::Catalog,
-    model: &litor_model::Model,
+    subject: &Subject,
     scene: &Scene,
     camera: &crate::camera::OrbitCamera,
-    // `through_step`: render the model as it stands at the end of that step.
-    // `None` is the finished model — a photograph of step 8 is a different
-    // picture from a photograph of the build, and both are wanted.
-    through_step: Option<litor_model::StepId>,
-    path: &std::path::Path,
-) -> Result<(u32, u32), String> {
-    use std::collections::HashMap;
-
-    let (width, height) = scene.export_resolution();
+    (width, height): (u32, u32),
+) -> Result<Vec<u8>, String> {
+    let (grouped, bounds) = subject;
+    let Some(b) = bounds else { return Err("nothing to photograph".into()) };
 
     let mut renderer = litor_render::Renderer::new(device);
     renderer.set_show_grid(false);
@@ -481,32 +640,7 @@ pub fn export(
     renderer.set_show_backdrop(true);
     renderer.set_clear_color(scene.clear_color());
     renderer.resize(device, width, height);
-
-    let mut grouped: HashMap<_, Vec<litor_render::Instance>> = HashMap::new();
-    let mut bounds: Option<litor_model::Aabb> = None;
-    let last = through_step.and_then(|s| model.step_index(s));
-    for inst in model.iter() {
-        // Hidden is the builder saying "not in the picture", and a shot that
-        // remembers its hidden parts must come out without them.
-        if inst.hidden {
-            continue;
-        }
-        if let Some(last) = last
-            && model.part_step_index(inst).is_some_and(|index| index > last)
-        {
-            continue;
-        }
-        let size = catalog.size(inst.part).extent();
-        let b = inst.aabb(size);
-        bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
-        grouped.entry(inst.part).or_default().push(litor_render::Instance::new(
-            inst.model_matrix(size),
-            catalog.color(inst.color).linear(),
-            0,
-        ));
-    }
-    let Some(b) = bounds else { return Err("nothing to photograph".into()) };
-    renderer.set_instances(device, queue, catalog, &grouped);
+    renderer.set_instances(device, queue, catalog, grouped);
     renderer.set_photo(scene.render_params(Vec3::from(b.min), Vec3::from(b.max)));
     // Full detail regardless of how the viewport happened to be zoomed.
     renderer.set_detail_scale(f32::MAX);
@@ -528,10 +662,21 @@ pub fn export(
     );
     queue.submit([encoder.finish()]);
 
-    let pixels = renderer
-        .read_pixels(device, queue)
-        .ok_or_else(|| "could not read the frame back".to_owned())?;
+    renderer.read_pixels(device, queue).ok_or_else(|| "could not read the frame back".to_owned())
+}
 
+/// Write the photograph to a file at the scene's export resolution.
+pub fn export(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    catalog: &litor_parts::Catalog,
+    subject: &Subject,
+    scene: &Scene,
+    camera: &crate::camera::OrbitCamera,
+    path: &std::path::Path,
+) -> Result<(u32, u32), String> {
+    let (width, height) = scene.export_resolution();
+    let pixels = render_photo(device, queue, catalog, subject, scene, camera, (width, height))?;
     // What the file is called decides the format, and the scene decides what
     // the file is called — so a path that already says `.webp` wins, which is
     // what a builder who typed it into the save dialog meant.

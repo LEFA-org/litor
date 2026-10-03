@@ -32,11 +32,14 @@ pub struct Shot {
     pub pose: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>,
     /// Parts this shot leaves out.
     pub hidden: Vec<PartInstanceId>,
+    /// The stage it was taken on: every instance, its pose and its colours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<crate::stage::Stage>,
 }
 
 impl Shot {
     pub fn new(name: impl Into<String>, scene: Scene) -> Self {
-        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new() }
+        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new(), stage: None }
     }
 
     /// Sorted, so two saves of one shot write the same bytes.
@@ -58,6 +61,7 @@ mod tests {
             scene: Scene::default(),
             pose: vec![((PartInstanceId(3), PartInstanceId(1)), [0.1, 0.2, 0.3])],
             hidden: vec![PartInstanceId(7)],
+            stage: None,
         };
         let json = serde_json::to_string(&shot).expect("writes");
         let back: Shot = serde_json::from_str(&json).expect("reads");
@@ -67,7 +71,7 @@ mod tests {
     #[test]
     fn sorting_a_shot_is_stable() {
         let make = |pose: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>| {
-            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![] }.sorted()
+            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![], stage: None }.sorted()
         };
         let a = make(vec![
             ((PartInstanceId(5), PartInstanceId(2)), [0.0; 3]),

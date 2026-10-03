@@ -382,10 +382,16 @@ pub fn submodels(
             .id_salt("litor.submodels")
             .max_height((ui.available_height() - 40.0).max(120.0))
             .show(ui, |ui| {
+                // Rows end at the dock's edge. Indented long names used to
+                // make the list wider than the dock, and the dock then laid
+                // itself out past the viewport's edge, which hid its left side.
+                let width = ui.available_width();
+                ui.set_max_width(width);
                 for (id, depth) in &tree {
                     let Some(sub) = model.submodel(*id) else { continue };
                     let parts = model.parts_in(*id);
                     ui.horizontal(|ui| {
+                        ui.set_max_width(width);
                         ui.add_space(*depth as f32 * 12.0);
                         let mut label = if parts == 0 {
                             sub.name.clone()
@@ -395,7 +401,10 @@ pub fn submodels(
                         if let Some(link) = sub.link {
                             label.push_str(&format!("  ·  linked ×{}", model.link_members(link.group).len()));
                         }
-                        if ui.selectable_label(active == Some(*id), label).clicked() {
+                        let row = ui
+                            .add(egui::Button::selectable(active == Some(*id), label.clone()).truncate())
+                            .on_hover_text(label);
+                        if row.clicked() {
                             action = Some(SubmodelAction::Focus(*id));
                         }
                     });

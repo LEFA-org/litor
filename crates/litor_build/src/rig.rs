@@ -2806,6 +2806,46 @@ pub fn control_axes(joint: &Joint) -> Vec<Vec3> {
     }
 }
 
+/// How far apart, in LDU, a joint's pivot and the reflection of its mirror
+/// image may be. Under a stud, so two neighbours are never confused; more than
+/// a few LDU, because an imported model is rarely built to the LDU on both
+/// sides — the sample's legs are 7.8 apart in their reflections.
+pub const MIRROR_NEAR: f32 = 12.0;
+
+/// The plane the rig is symmetric about: which horizontal axis (0 for X,
+/// 2 for Z) and where along it, found from the joints themselves.
+///
+/// The middle of the model's box is not it: a raised wing or a sword held out
+/// to one side moves the box, and the plane then misses the line between the
+/// legs by more than any pair of joints can be told apart by. Instead every
+/// two joints of the same kind that sit level with each other and apart along
+/// an axis vote for the plane halfway between them; the plane most pairs
+/// agree on is the model's left-right line. `None` when nothing pairs up.
+pub fn symmetry_plane(rig: &Rig) -> Option<(usize, f32)> {
+    const LEVEL: f32 = MIRROR_NEAR;
+    let mut votes: std::collections::HashMap<(usize, i64), Vec<f32>> = std::collections::HashMap::new();
+    for (i, a) in rig.joints.iter().enumerate() {
+        for b in &rig.joints[i + 1..] {
+            if a.is_ball() != b.is_ball() {
+                continue;
+            }
+            for axis in [0usize, 2] {
+                let other = 2 - axis;
+                let level = (a.pivot.y - b.pivot.y).abs() <= LEVEL && (a.pivot[other] - b.pivot[other]).abs() <= LEVEL;
+                if level && (a.pivot[axis] - b.pivot[axis]).abs() > LEVEL {
+                    let plane = (a.pivot[axis] + b.pivot[axis]) * 0.5;
+                    // Buckets 4 LDU wide: pairs a hair apart agree.
+                    votes.entry((axis, (plane / 4.0).round() as i64)).or_default().push(plane);
+                }
+            }
+        }
+    }
+    let ((axis, _), planes) = votes.into_iter().max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
+    let mut planes = planes;
+    planes.sort_by(f32::total_cmp);
+    Some((axis, planes[planes.len() / 2]))
+}
+
 /// The same pose, reflected left for right across the plane
 /// `x[axis] = plane`.
 ///
@@ -2826,8 +2866,7 @@ pub fn mirror_pose(
     plane: f32,
     centre_of: &dyn Fn(SegmentId) -> Option<Vec3>,
 ) -> (Pose, usize) {
-    /// How far apart, in LDU, a pivot and the reflection of another may be.
-    const NEAR: f32 = 6.0;
+    const NEAR: f32 = MIRROR_NEAR;
     let reflect = |mut v: Vec3| {
         v[axis] = 2.0 * plane - v[axis];
         v

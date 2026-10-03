@@ -2605,7 +2605,7 @@ impl LitorApp {
         let mut select = None;
         let show_counts = self.settings.steps.show_part_count;
         self.chrome.live(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(260.0).id_salt("steps").show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).id_salt("steps").show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
                 for (index, (id, name, count)) in steps.iter().enumerate() {
                     let open = *id == current;
@@ -2799,7 +2799,12 @@ impl LitorApp {
         theme::label(ui, "inspector");
         ui.add_space(theme::space::XS);
 
-        match self.selection.primary().and_then(|id| self.workspace.model().get(id)).cloned() {
+        let many = self.selection.len() > 1;
+        if many {
+            self.inspect_many(ui);
+        }
+        match self.selection.primary().and_then(|id| self.workspace.model().get(id)).cloned().filter(|_| !many) {
+            None if many => {}
             None => {
                 ui.label(
                     RichText::new("No selection").color(MUTED).size(theme::text::BODY),

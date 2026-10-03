@@ -51,17 +51,23 @@ impl LitorApp {
                 }
             }
             PoseAction::MirrorPose => {
-                // Across the middle of the model, left for right.
-                let Some((min, max)) = self.model_bounds else { return };
-                let plane = (min.x + max.x) * 0.5;
-                let model = self.workspace.model();
+                // Across the rig's own left-right line; the middle of the
+                // model's box only when the joints do not pair up at all.
                 let rig = &self.rig;
+                let (axis, plane) = match litor_build::rig::symmetry_plane(rig) {
+                    Some(found) => found,
+                    None => {
+                        let Some((min, max)) = self.model_bounds else { return };
+                        (0, (min.x + max.x) * 0.5)
+                    }
+                };
+                let model = self.workspace.model();
                 let centre = |seg: litor_build::rig::SegmentId| {
                     let s = rig.segment(seg)?;
                     let pts: Vec<glam::Vec3> = s.parts.iter().filter_map(|id| model.get(*id)).map(|i| i.origin()).collect();
                     (!pts.is_empty()).then(|| pts.iter().copied().sum::<glam::Vec3>() / pts.len() as f32)
                 };
-                let (pose, lost) = litor_build::rig::mirror_pose(rig, &self.pose, 0, plane, &centre);
+                let (pose, lost) = litor_build::rig::mirror_pose(rig, &self.pose, axis, plane, &centre);
                 self.pose = pose;
                 self.refresh_pose();
                 self.status = if lost == 0 {

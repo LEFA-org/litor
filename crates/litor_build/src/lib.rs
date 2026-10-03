@@ -91,6 +91,17 @@ pub struct Collision {
     pub reason: String,
 }
 
+/// What a planned change would collide with. See [`Workspace::add_clashes`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Clashes {
+    /// Parts already in the model that are in the way.
+    pub blockers: Vec<PartInstanceId>,
+    /// Indices of the planned parts that hit something.
+    pub clashing: Vec<usize>,
+    /// Whether the change would be refused: collisions are not allowed.
+    pub blocked: bool,
+}
+
 pub struct Workspace {
     model: Model,
     occ: Occupancy,
@@ -932,6 +943,64 @@ impl Workspace {
         }
     }
 
+    /// What a planned [`Self::add_parts`] would run into, without making
+    /// it: the parts already there that are in the way, and which of the
+    /// planned parts hit something. A preview says so before Apply does.
+    pub fn add_clashes(&self, catalog: &Catalog, parts: &[PartInstance]) -> Clashes {
+        let mut probe = self.occ.clone();
+        let mut out = Clashes::default();
+        for (i, part) in parts.iter().enumerate() {
+            let extent = catalog.size(part.part).extent();
+            // An id nothing has, so the probe does not mistake it for its source.
+            let inst = PartInstance { id: PartInstanceId(u64::MAX - i as u64), ..part.clone() };
+            let blockers = probe.blockers(&inst, extent);
+            if !blockers.is_empty() {
+                out.clashing.push(i);
+                for b in blockers {
+                    if !out.blockers.contains(&b) && self.model.get(b).is_some() {
+                        out.blockers.push(b);
+                    }
+                }
+            }
+            probe.insert(&inst, extent);
+        }
+        out.blockers.sort();
+        out.blocked = !out.clashing.is_empty() && !self.allow_overlap;
+        out
+    }
+
+    /// The same for a planned [`Self::replace_parts`].
+    pub fn replace_clashes(&self, catalog: &Catalog, swaps: &[PartInstance]) -> Clashes {
+        let mut probe = self.occ.clone();
+        let mut out = Clashes::default();
+        let mut changed = Vec::new();
+        for (i, new) in swaps.iter().enumerate() {
+            let Some(old) = self.model.get(new.id) else { continue };
+            if old == new {
+                continue;
+            }
+            probe.remove(old, catalog.size(old.part).extent());
+            changed.push(i);
+        }
+        for i in changed {
+            let new = &swaps[i];
+            let extent = catalog.size(new.part).extent();
+            let blockers = probe.blockers(new, extent);
+            if !blockers.is_empty() {
+                out.clashing.push(i);
+                for b in blockers {
+                    if !out.blockers.contains(&b) {
+                        out.blockers.push(b);
+                    }
+                }
+            }
+            probe.insert(new, extent);
+        }
+        out.blockers.sort();
+        out.blocked = !out.clashing.is_empty() && !self.allow_overlap;
+        out
+    }
+
     /// Place several parts at once — a paste, or a duplicate.
     ///
     /// Ids are handed out fresh: the caller's instances say what to make, not
@@ -1658,6 +1727,35 @@ mod snap_tests {
 mod replace_tests {
     use super::*;
     use litor_model::{Orientation, Pos};
+
+    #[test]
+    fn clashes_are_found_before_apply_and_change_nothing() {
+        let catalog = Catalog::new();
+        let mut ws = Workspace::new();
+        let brick = catalog.find("3001").expect("procedural brick");
+        let id = ws
+            .add_part(&catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+            .expect("room");
+        let here = ws.model().get(id).unwrap().clone();
+        let revision = ws.revision();
+
+        // A copy on top of it, and one well clear of it.
+        let mut clear = here.clone();
+        clear.placement = litor_model::Placement::Grid { pos: Pos::new(200, 0, 0), orient: Orientation::IDENTITY };
+        let clashes = ws.add_clashes(&catalog, &[here.clone(), clear]);
+        assert_eq!(clashes.clashing, vec![0]);
+        assert_eq!(clashes.blockers, vec![id]);
+        assert!(clashes.blocked);
+        assert_eq!(ws.revision(), revision, "a dry run edits nothing");
+        assert_eq!(ws.model().len(), 1);
+
+        ws.set_allow_overlap(true);
+        assert!(!ws.add_clashes(&catalog, &[here.clone()]).blocked, "overlap allowed: warned, not blocked");
+        ws.set_allow_overlap(false);
+
+        // Swapping a part for itself in place runs into nothing.
+        assert!(ws.replace_clashes(&catalog, &[here]).clashing.is_empty());
+    }
 
     #[test]
     fn a_step_note_and_view_undo() {

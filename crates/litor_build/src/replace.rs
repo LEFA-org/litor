@@ -5,7 +5,8 @@
 //!
 //! 1. **Connectors.** A replacement that keeps every stud and pin where the
 //!    old part had one keeps every connection, and that is the question a
-//!    builder replacing a part is really asking.
+//!    builder replacing a part is really asking — without bringing dozens of
+//!    connectors the old part never had.
 //! 2. **Shape.** How much of the old part's box the new one fills, and how
 //!    little it sticks out.
 //! 3. **Category.** A brick for a brick.
@@ -97,9 +98,15 @@ pub fn rank(from_part: PartId, from: &Shape, pool: &[(PartId, Shape)]) -> Vec<Ca
             } else {
                 kept as f32 / total as f32
             };
+            // Keeping the old connectors is not the whole story: a 9 x 9 plate
+            // has every stud a 1 x 5 has, and seventy-six it does not need.
+            // How alike the two sets are, both ways, keeps a far bigger part
+            // from ranking first for having the small one's studs somewhere.
+            let union = total + shape.connectors.len() - kept;
+            let alike = if union == 0 { 1.0 } else { kept as f32 / union as f32 };
             let fit = box_fit(from.bounds, shape.bounds);
             let same_category = shape.category == from.category;
-            let score = 0.6 * connector_share + 0.3 * fit + if same_category { 0.1 } else { 0.0 };
+            let score = 0.4 * connector_share + 0.2 * alike + 0.3 * fit + if same_category { 0.1 } else { 0.0 };
             Candidate { part: *id, kept, total, fit, same_category, score }
         })
         .collect();
@@ -162,6 +169,23 @@ mod tests {
         assert_eq!(ranked[1].part, PartId(3), "connectors outrank category");
         assert_eq!(ranked[2].part, PartId(2));
         assert_eq!(ranked[2].lost(), 2);
+    }
+
+    #[test]
+    fn a_much_bigger_part_with_the_same_studs_does_not_rank_first() {
+        // A 1 x 5: five studs in a row. A 9 x 9 has those five and 76 more,
+        // and is nothing like it; a 1 x 3 keeps three and is the same kind.
+        let from = shape(studs(5), 100.0, 1);
+        let mut nine: Vec<(ConnectorKind, Vec3)> = Vec::new();
+        for x in 0..9 {
+            for z in 0..9 {
+                nine.push((ConnectorKind::Stud, Vec3::new(x as f32 * 20.0, 0.0, z as f32 * 20.0)));
+            }
+        }
+        let big = Shape { connectors: nine, bounds: (Vec3::ZERO, Vec3::new(180.0, 8.0, 180.0)), category: 1 };
+        let pool = vec![(PartId(2), big), (PartId(3), shape(studs(3), 60.0, 1))];
+        let ranked = rank(PartId(1), &from, &pool);
+        assert_eq!(ranked[0].part, PartId(3), "{ranked:?}");
     }
 
     #[test]

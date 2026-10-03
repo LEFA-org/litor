@@ -50,6 +50,8 @@ pub struct Preview {
     /// The workspace revision it was worked out at. A preview of a model
     /// that has since changed is a preview of nothing.
     pub at: u64,
+    /// What it would run into, worked out before Apply rather than by it.
+    pub clashes: litor_build::Clashes,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +279,85 @@ impl LitorApp {
         }
     }
 
+    /// The inspector for a selection of more than one part: what it is made
+    /// of, as a whole. One part's details for a selection of two thousand
+    /// read as if only that one were selected.
+    pub(super) fn inspect_many(&mut self, ui: &mut egui::Ui) {
+        use std::collections::HashMap;
+        let model = self.workspace.model();
+        let mut kinds: HashMap<litor_model::PartId, usize> = HashMap::new();
+        let mut colors: HashMap<u16, usize> = HashMap::new();
+        let mut weight = 0.0f32;
+        let mut steps: Option<(usize, usize)> = None;
+        let mut bounds: Option<litor_model::Aabb> = None;
+        for inst in self.selection.iter().filter_map(|id| model.get(id)) {
+            *kinds.entry(inst.part).or_default() += 1;
+            *colors.entry(inst.color).or_default() += 1;
+            weight += self.catalog.part(inst.part).weight_g;
+            if let Some(i) = model.part_step_index(inst) {
+                steps = Some(steps.map_or((i, i), |(a, b)| (a.min(i), b.max(i))));
+            }
+            let b = inst.aabb(self.catalog.size(inst.part).extent());
+            bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
+        }
+        let n = self.selection.len();
+        crate::theme::titled(
+            ui,
+            &format!("{n} parts selected"),
+            &format!("{} kinds · {} colours", kinds.len(), colors.len()),
+            true,
+        );
+        ui.add_space(crate::theme::space::SM);
+        super::kv(ui, "Weight", &super::format_weight(weight));
+        if let Some(b) = bounds {
+            let size = glam::Vec3::from(b.max) - glam::Vec3::from(b.min);
+            super::kv(ui, "Size", &format!("{:.0} × {:.0} studs, {:.0} plates", size.x / 20.0, size.z / 20.0, size.y / 8.0));
+        }
+        if let Some((a, b)) = steps {
+            let name = |i: usize| model.steps().get(i).map_or_else(|| format!("{}", i + 1), |s| s.name.clone());
+            super::kv(ui, "Steps", &if a == b { name(a) } else { format!("{} — {}", name(a), name(b)) });
+        }
+        // The colours, most used first.
+        let mut colors: Vec<(u16, usize)> = colors.into_iter().collect();
+        colors.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+            for (code, count) in colors.iter().take(24) {
+                let c = self.catalog.color(*code);
+                super::swatch(ui, c.rgb, c.alpha, false, 16.0)
+                    .on_hover_text(format!("{} · {count} part(s)", self.catalog.color_name(*code)));
+            }
+        });
+        // And the kinds of part, most used first.
+        let mut kinds: Vec<(litor_model::PartId, usize)> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.0.cmp(&b.0.0)));
+        // One truncated line each: a long part name must not widen the dock.
+        for (part, count) in kinds.iter().take(6) {
+            let name = &self.catalog.part(*part).name;
+            ui.add(
+                egui::Label::new(egui::RichText::new(format!("×{count}  {name}")).size(crate::theme::text::BODY))
+                    .truncate(),
+            )
+            .on_hover_text(name);
+        }
+        if kinds.len() > 6 {
+            crate::ui::hint(ui, &format!("and {} more kinds", kinds.len() - 6));
+        }
+        ui.add_space(8.0);
+        let mut run = None;
+        ui.horizontal(|ui| {
+            if ui.button("Hide").clicked() {
+                run = Some(Command::Hide);
+            }
+            if ui.button("Delete").clicked() {
+                run = Some(Command::Delete);
+            }
+        });
+        if let Some(command) = run {
+            self.run(command);
+        }
+    }
+
     /// Work out a mirror of the selection and show it, waiting for Apply.
     pub(super) fn mirror_selection(&mut self, axis: Axis, copy: bool) {
         // A copy goes to the other side of the model; a mirror in place turns
@@ -326,9 +407,16 @@ impl LitorApp {
             plane.label(),
             twice as f32 / 2.0
         );
+        let clashes = if copy {
+            self.workspace.add_clashes(&self.catalog, &parts)
+        } else {
+            self.workspace.replace_clashes(&self.catalog, &parts)
+        };
+        Self::clash_notes(&clashes, &mut notes);
         Some(Preview {
             title,
             notes,
+            clashes,
             ghosts: parts.clone(),
             apply: if copy {
                 PreviewApply::Add { parts, sources: ids }
@@ -340,8 +428,32 @@ impl LitorApp {
         })
     }
 
+    /// Say what a preview runs into, beside its other notes.
+    fn clash_notes(clashes: &litor_build::Clashes, notes: &mut Vec<(String, bool)>) {
+        if clashes.clashing.is_empty() {
+            return;
+        }
+        let what = format!(
+            "{} part(s) would sit inside {} part(s) already there",
+            clashes.clashing.len(),
+            clashes.blockers.len()
+        );
+        notes.push((
+            if clashes.blocked {
+                format!("{what} — Apply is blocked. Choose another plane or part, or set collisions to Warn.")
+            } else {
+                format!("{what} — they will overlap.")
+            },
+            true,
+        ));
+    }
+
     /// Carry out what is being previewed.
     pub(super) fn apply_preview(&mut self) {
+        if self.preview.as_ref().is_some_and(|p| p.clashes.blocked) {
+            self.status = "Blocked — the preview collides with parts already there; see the note above it.".into();
+            return;
+        }
         let Some(preview) = self.preview.take() else { return };
         match preview.apply {
             PreviewApply::Add { parts, sources } => {
@@ -421,7 +533,13 @@ impl LitorApp {
                                 }
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.button("Apply").on_hover_text("Enter").clicked() {
+                                let blocked = preview.clashes.blocked;
+                                if ui
+                                    .add_enabled(!blocked, egui::Button::new("Apply"))
+                                    .on_hover_text("Enter")
+                                    .on_disabled_hover_text("It would collide — see the note")
+                                    .clicked()
+                                {
                                     apply = true;
                                 }
                                 if ui.button("Cancel").on_hover_text("Esc").clicked() {
@@ -448,11 +566,15 @@ impl LitorApp {
         preview
             .ghosts
             .iter()
-            .map(|inst| {
+            .enumerate()
+            .map(|(i, inst)| {
                 let extent = self.catalog.size(inst.part).extent();
                 let mut color = self.catalog.color(inst.color).linear();
                 color[3] = self.settings.viewport.ghost_opacity.max(0.45);
-                (inst.part, litor_render::Instance::new(inst.model_matrix(extent), color, 0))
+                // The ones that would collide are drawn as invalid: red.
+                let flags =
+                    if preview.clashes.clashing.contains(&i) { litor_render::FLAG_INVALID } else { 0 };
+                (inst.part, litor_render::Instance::new(inst.model_matrix(extent), color, flags))
             })
             .collect()
     }
@@ -532,7 +654,10 @@ impl LitorApp {
         } else if to.total > 0 {
             notes.push((format!("Every connector kept ({} of {})", to.kept, to.total), false));
         }
+        let clashes = self.workspace.replace_clashes(&self.catalog, &swaps);
+        Self::clash_notes(&clashes, &mut notes);
         Some(Preview {
+            clashes,
             title: format!(
                 "Replace {} part(s) with {} {}",
                 swaps.len(),

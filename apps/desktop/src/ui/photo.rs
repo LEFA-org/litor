@@ -405,9 +405,11 @@ pub fn panel(
             .response
             .on_hover_text("What the camera looks at, in LDU");
             ui.horizontal(|ui| {
+                // The camera's own limits: a narrower range here clamped the
+                // distance every frame and undid any framing past it.
                 ui.add(
                     egui::DragValue::new(&mut scene.camera.distance)
-                        .range(40.0..=4000.0)
+                        .range(crate::camera::OrbitCamera::MIN_DISTANCE..=crate::camera::OrbitCamera::MAX_DISTANCE)
                         .speed(4.0)
                         .prefix("dist "),
                 );

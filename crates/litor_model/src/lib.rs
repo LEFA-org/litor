@@ -1195,16 +1195,34 @@ impl Model {
     }
 
     /// Empty the model, keeping one step to build into.
+    /// Empty, as a new model is: no parts, one step, no assemblies but the
+    /// model itself. Part ids keep counting, so nothing that remembered an
+    /// old id can mistake a new part for it.
     pub fn clear(&mut self) {
-        self.instances.clear();
-        self.steps = vec![Step { id: StepId::FIRST, name: "Step 1".into(), note: String::new(), camera: None }];
-        self.next_step = 1;
+        let next_id = self.next_id;
+        *self = Self::new();
+        self.next_id = next_id;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_forgets_assemblies_and_steps_but_not_ids() {
+        let mut m = Model::new();
+        let sub = m.allocate_submodel_id();
+        m.insert_submodel(Submodel { id: sub, name: "Arm".into(), parent: Some(SubmodelId::ROOT), link: None });
+        m.add_step("Two");
+        let id = m.allocate_id();
+        m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        m.clear();
+        assert!(m.is_empty());
+        assert_eq!(m.submodels().len(), 1, "only the model itself");
+        assert_eq!(m.steps().len(), 1);
+        assert!(m.allocate_id() > id, "ids are not handed out twice");
+    }
 
     const BRICK_2X4: GridSize = GridSize::new(4, 3, 2);
 

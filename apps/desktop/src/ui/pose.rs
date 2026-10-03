@@ -586,6 +586,7 @@ pub fn panel(
                     egui::ScrollArea::vertical()
                         .id_salt("litor.pose.why")
                         .max_height(160.0)
+                        .min_scrolled_height(160.0)
                         .show(ui, |ui| {
                             for link in links {
                                 let other = if link.parts.0 == part { link.parts.1 } else { link.parts.0 };
@@ -674,6 +675,11 @@ pub fn panel(
                 egui::ScrollArea::vertical()
                     .id_salt("litor.pose.joints")
                     .max_height(220.0)
+                    // Its full height even near the bottom of the panel. A
+                    // nested list sized by what is left of the view shrank to
+                    // two rows there, and the panel had nothing more to
+                    // scroll, so the rest of the joints could not be reached.
+                    .min_scrolled_height(220.0)
                     .show(ui, |ui| {
                         // In tree order and indented, because a joint's place in
                         // the chain is what tells you what it will carry: turning
@@ -714,285 +720,288 @@ pub fn panel(
 
         // The right dock opens with what it is about, which is the design's
         // rule for it: no title strip, just the name of the thing in hand.
-        let Some(selected) = draft.selected.and_then(|id| rig.joint(id)) else {
-            crate::theme::titled(ui, "No joint", "pick one on the left", true);
-            return;
-        };
-        let carries = rig
-            .segment(selected.child)
-            .map(|s| s.name.as_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or(selected.port.label())
-            .to_owned();
-        crate::theme::titled(
-            ui,
-            &carries,
-            &format!("{} parts", rig.moved_by(selected.id).len()),
-            true,
-        );
-        section(ui, "joint");
-        chrome.live(ui, |ui| {
-            let p = selected.pivot;
-            ui.label(
-                RichText::new(format!(
-                    "{} · pivot {:.0}, {:.0}, {:.0}",
-                    selected.port.label(),
-                    p.x,
-                    p.y,
-                    p.z
-                ))
-                .color(super::MUTED)
-                .size(11.0),
+        // The joint's own controls when one is picked; the pose, reach and
+        // library below are about the whole model and are always there.
+        if let Some(selected) = draft.selected.and_then(|id| rig.joint(id)) {
+            let carries = rig
+                .segment(selected.child)
+                .map(|s| s.name.as_str())
+                .filter(|n| !n.is_empty())
+                .unwrap_or(selected.port.label())
+                .to_owned();
+            crate::theme::titled(
+                ui,
+                &carries,
+                &format!("{} parts", rig.moved_by(selected.id).len()),
+                true,
             );
-            // Normally the socket holds still and the ball swings. When both
-            // halves of a joint share a name and neither says which it is,
-            // the larger side is anchored instead — a guess, and the one most
-            // likely to hold the wrong end of the model.
-            if selected.anchored_by_size {
-                ui.label(
-                    RichText::new("Neither half says which is the socket — the larger side is held")
-                        .color(super::WARN)
-                        .size(10.0),
-                );
-            }
-            let (level, why) = selected.confidence(rig);
-            ui.label(
-                RichText::new(format!("Confidence {} — {why}", level.label()))
-                    .color(if level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED })
-                    .size(10.0),
-            );
-            let mut checked = selected.checked;
-            if ui
-                .checkbox(&mut checked, "Looks right")
-                .on_hover_text("Mark this joint as checked; it stops being listed for review")
-                .changed()
-            {
-                action = Some(PoseAction::MarkChecked(selected.id, checked));
-            }
-
-            let mut angles = pose.get(selected.id).map(f32::to_degrees);
-            let mut changed = false;
-            // A ball turns three ways; everything else turns about its own
-            // axis, and offering three sliders for one degree of freedom would
-            // be offering two controls that do nothing.
-            // Named for the joint's own frame, because that is what they
-            // turn about: two swings across the stalk and a twist along it.
-            let labels: &[&str] =
-                if selected.is_ball() { &["Tilt", "Swing", "Twist"] } else { &["Angle"] };
-            if selected.is_ball() {
-                ui.label(
-                    RichText::new(
-                        "Measured on the part it is bolted to, and drawn on the joint: \
-                         red tilt, green swing, blue twist",
-                    )
-                    .color(super::MUTED)
-                    .size(10.0),
-                );
-            }
-            for (index, label) in labels.iter().enumerate() {
-                // A ball's twist is not held to the cone its swing is — see
-                // [`litor_build::rig::Joint::limits_of`] — so each control
-                // asks for its own.
-                let limits = selected.limits_of(index);
-                let (lo, hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-                let mut slider = egui::Slider::new(&mut angles[index], lo..=hi)
-                    .suffix("°")
-                    .text(*label);
-                // A ratcheted joint holds only where it clicks, so the slider
-                // moves the same way rather than letting go of a value the
-                // joint will not keep.
-                if let Some(step) = limits.step {
-                    slider = slider.step_by(step.to_degrees() as f64);
-                }
-                changed |= ui.add(slider).changed();
-            }
-            if changed {
-                action = Some(PoseAction::Turn(selected.id, angles.map(f32::to_radians)));
-            }
-            ui.horizontal(|ui| {
-                if ui.button("Straighten").clicked() {
-                    action = Some(PoseAction::ResetJoint(selected.id));
-                }
-                let carries = rig
-                    .segment(selected.child)
-                    .map(|s| s.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_default();
+            section(ui, "joint");
+            chrome.live(ui, |ui| {
+                let p = selected.pivot;
                 ui.label(
                     RichText::new(format!(
-                        "moves {}{} parts",
-                        if carries.is_empty() { String::new() } else { format!("{carries}, ") },
-                        rig.moved_by(selected.id).len()
+                        "{} · pivot {:.0}, {:.0}, {:.0}",
+                        selected.port.label(),
+                        p.x,
+                        p.y,
+                        p.z
                     ))
                     .color(super::MUTED)
-                    .size(10.0),
+                    .size(11.0),
                 );
-            });
-        });
-
-        // Where it turns and about what. Auto-rigging derives both from the
-        // parts' geometry, and on an unusual fit it can be wrong in a way
-        // that is obvious in the viewport and impossible to argue with from
-        // a slider — so both are editable, and both are kept.
-        section(ui, "where it turns");
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Kind").color(super::MUTED).size(11.0));
-                egui::ComboBox::from_id_salt("litor.pose.port")
-                    .width(110.0)
-                    .selected_text(selected.port.label())
-                    .show_ui(ui, |ui| {
-                        for kind in Port::ALL {
-                            if ui
-                                .selectable_label(kind == selected.port, kind.label())
-                                .clicked()
-                            {
-                                action = Some(PoseAction::SetPort(selected.id, kind));
-                            }
-                        }
-                    });
-            });
-
-            let mut pivot = selected.pivot;
-            let mut moved = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Pivot").color(super::MUTED).size(11.0));
-                for k in 0..3 {
-                    moved |= ui
-                        .add(egui::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
-                        .changed();
+                // Normally the socket holds still and the ball swings. When both
+                // halves of a joint share a name and neither says which it is,
+                // the larger side is anchored instead — a guess, and the one most
+                // likely to hold the wrong end of the model.
+                if selected.anchored_by_size {
+                    ui.label(
+                        RichText::new("Neither half says which is the socket — the larger side is held")
+                            .color(super::WARN)
+                            .size(10.0),
+                    );
                 }
-            });
-            if moved {
-                action = Some(PoseAction::SetPivot(selected.id, pivot));
-            }
+                let (level, why) = selected.confidence(rig);
+                ui.label(
+                    RichText::new(format!("Confidence {} — {why}", level.label()))
+                        .color(if level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED })
+                        .size(10.0),
+                );
+                let mut checked = selected.checked;
+                if ui
+                    .checkbox(&mut checked, "Looks right")
+                    .on_hover_text("Mark this joint as checked; it stops being listed for review")
+                    .changed()
+                {
+                    action = Some(PoseAction::MarkChecked(selected.id, checked));
+                }
 
-            // A ball turns in three axes, so there is no one line to set.
-            if !selected.is_ball() {
-                let mut axis = selected.axis;
-                let mut turned = false;
+                let mut angles = pose.get(selected.id).map(f32::to_degrees);
+                let mut changed = false;
+                // A ball turns three ways; everything else turns about its own
+                // axis, and offering three sliders for one degree of freedom would
+                // be offering two controls that do nothing.
+                // Named for the joint's own frame, because that is what they
+                // turn about: two swings across the stalk and a twist along it.
+                let labels: &[&str] =
+                    if selected.is_ball() { &["Tilt", "Swing", "Twist"] } else { &["Angle"] };
+                if selected.is_ball() {
+                    ui.label(
+                        RichText::new(
+                            "Measured on the part it is bolted to, and drawn on the joint: \
+                             red tilt, green swing, blue twist",
+                        )
+                        .color(super::MUTED)
+                        .size(10.0),
+                    );
+                }
+                for (index, label) in labels.iter().enumerate() {
+                    // A ball's twist is not held to the cone its swing is — see
+                    // [`litor_build::rig::Joint::limits_of`] — so each control
+                    // asks for its own.
+                    let limits = selected.limits_of(index);
+                    let (lo, hi) = (limits.min.to_degrees(), limits.max.to_degrees());
+                    let mut slider = egui::Slider::new(&mut angles[index], lo..=hi)
+                        .suffix("°")
+                        .text(*label);
+                    // A ratcheted joint holds only where it clicks, so the slider
+                    // moves the same way rather than letting go of a value the
+                    // joint will not keep.
+                    if let Some(step) = limits.step {
+                        slider = slider.step_by(step.to_degrees() as f64);
+                    }
+                    changed |= ui.add(slider).changed();
+                }
+                if changed {
+                    action = Some(PoseAction::Turn(selected.id, angles.map(f32::to_radians)));
+                }
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Axis").color(super::MUTED).size(11.0));
+                    if ui.button("Straighten").clicked() {
+                        action = Some(PoseAction::ResetJoint(selected.id));
+                    }
+                    let carries = rig
+                        .segment(selected.child)
+                        .map(|s| s.name.clone())
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!(
+                            "moves {}{} parts",
+                            if carries.is_empty() { String::new() } else { format!("{carries}, ") },
+                            rig.moved_by(selected.id).len()
+                        ))
+                        .color(super::MUTED)
+                        .size(10.0),
+                    );
+                });
+            });
+
+            // Where it turns and about what. Auto-rigging derives both from the
+            // parts' geometry, and on an unusual fit it can be wrong in a way
+            // that is obvious in the viewport and impossible to argue with from
+            // a slider — so both are editable, and both are kept.
+            section(ui, "where it turns");
+            chrome.live(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Kind").color(super::MUTED).size(11.0));
+                    egui::ComboBox::from_id_salt("litor.pose.port")
+                        .width(110.0)
+                        .selected_text(selected.port.label())
+                        .show_ui(ui, |ui| {
+                            for kind in Port::ALL {
+                                if ui
+                                    .selectable_label(kind == selected.port, kind.label())
+                                    .clicked()
+                                {
+                                    action = Some(PoseAction::SetPort(selected.id, kind));
+                                }
+                            }
+                        });
+                });
+
+                let mut pivot = selected.pivot;
+                let mut moved = false;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Pivot").color(super::MUTED).size(11.0));
                     for k in 0..3 {
-                        turned |= ui
-                            .add(
-                                egui::DragValue::new(&mut axis[k])
-                                    .speed(0.02)
-                                    .range(-1.0..=1.0),
-                            )
+                        moved |= ui
+                            .add(egui::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
                             .changed();
                     }
                 });
-                if turned && axis.length_squared() > 1e-6 {
-                    action = Some(PoseAction::SetAxis(selected.id, axis.normalize()));
+                if moved {
+                    action = Some(PoseAction::SetPivot(selected.id, pivot));
                 }
-            }
 
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Does not move")
-                    .on_hover_text("Weld this joint shut — the two pieces become one")
-                    .clicked()
-                {
-                    action = Some(PoseAction::Weld(selected.id));
-                }
-                let key = litor_build::rig::pair(selected.parts.0, selected.parts.1);
-                let tuned = edits.tuning.contains_key(&key)
-                    || edits.cuts.iter().any(|(k, _)| *k == key);
-                if tuned && ui.button("Forget my changes").clicked() {
-                    action = Some(PoseAction::Forget(selected.id));
-                }
-            });
-        });
-
-        section(ui, "limits");
-        chrome.live(ui, |ui| {
-            if selected.is_ball() {
-                ui.label(
-                    RichText::new("The cone a ball swings in. Its twist is free whatever this says")
-                        .color(super::MUTED)
-                        .size(10.0),
-                );
-            }
-            let mut limits = selected.limits;
-            let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-            let mut edited = ui
-                .add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least"))
-                .changed();
-            edited |= ui
-                .add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most"))
-                .changed();
-
-            let mut ratchets = limits.step.is_some();
-            let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
-            ui.horizontal(|ui| {
-                edited |= ui
-                    .checkbox(&mut ratchets, "Clicks every")
-                    .on_hover_text("A click hinge holds sixteen positions in a turn")
-                    .changed();
-                edited |= ui
-                    .add_enabled(
-                        ratchets,
-                        egui::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
-                    )
-                    .changed();
-            });
-            if edited {
-                limits.min = lo.to_radians();
-                limits.max = hi.to_radians();
-                limits.step = ratchets.then(|| step.to_radians());
-                action = Some(PoseAction::SetLimits(selected.id, limits));
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .button(format!("Usual for a {}", selected.port.label()))
-                    .clicked()
-                {
-                    action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
-                }
-                if ui.button("Free").on_hover_text("Turns any amount either way").clicked() {
-                    action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
-                }
-            });
-
-            let mut locked = selected.locked;
-            if ui
-                .checkbox(&mut locked, "Locked")
-                .on_hover_text("Held at its built angle; still a joint, so unlocking gives it back")
-                .changed()
-            {
-                action = Some(PoseAction::SetLocked(selected.id, locked));
-            }
-            if selected.is_ball() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Hold").color(super::MUTED).size(11.0));
-                    for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
-                        let mut held = selected.axis_locked[k];
-                        if ui.checkbox(&mut held, name).changed() {
-                            action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
+                // A ball turns in three axes, so there is no one line to set.
+                if !selected.is_ball() {
+                    let mut axis = selected.axis;
+                    let mut turned = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Axis").color(super::MUTED).size(11.0));
+                        for k in 0..3 {
+                            turned |= ui
+                                .add(
+                                    egui::DragValue::new(&mut axis[k])
+                                        .speed(0.02)
+                                        .range(-1.0..=1.0),
+                                )
+                                .changed();
                         }
+                    });
+                    if turned && axis.length_squared() > 1e-6 {
+                        action = Some(PoseAction::SetAxis(selected.id, axis.normalize()));
+                    }
+                }
+
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Does not move")
+                        .on_hover_text("Weld this joint shut — the two pieces become one")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::Weld(selected.id));
+                    }
+                    let key = litor_build::rig::pair(selected.parts.0, selected.parts.1);
+                    let tuned = edits.tuning.contains_key(&key)
+                        || edits.cuts.iter().any(|(k, _)| *k == key);
+                    if tuned && ui.button("Forget my changes").clicked() {
+                        action = Some(PoseAction::Forget(selected.id));
                     }
                 });
-                let mut limited = selected.twist.is_some();
-                let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
-                let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
-                let mut edited = ui.checkbox(&mut limited, "Limit the twist").changed();
-                if limited {
-                    edited |= ui.add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
-                    edited |= ui.add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+            });
+
+            section(ui, "limits");
+            chrome.live(ui, |ui| {
+                if selected.is_ball() {
+                    ui.label(
+                        RichText::new("The cone a ball swings in. Its twist is free whatever this says")
+                            .color(super::MUTED)
+                            .size(10.0),
+                    );
                 }
+                let mut limits = selected.limits;
+                let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
+                let mut edited = ui
+                    .add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least"))
+                    .changed();
+                edited |= ui
+                    .add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most"))
+                    .changed();
+
+                let mut ratchets = limits.step.is_some();
+                let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
+                ui.horizontal(|ui| {
+                    edited |= ui
+                        .checkbox(&mut ratchets, "Clicks every")
+                        .on_hover_text("A click hinge holds sixteen positions in a turn")
+                        .changed();
+                    edited |= ui
+                        .add_enabled(
+                            ratchets,
+                            egui::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
+                        )
+                        .changed();
+                });
                 if edited {
-                    let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
-                    action = Some(PoseAction::SetTwist(selected.id, limits));
+                    limits.min = lo.to_radians();
+                    limits.max = hi.to_radians();
+                    limits.step = ratchets.then(|| step.to_radians());
+                    action = Some(PoseAction::SetLimits(selected.id, limits));
                 }
-            }
-        });
-        super::empty_note(
-            ui,
-            "Defaults are conventions, not measurements: the library records \
-             nothing about how far a joint swings. A click hinge's 22.5° is \
-             the exception — that is what a click is.",
-        );
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(format!("Usual for a {}", selected.port.label()))
+                        .clicked()
+                    {
+                        action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
+                    }
+                    if ui.button("Free").on_hover_text("Turns any amount either way").clicked() {
+                        action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
+                    }
+                });
+
+                let mut locked = selected.locked;
+                if ui
+                    .checkbox(&mut locked, "Locked")
+                    .on_hover_text("Held at its built angle; still a joint, so unlocking gives it back")
+                    .changed()
+                {
+                    action = Some(PoseAction::SetLocked(selected.id, locked));
+                }
+                if selected.is_ball() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Hold").color(super::MUTED).size(11.0));
+                        for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
+                            let mut held = selected.axis_locked[k];
+                            if ui.checkbox(&mut held, name).changed() {
+                                action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
+                            }
+                        }
+                    });
+                    let mut limited = selected.twist.is_some();
+                    let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
+                    let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
+                    let mut edited = ui.checkbox(&mut limited, "Limit the twist").changed();
+                    if limited {
+                        edited |= ui.add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
+                        edited |= ui.add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+                    }
+                    if edited {
+                        let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
+                        action = Some(PoseAction::SetTwist(selected.id, limits));
+                    }
+                }
+            });
+            super::empty_note(
+                ui,
+                "Defaults are conventions, not measurements: the library records \
+                 nothing about how far a joint swings. A click hinge's 22.5° is \
+                 the exception — that is what a click is.",
+            );
+
+        } else {
+            crate::theme::titled(ui, "No joint", "pick one on the left, or click a part", true);
+        }
 
         section(ui, "pose");
         chrome.live(ui, |ui| {

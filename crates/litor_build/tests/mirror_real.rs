@@ -37,3 +37,54 @@ fn a_brick_is_symmetric_and_a_wing_has_a_counterpart() {
     assert_eq!(out.parts[0].part, left);
     assert!(out.parts[0].placement.grid().is_some(), "the mirrored wing stays on the grid");
 }
+
+#[test]
+fn a_pose_mirrors_across_the_rigs_own_left_right_line() {
+    use litor_build::rig::{Pose, mirror_pose, symmetry_plane};
+    let catalog = litor_parts::Catalog::shared();
+    if catalog.find("3001").is_none() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    let workspace = litor_build::demo::sample(catalog).workspace;
+    let rig = workspace.rig(catalog);
+    let (axis, plane) = symmetry_plane(&rig).expect("the sample is symmetric");
+    // How many joints find a mirror image across a plane.
+    let paired = |axis: usize, plane: f32| {
+        rig.joints
+            .iter()
+            .filter(|j| {
+                let mut t = j.pivot;
+                t[axis] = 2.0 * plane - t[axis];
+                rig.joints.iter().any(|m| m.is_ball() == j.is_ball() && m.pivot.distance(t) <= litor_build::rig::MIRROR_NEAR)
+            })
+            .count()
+    };
+    let (lo, hi) = workspace
+        .model()
+        .iter()
+        .map(|i| i.aabb(catalog.size(i.part).extent()))
+        .fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x.min[0]), b.max(x.max[0])));
+    let by_rig = paired(axis, plane);
+    let by_box = paired(0, (lo + hi) * 0.5);
+    eprintln!("plane on axis {axis} at {plane:.1}: {by_rig} joints pair up; the box's middle pairs {by_box}");
+    assert!(by_rig >= by_box);
+    assert!(by_rig * 2 >= rig.joints.len(), "most joints have a mirror image");
+
+    // A turned joint that has a pair carries its turn to it.
+    let joint = rig
+        .joints
+        .iter()
+        .find(|j| {
+            let mut t = j.pivot;
+            t[axis] = 2.0 * plane - t[axis];
+            rig.joints.iter().any(|m| m.id != j.id && m.is_ball() == j.is_ball() && m.pivot.distance(t) <= litor_build::rig::MIRROR_NEAR)
+        })
+        .expect("a paired joint");
+    let mut pose = Pose::default();
+    pose.set(joint, [0.3, 0.0, 0.0]);
+    let centre = |_| None;
+    let (mirrored, lost) = mirror_pose(&rig, &pose, axis, plane, &centre);
+    assert_eq!(lost, 0);
+    assert!(rig.joints.iter().any(|m| m.id != joint.id && mirrored.get(m.id)[0] != 0.0), "the pair turned");
+}

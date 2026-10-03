@@ -29,8 +29,9 @@ impl Default for OrbitCamera {
 }
 
 impl OrbitCamera {
-    const MIN_DISTANCE: f32 = 40.0;
-    const MAX_DISTANCE: f32 = 4000.0;
+    pub const MIN_DISTANCE: f32 = 40.0;
+    /// Far enough back for a stage of several large models side by side.
+    pub const MAX_DISTANCE: f32 = 10_000.0;
     /// Stop just short of the poles so `up` never degenerates.
     const MAX_PITCH: f32 = std::f32::consts::FRAC_PI_2 - 0.03;
 
@@ -74,7 +75,7 @@ impl OrbitCamera {
     /// depth buffer's precision on the first few units. The camera is clamped
     /// to [`Self::MIN_DISTANCE`], so it can afford to start much further out.
     const NEAR: f32 = 4.0;
-    const FAR: f32 = 12_000.0;
+    const FAR: f32 = 30_000.0;
 
     // The near plane has to stay clear of the closest the camera can orbit,
     // or the model clips as you zoom in. Checked at compile time.
@@ -181,18 +182,34 @@ impl OrbitCamera {
     /// aspect ratio because the projection's field of view is vertical.
     pub fn frame(&mut self, min: Vec3, max: Vec3, aspect: f32) {
         self.target = (min + max) * 0.5;
-        let extent = (max - min) * 0.5;
-        let half_fov = (self.fov_y * 0.5).tan().max(1e-3);
-
-        let vertical = extent.y.max(1.0) / half_fov;
-        let horizontal = extent.x.max(extent.z).max(1.0) / (half_fov * aspect.max(0.1));
-        // Stand off by part of the model's own size so the near face is not
-        // clipped when the camera swings round to the long axis. Padding by the
-        // full diagonal would double the distance for a long, flat row.
-        let standoff = extent.max_element() * 0.5;
-
-        self.distance = ((vertical.max(horizontal) + standoff) * 1.15)
-            .clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
+        // Fit the box's corners exactly, from where the camera is looking.
+        // A size-only estimate ignores perspective: a long lineup seen at an
+        // angle brings its near end much closer to the eye than its middle,
+        // and that end left the frame. The box's corners already stand well
+        // clear of most models, so the margin is small.
+        let tan_v = (self.fov_y * 0.5).tan().max(1e-3) * 0.95;
+        let tan_h = tan_v * aspect.max(0.1);
+        let back = (self.eye() - self.target).normalize_or(Vec3::Z);
+        let right = Vec3::Y.cross(back).normalize_or(Vec3::X);
+        let up = back.cross(right);
+        let perspective = self.projection == litor_photo::Projection::Perspective;
+        let mut need: f32 = 1.0;
+        for i in 0..8 {
+            let corner = Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            );
+            let v = corner - self.target;
+            // How far the corner sits toward the eye: it needs that much more.
+            let toward = if perspective { v.dot(back) } else { 0.0 };
+            need = need.max(toward + v.dot(right).abs() / tan_h).max(toward + v.dot(up).abs() / tan_v);
+            if perspective {
+                // And never so close that the near corner is behind the near plane.
+                need = need.max(toward + Self::NEAR * 4.0);
+            }
+        }
+        self.distance = need.clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
     }
 }
 
@@ -227,7 +244,7 @@ mod tests {
         for _ in 0..500 {
             c.zoom(-1000.0);
         }
-        assert!(c.distance <= 4000.0);
+        assert!(c.distance <= OrbitCamera::MAX_DISTANCE);
     }
 
     #[test]
@@ -251,6 +268,41 @@ mod tests {
         let mut c = OrbitCamera::default();
         c.frame(Vec3::new(0.0, 0.0, 0.0), Vec3::new(100.0, 50.0, 100.0), 1.5);
         assert_eq!(c.target, Vec3::new(50.0, 25.0, 50.0));
+    }
+
+    #[test]
+    fn every_corner_of_a_framed_box_is_on_screen_from_any_angle() {
+        let boxes = [
+            (Vec3::new(0.0, 0.0, 0.0), Vec3::new(100.0, 50.0, 100.0)),
+            // A lineup of three models: long, and seen at an angle.
+            (Vec3::new(-1500.0, 0.0, -200.0), Vec3::new(1500.0, 900.0, 200.0)),
+            (Vec3::new(-50.0, 0.0, -2000.0), Vec3::new(50.0, 40.0, 2000.0)),
+        ];
+        for (min, max) in boxes {
+            for yaw in [-2.5f32, -0.9, 0.0, 0.7, 2.0] {
+                for pitch in [-0.3f32, 0.2, 0.55, 1.2] {
+                    for aspect in [0.5625f32, 1.0, 1.78, 2.4] {
+                        let mut c = OrbitCamera { yaw, pitch, ..OrbitCamera::default() };
+                        c.frame(min, max, aspect);
+                        let vp = c.view_projection(aspect);
+                        for i in 0..8 {
+                            let p = Vec3::new(
+                                if i & 1 == 0 { min.x } else { max.x },
+                                if i & 2 == 0 { min.y } else { max.y },
+                                if i & 4 == 0 { min.z } else { max.z },
+                            );
+                            let clip = vp * p.extend(1.0);
+                            assert!(clip.w > 0.0, "corner behind the camera");
+                            let ndc = clip.truncate() / clip.w;
+                            assert!(
+                                ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0,
+                                "corner {p} off screen at yaw {yaw} pitch {pitch} aspect {aspect}: {ndc}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

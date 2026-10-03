@@ -520,6 +520,8 @@ pub struct Effector {
     pub label: String,
     /// How many joints above it may turn.
     pub chain: u8,
+    /// Held where it is while another effector is dragged.
+    pub pinned: bool,
 }
 
 impl RigEdits {

@@ -3978,6 +3978,9 @@ impl LitorApp {
             | PoseAction::AddEffector(_)
             | PoseAction::RemoveEffector(_)
             | PoseAction::SetChain(..)
+            | PoseAction::TogglePin(_)
+            | PoseAction::Plant(_)
+            | PoseAction::Nudge(_)
             | PoseAction::ArmIk(_) => self.pose_action_p1(action),
             PoseAction::Bake => {
                 let moved = self.posed.len();
@@ -4028,6 +4031,9 @@ impl LitorApp {
             PoseAction::ArmIk(_) => return None,
             PoseAction::AddEffector(_) | PoseAction::RemoveEffector(_) => ("effector", 0),
             PoseAction::SetChain(i, _) => ("chain length", *i as u64 + 1),
+            PoseAction::TogglePin(_) => ("pin effector", 0),
+            PoseAction::Plant(_) => ("plant on ground", 0),
+            PoseAction::Nudge(_) => ("move effector", 0),
         })
     }
 

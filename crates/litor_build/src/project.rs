@@ -101,6 +101,9 @@ pub struct SavedRigEdits {
     /// `[part, label, chain]` — parts to pull the model by. Version 9 on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effectors: Vec<(u64, String, u8)>,
+    /// The effectors held still while another is dragged, by part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<u64>,
 }
 
 impl SavedRigEdits {
@@ -389,6 +392,7 @@ pub fn to_json_full(
                 },
                 root: edits.root.map(|r| r.0),
                 effectors: edits.effectors.iter().map(|e| (e.part.0, e.label.clone(), e.chain)).collect(),
+                pinned: edits.effectors.iter().filter(|e| e.pinned).map(|e| e.part.0).collect(),
             }
         },
         doc_id: None,
@@ -668,7 +672,12 @@ pub fn from_json_full(
             .effectors
             .iter()
             .filter_map(|(part, label, chain)| {
-                Some(crate::rig::Effector { part: at_one(*part)?, label: label.clone(), chain: *chain })
+                Some(crate::rig::Effector {
+                    part: at_one(*part)?,
+                    label: label.clone(),
+                    chain: *chain,
+                    pinned: file.rig.pinned.contains(part),
+                })
             })
             .collect(),
     };
@@ -777,6 +786,10 @@ mod tests {
         edits.tune(ids[0], ids[1]).axis = Some(glam::Vec3::X);
         edits.tune(ids[0], ids[1]).limits =
             Some(crate::rig::Limits { min: -0.5, max: 0.5, step: Some(0.25) });
+        edits.effectors = vec![
+            crate::rig::Effector { part: ids[0], label: "Hand L".into(), chain: 3, pinned: true },
+            crate::rig::Effector { part: ids[1], label: "Foot R".into(), chain: 2, pinned: false },
+        ];
 
         let json = to_json_with(&m, "tuned", |_| "3001".into(), &PoseLibrary::default(), &edits);
         let (back, _, _, loaded) =
@@ -791,6 +804,8 @@ mod tests {
         assert_eq!(tuning.axis, Some(glam::Vec3::X));
         assert_eq!(tuning.limits.map(|l| (l.min, l.max, l.step)), Some((-0.5, 0.5, Some(0.25))));
         assert_eq!(tuning.pivot, None, "nothing was said about the pivot");
+        let effectors: Vec<_> = loaded.effectors.iter().map(|e| (e.part, e.label.as_str(), e.chain, e.pinned)).collect();
+        assert_eq!(effectors, vec![(back_ids[0], "Hand L", 3, true), (back_ids[1], "Foot R", 2, false)]);
     }
 
     #[test]

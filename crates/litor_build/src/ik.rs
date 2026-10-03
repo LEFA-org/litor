@@ -16,6 +16,8 @@
 //! reaches. A target out of reach leaves the arm pointing at it rather than
 //! leaving it where it was or going wild.
 
+use std::collections::HashSet;
+
 use glam::{Mat4, Quat, Vec3};
 
 use crate::rig::{Joint, JointId, Pose, Rig, SegmentId};
@@ -122,6 +124,100 @@ pub fn solve(
     chain: usize,
     root: Option<SegmentId>,
 ) -> Solution {
+    solve_holding(rig, pose, segment, point, goal, chain, root, &HashSet::new())
+}
+
+/// A point on a segment to be put somewhere.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Target {
+    pub segment: SegmentId,
+    /// The point, where the model was built.
+    pub point: Vec3,
+    pub goal: Vec3,
+    /// How many joints above it may turn.
+    pub chain: usize,
+}
+
+/// A solve that also held other effectors where they were.
+#[derive(Debug, Clone)]
+pub struct Pinned {
+    pub solution: Solution,
+    /// How far each pin ended from where it was held, in LDU, in order.
+    pub pins: Vec<f32>,
+}
+
+/// Move `primary` to its goal, then put each pin back at its own goal using
+/// only joints that cannot move the primary — none on the primary's path
+/// from the root. So pulling a hand with a long chain turns the body, and a
+/// pinned foot or the other hand turns its own limb to stay where it was.
+pub fn solve_pinned(rig: &Rig, pose: &Pose, primary: &Target, pins: &[Target], root: Option<SegmentId>) -> Pinned {
+    let mut solution = solve(rig, pose, primary.segment, primary.point, primary.goal, primary.chain, root);
+    let held: HashSet<JointId> = path_to(rig, primary.segment).into_iter().collect();
+    let mut distances = Vec::with_capacity(pins.len());
+    for pin in pins {
+        let fixed = solve_holding(rig, &solution.pose, pin.segment, pin.point, pin.goal, pin.chain, root, &held);
+        solution.pose = fixed.pose;
+        distances.push(fixed.distance);
+    }
+    Pinned { solution, pins: distances }
+}
+
+/// Where the goal is that puts an effector's lowest point on the ground:
+/// straight down (or up) by however far that point is off it.
+pub fn ground_goal(effector: Vec3, lowest_y: f32, ground_y: f32) -> Vec3 {
+    effector - Vec3::Y * (lowest_y - ground_y)
+}
+
+/// Stand an effector's part on the ground at `ground_y`, holding the pins.
+///
+/// Turning a limb turns the part on its end too, so the corner that is
+/// lowest moves as it goes down: measure, solve, measure again, a few times.
+#[allow(clippy::too_many_arguments)]
+pub fn plant(
+    rig: &Rig,
+    pose: &Pose,
+    model: &litor_model::Model,
+    extent_of: &dyn Fn(litor_model::PartId) -> litor_model::Extent,
+    part: litor_model::PartInstanceId,
+    target: &Target,
+    pins: &[Target],
+    root: Option<SegmentId>,
+    ground_y: f32,
+) -> Option<Pinned> {
+    let lowest = |pose: &Pose| {
+        let moved = crate::rig::pose_transforms(model, rig, pose);
+        let posed = crate::posed::posed_model(model, &moved);
+        let inst = posed.get(part)?;
+        Some(inst.aabb(extent_of(inst.part)).min[1])
+    };
+    let mut current = pose.clone();
+    let mut out = None;
+    for _ in 0..3 {
+        let off = lowest(&current)?;
+        if out.is_some() && (off - ground_y).abs() < 0.5 {
+            break;
+        }
+        let now = effector_position(rig, &current, target.segment, target.point);
+        let goal = ground_goal(now, off, ground_y);
+        let solved = solve_pinned(rig, &current, &Target { goal, ..*target }, pins, root);
+        current = solved.solution.pose.clone();
+        out = Some(solved);
+    }
+    out
+}
+
+/// [`solve`], leaving the joints in `hold` as they are.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_holding(
+    rig: &Rig,
+    pose: &Pose,
+    segment: SegmentId,
+    point: Vec3,
+    goal: Vec3,
+    chain: usize,
+    root: Option<SegmentId>,
+    hold: &HashSet<JointId>,
+) -> Solution {
     let path = path_to(rig, segment);
     // The joints that may turn: the last `chain` of the path, and only those
     // below the root if one was named.
@@ -133,7 +229,7 @@ pub fn solve(
         None => 0,
     };
     let start = path.len().saturating_sub(chain).max(floor);
-    let movable: Vec<usize> = (start..path.len()).collect();
+    let movable: Vec<usize> = (start..path.len()).filter(|i| !hold.contains(&path[*i])).collect();
 
     let mut current = pose.clone();
     let distance_of = |p: &Pose| effector_position(rig, p, segment, point).distance(goal);
@@ -217,4 +313,17 @@ pub fn tip_of(rig: &Rig, segment: SegmentId, origin_of: &dyn Fn(litor_model::Par
             let d = |p: &Vec3| pivot.map_or(0.0, |v| p.distance(v));
             d(a).total_cmp(&d(b))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ground_goal_drops_the_lowest_point_onto_the_ground() {
+        let g = ground_goal(Vec3::new(10.0, 50.0, -3.0), 32.0, 0.0);
+        assert_eq!(g, Vec3::new(10.0, 18.0, -3.0));
+        // A foot through the floor comes up.
+        assert_eq!(ground_goal(Vec3::new(0.0, 5.0, 0.0), -4.0, 0.0), Vec3::new(0.0, 9.0, 0.0));
+    }
 }

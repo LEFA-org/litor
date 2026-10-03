@@ -20,6 +20,8 @@ pub struct IkDrag {
     plane: (glam::Vec3, glam::Vec3),
     goal: glam::Vec3,
     reached: bool,
+    /// The other effectors held where they were when the drag began.
+    pins: Vec<litor_build::ik::Target>,
 }
 
 impl LitorApp {
@@ -86,7 +88,7 @@ impl LitorApp {
                     .unwrap_or("Target")
                     .to_owned();
                 self.rig_edits.effectors.retain(|e| e.part != part);
-                self.rig_edits.effectors.push(litor_build::rig::Effector { part, label: label.clone(), chain: 3 });
+                self.rig_edits.effectors.push(litor_build::rig::Effector { part, label: label.clone(), chain: 3, pinned: false });
                 self.pose_draft.ik_armed = Some(self.rig_edits.effectors.len() - 1);
                 self.touched();
                 self.status = format!("{label} set — drag it in the viewport.");
@@ -105,6 +107,48 @@ impl LitorApp {
                 }
             }
             PoseAction::ArmIk(index) => self.pose_draft.ik_armed = index,
+            PoseAction::TogglePin(index) => {
+                if let Some(e) = self.rig_edits.effectors.get_mut(index) {
+                    e.pinned = !e.pinned;
+                    self.status = format!("{} {}.", e.label, if e.pinned { "pinned — it stays put while others move" } else { "unpinned" });
+                    self.touched();
+                }
+            }
+            PoseAction::Plant(index) => {
+                let Some(effector) = self.rig_edits.effectors.get(index).cloned() else { return };
+                let Some((target, _)) = self.effector_now(&effector) else {
+                    self.status = "That part is in no piece of the rig — re-rig first.".into();
+                    return;
+                };
+                let pins = self.pins(index);
+                let root = self.held_part.and_then(|p| self.rig.segment_of(p));
+                let extent_of = |p| self.catalog.size(p).extent();
+                let Some(planted) = litor_build::ik::plant(
+                    &self.rig,
+                    &self.pose,
+                    self.workspace.model(),
+                    &extent_of,
+                    effector.part,
+                    &target,
+                    &pins,
+                    root,
+                    0.0,
+                ) else {
+                    return;
+                };
+                self.pose = planted.solution.pose;
+                self.refresh_pose();
+                let status = format!("{} planted on the ground", effector.label);
+                self.pose_draft.ik_status = status.clone();
+                self.status = status;
+            }
+            PoseAction::Nudge(index) => {
+                let Some(effector) = self.rig_edits.effectors.get(index).cloned() else { return };
+                let Some((_, now)) = self.effector_now(&effector) else { return };
+                // A stud is 20 LDU, used for up as well: 1.2 is a brick.
+                let [x, y, z] = self.pose_draft.ik_nudge;
+                self.ik_reach(index, now + glam::Vec3::new(x, y, z) * 20.0, "moved");
+            }
             _ => {}
         }
     }
@@ -159,6 +203,14 @@ impl LitorApp {
             return false;
         };
         let view_proj = self.camera.view_projection(aspect);
+        if self.ik_drag.is_none()
+            && response.clicked()
+            && response.ctx.input(|i| i.modifiers.shift)
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let ray = self.ray_at(pos, rect, view_proj);
+            return self.ik_reach_click(index, &ray);
+        }
         if self.ik_drag.is_none() && response.drag_started_by(egui::PointerButton::Primary) {
             let Some(segment) = self.rig.segment_of(effector.part) else {
                 self.status = "That part is in no piece of the rig — re-rig first.".into();
@@ -176,6 +228,7 @@ impl LitorApp {
                 plane: (now, normal),
                 goal: now,
                 reached: true,
+                pins: self.pins(index),
             });
         }
         let Some(mut drag) = self.ik_drag.take() else { return false };
@@ -193,8 +246,8 @@ impl LitorApp {
             if let Some(goal) = super::plane_hit(&ray, drag.plane.0, drag.plane.1) {
                 drag.goal = goal;
                 let root = self.held_part.and_then(|p| self.rig.segment_of(p));
-                let solved =
-                    litor_build::ik::solve(&self.rig, &drag.start, drag.segment, drag.point, goal, drag.chain, root);
+                let target = litor_build::ik::Target { segment: drag.segment, point: drag.point, goal, chain: drag.chain };
+                let solved = litor_build::ik::solve_pinned(&self.rig, &drag.start, &target, &drag.pins, root).solution;
                 drag.reached = solved.reach == litor_build::ik::Reach::Reached;
                 self.pose = solved.pose;
                 self.refresh_pose();
@@ -206,6 +259,75 @@ impl LitorApp {
             }
         }
         self.ik_drag = Some(drag);
+        true
+    }
+
+    /// Where an effector's point is now: its body, the point as built, and
+    /// the point as posed.
+    fn effector_now(&self, effector: &litor_build::rig::Effector) -> Option<(litor_build::ik::Target, glam::Vec3)> {
+        let segment = self.rig.segment_of(effector.part)?;
+        let point = self.workspace.model().get(effector.part)?.origin();
+        let now = litor_build::ik::effector_position(&self.rig, &self.pose, segment, point);
+        Some((litor_build::ik::Target { segment, point, goal: now, chain: effector.chain as usize }, now))
+    }
+
+    /// Every pinned effector but `except`, held where it is now.
+    fn pins(&self, except: usize) -> Vec<litor_build::ik::Target> {
+        self.rig_edits
+            .effectors
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| *i != except && e.pinned)
+            .filter_map(|(_, e)| self.effector_now(e).map(|(t, _)| t))
+            .collect()
+    }
+
+    /// Solve effector `index` to `goal` with the pins held, as one undoable
+    /// step, and say how it went.
+    fn ik_reach(&mut self, index: usize, goal: glam::Vec3, what: &str) {
+        let Some(effector) = self.rig_edits.effectors.get(index).cloned() else { return };
+        let Some((mut target, _)) = self.effector_now(&effector) else {
+            self.status = "That part is in no piece of the rig — re-rig first.".into();
+            return;
+        };
+        target.goal = goal;
+        let pins = self.pins(index);
+        let root = self.held_part.and_then(|p| self.rig.segment_of(p));
+        let solved = litor_build::ik::solve_pinned(&self.rig, &self.pose, &target, &pins, root);
+        self.pose = solved.solution.pose;
+        self.refresh_pose();
+        let slipped = solved.pins.iter().filter(|d| **d > litor_build::ik::REACHED).count();
+        let mut status = if solved.solution.reach == litor_build::ik::Reach::Reached {
+            format!("{} {what}", effector.label)
+        } else {
+            format!("{} {what} — {:.0} LDU short, as near as its joints allow", effector.label, solved.solution.distance)
+        };
+        if slipped > 0 {
+            status.push_str(&format!("; {slipped} pin(s) could not hold"));
+        }
+        self.pose_draft.ik_status = status.clone();
+        self.status = status;
+    }
+
+    /// Shift-click with an effector armed: reach for the point clicked, on
+    /// the model as it is posed.
+    fn ik_reach_click(&mut self, index: usize, ray: &litor_build::pick::Ray) -> bool {
+        let posed = litor_build::posed::posed_model(self.workspace.model(), &self.posed);
+        let effector_part = self.rig_edits.effectors.get(index).map(|e| e.part);
+        let hit = litor_build::pick::pick_exact_where(
+            &posed,
+            |p| self.catalog.size(p).extent(),
+            |p| Some(self.catalog.mesh(p)),
+            ray,
+            // Not the hand itself: reaching for where it already is.
+            |inst| Some(inst.id) != effector_part && !inst.hidden,
+        );
+        let Some(hit) = hit else {
+            self.status = "Nothing there to reach for.".into();
+            return true;
+        };
+        self.side_edit("reach", 0);
+        self.ik_reach(index, ray.origin + ray.dir * hit.t, "reached for it");
         true
     }
 

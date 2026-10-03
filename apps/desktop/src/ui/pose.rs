@@ -78,6 +78,12 @@ pub enum PoseAction {
     SetChain(usize, u8),
     /// Which effector a drag in the viewport moves, if any.
     ArmIk(Option<usize>),
+    /// Hold an effector where it is while others are dragged, or let it go.
+    TogglePin(usize),
+    /// Bring an effector down (or up) until it stands on the ground.
+    Plant(usize),
+    /// Move an effector by `Draft::ik_nudge`, in studs.
+    Nudge(usize),
 }
 
 /// What an effector can be called. The last is for anything else.
@@ -119,6 +125,9 @@ pub struct Draft {
     pub ik_label: usize,
     /// What the last drag came to, for the panel.
     pub ik_status: String,
+    /// How far Move by takes the armed effector, in studs: right, up, toward
+    /// the front.
+    pub ik_nudge: [f32; 3],
 }
 
 /// Everything the panel reads and does not change.
@@ -1047,10 +1056,39 @@ pub fn panel(
                     {
                         action = Some(PoseAction::SetChain(index, chain));
                     }
+                    if ui
+                        .selectable_label(effector.pinned, "pin")
+                        .on_hover_text("Held where it is while another is dragged")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::TogglePin(index));
+                    }
+                    if ui.small_button("Plant").on_hover_text("Down (or up) until it stands on the ground").clicked() {
+                        action = Some(PoseAction::Plant(index));
+                    }
                     if ui.small_button("Remove").clicked() {
                         action = Some(PoseAction::RemoveEffector(index));
                     }
                 });
+            }
+            if let Some(index) = draft.ik_armed.filter(|i| *i < edits.effectors.len()) {
+                ui.horizontal(|ui| {
+                    for (axis, label) in ["X ", "Y ", "Z "].iter().enumerate() {
+                        ui.add(egui::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
+                    }
+                    if ui
+                        .small_button("Move by")
+                        .on_hover_text("Move the armed effector this many studs: right, up, toward the front")
+                        .clicked()
+                    {
+                        action = Some(PoseAction::Nudge(index));
+                    }
+                });
+                ui.label(
+                    RichText::new("Drag the armed one; Shift-click a surface to reach for it")
+                        .size(10.0)
+                        .color(super::MUTED),
+                );
             }
             if !draft.ik_status.is_empty() {
                 ui.label(RichText::new(&draft.ik_status).size(10.0).color(super::MUTED));

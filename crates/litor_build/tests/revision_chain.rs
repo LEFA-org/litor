@@ -45,6 +45,7 @@ fn a_session_becomes_ops_with_the_names_the_brief_asks_for() {
             DeltaOp::TransformPart { .. } => "TRANSFORM_PART",
             DeltaOp::ChangeColor { .. } => "CHANGE_COLOR",
             DeltaOp::ChangeStep { .. } => "CHANGE_STEP",
+            _ => "MARKER",
         })
         .collect();
     assert_eq!(
@@ -128,4 +129,57 @@ fn a_chain_can_be_walked_backwards() {
         }
     }
     assert_eq!(w.model().len(), 0, "walking the chain back empties the model");
+}
+
+#[test]
+fn an_old_revision_comes_back_from_a_checkpoint_and_deltas() {
+    use litor_build::revision::{BuildLogRecord, BuildStats, reconstruct};
+    let c = catalog();
+    let brick = c.find("3001").expect("a brick");
+    let name = |p| c.designation(p).to_owned();
+    let mut w = Workspace::new();
+    let first = w.model().first_step();
+
+    // Three saves, a checkpoint at the first.
+    let mut log: Vec<BuildLogRecord> = Vec::new();
+    let mut heads = Vec::new();
+    let mut snapshots = std::collections::HashMap::new();
+    for round in 0..3 {
+        for x in 0..2 {
+            w.add_part(&c, brick, 4, Pos::from_cells(round * 10 + x * 5, 0, 0), Orientation::IDENTITY, first)
+                .expect("places");
+        }
+        if round == 2 {
+            let gone: Vec<_> = w.model().iter().take(1).map(|i| i.id).collect();
+            w.remove_parts(&c, &gone);
+        }
+        let delta: Vec<DeltaOp> = w.take_journal().iter().flat_map(|e| revision::to_delta(e, &name)).collect();
+        let checkpoint = (round == 0).then(|| {
+            let json = litor_build::project::to_json(w.model(), "m", name);
+            snapshots.insert("cp".to_owned(), json);
+            "cp".to_owned()
+        });
+        log.push(BuildLogRecord {
+            revision: round as u64 + 1,
+            parent: (round > 0).then_some(round as u64),
+            at: 0,
+            note: String::new(),
+            thumbnail: None,
+            stats: BuildStats::of(&delta),
+            delta,
+            checkpoint,
+        });
+        heads.push(w.model().clone());
+    }
+    let snapshot = |n: &str| {
+        let json = snapshots.get(n).ok_or("missing")?;
+        litor_build::project::from_json(json, |d| c.find(d), |p| c.size(p).extent())
+            .map(|(m, _)| m)
+            .map_err(|e| e.to_string())
+    };
+    for target in 1..=3u64 {
+        let got = reconstruct(&log, target, &snapshot, &|d| c.find(d)).expect("rebuilds");
+        let want = &heads[target as usize - 1];
+        assert!(revision::diff(&got, want, &name).is_empty(), "revision {target}");
+    }
 }

@@ -33,6 +33,7 @@ mod undo;
 mod p1build;
 mod p1pose;
 mod p1photo;
+mod p1history;
 
 use command::Command;
 
@@ -158,6 +159,8 @@ enum Pending {
     Import(std::path::PathBuf),
     Sample,
     Quit,
+    /// Open an old revision of this document as a new model.
+    Revision(u64),
 }
 
 impl Pending {
@@ -168,6 +171,7 @@ impl Pending {
             Self::Import(_) => "import another model",
             Self::Sample => "load the sample",
             Self::Quit => "quit",
+            Self::Revision(_) => "open an old revision",
         }
     }
 }
@@ -470,6 +474,12 @@ pub struct LitorApp {
     uploaded_tab: Option<Tab>,
     /// Shots being rendered one per frame.
     batch: Option<p1photo::Batch>,
+    /// The rig, poses and shots as JSON at the last save, to tell whether
+    /// the next one changed them.
+    last_side_digest: Option<(String, String, String)>,
+    sink: litor_build::revision::LocalSink,
+    /// This sitting: when it began and what the model was then.
+    session: p1history::Session,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -630,6 +640,9 @@ impl LitorApp {
             stage: litor_photo::stage::Stage::default(),
             uploaded_tab: None,
             batch: None,
+            last_side_digest: None,
+            sink: litor_build::revision::LocalSink::default(),
+            session: p1history::Session::default(),
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -684,6 +697,7 @@ impl LitorApp {
         self.rebuild_rig_quietly();
         self.frame_model();
         self.mark_saved();
+        self.begin_session();
         self.status = sample.status;
     }
 
@@ -1237,7 +1251,7 @@ impl LitorApp {
     /// **Only an explicit save writes one.** An autosave is not a revision the
     /// builder chose; it is a safety copy, and filling a history with them
     /// would bury the entries that mean something.
-    fn record_revision(&mut self, path: &std::path::Path) {
+    fn record_revision(&mut self, path: &std::path::Path, json: &str) {
         let designation = |p: PartId| self.catalog.designation(p).to_string();
         // The journal is what happened; the diff is the fallback for a
         // session that made more changes than the journal holds, or a
@@ -1260,6 +1274,32 @@ impl LitorApp {
             }
         };
 
+        // What changed beside the model: markers, so the history says so.
+        // Restoring them is the snapshot's job.
+        let mut delta = delta;
+        let side = self.side_digest();
+        if let Some(before) = &self.last_side_digest {
+            use litor_build::revision::DeltaOp;
+            if before.0 != side.0 {
+                delta.push(DeltaOp::JointChange { what: "rig corrected".into() });
+            }
+            if before.1 != side.1 {
+                delta.push(DeltaOp::PoseChange { what: format!("{} poses", self.poses.poses.len()) });
+            }
+            if before.2 != side.2 {
+                delta.push(DeltaOp::ShotChange { what: format!("{} shots", self.shots.len()) });
+            }
+        }
+        self.last_side_digest = Some(side);
+        // A whole snapshot now and then, so any revision can be rebuilt by
+        // replaying a handful of deltas (PRD §45, §48).
+        let checkpoint = litor_build::revision::checkpoint_due(
+            litor_build::revision::since_checkpoint(&self.build_log),
+            &delta,
+        )
+        .then(|| crate::storage::write_object(path, json.as_bytes()).ok())
+        .flatten();
+
         let parent = (self.doc_revision_saved > 0).then_some(self.doc_revision_saved);
         self.doc_revision_saved += 1;
         let revision = self.doc_revision_saved;
@@ -1278,10 +1318,17 @@ impl LitorApp {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
             note: std::mem::take(&mut self.revision_note),
-            thumbnail: None,
+            thumbnail: self
+                .log_thumbnail()
+                .and_then(|png| crate::storage::write_log_thumbnail(path, revision, &png).ok()),
             stats,
             delta,
+            checkpoint,
         };
+        // The one sink there is keeps it here. LEFA is where it is meant to
+        // go, and there is no service to send it to yet.
+        use litor_build::revision::Sink;
+        let _ = self.sink.push(&record, None);
         if let Ok(line) = serde_json::to_string(&record) {
             let _ = crate::storage::append_log(path, &line);
         }
@@ -1296,9 +1343,15 @@ impl LitorApp {
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Litor model".to_owned());
+        self.document_json_named(&name)
+    }
+
+    /// The same, under a name. Save, autosave and checkpoints all write this
+    /// one thing, so none of them can leave a part of the document out.
+    fn document_json_named(&self, name: &str) -> String {
         project::to_json_full(
             self.workspace.model(),
-            &name,
+            name,
             |p| self.catalog.designation(p).to_string(),
             &self.poses,
             &self.rig_edits,
@@ -1489,6 +1542,7 @@ impl LitorApp {
             Pending::Import(path) => self.import_file(&path),
             Pending::Sample => self.load_demo(),
             Pending::Quit => self.quitting = true,
+            Pending::Revision(target) => self.open_revision(target),
         }
     }
 
@@ -1504,6 +1558,7 @@ impl LitorApp {
         self.document = None;
         self.rebuild_rig_quietly();
         self.mark_saved();
+        self.begin_session();
         self.status = "Cleared.".into();
     }
 
@@ -4607,6 +4662,7 @@ impl LitorApp {
         // An import *is* the document now, and nothing in it is unsaved work
         // the builder did here.
         self.mark_saved();
+        self.begin_session();
         self.status = report.summary();
 
         // What could not be read is worth more than a count in a corner.
@@ -4661,19 +4717,7 @@ impl LitorApp {
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Litor model".to_owned());
-        let json = project::to_json_full(
-            self.workspace.model(),
-            &name,
-            |p| self.catalog.designation(p).to_string(),
-            &self.poses,
-            &self.rig_edits,
-            serde_json::to_value(self.scene).ok(),
-            &self
-                .shots
-                .iter()
-                .filter_map(|s| serde_json::to_value(s).ok())
-                .collect::<Vec<_>>(),
-        );
+        let json = self.document_json_named(&name);
         // Never `fs::write` over somebody's project: it truncates first, and a
         // crash inside that window takes the model with it. See
         // [`crate::storage::write_atomic`].
@@ -4683,7 +4727,7 @@ impl LitorApp {
                 self.saved_revision = self.workspace.revision() + self.side_revision;
                 self.autosaved_revision = self.saved_revision;
                 crate::storage::clear_recovery();
-                self.record_revision(path);
+                self.record_revision(path, &json);
                 self.reload_log();
                 format!("Saved to {} (revision {})", path.display(), self.doc_revision_saved)
             }
@@ -4769,6 +4813,7 @@ impl LitorApp {
                 self.mark_saved();
                 self.reload_log();
                 self.last_written = Some(self.workspace.model().clone());
+                self.begin_session();
                 self.status = format!("Opened '{name}' ({} parts).", self.workspace.model().len());
             }
             Err(e) => self.status = format!("Open failed — {e}"),
@@ -5168,6 +5213,7 @@ impl eframe::App for LitorApp {
             ui.ctx().request_repaint();
         }
         self.replace_window(ui.ctx());
+        self.session_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -5249,17 +5295,22 @@ impl eframe::App for LitorApp {
             .show(ui, |ui| match self.tab {
                 Tab::Build => self.right_dock(ui),
                 Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
-                Tab::Analyze => Self::dock_section(ui, |ui| {
-                    self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
-                    ui::analyze::panel(
-                        ui,
-                        &self.chrome,
-                        &self.analysis,
-                        self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
-                        self.settings.analyze,
-                        &self.build_log,
-                    )
-                }),
+                Tab::Analyze => {
+                    let open = Self::dock_section(ui, |ui| {
+                        self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
+                        ui::analyze::panel(
+                            ui,
+                            &self.chrome,
+                            &self.analysis,
+                            self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
+                            self.settings.analyze,
+                            &self.build_log,
+                        )
+                    });
+                    if let Some(revision) = open {
+                        self.ask_open_revision(revision);
+                    }
+                }
                 Tab::Photo => {
                     let status = self.export_status.clone();
                     let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
@@ -5634,6 +5685,7 @@ mod tests {
             ("app/p1build.rs", include_str!("app/p1build.rs")),
             ("app/p1pose.rs", include_str!("app/p1pose.rs")),
             ("app/p1photo.rs", include_str!("app/p1photo.rs")),
+            ("app/p1history.rs", include_str!("app/p1history.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

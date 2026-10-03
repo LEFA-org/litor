@@ -785,6 +785,16 @@ pub fn export(
     Ok((width, height))
 }
 
+/// RGBA8 pixels as PNG bytes.
+pub fn encode_png(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header().and_then(|mut w| w.write_image_data(pixels)).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// Write RGBA8 pixels out, in either format Litor exports.
 ///
 /// Both are lossless — see [`litor_photo::ImageFormat`] for why there is no
@@ -799,17 +809,7 @@ pub fn write_image(
     use litor_photo::ImageFormat;
 
     let bytes = match format {
-        ImageFormat::Png => {
-            let mut out = Vec::new();
-            let mut encoder = png::Encoder::new(&mut out, width, height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .and_then(|mut w| w.write_image_data(pixels))
-                .map_err(|e| e.to_string())?;
-            out
-        }
+        ImageFormat::Png => encode_png(pixels, width, height)?,
         ImageFormat::WebP => {
             let mut out = Vec::new();
             image::codecs::webp::WebPEncoder::new_lossless(&mut out)

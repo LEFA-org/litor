@@ -33,7 +33,8 @@ pub fn panel(
     bounds: Option<([f32; 3], [f32; 3])>,
     units: crate::settings::Analyze,
     log: &[litor_build::revision::BuildLogRecord],
-) {
+) -> Option<u64> {
+    let mut open = None;
     egui::ScrollArea::vertical().id_salt("litor.analyze").show(ui, |ui| {
         section(ui, "model");
         chrome.live(ui, |ui| {
@@ -201,6 +202,20 @@ pub fn panel(
                      File, Save revision attaches a note.",
                 );
             }
+            // A day's revisions as one update, the way a build log reads.
+            if let Some(today) = litor_build::revision::daily(log).last() {
+                ui.label(
+                    RichText::new(format!(
+                        "Latest day: {} revision(s), +{} -{} parts, {} parts now",
+                        today.revisions.len(),
+                        today.added,
+                        today.removed,
+                        today.parts
+                    ))
+                    .color(super::MUTED)
+                    .size(10.0),
+                );
+            }
             for record in log.iter().rev().take(12) {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -209,6 +224,13 @@ pub fn panel(
                             .color(super::ACCENT)
                             .size(11.0),
                     );
+                    if ui
+                        .small_button("Open")
+                        .on_hover_text("The model as it was at this revision, as a new unsaved model")
+                        .clicked()
+                    {
+                        open = Some(record.revision);
+                    }
                     let s = &record.stats;
                     let mut what = Vec::new();
                     for (n, label) in [
@@ -252,4 +274,5 @@ pub fn panel(
                 .size(10.0),
         );
     });
+    open
 }

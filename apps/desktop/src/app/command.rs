@@ -122,6 +122,8 @@ pub enum Command {
     TakePhoto,
     /// Render the ticked shots, or every shot when none is ticked.
     RenderShots,
+    /// What this sitting did, and a revision to keep it.
+    SyncProgress,
 }
 
 impl Command {
@@ -163,6 +165,7 @@ impl Command {
             Self::CreateShot,
             Self::TakePhoto,
             Self::RenderShots,
+            Self::SyncProgress,
         ]);
         out
     }
@@ -203,6 +206,7 @@ impl Command {
             Self::CreateShot => "Create shot".into(),
             Self::TakePhoto => "Take photo".into(),
             Self::RenderShots => "Render selected shots".into(),
+            Self::SyncProgress => "Sync progress".into(),
         }
     }
 
@@ -357,6 +361,7 @@ impl LitorApp {
                 self.tab = Tab::Photo;
                 self.shot_action(crate::ui::photo::ShotAction::Capture);
             }
+            Command::SyncProgress => self.session.open = true,
             Command::RenderShots => {
                 self.tab = Tab::Photo;
                 let ticked: Vec<usize> = self.photo_draft.batch.iter().copied().collect();

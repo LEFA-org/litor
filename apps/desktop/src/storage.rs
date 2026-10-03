@@ -208,6 +208,32 @@ pub fn read_log(document: &Path) -> Vec<String> {
     text.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()
 }
 
+/// Keep a whole snapshot of a project beside its log, named by its content,
+/// and give back the name. The same snapshot twice is written once (PRD §46).
+pub fn write_object(document: &Path, bytes: &[u8]) -> io::Result<String> {
+    let Some(dir) = log_dir(document) else {
+        return Err(io::Error::other("no parent directory"));
+    };
+    let name = litor_build::revision::content_name(bytes);
+    let path = dir.join("objects").join(format!("{name}.json"));
+    if !path.exists() {
+        write_atomic(&path, bytes)?;
+    }
+    Ok(name)
+}
+
+/// Read a snapshot back by its name.
+pub fn read_object(document: &Path, name: &str) -> io::Result<String> {
+    let Some(dir) = log_dir(document) else {
+        return Err(io::Error::other("no parent directory"));
+    };
+    // A name is hex and a length; anything else is not one of ours.
+    if !name.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        return Err(io::Error::other("not a snapshot name"));
+    }
+    std::fs::read_to_string(dir.join("objects").join(format!("{name}.json")))
+}
+
 /// Put a thumbnail beside the log and give back the name to record.
 pub fn write_log_thumbnail(document: &Path, revision: u64, png: &[u8]) -> io::Result<String> {
     let Some(dir) = log_dir(document) else {
@@ -226,6 +252,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("litor-storage-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_snapshot_is_stored_once_and_read_back_by_name() {
+        let doc = scratch("objects").join("model.litor");
+        let a = write_object(&doc, b"{\"parts\":[]}").expect("writes");
+        let b = write_object(&doc, b"{\"parts\":[]}").expect("writes again");
+        assert_eq!(a, b, "same content, same name");
+        let objects = log_dir(&doc).unwrap().join("objects");
+        assert_eq!(std::fs::read_dir(&objects).unwrap().count(), 1, "stored once");
+        assert_eq!(read_object(&doc, &a).unwrap(), "{\"parts\":[]}");
+        assert!(read_object(&doc, "../../secret").is_err(), "a name cannot walk out");
+        let _ = std::fs::remove_dir_all(scratch("objects"));
     }
 
     #[test]

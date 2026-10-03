@@ -311,6 +311,36 @@ pub struct PhotoParams {
     pub shadow_softness: f32,
     /// The environment's settings; it takes effect once one is loaded.
     pub env: EnvParams,
+    pub dof: DofParams,
+}
+
+/// Depth of field, as a lens makes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DofParams {
+    pub enabled: bool,
+    /// From the camera to what is sharp, LDU.
+    pub focus: f32,
+    pub focal_mm: f32,
+    pub f_stop: f32,
+}
+
+impl Default for DofParams {
+    fn default() -> Self {
+        Self { enabled: false, focus: 600.0, focal_mm: 50.0, f_stop: 4.0 }
+    }
+}
+
+impl DofParams {
+    /// How wide a point at `distance` LDU blurs, as a fraction of the
+    /// frame's height, on a full-frame (24 mm tall) sensor — the model at its
+    /// real size, which is why a brick close up is so shallow.
+    pub fn blur(&self, distance: f32) -> f32 {
+        let mm = |ldu: f32| ldu * 0.4;
+        let (s, focus, f) = (mm(distance).max(1.0), mm(self.focus).max(self.focal_mm + 1.0), self.focal_mm);
+        let aperture = f / self.f_stop.max(0.7);
+        let coc = aperture * (s - focus).abs() / s * f / (focus - f);
+        coc / 24.0
+    }
 }
 
 /// What kind of light an extra one is.
@@ -384,6 +414,7 @@ impl Default for PhotoParams {
             extra: [ExtraLight::default(); 4],
             shadow_softness: 1.0,
             env: EnvParams::default(),
+            dof: DofParams::default(),
         }
     }
 }
@@ -887,6 +918,7 @@ struct Post {
 
 struct PostTarget {
     view: wgpu::TextureView,
+    depth: wgpu::TextureView,
     bind: wgpu::BindGroup,
     size: (u32, u32),
 }
@@ -896,6 +928,13 @@ struct PostTarget {
 struct PostUniform {
     params: [f32; 4],
     frame: [f32; 4],
+    /// x on, y focus distance in LDU, z circle-of-confusion scale, w largest
+    /// blur in pixels.
+    dof: [f32; 4],
+    /// x Real Photo's camera half on.
+    flags: [f32; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
 }
 
 impl Post {
@@ -930,6 +969,17 @@ impl Post {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
+                    },
+                    count: None,
+                },
+                // The frame's depth, for depth of field.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
                     },
                     count: None,
                 },
@@ -998,6 +1048,19 @@ impl Post {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        // Its own depth, readable: depth of field needs to know how far away
+        // every pixel is.
+        let depth = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.post.depth"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("litor.post.bind"),
             layout: &self.layout,
@@ -1005,9 +1068,10 @@ impl Post {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth) },
             ],
         });
-        self.target = Some(PostTarget { view, bind, size });
+        self.target = Some(PostTarget { view, depth, bind, size });
     }
 }
 
@@ -1845,10 +1909,11 @@ impl Renderer {
         // With Real Photo's camera half on, the frame is drawn into the post
         // source and finished into `color` at the end. Only for a target the
         // source was sized for: a thumbnail's own small texture goes plain.
-        let finish = self.photo.real.needs_post()
+        let finish = (self.photo.real.needs_post() || self.photo.dof.enabled)
             && self.post.target.as_ref().is_some_and(|t| t.size == size);
-        let source = if finish { self.post.target.as_ref().map(|t| t.view.clone()) } else { None };
-        let draw_into = source.as_ref().unwrap_or(color);
+        let source = if finish { self.post.target.as_ref().map(|t| (t.view.clone(), t.depth.clone())) } else { None };
+        let draw_into = source.as_ref().map_or(color, |s| &s.0);
+        let depth = source.as_ref().map_or(depth, |s| &s.1);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("litor.viewport"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2048,14 +2113,26 @@ impl Renderer {
 
         if finish && let Some(target) = &self.post.target {
             let r = self.photo.real;
+            let d = self.photo.dof;
             queue.write_buffer(
                 &self.post.uniform,
                 0,
                 bytemuck::bytes_of(&PostUniform {
-                    params: [r.bloom, r.vignette, r.grain, r.contrast],
+                    params: if r.enabled { [r.bloom, r.vignette, r.grain, r.contrast] } else { [0.0; 4] },
                     // A fixed grain: the same photograph every time it is
                     // exported, and no shimmer while it is framed.
                     frame: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+                    dof: [
+                        if d.enabled { 1.0 } else { 0.0 },
+                        d.focus,
+                        // blur(distance) is linear in 1/distance; the shader
+                        // works it out from these.
+                        d.focal_mm,
+                        d.f_stop,
+                    ],
+                    flags: [if r.enabled { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                    inv_view_proj: camera.view_proj.inverse().to_cols_array_2d(),
+                    eye: camera.eye.extend(1.0).to_array(),
                 }),
             );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

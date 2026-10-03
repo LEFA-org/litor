@@ -3431,10 +3431,8 @@ impl LitorApp {
         }
 
         // A locked camera is the composition variants are compared in.
-        if self.camera_locked() {
-            if response.dragged() || (response.hovered() && scroll.abs() > 0.0) {
-                self.status = "The camera is locked — PHOTO, Camera lock.".into();
-            }
+        if self.camera_locked() && (response.dragged() || (response.hovered() && scroll.abs() > 0.0)) {
+            self.status = "The camera is locked — PHOTO, Camera lock.".into();
             self.handle_keys(ui);
             return;
         }
@@ -3464,6 +3462,19 @@ impl LitorApp {
             let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
             if !self.reference_click(&ray) {
                 self.act_at(pos, rect, aspect, mode);
+            }
+        }
+        // PHOTO: with depth of field on, a click focuses where it lands.
+        if self.tab.is_photo()
+            && self.scene.dof.enabled
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
+            if let Some(hit) = self.pick_at(&ray) {
+                let at = ray.origin + ray.dir * hit.t;
+                self.scene.dof.focus = self.camera.eye().distance(at);
+                self.status = format!("Focused at {:.0} LDU.", self.scene.dof.focus);
             }
         }
         if matches!(self.tab, Tab::Build | Tab::Pose)
@@ -5353,6 +5364,11 @@ impl eframe::App for LitorApp {
                             progress,
                         )
                     });
+                    if action.focus_subject
+                        && let Some((min, max)) = self.model_bounds
+                    {
+                        self.scene.dof.focus = self.camera.eye().distance((min + max) * 0.5);
+                    }
                     match action.hdri {
                         Some(ui::photo::HdriAction::Load) => self.pick_hdri(),
                         Some(ui::photo::HdriAction::Clear) => {

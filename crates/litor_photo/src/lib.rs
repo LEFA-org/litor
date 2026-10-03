@@ -246,6 +246,12 @@ impl Scene {
                 reflection: self.hdri.reflection,
                 background: self.hdri.background,
             },
+            dof: litor_render::DofParams {
+                enabled: self.dof.enabled,
+                focus: self.dof.focus,
+                focal_mm: self.lens.focal_length_mm,
+                f_stop: self.dof.f_stop,
+            },
         }
     }
 

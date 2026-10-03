@@ -10,7 +10,7 @@
 
 use egui::{Color32, RichText};
 
-use super::{Chrome, Tier};
+use super::Chrome;
 use glam::Vec3;
 use litor_photo::{
     AspectRatio, Backdrop, CameraPreset, ExportSize, Lens, LightingPreset, Scene,
@@ -137,6 +137,8 @@ pub struct PanelAction {
     pub stage_changed: bool,
     pub batch: Option<BatchAction>,
     pub hdri: Option<HdriAction>,
+    /// Focus on the middle of what is on the stage.
+    pub focus_subject: bool,
 }
 
 /// Loading or dropping the environment picture.
@@ -619,10 +621,25 @@ pub fn panel(
         });
 
         heading(ui, "DEPTH OF FIELD");
-        chrome.planned(ui, Tier::P1, |ui| {
-            let (mut on, mut aperture) = (false, 2.8f32);
-            ui.checkbox(&mut on, "Enable");
-            ui.add(egui::Slider::new(&mut aperture, 1.4..=22.0).text("f-stop"));
+        chrome.live(ui, |ui| {
+            ui.checkbox(&mut scene.dof.enabled, "Depth of field")
+                .on_hover_text("A real lens at the model's real size: close up, very little is sharp");
+            ui.add_enabled_ui(scene.dof.enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut scene.dof.f_stop, 1.4..=22.0)
+                        .logarithmic(true)
+                        .prefix("f/")
+                        .text("aperture"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Focus").color(MUTED).size(11.0));
+                    ui.add(egui::DragValue::new(&mut scene.dof.focus).range(20.0..=20_000.0).speed(4.0).suffix(" LDU"));
+                    if ui.small_button("On subject").clicked() {
+                        action.focus_subject = true;
+                    }
+                });
+                ui.label(RichText::new("Click the photograph to focus there").color(MUTED).size(10.0));
+            });
         });
 
         heading(ui, "EXPORT");

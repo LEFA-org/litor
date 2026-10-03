@@ -63,6 +63,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut softbox = Scene::default();
     RealPreset::StudioSoftbox.apply(&mut softbox);
     cells.push(("Stage lineup".into(), softbox, lineup));
+    // Depth of field, focused on the front of the subject, wide open.
+    let mut shallow = Scene::default();
+    RealPreset::PremiumProduct.apply(&mut shallow);
+    shallow.dof = litor_photo::Dof { enabled: true, f_stop: 1.8, focus: 0.0 };
+    cells.push(("Depth of field f/1.8".into(), shallow, Stage::default()));
 
     let columns = 3u32;
     let rows = (cells.len() as u32).div_ceil(columns);
@@ -105,6 +110,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let eye = target + Vec3::new(cp * sy, sp, cp * cy) * distance;
+        if scene.dof.enabled && scene.dof.focus == 0.0 {
+            // A third of the way in from the nearest corner: the front sharp,
+            // the back going soft.
+            scene.dof.focus = distance - (max - min).length() * 0.25;
+            renderer.set_photo(scene.render_params(min, max));
+        }
         let view_proj = glam::camera::rh::proj::directx::perspective(
             scene.lens.vertical_fov(),
             cell_w as f32 / cell_h as f32,

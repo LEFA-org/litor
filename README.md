@@ -104,7 +104,7 @@ window — useful over SSH, and the seed of the PHOTO export path.
 
 ## P1
 
-What `docs` and the P1 brief call Priority A, on branch `p1/priority-a`:
+What `docs` and the P1 brief call Priority A:
 
 - **Commands** — one table behind the keyboard, the menus, the viewport's
   right-click menu and the **Cmd+K** palette. One undo history for the model
@@ -151,7 +151,30 @@ Priority B, on top:
 - **Steps** — notes and a view per step, what each step adds (highlighted
   in the viewport), thumbnails, step-range selection, build playback.
 
-Still not done: occlusion culling, `.ldr`/`.mpd` export, Priority C.
+Priority C, polish:
+
+- **Real Photo** — eleven presets (High Key, Outdoor Sun, Museum Spot,
+  Night City, Vintage Film, Toy Box added) and *My looks*: keep a light,
+  backdrop and finish under a name and put it on any shot.
+- **Materials** — milky, opalescent and fluorescent colours read from
+  `LDConfig.ldr`'s sections; luminous, speckle, fabric, milky, opal,
+  fluorescent and satin shading; more per-instance finishes
+  (`real_photo -- out.png 360 sample materials`).
+- **Export** — 4:3, 3:4, 2:3 and 21:9 frames, 720p and print sizes, six
+  more presets, kept export presets, and batches rendered in several
+  outputs at once (a folder each, if wanted; `{preset}` in file names).
+- **Diagnostics** — View > Diagnostics…: frame-time graph and percentiles,
+  timings of analysis / rig / upload / collisions, GPU memory, a report
+  to copy or save.
+- **Palette** — a filter, right-click to add to or take out of any
+  palette, reorder favourites, select by part or colour, rename /
+  duplicate / export / import palettes.
+- **Layouts** — Ring, Arc, Diagonal, Hero group, Staggered, Face-off
+  (`real_photo -- out.png 360 sample layouts`).
+- **IK** — pinned effectors stay put while another is dragged, Plant on
+  the ground, Move by a number of studs, Shift-click a surface to reach.
+
+Still not done: occlusion culling, `.ldr`/`.mpd` export.
 
 ## LDraw library
 

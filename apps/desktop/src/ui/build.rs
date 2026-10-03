@@ -94,6 +94,8 @@ impl RotationStep {
 pub struct Draft {
     /// The name being typed for a new or renamed assembly.
     pub submodel_name: String,
+    /// The named palette the Palette tab shows.
+    pub palette: usize,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
     pub local_axis: bool,
@@ -119,6 +121,7 @@ impl Default for Draft {
             left_tab: LeftTab::default(),
             right_tab: RightTab::default(),
             submodel_name: String::new(),
+            palette: 0,
             local_axis: false,
             rotation_step: RotationStep::default(),
             grid_studs: 1.0,

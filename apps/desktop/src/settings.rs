@@ -354,6 +354,8 @@ pub struct Settings {
     pub analyze: Analyze,
     pub files: Files,
     pub advanced: Advanced,
+    /// Favourites, recent parts and named palettes. See `palettes.rs`.
+    pub palettes: crate::palettes::Palettes,
 }
 
 /// Things that belong to no one workspace.

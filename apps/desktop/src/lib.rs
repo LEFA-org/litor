@@ -10,6 +10,7 @@
 pub mod app;
 pub mod camera;
 pub mod icon;
+pub mod palettes;
 pub mod selection;
 pub mod settings;
 pub mod storage;

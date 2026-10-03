@@ -34,6 +34,7 @@ mod p1build;
 mod p1pose;
 mod p1photo;
 mod p1history;
+mod p1palette;
 
 use command::Command;
 
@@ -2293,19 +2294,7 @@ impl LitorApp {
         }
 
         if let Some(id) = pick_part {
-            self.active_part = id;
-            self.tool = Tool::Place;
-            // Resolving here rather than at click time keeps the first
-            // placement from stuttering while the part loads.
-            let def = self.catalog.part(id);
-            self.status = format!(
-                "{} · {} × {} studs · {:.2} g ({})",
-                def.name,
-                def.size.w,
-                def.size.d,
-                def.weight_g,
-                def.weight_grade.label()
-            );
+            self.arm_part(id);
         }
 
         ui.add_space(8.0);
@@ -2471,12 +2460,7 @@ impl LitorApp {
         });
 
         if let Some(code) = pick_color {
-            self.active_color = code;
-            if !self.selection.is_empty() {
-                let ids: Vec<PartInstanceId> = self.selection.iter().collect();
-                let n = self.workspace.paint_many(&self.catalog, &ids, code);
-                self.status = format!("Repainted {n} part(s).");
-            }
+            self.choose_color(code);
         }
     }
 
@@ -4843,27 +4827,7 @@ impl LitorApp {
     fn left_dock_body(&mut self, ui: &mut egui::Ui) {
         match self.build_draft.left_tab {
             ui::build::LeftTab::Parts => self.parts_panel(ui),
-            ui::build::LeftTab::Palette => {
-                ui::section(ui, "project palette");
-                self.chrome.planned(ui, Tier::P1, |ui| {
-                    let _ = ui.add_sized(
-                        [ui.available_width(), 22.0],
-                        egui::Button::new("From this model"),
-                    );
-                });
-                ui::empty_note(
-                    ui,
-                    "Colours and parts already used here, plus any you pin.",
-                );
-                ui::section(ui, "favourites");
-                self.chrome.planned(ui, Tier::P1, |ui| {
-                    ui::empty_note(ui, "Nothing pinned yet.");
-                });
-                ui::section(ui, "recently used");
-                self.chrome.planned(ui, Tier::P1, |ui| {
-                    ui::empty_note(ui, "Parts you place will appear here.");
-                });
-            }
+            ui::build::LeftTab::Palette => self.palette_panel(ui),
             ui::build::LeftTab::Reference => {
                 ui::build::reference(ui, &self.chrome, &mut self.build_draft)
             }
@@ -5693,6 +5657,7 @@ mod tests {
             ("app/p1pose.rs", include_str!("app/p1pose.rs")),
             ("app/p1photo.rs", include_str!("app/p1photo.rs")),
             ("app/p1history.rs", include_str!("app/p1history.rs")),
+            ("app/p1palette.rs", include_str!("app/p1palette.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

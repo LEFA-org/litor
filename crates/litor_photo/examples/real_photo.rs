@@ -34,8 +34,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let catalog = Catalog::with_default_ldraw();
     // `sample` for the shipped model, the small tower otherwise.
     let which = args.next();
-    // `materials` as a fourth argument: one cell per finish instead.
-    let materials = args.next().as_deref() == Some("materials");
+    // `materials` as a fourth argument: one cell per finish instead;
+    // `layouts`, one per stage layout.
+    let mode = args.next();
+    let materials = mode.as_deref() == Some("materials");
+    let layouts = mode.as_deref() == Some("layouts");
     let workspace = if which.as_deref() == Some("sample") {
         litor_build::demo::sample(&catalog).workspace
     } else {
@@ -90,6 +93,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    if layouts {
+        cells.clear();
+        for layout in Layout::ALL {
+            let mut scene = Scene::default();
+            RealPreset::StudioSoftbox.apply(&mut scene);
+            let mut stage = Stage::default();
+            for _ in 1..4 {
+                stage.add_copy(None, 0.0);
+            }
+            // Told apart by colour: red, blue, yellow, green.
+            for (inst, c) in stage.instances.iter_mut().zip([4u16, 1, 14, 2]) {
+                inst.swaps = vec![(4, c)];
+            }
+            stage.layout(layout, (hi.x - lo.x, hi.z - lo.z));
+            cells.push((layout.label().into(), scene, stage));
+        }
+    }
+
     let columns = 3u32;
     let rows = (cells.len() as u32).div_ceil(columns);
     let (sheet_w, sheet_h) = (cell_w * columns, cell_h * rows);
@@ -101,6 +122,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut grouped: HashMap<_, Vec<Instance>> = HashMap::new();
         let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for inst in stage.instances() {
+            if !inst.visible {
+                continue;
+            }
             let place = inst.transform(pivot);
             for part in model.iter() {
                 let world = place * glam::Mat4::from_cols_array(&part.model_matrix(catalog.size(part.part).extent()));
@@ -128,7 +152,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         renderer.set_clear_color(scene.clear_color());
         renderer.set_detail_scale(f32::MAX);
 
-        let (yaw, pitch, distance) = frame_preset(CameraPreset::Hero, scene.lens, scene.aspect, min, max);
+        // Layouts are judged from the front, where "facing the camera" means
+        // what it says.
+        let preset = if layouts { CameraPreset::Front } else { CameraPreset::Hero };
+        let (yaw, pitch, distance) = frame_preset(preset, scene.lens, scene.aspect, min, max);
         let target = (min + max) * 0.5;
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();

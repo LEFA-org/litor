@@ -169,11 +169,34 @@ pub enum Layout {
     ColorVariants,
     /// As built beside a pose. See [`Stage::comparison`].
     Comparison,
+    /// In a ring, each facing out: a display carousel.
+    Ring,
+    /// A shallow arc, every one turned toward the camera.
+    Arc,
+    /// A line running back from the front, each further off.
+    Diagonal,
+    /// The first in front, the rest in a row behind it.
+    HeroGroup,
+    /// Two rows, the back one between the gaps of the front: a group photo.
+    Staggered,
+    /// In pairs, each turned toward the other.
+    FaceOff,
 }
 
 impl Layout {
     /// The ones that only arrange what is there.
-    pub const ALL: [Self; 4] = [Self::SingleHero, Self::Lineup, Self::Grid, Self::Turntable];
+    pub const ALL: [Self; 10] = [
+        Self::SingleHero,
+        Self::Lineup,
+        Self::Grid,
+        Self::Turntable,
+        Self::Ring,
+        Self::Arc,
+        Self::Diagonal,
+        Self::HeroGroup,
+        Self::Staggered,
+        Self::FaceOff,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -184,6 +207,12 @@ impl Layout {
             Self::PoseSheet => "Pose sheet",
             Self::ColorVariants => "Colour variants",
             Self::Comparison => "Comparison",
+            Self::Ring => "Ring",
+            Self::Arc => "Arc",
+            Self::Diagonal => "Diagonal",
+            Self::HeroGroup => "Hero group",
+            Self::Staggered => "Staggered",
+            Self::FaceOff => "Face-off",
         }
     }
 }
@@ -284,6 +313,81 @@ impl Stage {
             Layout::Comparison => {
                 self.layout(Layout::Lineup, size);
                 self.layout = Some(layout);
+            }
+            Layout::Ring => {
+                let n = self.instances.len();
+                // Far enough out that neighbours on the ring are a step apart.
+                let step = step_x.max(step_z);
+                let radius = if n < 2 { 0.0 } else { step / (2.0 * (std::f32::consts::PI / n as f32).sin()) };
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    let angle = std::f32::consts::TAU * i as f32 / n as f32;
+                    inst.visible = true;
+                    inst.offset = [radius * angle.sin(), 0.0, radius * angle.cos()];
+                    // The front turned outward, the first facing the camera.
+                    inst.yaw_degrees = angle.to_degrees();
+                }
+            }
+            Layout::Arc => {
+                let n = self.instances.len();
+                let step = step_x.max(step_z);
+                // At most a third of a circle, so the ends still face the
+                // camera more than each other.
+                let span = (step * (n as f32 - 1.0)).max(0.0);
+                let radius = (span / (std::f32::consts::TAU / 3.0)).max(step * 2.0);
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    let phi = if n < 2 { 0.0 } else { (i as f32 - (n as f32 - 1.0) * 0.5) * step / radius };
+                    inst.visible = true;
+                    // On a circle round a point in front, each turned to it.
+                    inst.offset = [radius * phi.sin(), 0.0, radius - radius * phi.cos()];
+                    inst.yaw_degrees = -phi.to_degrees();
+                }
+            }
+            Layout::Diagonal => {
+                let n = self.instances.len() as f32;
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    let t = i as f32 - (n - 1.0) * 0.5;
+                    inst.visible = true;
+                    inst.yaw_degrees = 0.0;
+                    inst.offset = [t * step_x * 0.7, 0.0, -t * step_z];
+                }
+            }
+            Layout::HeroGroup => {
+                let behind = self.instances.len().saturating_sub(1) as f32;
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    inst.visible = true;
+                    inst.yaw_degrees = 0.0;
+                    inst.offset = if i == 0 {
+                        [0.0, 0.0, step_z * 0.6]
+                    } else {
+                        [((i - 1) as f32 - (behind - 1.0) * 0.5) * step_x, 0.0, -step_z * 0.6]
+                    };
+                }
+            }
+            Layout::Staggered => {
+                let front = self.instances.len().div_ceil(2);
+                let back = self.instances.len() - front;
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    inst.visible = true;
+                    inst.yaw_degrees = 0.0;
+                    inst.offset = if i < front {
+                        [(i as f32 - (front as f32 - 1.0) * 0.5) * step_x, 0.0, step_z * 0.5]
+                    } else {
+                        let j = (i - front) as f32;
+                        [(j - (back as f32 - 1.0) * 0.5) * step_x, 0.0, -step_z * 0.5]
+                    };
+                }
+            }
+            Layout::FaceOff => {
+                let pairs = self.instances.len().div_ceil(2) as f32;
+                let gap = step_x.max(step_z);
+                for (i, inst) in self.instances.iter_mut().enumerate() {
+                    let (pair, left) = ((i / 2) as f32, i % 2 == 0);
+                    inst.visible = true;
+                    // Three-quarters toward each other, so the camera still
+                    // sees both faces.
+                    inst.yaw_degrees = if left { 60.0 } else { -60.0 };
+                    inst.offset = [if left { -gap * 0.55 } else { gap * 0.55 }, 0.0, -(pair - (pairs - 1.0) * 0.5) * step_z * 1.2];
+                }
             }
             Layout::Turntable => {
                 while self.instances.len() < 4 {
@@ -424,6 +528,84 @@ mod tests {
         assert!(stage.instances[0].unposed);
         assert_eq!(stage.instances[1].pose.as_deref(), Some("Attack"));
         assert!(stage.instances[0].offset[0] < stage.instances[1].offset[0]);
+    }
+
+    fn staged(n: usize, layout: Layout) -> Stage {
+        let mut stage = Stage::default();
+        for _ in 1..n {
+            stage.add_copy(None, 0.0);
+        }
+        stage.layout(layout, (100.0, 60.0));
+        stage
+    }
+
+    /// Where the model's front points, for an instance: +Z turned by yaw.
+    fn facing(inst: &StageInstance) -> Vec3 {
+        let yaw = inst.yaw_degrees.to_radians();
+        Vec3::new(yaw.sin(), 0.0, yaw.cos())
+    }
+
+    #[test]
+    fn no_new_layout_puts_two_instances_in_one_place() {
+        for layout in [Layout::Ring, Layout::Arc, Layout::Diagonal, Layout::HeroGroup, Layout::Staggered, Layout::FaceOff] {
+            for n in 1..=7 {
+                let stage = staged(n, layout);
+                assert_eq!(stage.instances.len(), n, "{layout:?} keeps what is there");
+                assert!(stage.instances.iter().all(|i| i.visible));
+                for (a, i) in stage.instances.iter().enumerate() {
+                    for j in &stage.instances[a + 1..] {
+                        let d = Vec3::from(i.offset).distance(Vec3::from(j.offset));
+                        // Never nearer than the model's smaller side.
+                        assert!(d >= 60.0 - 1e-3, "{layout:?} with {n}: {d}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_faces_out_and_starts_facing_the_camera() {
+        let stage = staged(6, Layout::Ring);
+        let r0 = Vec3::from(stage.instances[0].offset).length();
+        for inst in &stage.instances {
+            let at = Vec3::from(inst.offset);
+            assert!((at.length() - r0).abs() < 1e-2, "all on one circle");
+            assert!(facing(inst).dot(at.normalize()) > 0.99, "facing out");
+        }
+        assert!(stage.instances[0].offset[2] > 0.0 && stage.instances[0].yaw_degrees.abs() < 1e-3);
+    }
+
+    #[test]
+    fn an_arc_turns_everyone_to_one_point_in_front() {
+        let stage = staged(5, Layout::Arc);
+        let middle = &stage.instances[2];
+        assert!(middle.yaw_degrees.abs() < 1e-3 && Vec3::from(middle.offset).length() < 1e-3, "the middle one stays put");
+        // Every one faces the same point on the camera's side.
+        let centre_z = stage.instances.iter().map(|i| {
+            let at = Vec3::from(i.offset);
+            let f = facing(i);
+            // Where its line of sight crosses x = 0.
+            if f.x.abs() < 1e-4 { f32::NAN } else { at.z + f.z * (-at.x / f.x) }
+        });
+        let zs: Vec<f32> = centre_z.filter(|z| z.is_finite()).collect();
+        assert!(zs.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-2), "{zs:?}");
+        assert!(zs[0] > 0.0, "in front, toward the camera");
+    }
+
+    #[test]
+    fn a_hero_stands_in_front_of_its_group() {
+        let stage = staged(4, Layout::HeroGroup);
+        let hero = stage.instances[0].offset[2];
+        assert!(stage.instances[1..].iter().all(|i| i.offset[2] < hero));
+        assert_eq!(stage.instances[0].offset[0], 0.0);
+    }
+
+    #[test]
+    fn a_face_off_turns_each_pair_toward_each_other() {
+        let stage = staged(2, Layout::FaceOff);
+        let (a, b) = (&stage.instances[0], &stage.instances[1]);
+        let towards = (Vec3::from(b.offset) - Vec3::from(a.offset)).normalize();
+        assert!(facing(a).dot(towards) > 0.5 && facing(b).dot(-towards) > 0.5);
     }
 
     #[test]

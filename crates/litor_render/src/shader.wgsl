@@ -31,10 +31,45 @@ struct Photo {
     params: vec4<f32>,
     // xy viewport size in pixels, zw the subject's position on the sweep
     viewport: vec4<f32>,
-    // x Real Photo on, y wear
+    // x Real Photo on, y wear, z shadow softness
     real: vec4<f32>,
+    // Four extra lights, three vec4 each — see `extra_light`.
+    extra: array<vec4<f32>, 12>,
     light_view_proj: mat4x4<f32>,
 };
+
+/// One extra light at a point: the direction toward it, what arrives, and
+/// how soft it is. Radiance is zero for a light that is off or does not
+/// reach this surface.
+struct Lit {
+    dir: vec3<f32>,
+    radiance: vec3<f32>,
+    softness: f32,
+};
+
+fn extra_light(i: u32, world: vec3<f32>, backdrop: bool) -> Lit {
+    let a = photo.extra[i * 3u];
+    let b = photo.extra[i * 3u + 1u];
+    let c = photo.extra[i * 3u + 2u];
+    let kind = u32(a.w + 0.5);
+    var out = Lit(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), b.w);
+    // A background light lights the backdrop and nothing in front of it.
+    if kind == 0u || (c.y > 0.5 && !backdrop) {
+        return out;
+    }
+    if kind == 1u {
+        out.dir = normalize(a.xyz);
+        out.radiance = b.rgb;
+    } else {
+        let d = a.xyz - world;
+        let dist = max(length(d), 1.0);
+        out.dir = d / dist;
+        // As bright as it says at its own distance from the subject, falling
+        // off with the square of it — held to four times that up close.
+        out.radiance = b.rgb * min((c.x * c.x) / (dist * dist), 4.0);
+    }
+    return out;
+}
 
 @group(0) @binding(1) var<uniform> photo: Photo;
 
@@ -67,7 +102,7 @@ fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
     let bias = mix(0.0025, 0.0004, facing);
 
     // 3x3 PCF. Cheap, and enough to take the staircase off the edge.
-    let texel = photo.params.w;
+    let texel = photo.params.w * max(photo.real.z, 0.25);
     var lit = 0.0;
     for (var y = -1; y <= 1; y = y + 1) {
         for (var x = -1; x <= 1; x = x + 1) {
@@ -162,7 +197,7 @@ fn highlight(n: vec3<f32>, view: vec3<f32>, dir: vec3<f32>, radiance: vec3<f32>,
     return radiance * pow(max(dot(n, h), 0.0), gloss) * 0.35;
 }
 
-fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32) -> vec3<f32> {
+fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32, world: vec3<f32>, backdrop: bool) -> vec3<f32> {
     // Hemisphere ambient: sky above, bounce off the sweep below.
     let ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
 
@@ -175,6 +210,14 @@ fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32
     var gloss = highlight(n, view, photo.key_dir.xyz, photo.key_color.rgb, 48.0) * shadow;
     gloss += highlight(n, view, photo.fill_dir.xyz, photo.fill_color.rgb, 24.0);
     gloss += highlight(n, view, photo.rim_dir.xyz, photo.rim_color.rgb, 64.0);
+
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let e = extra_light(i, world, backdrop);
+        // Softness wraps the light round the edge, as a softbox does.
+        let wrap = max((dot(n, e.dir) + e.softness) / (1.0 + e.softness), 0.0);
+        light += e.radiance * wrap;
+        gloss += highlight(n, view, e.dir, e.radiance, mix(48.0, 12.0, e.softness));
+    }
 
     // A grazing-angle lift, which is what actually separates a dark part from a
     // dark backdrop. Untinted, for the same reason as the highlight.
@@ -273,6 +316,13 @@ fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f
     var color = light_real(n, v, photo.key_dir.xyz, photo.key_color.rgb, diffuse, f0, s) * shadow;
     color += light_real(n, v, photo.fill_dir.xyz, photo.fill_color.rgb, diffuse, f0, s);
     color += light_real(n, v, photo.rim_dir.xyz, photo.rim_color.rgb, diffuse, f0, s);
+    for (var i = 0u; i < 4u; i = i + 1u) {
+        let e = extra_light(i, world, false);
+        // A big source makes a broad highlight: it reads as rougher.
+        var soft = s;
+        soft.rough = max(s.rough, e.softness * 0.55);
+        color += light_real(n, v, e.dir, e.radiance, diffuse, f0, soft);
+    }
 
     // The studio, reflected: the sky and the sweep stand in for an
     // environment map. A rough surface sees a blur of it, a polished one the
@@ -308,7 +358,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let shadow = shadow_factor(in.world, n);
-    var lit = shade(base, in.color.a, n, view, shadow);
+    var lit = shade(base, in.color.a, n, view, shadow, in.world, false);
     if photo.real.x > 0.5 {
         lit = shade_real(base, in.color.a, n, view, shadow, in.material, in.world);
     }
@@ -425,7 +475,7 @@ fn fs_sweep(in: SweepOut) -> @location(0) vec4<f32> {
 
     // The sweep is where the cast shadow actually lands, and that contact
     // shadow is what stops the subject looking as if it is floating.
-    let lit = shade(photo.sweep.rgb, 1.0, n, view, shadow_factor(in.world, n));
+    let lit = shade(photo.sweep.rgb, 1.0, n, view, shadow_factor(in.world, n), in.world, true);
 
     // Dissolve into the backdrop with distance from the subject, so the floor
     // is floor where it matters — under the model, holding the shadow — and

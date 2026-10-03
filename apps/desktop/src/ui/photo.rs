@@ -456,21 +456,75 @@ pub fn panel(
         // Key, fill and rim have always reached the renderer; only the
         // controls were missing, so editing one meant swapping the whole
         // preset.
+        ui.add(egui::Slider::new(&mut scene.lighting.shadow_softness, 0.25..=4.0).text("shadow softness"));
         for (label, light) in [
             ("key", &mut scene.lighting.key),
             ("fill", &mut scene.lighting.fill),
             ("rim", &mut scene.lighting.rim),
         ] {
-            ui.add(
-                egui::Slider::new(&mut light.intensity, 0.0..=4.0)
-                    .text(format!("{label} strength")),
-            );
-            ui.add(
-                egui::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
-                    .suffix(" K")
-                    .text(format!("{label} temp")),
-            );
+            ui.checkbox(&mut light.enabled, format!("{label} light"));
+            ui.add_enabled_ui(light.enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut light.intensity, 0.0..=4.0)
+                        .text(format!("{label} strength")),
+                );
+                ui.add(
+                    egui::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
+                        .suffix(" K")
+                        .text(format!("{label} temp")),
+                );
+                // Where it is, the way a photographer says it.
+                let (mut azimuth, mut elevation) = light.azimuth_elevation();
+                let moved = ui
+                    .add(egui::Slider::new(&mut azimuth, -180.0..=180.0).suffix("°").text(format!("{label} around")))
+                    .changed()
+                    | ui
+                        .add(egui::Slider::new(&mut elevation, -30.0..=89.0).suffix("°").text(format!("{label} height")))
+                        .changed();
+                if moved {
+                    light.set_azimuth_elevation(azimuth, elevation);
+                }
+            });
         }
+
+        // PRD §27: lights beyond the three — bulbs, softboxes, a glow on the
+        // backdrop.
+        heading(ui, "MORE LIGHTS");
+        chrome.live(ui, |ui| {
+            for (index, extra) in scene.lighting.extra.iter_mut().enumerate() {
+                ui.push_id(("litor.extra.light", index), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut extra.enabled, format!("Light {}", index + 1));
+                        egui::ComboBox::from_id_salt("kind")
+                            .width(80.0)
+                            .selected_text(extra.kind.label())
+                            .show_ui(ui, |ui| {
+                                for kind in litor_photo::LightKind::ALL {
+                                    ui.selectable_value(&mut extra.kind, kind, kind.label());
+                                }
+                            });
+                        egui::ComboBox::from_id_salt("role")
+                            .width(80.0)
+                            .selected_text(extra.role.label())
+                            .show_ui(ui, |ui| {
+                                for role in litor_photo::Role::ALL {
+                                    ui.selectable_value(&mut extra.role, role, role.label());
+                                }
+                            });
+                    });
+                    if extra.enabled {
+                        ui.add(egui::Slider::new(&mut extra.intensity, 0.0..=4.0).text("strength"));
+                        ui.add(egui::Slider::new(&mut extra.temperature_k, 2000.0..=10_000.0).suffix(" K").text("temp"));
+                        ui.add(egui::Slider::new(&mut extra.azimuth, -180.0..=180.0).suffix("°").text("around"));
+                        ui.add(egui::Slider::new(&mut extra.elevation, -30.0..=89.0).suffix("°").text("height"));
+                        if extra.kind != litor_photo::LightKind::Directional {
+                            ui.add(egui::Slider::new(&mut extra.distance, 0.5..=8.0).text("distance (sizes)"));
+                        }
+                        ui.add(egui::Slider::new(&mut extra.softness, 0.0..=1.0).text("softness"));
+                    }
+                });
+            }
+        });
 
         heading(ui, "REAL PHOTO");
         chrome.live(ui, |ui| {

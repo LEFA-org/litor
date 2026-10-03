@@ -25,7 +25,7 @@ pub use backdrop::Backdrop;
 pub use camera::{Camera, Projection};
 pub use shot::Shot;
 pub use lens::{AspectRatio, ExportSize, ImageFormat, Lens};
-pub use lighting::{Light, Lighting, LightingPreset, kelvin_to_linear_rgb};
+pub use lighting::{Light, LightKind, Lighting, LightingPreset, Role, StudioLight, kelvin_to_linear_rgb};
 
 /// Composition overlays. Guides, not crops — they never affect the export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -191,6 +191,8 @@ impl Scene {
             shadow_strength: self.lighting.shadow_strength,
             alpha: self.backdrop.clear_alpha(),
             real: self.real.params(),
+            extra: self.lighting.extra.map(|l| l.render((min + max) * 0.5, subject_radius)),
+            shadow_softness: self.lighting.shadow_softness,
         }
     }
 

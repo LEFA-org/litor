@@ -19,6 +19,13 @@ pub struct Light {
     pub temperature_k: f32,
     /// Multiplier. 1.0 is a full-strength key.
     pub intensity: f32,
+    /// Switched off without losing where it was or how bright.
+    #[serde(default = "on")]
+    pub enabled: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Light {
@@ -27,7 +34,20 @@ impl Light {
             direction: direction.normalize_or(Vec3::Y).to_array(),
             temperature_k: temperature_k.clamp(1000.0, 12_000.0),
             intensity: intensity.max(0.0),
+            enabled: true,
         }
+    }
+
+    /// Where it is, as a photographer says it: degrees round the subject
+    /// from the camera's side, and degrees above the horizon.
+    pub fn azimuth_elevation(&self) -> (f32, f32) {
+        let d = self.direction();
+        (d.x.atan2(d.z).to_degrees(), d.y.clamp(-1.0, 1.0).asin().to_degrees())
+    }
+
+    pub fn set_azimuth_elevation(&mut self, azimuth: f32, elevation: f32) {
+        let (a, e) = (azimuth.to_radians(), elevation.clamp(-89.0, 89.0).to_radians());
+        self.direction = Vec3::new(e.cos() * a.sin(), e.sin(), e.cos() * a.cos()).to_array();
     }
 
     pub fn direction(&self) -> Vec3 {
@@ -36,7 +56,123 @@ impl Light {
 
     /// Linear RGB radiance: the temperature's colour, scaled by intensity.
     pub fn radiance(&self) -> Vec3 {
+        if !self.enabled {
+            return Vec3::ZERO;
+        }
         kelvin_to_linear_rgb(self.temperature_k) * self.intensity
+    }
+}
+
+/// What kind of lamp an added light is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LightKind {
+    /// Parallel rays from far away: the sun, a distant spot.
+    #[default]
+    Directional,
+    /// A bulb: falls off with distance.
+    Point,
+    /// A softbox: falls off like a bulb and wraps round edges.
+    Area,
+}
+
+impl LightKind {
+    pub const ALL: [Self; 3] = [Self::Directional, Self::Point, Self::Area];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Directional => "Directional",
+            Self::Point => "Point",
+            Self::Area => "Area",
+        }
+    }
+}
+
+/// What an added light is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Role {
+    Key,
+    Fill,
+    Rim,
+    /// Lights the backdrop only — a glow behind the subject.
+    Background,
+    #[default]
+    Accent,
+}
+
+impl Role {
+    pub const ALL: [Self; 5] = [Self::Key, Self::Fill, Self::Rim, Self::Background, Self::Accent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Key => "Key",
+            Self::Fill => "Fill",
+            Self::Rim => "Rim",
+            Self::Background => "Background",
+            Self::Accent => "Accent",
+        }
+    }
+}
+
+/// A light added by hand, beyond the three every setup has. PRD §27.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StudioLight {
+    pub enabled: bool,
+    pub kind: LightKind,
+    pub role: Role,
+    /// Round the subject and above it, degrees, as for the three.
+    pub azimuth: f32,
+    pub elevation: f32,
+    /// How far from the subject, in subject radii. Bulbs and softboxes fall
+    /// off with it; a directional light ignores it.
+    pub distance: f32,
+    pub temperature_k: f32,
+    pub intensity: f32,
+    /// 0 a hard bare bulb, 1 a big soft box.
+    pub softness: f32,
+}
+
+impl Default for StudioLight {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            kind: LightKind::Point,
+            role: Role::Accent,
+            azimuth: 45.0,
+            elevation: 30.0,
+            distance: 2.5,
+            temperature_k: 5600.0,
+            intensity: 0.6,
+            softness: 0.3,
+        }
+    }
+}
+
+impl StudioLight {
+    /// From the subject toward the light, unit length.
+    pub fn direction(&self) -> Vec3 {
+        let mut l = Light::new(Vec3::Y, self.temperature_k, self.intensity);
+        l.set_azimuth_elevation(self.azimuth, self.elevation);
+        l.direction()
+    }
+
+    /// For the renderer: where it is in the world for a subject at `centre`
+    /// with radius `radius`.
+    pub fn render(&self, centre: Vec3, radius: f32) -> litor_render::ExtraLight {
+        let radiance = if self.enabled { kelvin_to_linear_rgb(self.temperature_k) * self.intensity } else { Vec3::ZERO };
+        let reach = self.distance.max(0.2) * radius.max(1.0);
+        litor_render::ExtraLight {
+            kind: match (self.enabled, self.kind) {
+                (false, _) => litor_render::ExtraKind::Off,
+                (_, LightKind::Directional) => litor_render::ExtraKind::Directional,
+                (_, LightKind::Point) => litor_render::ExtraKind::Point,
+                (_, LightKind::Area) => litor_render::ExtraKind::Area,
+            },
+            position: if self.kind == LightKind::Directional { self.direction() } else { centre + self.direction() * reach },
+            radiance,
+            softness: if self.kind == LightKind::Area { self.softness.max(0.3) } else { self.softness },
+            reach,
+            backdrop_only: self.role == Role::Background,
+        }
     }
 }
 
@@ -55,6 +191,16 @@ pub struct Lighting {
     /// Shadow opacity, 0 to 1. Softens or removes the cast shadow without
     /// having to move the key.
     pub shadow_strength: f32,
+    /// How soft the cast shadow's edge is: 1 is the usual, more is softer.
+    #[serde(default = "one")]
+    pub shadow_softness: f32,
+    /// Lights added by hand.
+    #[serde(default)]
+    pub extra: [StudioLight; 4],
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Lighting {
@@ -114,6 +260,8 @@ impl LightingPreset {
                 ambient_sky: [0.30, 0.33, 0.38],
                 ambient_ground: [0.16, 0.15, 0.14],
                 shadow_strength: 0.55,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
             // Big soft source, shadows almost filled in. Flat and friendly.
             Self::SoftWhite => Lighting {
@@ -123,6 +271,8 @@ impl LightingPreset {
                 ambient_sky: [0.46, 0.47, 0.49],
                 ambient_ground: [0.34, 0.33, 0.32],
                 shadow_strength: 0.25,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
             // One hard key, deep shadows, strong rim.
             Self::DarkDramatic => Lighting {
@@ -132,6 +282,8 @@ impl LightingPreset {
                 ambient_sky: [0.07, 0.08, 0.11],
                 ambient_ground: [0.03, 0.03, 0.04],
                 shadow_strength: 0.90,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
             // Late afternoon through a window.
             Self::WarmDaylight => Lighting {
@@ -141,6 +293,8 @@ impl LightingPreset {
                 ambient_sky: [0.34, 0.33, 0.30],
                 ambient_ground: [0.22, 0.18, 0.13],
                 shadow_strength: 0.70,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
             // Cool, even, slightly clinical — a display case.
             Self::CoolDisplay => Lighting {
@@ -150,6 +304,8 @@ impl LightingPreset {
                 ambient_sky: [0.34, 0.38, 0.46],
                 ambient_ground: [0.18, 0.20, 0.24],
                 shadow_strength: 0.45,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
             // Flat, shadowless, white — for a parts listing.
             Self::Catalog => Lighting {
@@ -159,6 +315,8 @@ impl LightingPreset {
                 ambient_sky: [0.62, 0.62, 0.63],
                 ambient_ground: [0.52, 0.52, 0.53],
                 shadow_strength: 0.12,
+                shadow_softness: 1.0,
+                extra: Default::default(),
             },
         }
     }

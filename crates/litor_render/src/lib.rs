@@ -72,8 +72,11 @@ struct PhotoUniform {
     sweep: [f32; 4],
     params: [f32; 4],
     viewport: [f32; 4],
-    /// x on, y wear.
+    /// x on, y wear, z shadow softness.
     real: [f32; 4],
+    /// Four extra lights, three vec4 each: position and kind, radiance and
+    /// softness, reach and backdrop-only.
+    extra: [[f32; 4]; 12],
     light_view_proj: [[f32; 4]; 4],
 }
 
@@ -106,7 +109,22 @@ impl PhotoUniform {
                 p.subject_center.x,
                 p.subject_center.z,
             ],
-            real: [if p.real.enabled { 1.0 } else { 0.0 }, p.real.wear, 0.0, 0.0],
+            real: [if p.real.enabled { 1.0 } else { 0.0 }, p.real.wear, p.shadow_softness.clamp(0.25, 4.0), 0.0],
+            extra: {
+                let mut out = [[0.0f32; 4]; 12];
+                for (i, l) in p.extra.iter().enumerate() {
+                    let kind = match l.kind {
+                        ExtraKind::Off => 0.0,
+                        ExtraKind::Directional => 1.0,
+                        ExtraKind::Point => 2.0,
+                        ExtraKind::Area => 3.0,
+                    };
+                    out[i * 3] = l.position.extend(kind).to_array();
+                    out[i * 3 + 1] = l.radiance.extend(l.softness).to_array();
+                    out[i * 3 + 2] = [l.reach.max(1.0), if l.backdrop_only { 1.0 } else { 0.0 }, 0.0, 0.0];
+                }
+                out
+            },
             light_view_proj: light_view_proj(p).to_cols_array_2d(),
         }
     }
@@ -277,6 +295,36 @@ pub struct PhotoParams {
     /// The photographic look: physically based plastic and a camera's
     /// post-processing. Off is the viewport's plain shading.
     pub real: RealParams,
+    /// Up to four lights beyond key, fill and rim.
+    pub extra: [ExtraLight; 4],
+    /// Shadow edge softness: 1 the usual, more softer.
+    pub shadow_softness: f32,
+}
+
+/// What kind of light an extra one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExtraKind {
+    #[default]
+    Off,
+    Directional,
+    Point,
+    Area,
+}
+
+/// A light beyond the three, as the shader wants it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ExtraLight {
+    pub kind: ExtraKind,
+    /// A direction toward the light for a directional one, a world position
+    /// otherwise.
+    pub position: Vec3,
+    pub radiance: Vec3,
+    /// 0 hard, 1 soft: how far the light wraps round an edge.
+    pub softness: f32,
+    /// The distance at which `radiance` is what arrives, in LDU.
+    pub reach: f32,
+    /// Lights the backdrop and nothing else.
+    pub backdrop_only: bool,
 }
 
 /// What Real Photo mode does to a frame. All zero is off.
@@ -321,6 +369,8 @@ impl Default for PhotoParams {
             shadow_strength: 0.55,
             alpha: 1.0,
             real: RealParams::default(),
+            extra: [ExtraLight::default(); 4],
+            shadow_softness: 1.0,
         }
     }
 }

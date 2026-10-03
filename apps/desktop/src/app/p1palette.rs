@@ -24,6 +24,9 @@ enum Pick {
     SelectColor(u16),
 }
 
+/// The palette name box, by id, so Rename… can put the cursor in it.
+const RENAME_FIELD: &str = "litor.palette.rename";
+
 /// Which list a row is drawn in, for what its menu offers.
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
@@ -200,9 +203,16 @@ impl LitorApp {
         let current = self.build_draft.palette.min(names.len().saturating_sub(1));
         match self.build_draft.palette_rename.as_mut() {
             Some(name) => {
+                // The name on a line of its own and the buttons under it: on
+                // one line the last button ran past the dock's edge.
+                let r = ui.add(
+                    egui::TextEdit::singleline(name).id(egui::Id::new(RENAME_FIELD)).desired_width(ui.available_width()),
+                );
+                if std::mem::take(&mut self.build_draft.palette_rename_focus) {
+                    r.request_focus();
+                }
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(name).desired_width(ui.available_width() - 90.0));
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if ui.small_button("Rename").clicked() || enter {
                         manage.rename = Some(name.clone());
                     }
@@ -247,6 +257,10 @@ impl LitorApp {
                 }
                 if ui.button("Rename…").clicked() {
                     self.build_draft.palette_rename = names.get(current).cloned();
+                    // Typing goes to the name, not to the model's shortcuts —
+                    // focused when the box is drawn, next frame: focusing an
+                    // id nothing has drawn yet is a focus on nothing.
+                    self.build_draft.palette_rename_focus = true;
                     ui.close();
                 }
                 if ui.button("Duplicate").clicked() {

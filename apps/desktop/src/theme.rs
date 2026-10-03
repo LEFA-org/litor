@@ -283,6 +283,9 @@ fn spacing(spacing: &mut egui::style::Spacing) {
     spacing.scroll = egui::style::ScrollStyle::floating();
     spacing.scroll.bar_width = 6.0;
     spacing.scroll.floating_width = 3.0;
+    // The bar floats, but content keeps clear of where it is drawn: values
+    // right-aligned at a dock's edge sat under it and read as cut off.
+    spacing.scroll.floating_allocated_width = 8.0;
 }
 
 fn visuals() -> egui::Visuals {
@@ -388,6 +391,21 @@ pub fn label(ui: &mut egui::Ui, text: &str) -> egui::Response {
 /// A key and its value on one row, pushed to opposite edges — the inspector's
 /// whole vocabulary.
 pub fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
+    // The value goes under the key when the two will not share a line.
+    let width = |text: &str, size: f32| {
+        ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), INK).size().x
+    };
+    if width(key, self::text::LABEL) + width(value, self::text::LABEL) + ui.spacing().item_spacing.x * 2.0
+        > ui.available_width()
+    {
+        label(ui, key);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(value).size(self::text::LABEL).color(INK));
+            });
+        });
+        return;
+    }
     ui.horizontal(|ui| {
         ui.set_height(metric::ICON);
         label(ui, key);
@@ -461,6 +479,10 @@ pub fn segmented<T: PartialEq + Copy>(
             ui.id().with(("segment", index)),
             egui::Sense::click(),
         );
+        // Drawn by hand, so named by hand: a screen reader and a test both
+        // find the tab by its word.
+        let name = label(*item);
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
         if on {
             ui.painter().rect_filled(rect, radius::FIELD, RAISED);
         }

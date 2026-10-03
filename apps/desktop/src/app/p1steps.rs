@@ -17,6 +17,9 @@ impl LitorApp {
     /// Open a step: the current one, and its own view if it has one.
     pub(super) fn go_to_step(&mut self, id: StepId) {
         self.current_step = id;
+        // Stepping through the build means seeing it built that far: from
+        // the whole model, Prev and Next changed a number and nothing else.
+        self.step_view = StepView::ThroughCurrent;
         if let Some(c) = self.workspace.model().step(id).and_then(|s| s.camera)
             && !self.camera_locked()
         {

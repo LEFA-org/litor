@@ -100,6 +100,8 @@ pub struct Draft {
     pub palette_filter: String,
     /// The name being typed for the shown palette, while renaming it.
     pub palette_rename: Option<String>,
+    /// Put the cursor in the rename box the next time it is drawn.
+    pub palette_rename_focus: bool,
     pub left_tab: LeftTab,
     pub right_tab: RightTab,
     pub local_axis: bool,
@@ -125,6 +127,7 @@ impl Default for Draft {
             palette: 0,
             palette_filter: String::new(),
             palette_rename: None,
+            palette_rename_focus: false,
             local_axis: false,
             rotation_step: RotationStep::default(),
             grid_studs: 1.0,
@@ -178,7 +181,10 @@ pub fn transform(
     ui.add_space(4.0);
     let mut xyz = position.unwrap_or([0.0; 3]);
     chrome.live(ui, |ui| {
-        ui.horizontal(|ui| {
+        // Wrapped, and to two places: a selected part's three positions are
+        // wider than the dock, and the dock grew to take them, moving the
+        // viewport every time something was selected.
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Pos").color(super::MUTED).size(11.0));
             let mut committed = false;
             for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
@@ -186,6 +192,7 @@ pub fn transform(
                 let response = ui.add_enabled(
                     position.is_some(),
                     egui::DragValue::new(&mut xyz[index])
+                        .max_decimals(2)
                         .prefix(format!("{label} "))
                         .suffix(unit)
                         .speed(if label == "Y" { 1.0 } else { draft.grid_studs }),

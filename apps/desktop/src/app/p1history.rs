@@ -103,6 +103,10 @@ impl LitorApp {
         if !self.session.open {
             return;
         }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.session.open = false;
+            return;
+        }
         let designation = |p: litor_model::PartId| self.catalog.designation(p).to_string();
         let stats = self
             .session

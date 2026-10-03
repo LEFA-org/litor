@@ -226,6 +226,12 @@ impl LitorApp {
         }
         self.selection.extend(found.iter().copied());
         self.status = format!("{} — {} parts selected.", by.label(), self.selection.len());
+        // In a model held together throughout, "connected" is nearly all of
+        // it. Say which selection picks out one piece instead.
+        let total = self.workspace.model().len();
+        if by == SelectBy::Connected && total > 0 && self.selection.len() * 2 > total {
+            self.status.push_str(" Most of the model is joined to it — for one limb or piece, use Same rigid body or Same joint branch.");
+        }
     }
 
     /// Right-click on a part that is not selected selects it, so the menu

@@ -186,8 +186,8 @@ pub fn panel(
             kv_pending(ui, "Torque");
             super::empty_note(
                 ui,
-                "Joint load needs the rig from POSE, and clutch data measured \
-                 on a scale.",
+                "Not worked out yet: the load on each joint needs how hard each \
+                 joint grips, and no part library records that.",
             );
         });
 

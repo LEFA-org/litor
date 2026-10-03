@@ -341,8 +341,8 @@ pub fn panel(
                     if check.rehung > 0 {
                         ui.label(
                             RichText::new(format!(
-                                "{} struts are jointed at both ends and follow the far end — posing \
-                                 them properly needs inverse kinematics, which this does not do",
+                                "{} struts are jointed at both ends and follow the far end — a closed \
+                                 loop like that is not solved, not even by Reach, which pulls one chain",
                                 check.rehung
                             ))
                             .color(super::MUTED)
@@ -1048,7 +1048,8 @@ pub fn panel(
                 }
             });
             for (index, effector) in edits.effectors.iter().enumerate() {
-                ui.horizontal(|ui| {
+                // Wrapped: name, chain and four buttons do not fit a dock.
+                ui.horizontal_wrapped(|ui| {
                     let armed = draft.ik_armed == Some(index);
                     if ui
                         .selectable_label(armed, &effector.label)
@@ -1120,14 +1121,24 @@ pub fn panel(
                         .desired_width(140.0),
                 );
                 let can_save = !draft.pose_name.trim().is_empty() && !pose.is_empty();
+                // A greyed button says why, instead of doing nothing silently.
+                let why = if pose.is_empty() {
+                    "Turn a joint first: there is nothing to save"
+                } else {
+                    "Give the pose a name first"
+                };
                 if ui
                     .add_enabled(can_save, egui::Button::new("Save"))
                     .on_hover_text("Stores the angles, not the parts")
+                    .on_disabled_hover_text(why)
                     .clicked()
                 {
                     action = Some(PoseAction::SavePose);
                 }
             });
+            if pose.is_empty() {
+                ui.label(RichText::new("Turn a joint to have a pose to save").size(10.0).color(super::MUTED));
+            }
 
             ui.add_space(2.0);
             draft.hovered_pose = None;

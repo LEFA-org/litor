@@ -728,7 +728,12 @@ fn batch_outputs(ui: &mut egui::Ui, settings: &mut crate::settings::Photo) {
         n => format!("{n} outputs per shot"),
     };
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("litor.batch.outputs").width(170.0).selected_text(label).show_ui(ui, |ui| {
+        // Stays open while outputs are ticked: it is a list to choose several from.
+        egui::ComboBox::from_id_salt("litor.batch.outputs")
+            .width(170.0)
+            .selected_text(label)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show_ui(ui, |ui| {
             for name in &names {
                 let mut on = settings.batch_outputs.contains(name);
                 if ui.checkbox(&mut on, name).changed() {

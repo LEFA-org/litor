@@ -203,6 +203,13 @@ pub fn button(
     response
 }
 
+/// Give a drawn control the name a screen reader says and a test finds it
+/// by. An icon has no words of its own; a tooltip is not a name.
+pub fn named(response: &egui::Response, name: &str, on: bool) {
+    let name = name.to_owned();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, response.enabled(), on, name.clone()));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

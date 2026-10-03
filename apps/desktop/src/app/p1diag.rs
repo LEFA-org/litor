@@ -93,7 +93,15 @@ impl LitorApp {
         let mut copy = false;
         let mut save = false;
         let mut reset = false;
-        egui::Window::new("Diagnostics").open(&mut open).default_width(380.0).show(ctx, |ui| {
+        // Esc closes it, as it does a menu.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.diag.open = false;
+            return;
+        }
+        // Opens over the right of the viewport, clear of the File menu and
+        // the panels people reach for while reading it.
+        let at = egui::pos2(ctx.content_rect().right() - 420.0 - 280.0, 90.0);
+        egui::Window::new("Diagnostics").open(&mut open).default_width(380.0).default_pos(at).show(ctx, |ui| {
             frame_graph(ui, &samples);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (title, rows) in &report.sections {

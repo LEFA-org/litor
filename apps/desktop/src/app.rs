@@ -904,6 +904,7 @@ impl LitorApp {
         // The supplied page uses the product's isometric box mark, not a stock
         // Lucide glyph.
         Icon::Logo.paint(ui.painter(), rect, color, 1.4);
+        crate::icon::named(&response, "Menu", false);
         response.clone().on_hover_text("File, Edit, View");
 
         let popup = egui::Popup::menu(&response).id(egui::Id::new("litor.mark.menu"));
@@ -966,6 +967,8 @@ impl LitorApp {
             if close.hovered() { theme::INK } else { theme::INK_MUTED },
             1.0,
         );
+        crate::icon::named(&close, "Close this model", false);
+        crate::icon::named(&response, &label, true);
         close.clone().on_hover_text("Close this model");
         response.on_hover_text(match &self.document {
             Some(p) => p.display().to_string(),
@@ -981,6 +984,7 @@ impl LitorApp {
             false,
             true,
         );
+        crate::icon::named(&new, "Start a new model", false);
         new.clone().on_hover_text("Start a new model");
 
         // Both doors lead to the same room: an empty document. The guard is
@@ -1012,6 +1016,7 @@ impl LitorApp {
                         on,
                         false,
                     );
+                    crate::icon::named(&response, tab.label(), on);
                     if response.on_hover_text(tab.label()).clicked() {
                         self.tab = tab;
                     }
@@ -1024,17 +1029,16 @@ impl LitorApp {
                 ui.horizontal(|ui| {
                     ui.add_space(theme::space::SM);
                     let on = self.settings_window.open;
-                    if crate::icon::button(
+                    let gear = crate::icon::button(
                         ui,
                         Icon::Gear,
                         theme::metric::RAIL_BUTTON,
                         theme::metric::ICON,
                         on,
                         false,
-                    )
-                    .on_hover_text("Preferences")
-                    .clicked()
-                    {
+                    );
+                    crate::icon::named(&gear, "Preferences", on);
+                    if gear.on_hover_text("Preferences").clicked() {
                         self.settings_window.open = !self.settings_window.open;
                     }
                 });
@@ -5076,7 +5080,15 @@ impl LitorApp {
 
     /// The strip above the viewport.
     fn tools_bar(&mut self, ui: &mut egui::Ui) {
+        // Scrolls sideways rather than losing its right end when the window
+        // is narrower than the controls.
+        egui::ScrollArea::horizontal().id_salt("litor.tools").show(ui, |ui| self.tools_row(ui));
+    }
+
+    fn tools_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
+            // Clear of the dock's edge, or the first word is cut by it.
+            ui.add_space(theme::space::SM);
             // What a click will do, rather than a row of modes to choose
             // between. Picking a part in the browser arms it; Esc puts it down.
             self.chrome.live(ui, |ui| {
@@ -5196,18 +5208,21 @@ impl LitorApp {
                 );
             });
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {} · {}",
-                        self.catalog.part(self.active_part).name,
-                        self.catalog.color_name(self.active_color),
-                        self.active_orient.label()
-                    ))
-                    .size(11.0)
-                    .color(MUTED),
-                );
-            });
+            // What a click would place, at the far end — only when there is
+            // room for it; the status bar says it too.
+            let text = format!(
+                "{} · {} · {}",
+                self.catalog.part(self.active_part).name,
+                self.catalog.color_name(self.active_color),
+                self.active_orient.label()
+            );
+            let width = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), MUTED).size().x;
+            if ui.available_width() > width + theme::space::MD {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(theme::space::SM);
+                    ui.label(RichText::new(text).size(11.0).color(MUTED));
+                });
+            }
         });
     }
 }
@@ -5556,6 +5571,22 @@ fn grid_label(pos: litor_model::Pos) -> String {
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
+    // Key and value on one line when both fit, the value under the key when
+    // they do not: right-aligned into a line already holding the key, a long
+    // value was drawn over it.
+    let width = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, MUTED).size().x;
+    let needed = width(key, egui::FontId::proportional(12.0))
+        + width(value, egui::FontId::monospace(12.0))
+        + ui.spacing().item_spacing.x * 2.0;
+    if needed > ui.available_width() {
+        ui.label(RichText::new(key).color(MUTED).size(12.0));
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(value).monospace().size(12.0));
+            });
+        });
+        return;
+    }
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).color(MUTED).size(12.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

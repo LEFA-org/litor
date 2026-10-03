@@ -45,9 +45,15 @@ fn rects(harness: &Harness<'_, build::Draft>) -> Vec<egui::Rect> {
         .collect()
 }
 
+/// The reference panel with nothing loaded, as a fresh document has it.
+fn reference(ui: &mut egui::Ui, chrome: &Chrome, draft: &mut build::Draft) {
+    let mut refs = litor_desktop::reference::References::default();
+    let _ = build::reference(ui, chrome, draft, &mut refs, None);
+}
+
 #[test]
 fn the_reference_panel_offers_what_working_from_a_photo_needs() {
-    let mut harness = panel(Chrome::default(), build::reference);
+    let mut harness = panel(Chrome::default(), reference);
     // Checklist §17: three planes, and the controls that make an image a
     // guide rather than a picture.
     for label in ["Front", "Side", "Top", "Lock"] {
@@ -88,8 +94,8 @@ fn the_status_tint_does_not_move_anything() {
     // The promise the chrome makes: turning the switch on tells you what is
     // wired up without changing a single position, so the draft you judge is
     // the draft you get.
-    let plain = panel(Chrome { show_state: false }, build::reference);
-    let tinted = panel(Chrome { show_state: true }, build::reference);
+    let plain = panel(Chrome { show_state: false }, reference);
+    let tinted = panel(Chrome { show_state: true }, reference);
 
     let (a, b) = (rects(&plain), rects(&tinted));
     assert!(!a.is_empty(), "the panel drew nothing");

@@ -35,6 +35,7 @@ mod p1pose;
 mod p1photo;
 mod p1history;
 mod p1palette;
+mod p1reference;
 
 use command::Command;
 
@@ -483,6 +484,10 @@ pub struct LitorApp {
     session: p1history::Session,
     /// A small picture of each saved pose, and what it was drawn from.
     pose_thumbs: HashMap<String, ((u64, String), egui::TextureHandle)>,
+    /// Reference images on planes, saved with the document.
+    references: crate::reference::References,
+    /// Two clicks being taken on a reference image, to calibrate it.
+    reference_measure: Option<(crate::reference::Plane, Vec<Vec3>)>,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -647,6 +652,8 @@ impl LitorApp {
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
             pose_thumbs: HashMap::new(),
+            references: crate::reference::References::default(),
+            reference_measure: None,
         };
         // The sample needs the real library, so it waits for it. See
         // `LitorApp::take_catalog`.
@@ -694,6 +701,8 @@ impl LitorApp {
         self.active_submodel = None;
         self.future.clear();
         self.stage = litor_photo::stage::Stage::default();
+        self.references = crate::reference::References::default();
+        self.reload_references();
         self.undo_log.clear(&self.workspace);
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
@@ -1365,6 +1374,11 @@ impl LitorApp {
                 if let (Some(object), Ok(stage)) = (scene.as_object_mut(), serde_json::to_value(&self.stage)) {
                     object.insert("stage".into(), stage);
                 }
+                if !self.references.is_empty()
+                    && let (Some(object), Ok(refs)) = (scene.as_object_mut(), serde_json::to_value(&self.references))
+                {
+                    object.insert("references".into(), refs);
+                }
                 scene
             }),
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
@@ -1556,6 +1570,8 @@ impl LitorApp {
         self.selection.clear();
         self.shots.clear();
         self.stage = litor_photo::stage::Stage::default();
+        self.references = crate::reference::References::default();
+        self.reload_references();
         self.poses = litor_build::rig::PoseLibrary::default();
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.active_submodel = None;
@@ -3420,12 +3436,16 @@ impl LitorApp {
         }
 
         // POSE clicks too: picking a brick there picks its joint, and the
-        // rig panel's "hold this part" and "mark" act on the selection.
+        // rig panel's "hold this part" and "mark" act on the selection. A
+        // reference image being measured takes the click first.
         if matches!(self.tab, Tab::Build | Tab::Pose)
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
-            self.act_at(pos, rect, aspect, mode);
+            let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
+            if !self.reference_click(&ray) {
+                self.act_at(pos, rect, aspect, mode);
+            }
         }
         if matches!(self.tab, Tab::Build | Tab::Pose)
             && response.secondary_clicked()
@@ -4250,6 +4270,8 @@ impl LitorApp {
         }
         let mut lines = self.overlay_lines(placement);
         lines.extend(self.ik_lines());
+        lines.extend(self.reference_lines());
+        self.place_references();
         if self.settings.viewport.show_collisions {
             lines.extend(self.collision_lines());
         }
@@ -4641,6 +4663,8 @@ impl LitorApp {
         // An imported model is not a project file yet, so Save has to ask.
         self.document = None;
         self.stage = litor_photo::stage::Stage::default();
+        self.references = crate::reference::References::default();
+        self.reload_references();
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
@@ -4780,6 +4804,12 @@ impl LitorApp {
                     .and_then(|v| v.get("stage").cloned())
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
+                self.references = scene
+                    .as_ref()
+                    .and_then(|v| v.get("references").cloned())
+                    .and_then(|v| serde_json::from_value(v).ok())
+                    .unwrap_or_default();
+                self.reload_references();
                 self.scene = scene
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
@@ -4829,7 +4859,7 @@ impl LitorApp {
             ui::build::LeftTab::Parts => self.parts_panel(ui),
             ui::build::LeftTab::Palette => self.palette_panel(ui),
             ui::build::LeftTab::Reference => {
-                ui::build::reference(ui, &self.chrome, &mut self.build_draft)
+                self.reference_panel(ui)
             }
             ui::build::LeftTab::Collection => {
                 ui::section(ui, "my collection");
@@ -5658,6 +5688,7 @@ mod tests {
             ("app/p1photo.rs", include_str!("app/p1photo.rs")),
             ("app/p1history.rs", include_str!("app/p1history.rs")),
             ("app/p1palette.rs", include_str!("app/p1palette.rs")),
+            ("app/p1reference.rs", include_str!("app/p1reference.rs")),
             ("app/undo.rs", include_str!("app/undo.rs")),
             ("ui/mod.rs", include_str!("ui/mod.rs")),
             ("ui/build.rs", include_str!("ui/build.rs")),

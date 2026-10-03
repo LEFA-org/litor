@@ -434,3 +434,55 @@ fn a_transparent_brick_resting_on_another_does_not_shimmer() {
         noise * 100.0
     );
 }
+
+#[test]
+fn a_reference_image_is_drawn_and_hidden_behind_the_model() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let catalog = Catalog::new();
+    let mut renderer = Renderer::new(&device);
+    renderer.set_show_grid(false);
+    renderer.resize(&device, W, H);
+
+    // A brick in front of a big green picture.
+    let brick = catalog.find("3001").expect("brick");
+    let mut grouped: HashMap<_, Vec<Instance>> = HashMap::new();
+    grouped.insert(
+        brick,
+        vec![Instance::new(glam::Mat4::from_translation(Vec3::new(0.0, -12.0, 0.0)).to_cols_array(), [0.9, 0.1, 0.1, 1.0], 0)],
+    );
+    renderer.set_instances(&device, &queue, &catalog, &grouped);
+    let green: Vec<u8> = [0u8, 255, 0, 255].repeat(4);
+    renderer.set_decal_image(&device, &queue, 0, Some((&green, 2, 2)));
+    let z = -60.0;
+    renderer.set_decal_quad(
+        0,
+        Some(([Vec3::new(-400.0, 300.0, z), Vec3::new(400.0, 300.0, z), Vec3::new(400.0, -300.0, z), Vec3::new(-400.0, -300.0, z)], 1.0)),
+    );
+
+    let eye = Vec3::new(0.0, 0.0, 300.0);
+    let view_proj = glam::camera::rh::proj::directx::perspective(0.8, W as f32 / H as f32, 1.0, 5000.0)
+        * glam::camera::rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("decal") });
+    renderer.render(&queue, &mut encoder, CameraView { view_proj, eye, light_dir: Vec3::Y });
+    queue.submit([encoder.finish()]);
+    let pixels = renderer.read_pixels(&device, &queue).expect("reads back");
+    let at = |x: u32, y: u32| {
+        let i = ((y * W + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2]]
+    };
+    let corner = at(10, 10);
+    assert!(corner[1] > 200 && corner[0] < 60, "the picture fills the frame behind: {corner:?}");
+    let middle = at(W / 2, H / 2);
+    assert!(middle[0] > middle[1], "the brick in front hides it: {middle:?}");
+
+    renderer.set_decal_quad(0, None);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("decal") });
+    renderer.render(&queue, &mut encoder, CameraView { view_proj, eye, light_dir: Vec3::Y });
+    queue.submit([encoder.finish()]);
+    let pixels = renderer.read_pixels(&device, &queue).expect("reads back");
+    let i = ((10 * W + 10) * 4) as usize;
+    assert!(pixels[i + 1] < 120, "hidden, it is gone");
+}

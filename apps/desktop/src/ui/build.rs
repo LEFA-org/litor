@@ -106,13 +106,10 @@ pub struct Draft {
     pub show_grid: bool,
     pub submodels: Vec<String>,
     pub selected_submodel: usize,
-    /// Reference images, §17: which plane is being edited and how it sits.
+    /// Reference images, §17: which plane is being edited.
     pub reference_plane: usize,
-    pub reference_offset: [f32; 2],
-    pub reference_scale: f32,
-    pub reference_rotation: f32,
-    pub reference_opacity: f32,
-    pub reference_locked: bool,
+    /// What a calibration's two points really are apart, in studs.
+    pub reference_known: f32,
 }
 
 impl Default for Draft {
@@ -131,11 +128,7 @@ impl Default for Draft {
             submodels: vec!["Model".into()],
             selected_submodel: 0,
             reference_plane: 0,
-            reference_offset: [0.0, 0.0],
-            reference_scale: 1.0,
-            reference_rotation: 0.0,
-            reference_opacity: 0.5,
-            reference_locked: true,
+            reference_known: 8.0,
         }
     }
 }
@@ -415,59 +408,117 @@ pub fn submodels(
 /// Three planes, because that is how a builder works from a photograph: one
 /// looking at the front, one at the side, one from above. The controls are the
 /// ones that make an image usable as a guide rather than a picture.
-pub fn reference(ui: &mut Ui, chrome: &Chrome, draft: &mut Draft) {
+pub fn reference(
+    ui: &mut Ui,
+    chrome: &Chrome,
+    draft: &mut Draft,
+    refs: &mut crate::reference::References,
+    measured: Option<f32>,
+) -> Option<ReferenceAction> {
+    use crate::reference::Plane;
+    let mut action = None;
     super::section(ui, "planes");
-    for (index, plane) in ["Front", "Side", "Top"].into_iter().enumerate() {
-        chrome.planned(ui, Tier::P1, |ui| {
+    chrome.live(ui, |ui| {
+        for (index, plane) in Plane::ALL.into_iter().enumerate() {
             ui.horizontal(|ui| {
                 let active = draft.reference_plane == index;
-                if ui.selectable_label(active, plane).clicked() {
+                if ui.selectable_label(active, plane.label()).clicked() {
                     draft.reference_plane = index;
                 }
+                if let Some(img) = refs.slot_mut(plane) {
+                    ui.checkbox(&mut img.visible, "").on_hover_text("Shown");
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let _ = ui.small_button("Load…");
-                    let _ = ui.small_button("Clear");
+                    if refs.slot(plane).is_some() && ui.small_button("Clear").clicked() {
+                        action = Some(ReferenceAction::Clear(plane));
+                    }
+                    if ui.small_button("Load…").on_hover_text("A JPG or PNG on this plane").clicked() {
+                        action = Some(ReferenceAction::Load(plane));
+                    }
                 });
             });
-        });
+        }
+    });
+    let plane = Plane::ALL[draft.reference_plane.min(Plane::ALL.len() - 1)];
+    match refs.slot(plane) {
+        Some(img) => {
+            let name = std::path::Path::new(&img.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            super::empty_note(ui, &format!("{name} · {} × {} px", img.pixels.0, img.pixels.1));
+        }
+        None => super::empty_note(ui, "JPG or PNG. Nothing loaded on this plane."),
     }
-    super::empty_note(ui, "JPG or PNG. Nothing loaded yet.");
 
     super::section(ui, "placement");
-    chrome.planned(ui, Tier::P1, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Offset").color(super::MUTED).size(11.0));
-            for value in &mut draft.reference_offset {
-                ui.add(egui::DragValue::new(value).speed(0.5).suffix(" stud"));
+    let mut spare = crate::reference::ReferenceImage::new(plane, String::new(), (1, 1));
+    let loaded = refs.slot(plane).is_some();
+    let img = refs.slot_mut(plane).unwrap_or(&mut spare);
+    let editable = loaded && !img.locked;
+    chrome.live(ui, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Centre").color(super::MUTED).size(11.0));
+                for value in &mut img.centre {
+                    ui.add(egui::DragValue::new(value).speed(1.0).suffix(" LDU"));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Width").color(super::MUTED).size(11.0));
+                let mut studs = img.width / litor_model::LDU_PER_STUD;
+                if ui.add(egui::DragValue::new(&mut studs).range(1.0..=2000.0).speed(0.25).suffix(" stud")).changed() {
+                    img.width = studs * litor_model::LDU_PER_STUD;
+                }
+                ui.label(RichText::new("Rotate").color(super::MUTED).size(11.0));
+                ui.add(egui::DragValue::new(&mut img.rotation).range(-180.0..=180.0).speed(1.0).suffix("°"));
+            });
+            if plane == Plane::Custom {
+                ui.add(egui::Slider::new(&mut img.turn, -180.0..=180.0).suffix("°").text("Turn"));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Scale").color(super::MUTED).size(11.0));
-            ui.add(
-                egui::DragValue::new(&mut draft.reference_scale)
-                    .range(0.05..=20.0)
-                    .speed(0.01),
-            );
-            ui.label(RichText::new("Rotate").color(super::MUTED).size(11.0));
-            ui.add(
-                egui::DragValue::new(&mut draft.reference_rotation)
-                    .range(-180.0..=180.0)
-                    .speed(1.0)
-                    .suffix("°"),
-            );
+        ui.add_enabled_ui(loaded, |ui| {
+            ui.add(egui::Slider::new(&mut img.opacity, 0.0..=1.0).text("Opacity").show_value(false));
+            ui.checkbox(&mut img.locked, "Lock");
         });
-        ui.add(
-            egui::Slider::new(&mut draft.reference_opacity, 0.0..=1.0)
-                .text("Opacity")
-                .show_value(false),
-        );
-        ui.checkbox(&mut draft.reference_locked, "Lock");
+    });
+
+    super::section(ui, "calibrate");
+    chrome.live(ui, |ui| {
+        ui.add_enabled_ui(editable, |ui| {
+            if ui
+                .button("Measure two points")
+                .on_hover_text("Click two points on the image whose real distance you know")
+                .clicked()
+            {
+                action = Some(ReferenceAction::Measure(plane));
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Real length").color(super::MUTED).size(11.0));
+                ui.add(egui::DragValue::new(&mut draft.reference_known).range(0.25..=1000.0).speed(0.25).suffix(" stud"));
+            });
+            if let Some(m) = measured {
+                ui.label(RichText::new(format!("Measured {:.1} studs", m / litor_model::LDU_PER_STUD)).size(11.0));
+                if ui.button("Apply").clicked() {
+                    action = Some(ReferenceAction::Calibrate(plane));
+                }
+            }
+        });
     });
     super::empty_note(
         ui,
-        "A locked plane stays put when you drag in the viewport — otherwise \
-         aligning a photo and building against it fight each other.",
+        "A locked plane keeps its place — aligning a photo and building against it \
+         should not fight each other.",
     );
+    action
+}
+
+/// What the reference panel asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReferenceAction {
+    Load(crate::reference::Plane),
+    Clear(crate::reference::Plane),
+    /// Start taking two clicks on this plane's image.
+    Measure(crate::reference::Plane),
+    /// Scale the image so the measured distance is the typed one.
+    Calibrate(crate::reference::Plane),
 }
 
 #[cfg(test)]

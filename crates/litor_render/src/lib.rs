@@ -567,6 +567,116 @@ pub struct Renderer {
     /// Real Photo's camera half: the frame is drawn into `post_target` and
     /// finished from there into the real target.
     post: Post,
+    /// Reference images on planes in the scene.
+    decals: Decals,
+}
+
+/// Pictures on planes: reference images to build against (PRD §10).
+struct Decals {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    slots: Vec<Option<DecalSlot>>,
+}
+
+struct DecalSlot {
+    _texture: wgpu::Texture,
+    bind: wgpu::BindGroup,
+    uniform: wgpu::Buffer,
+    /// Where it is this frame, and how opaque; `None` is not drawn.
+    quad: Option<([Vec3; 4], f32)>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct DecalUniform {
+    corners: [[f32; 4]; 4],
+    params: [f32; 4],
+}
+
+impl Decals {
+    fn new(device: &wgpu::Device, camera_layout: &wgpu::BindGroupLayout) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("litor.decal"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("decal.wgsl").into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("litor.decal.layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("litor.decal.pipeline.layout"),
+            bind_group_layouts: &[Some(camera_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("litor.decal"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_decal"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_decal"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("litor.decal.sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { pipeline, layout, sampler, slots: Vec::new() }
+    }
 }
 
 /// The post-processing pass and the frame it reads from.
@@ -982,9 +1092,11 @@ impl Renderer {
         let grid = build_ground_grid(device);
         let sweep_quad = build_sweep_quad(device);
         let post = Post::new(device);
+        let decals = Decals::new(device, &camera_layout);
 
         Self {
             post,
+            decals,
             solid,
             ghost,
             ghost_front,
@@ -1073,6 +1185,64 @@ impl Renderer {
 
     pub fn set_culling(&mut self, on: bool) {
         self.culling = on;
+    }
+
+    /// Give a reference-image slot a picture, RGBA8, or take it away.
+    pub fn set_decal_image(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, slot: usize, image: Option<(&[u8], u32, u32)>) {
+        if self.decals.slots.len() <= slot {
+            self.decals.slots.resize_with(slot + 1, || None);
+        }
+        let Some((rgba, width, height)) = image else {
+            self.decals.slots[slot] = None;
+            return;
+        };
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.decal.image"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
+            size,
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.decal.uniform"),
+            size: std::mem::size_of::<DecalUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("litor.decal.bind"),
+            layout: &self.decals.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.decals.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform.as_entire_binding() },
+            ],
+        });
+        self.decals.slots[slot] = Some(DecalSlot { _texture: texture, bind, uniform, quad: None });
+    }
+
+    /// Where a reference image sits this frame: its four corners, top-left
+    /// first and clockwise, and how opaque it is. `None` hides it.
+    pub fn set_decal_quad(&mut self, slot: usize, quad: Option<([Vec3; 4], f32)>) {
+        if let Some(Some(s)) = self.decals.slots.get_mut(slot) {
+            s.quad = quad;
+        }
     }
 
     /// Whether to draw the ground grid. Off for part thumbnails.
@@ -1545,6 +1715,29 @@ impl Renderer {
                 }
             }
         }
+
+        // Reference images: under the model where it is in front of them,
+        // over the ground and the backdrop.
+        for slot in self.decals.slots.iter().flatten() {
+            let Some((corners, opacity)) = slot.quad else { continue };
+            if opacity <= 0.0 {
+                continue;
+            }
+            queue.write_buffer(
+                &slot.uniform,
+                0,
+                bytemuck::bytes_of(&DecalUniform {
+                    corners: corners.map(|c| c.extend(1.0).to_array()),
+                    params: [opacity, 0.0, 0.0, 0.0],
+                }),
+            );
+            pass.set_pipeline(&self.decals.pipeline);
+            pass.set_bind_group(1, &slot.bind, &[]);
+            pass.draw(0..6, 0..1);
+            stats.draw_calls += 1;
+        }
+        // The decals took group 1; the parts after them want the shadow map.
+        pass.set_bind_group(1, &self.shadow_bind, &[]);
 
         // Overlays sit on top of the model but under the ghost.
         if self.overlay.len > 0 {

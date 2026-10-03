@@ -409,6 +409,34 @@ pub fn panel(
             );
         }
 
+        heading(ui, "REAL PHOTO");
+        chrome.live(ui, |ui| {
+            ui.checkbox(&mut scene.real.enabled, "Real Photo")
+                .on_hover_text("Moulded plastic, a clear coat, a lens: a photograph rather than a render");
+            ui.horizontal_wrapped(|ui| {
+                for preset in litor_photo::real::RealPreset::ALL {
+                    if ui
+                        .small_button(preset.label())
+                        .on_hover_text("Light, backdrop and look at once; adjust after")
+                        .clicked()
+                    {
+                        preset.apply(scene);
+                    }
+                }
+            });
+            ui.add_enabled_ui(scene.real.enabled, |ui| {
+                ui.horizontal(|ui| {
+                    for surface in litor_photo::real::Surface::ALL {
+                        ui.selectable_value(&mut scene.real.surface, surface, surface.label());
+                    }
+                });
+                ui.add(egui::Slider::new(&mut scene.real.bloom, 0.0..=0.6).text("bloom"));
+                ui.add(egui::Slider::new(&mut scene.real.vignette, 0.0..=0.6).text("vignette"));
+                ui.add(egui::Slider::new(&mut scene.real.grain, 0.0..=0.6).text("grain"));
+                ui.add(egui::Slider::new(&mut scene.real.contrast, -0.4..=0.4).text("contrast"));
+            });
+        });
+
         heading(ui, "BACKDROP");
         chrome.planned(ui, Tier::P1, |ui| {
             let mut hdri = false;

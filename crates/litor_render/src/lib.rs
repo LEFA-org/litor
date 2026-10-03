@@ -72,6 +72,8 @@ struct PhotoUniform {
     sweep: [f32; 4],
     params: [f32; 4],
     viewport: [f32; 4],
+    /// x on, y wear.
+    real: [f32; 4],
     light_view_proj: [[f32; 4]; 4],
 }
 
@@ -104,6 +106,7 @@ impl PhotoUniform {
                 p.subject_center.x,
                 p.subject_center.z,
             ],
+            real: [if p.real.enabled { 1.0 } else { 0.0 }, p.real.wear, 0.0, 0.0],
             light_view_proj: light_view_proj(p).to_cols_array_2d(),
         }
     }
@@ -162,9 +165,45 @@ pub struct Instance {
     _pad: [u32; 3],
 }
 
+/// Material classes for the Real Photo shading. The viewport's own shading
+/// ignores them; PHOTO with Real Photo on reads them per instance.
+pub mod material {
+    pub const SOLID: u32 = 0;
+    pub const TRANSPARENT: u32 = 1;
+    pub const CHROME: u32 = 2;
+    pub const METAL: u32 = 3;
+    pub const PEARL: u32 = 4;
+    pub const RUBBER: u32 = 5;
+    pub const GLITTER: u32 = 6;
+}
+
+/// The material class an LDraw colour is drawn with in Real Photo.
+pub fn material_of(m: litor_parts::Material) -> u32 {
+    use litor_parts::Material as M;
+    match m {
+        M::Transparent => material::TRANSPARENT,
+        M::Chrome => material::CHROME,
+        M::Metal => material::METAL,
+        M::Pearlescent => material::PEARL,
+        M::Rubber | M::Fabric => material::RUBBER,
+        M::Glitter | M::Speckle => material::GLITTER,
+        _ => material::SOLID,
+    }
+}
+
 impl Instance {
     pub fn new(transform: [f32; 16], color: [f32; 4], flags: u32) -> Self {
         Self { transform, color, flags, _pad: [0; 3] }
+    }
+
+    /// The same, of a material class — see [`material`].
+    pub fn with_material(mut self, material: u32) -> Self {
+        self._pad[0] = material;
+        self
+    }
+
+    pub fn material(&self) -> u32 {
+        self._pad[0]
     }
 
     /// Whether this instance belongs in the solid pass.
@@ -235,6 +274,31 @@ pub struct PhotoParams {
     pub shadow_strength: f32,
     /// Alpha the frame is cleared to. Zero cuts the subject out.
     pub alpha: f32,
+    /// The photographic look: physically based plastic and a camera's
+    /// post-processing. Off is the viewport's plain shading.
+    pub real: RealParams,
+}
+
+/// What Real Photo mode does to a frame. All zero is off.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RealParams {
+    pub enabled: bool,
+    /// How used the plastic looks: 0 is fresh from the box, 1 handled for
+    /// years — roughness that varies across a surface.
+    pub wear: f32,
+    /// 0..1 each, and each is meant to stay low: a photograph, not a filter.
+    pub bloom: f32,
+    pub vignette: f32,
+    pub grain: f32,
+    /// -1..1, around mid grey.
+    pub contrast: f32,
+}
+
+impl RealParams {
+    /// Whether a post-processing pass has anything to do.
+    pub fn needs_post(&self) -> bool {
+        self.enabled && (self.bloom > 0.0 || self.vignette > 0.0 || self.grain > 0.0 || self.contrast != 0.0)
+    }
 }
 
 impl Default for PhotoParams {
@@ -256,6 +320,7 @@ impl Default for PhotoParams {
             exposure: 1.0,
             shadow_strength: 0.55,
             alpha: 1.0,
+            real: RealParams::default(),
         }
     }
 }
@@ -499,6 +564,144 @@ pub struct Renderer {
     culling: bool,
     photo: PhotoParams,
     show_backdrop: bool,
+    /// Real Photo's camera half: the frame is drawn into `post_target` and
+    /// finished from there into the real target.
+    post: Post,
+}
+
+/// The post-processing pass and the frame it reads from.
+struct Post {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    target: Option<PostTarget>,
+}
+
+struct PostTarget {
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+    size: (u32, u32),
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PostUniform {
+    params: [f32; 4],
+    frame: [f32; 4],
+}
+
+impl Post {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("litor.post"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+        });
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("litor.post.layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("litor.post.pipeline.layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("litor.post"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_post"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_post"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: COLOR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("litor.post.sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.post.uniform"),
+            size: std::mem::size_of::<PostUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Self { pipeline, layout, sampler, uniform, target: None }
+    }
+
+    /// A frame of `size` to draw into before finishing it.
+    fn prepare(&mut self, device: &wgpu::Device, size: (u32, u32)) {
+        if self.target.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.post.source"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("litor.post.bind"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.uniform.as_entire_binding() },
+            ],
+        });
+        self.target = Some(PostTarget { view, bind, size });
+    }
 }
 
 /// A grow-only vertex buffer for per-frame line geometry.
@@ -634,7 +837,7 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![
                 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                6 => Float32x4, 7 => Uint32
+                6 => Float32x4, 7 => Uint32, 8 => Uint32
             ],
         };
         let vertex_layout = wgpu::VertexBufferLayout {
@@ -647,7 +850,7 @@ impl Renderer {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &wgpu::vertex_attr_array![
                 2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                6 => Float32x4, 7 => Uint32
+                6 => Float32x4, 7 => Uint32, 8 => Uint32
             ],
         };
         let line_layout = wgpu::VertexBufferLayout {
@@ -778,8 +981,10 @@ impl Renderer {
 
         let grid = build_ground_grid(device);
         let sweep_quad = build_sweep_quad(device);
+        let post = Post::new(device);
 
         Self {
+            post,
             solid,
             ghost,
             ghost_front,
@@ -932,6 +1137,7 @@ impl Renderer {
         let depth =
             make("litor.viewport.depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
 
+        self.post.prepare(device, (width, height));
         self.targets = Some(Targets {
             color: color_texture.create_view(&wgpu::TextureViewDescriptor::default()),
             color_texture,
@@ -1227,10 +1433,17 @@ impl Renderer {
         }
 
         let mut stats = FrameStats::default();
+        // With Real Photo's camera half on, the frame is drawn into the post
+        // source and finished into `color` at the end. Only for a target the
+        // source was sized for: a thumbnail's own small texture goes plain.
+        let finish = self.photo.real.needs_post()
+            && self.post.target.as_ref().is_some_and(|t| t.size == size);
+        let source = if finish { self.post.target.as_ref().map(|t| t.view.clone()) } else { None };
+        let draw_into = source.as_ref().unwrap_or(color);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("litor.viewport"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color,
+                view: draw_into,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -1400,6 +1613,36 @@ impl Renderer {
 
         drop(pass);
         self.stats = stats;
+
+        if finish && let Some(target) = &self.post.target {
+            let r = self.photo.real;
+            queue.write_buffer(
+                &self.post.uniform,
+                0,
+                bytemuck::bytes_of(&PostUniform {
+                    params: [r.bloom, r.vignette, r.grain, r.contrast],
+                    // A fixed grain: the same photograph every time it is
+                    // exported, and no shimmer while it is framed.
+                    frame: [size.0 as f32, size.1 as f32, 0.0, 0.0],
+                }),
+            );
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("litor.post"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(self.clear), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.post.pipeline);
+            pass.set_bind_group(0, &target.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
 

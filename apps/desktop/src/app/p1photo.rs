@@ -70,11 +70,11 @@ impl LitorApp {
                 };
                 let b = local.aabb(extent);
                 bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
-                grouped.entry(part.part).or_default().push(litor_render::Instance::new(
-                    world.to_cols_array(),
-                    self.catalog.color(inst.color_of(part.color)).linear(),
-                    0,
-                ));
+                let colour = self.catalog.color(inst.color_of(part.color));
+                grouped.entry(part.part).or_default().push(
+                    litor_render::Instance::new(world.to_cols_array(), colour.linear(), 0)
+                        .with_material(litor_render::material_of(colour.material)),
+                );
             }
         }
         (grouped, bounds)

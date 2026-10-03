@@ -18,6 +18,7 @@ pub mod shot;
 pub mod stage;
 pub mod lens;
 pub mod lighting;
+pub mod real;
 
 pub use backdrop::Backdrop;
 pub use camera::{Camera, Projection};
@@ -112,6 +113,9 @@ pub struct Scene {
     /// because a shot has to remember the format it was taken in.
     #[serde(default)]
     pub export_format: ImageFormat,
+    /// The photographic look. See [`real`].
+    #[serde(default)]
+    pub real: real::RealPhoto,
 }
 
 impl Default for Scene {
@@ -127,6 +131,7 @@ impl Default for Scene {
             exposure_ev: 0.0,
             export: ExportSize::Hd1080,
             export_format: ImageFormat::Png,
+            real: real::RealPhoto::default(),
         }
     }
 }
@@ -184,6 +189,7 @@ impl Scene {
             exposure: self.exposure(),
             shadow_strength: self.lighting.shadow_strength,
             alpha: self.backdrop.clear_alpha(),
+            real: self.real.params(),
         }
     }
 

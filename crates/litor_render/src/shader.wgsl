@@ -31,6 +31,8 @@ struct Photo {
     params: vec4<f32>,
     // xy viewport size in pixels, zw the subject's position on the sweep
     viewport: vec4<f32>,
+    // x Real Photo on, y wear
+    real: vec4<f32>,
     light_view_proj: mat4x4<f32>,
 };
 
@@ -96,6 +98,7 @@ struct VsIn {
     @location(5) m3: vec4<f32>,
     @location(6) color: vec4<f32>,
     @location(7) flags: u32,
+    @location(8) material: u32,
 };
 
 struct VsOut {
@@ -104,6 +107,7 @@ struct VsOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) @interpolate(flat) flags: u32,
+    @location(4) @interpolate(flat) material: u32,
 };
 
 @vertex
@@ -118,6 +122,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
     out.color = in.color;
     out.flags = in.flags;
+    out.material = in.material;
     return out;
 }
 
@@ -182,6 +187,116 @@ fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32
     return base * (ambient + light) + gloss * alpha;
 }
 
+// --- Real Photo: moulded plastic under studio light ------------------------
+//
+// The viewport's shading is a drawing: Lambert and one tight highlight. A
+// photograph of a real brick is a dielectric with a polished skin — GGX
+// specular on a fairly rough body, a sharp clear-coat reflection over it, the
+// studio reflected in that coat, and a surface that is never quite uniform.
+// Chrome and metallic colours reflect in their own colour; rubber barely
+// reflects at all. PRD §30–31.
+
+const PI: f32 = 3.14159265;
+
+fn hash3(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+/// GGX distribution times Smith visibility, already divided by 4·n·v·n·l.
+fn ggx(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32) -> f32 {
+    let h = normalize(l + v);
+    let a = max(rough * rough, 0.002);
+    let a2 = a * a;
+    let nh = max(dot(n, h), 0.0);
+    let nl = max(dot(n, l), 0.0);
+    let nv = max(dot(n, v), 1e-3);
+    let denom = nh * nh * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * denom * denom);
+    let k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    let g = (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
+    return d * g / max(4.0 * nv * nl, 1e-3);
+}
+
+fn schlick(f0: vec3<f32>, cos_theta: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(cos_theta, 0.0, 1.0), 5.0);
+}
+
+struct Surface {
+    rough: f32,
+    metal: f32,
+    coat: f32,
+};
+
+fn surface_of(material: u32, world: vec3<f32>) -> Surface {
+    var s = Surface(0.36, 0.0, 1.0);
+    switch material {
+        case 1u: { s = Surface(0.08, 0.0, 0.6); }   // transparent
+        case 2u: { s = Surface(0.06, 1.0, 0.0); }   // chrome
+        case 3u: { s = Surface(0.32, 1.0, 0.2); }   // metallic paint
+        case 4u: { s = Surface(0.28, 0.55, 0.5); }  // pearl
+        case 5u: { s = Surface(0.78, 0.0, 0.0); }   // rubber
+        case 6u: { s = Surface(0.35, 0.15, 0.8); }  // glitter
+        default: {}
+    }
+    // A moulded surface is never uniform: a faint variation always, and
+    // more of it — scuffs, the polish worn off — the more it has been
+    // handled. Coarse cells, so it reads as surface, not as noise.
+    let cell = floor(world * 0.6);
+    let wear = photo.real.y;
+    s.rough = clamp(s.rough + (hash3(cell) - 0.5) * (0.04 + wear * 0.22), 0.04, 1.0);
+    s.coat = s.coat * (1.0 - wear * 0.45 * hash3(cell + vec3<f32>(7.0)));
+    return s;
+}
+
+fn light_real(n: vec3<f32>, v: vec3<f32>, dir: vec3<f32>, radiance: vec3<f32>, diffuse: vec3<f32>, f0: vec3<f32>, s: Surface) -> vec3<f32> {
+    let l = normalize(dir);
+    let nl = max(dot(n, l), 0.0);
+    if nl <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let h = normalize(l + v);
+    let f = schlick(f0, max(dot(v, h), 0.0));
+    let spec = f * ggx(n, v, l, s.rough) * PI;
+    // The clear coat: a thin polished skin with its own sharp reflection,
+    // untinted, over whatever is under it.
+    let coat_f = schlick(vec3<f32>(0.04), max(dot(v, h), 0.0)).x * s.coat;
+    let coat = coat_f * ggx(n, v, l, 0.07) * PI;
+    let body = diffuse * (vec3<f32>(1.0) - f) * (1.0 - coat_f);
+    return (body + spec + vec3<f32>(coat)) * radiance * nl;
+}
+
+fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32, material: u32, world: vec3<f32>) -> vec3<f32> {
+    var s = surface_of(material, world);
+    let f0 = mix(vec3<f32>(0.045), base, s.metal);
+    let diffuse = base * (1.0 - s.metal);
+
+    var color = light_real(n, v, photo.key_dir.xyz, photo.key_color.rgb, diffuse, f0, s) * shadow;
+    color += light_real(n, v, photo.fill_dir.xyz, photo.fill_color.rgb, diffuse, f0, s);
+    color += light_real(n, v, photo.rim_dir.xyz, photo.rim_color.rgb, diffuse, f0, s);
+
+    // The studio, reflected: the sky and the sweep stand in for an
+    // environment map. A rough surface sees a blur of it, a polished one the
+    // gradient itself.
+    let ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
+    let r = reflect(-v, n);
+    let env = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+    let nv = max(dot(n, v), 0.0);
+    let env_f = schlick(f0, nv) * (1.0 - s.rough * 0.75);
+    let coat_env = schlick(vec3<f32>(0.04), nv).x * s.coat;
+    color += diffuse * ambient + env * env_f + env * coat_env;
+
+    // Glitter: flecks catching the key light.
+    if material == 6u {
+        let fleck = step(0.985, hash3(floor(world * 3.0)));
+        color += photo.key_color.rgb * fleck * shadow * 0.8;
+    }
+    // A transparent part's surface is part of what is seen through it.
+    if alpha < 0.999 {
+        return diffuse * (ambient + 0.35) * alpha + (color - diffuse * ambient) * mix(alpha, 1.0, 0.6);
+    }
+    return color;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -192,7 +307,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         base = mix(base, vec3<f32>(0.85, 0.12, 0.10), 0.75);
     }
 
-    var lit = shade(base, in.color.a, n, view, shadow_factor(in.world, n));
+    let shadow = shadow_factor(in.world, n);
+    var lit = shade(base, in.color.a, n, view, shadow);
+    if photo.real.x > 0.5 {
+        lit = shade_real(base, in.color.a, n, view, shadow, in.material, in.world);
+    }
 
     if (in.flags & FLAG_SELECTED) != 0u {
         // Fresnel-weighted highlight reads as an outline without a second pass.

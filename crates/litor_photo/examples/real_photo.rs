@@ -1,0 +1,134 @@
+//! Real Photo, side by side: the plain PHOTO render, every Real Photo preset,
+//! and a three-instance stage lineup.
+//!
+//! `cargo run --release -p litor_photo --example real_photo -- out.png [cell width]`
+//!
+//! The success criterion of PRD §62 is a look: "Standard ABS and a studio
+//! preset are visibly closer to photographed plastic than the default
+//! render". Only a picture can say whether they are.
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use litor_parts::Catalog;
+use litor_photo::real::RealPreset;
+use litor_photo::stage::{Layout, Stage};
+use litor_photo::{AspectRatio, CameraPreset, LightingPreset, Scene, frame_preset};
+use litor_render::{CameraView, Instance, Renderer};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let path = args.next().unwrap_or_else(|| "real_photo.png".into());
+    let cell_w: u32 = args.next().and_then(|a| a.parse().ok()).unwrap_or(560);
+    let cell_h = (cell_w as f32 * 9.0 / 16.0).round() as u32 & !1;
+
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        ..Default::default()
+    }))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+
+    let catalog = Catalog::with_default_ldraw();
+    // `sample` for the shipped model, the small tower otherwise.
+    let workspace = if args.next().as_deref() == Some("sample") {
+        litor_build::demo::sample(&catalog).workspace
+    } else {
+        litor_build::demo::tower(&catalog)
+    };
+    let model = workspace.model();
+
+    // (label, scene, stage)
+    let mut cells: Vec<(String, Scene, Stage)> = Vec::new();
+    let mut plain = Scene::default();
+    plain.apply_lighting_preset(LightingPreset::SoftWhite);
+    cells.push(("Plain render".into(), plain, Stage::default()));
+    for preset in RealPreset::ALL {
+        let mut scene = Scene::default();
+        preset.apply(&mut scene);
+        cells.push((preset.label().into(), scene, Stage::default()));
+    }
+    let mut lineup = Stage::default();
+    lineup.add_copy(None, 0.0);
+    lineup.add_copy(None, 0.0);
+    lineup.instances[1].color = Some(1);
+    lineup.instances[2].swaps = vec![(4, 14)];
+    let (lo, hi) = model
+        .iter()
+        .map(|i| i.aabb(catalog.size(i.part).extent()))
+        .fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), x| (a.min(Vec3::from(x.min)), b.max(Vec3::from(x.max))));
+    lineup.layout(Layout::Lineup, (hi.x - lo.x, hi.z - lo.z));
+    let mut softbox = Scene::default();
+    RealPreset::StudioSoftbox.apply(&mut softbox);
+    cells.push(("Stage lineup".into(), softbox, lineup));
+
+    let columns = 3u32;
+    let rows = (cells.len() as u32).div_ceil(columns);
+    let (sheet_w, sheet_h) = (cell_w * columns, cell_h * rows);
+    let mut sheet = vec![0u8; (sheet_w * sheet_h * 4) as usize];
+    let pivot = Vec3::new((lo.x + hi.x) * 0.5, 0.0, (lo.z + hi.z) * 0.5);
+
+    for (index, (label, mut scene, stage)) in cells.into_iter().enumerate() {
+        scene.aspect = AspectRatio::Landscape169;
+        let mut grouped: HashMap<_, Vec<Instance>> = HashMap::new();
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for inst in stage.instances() {
+            let place = inst.transform(pivot);
+            for part in model.iter() {
+                let world = place * glam::Mat4::from_cols_array(&part.model_matrix(catalog.size(part.part).extent()));
+                let colour = catalog.color(inst.color_of(part.color));
+                let b = part.aabb(catalog.size(part.part).extent());
+                for corner in [Vec3::from(b.min), Vec3::from(b.max)] {
+                    let p = place.transform_point3(corner);
+                    min = min.min(p);
+                    max = max.max(p);
+                }
+                grouped.entry(part.part).or_default().push(
+                    Instance::new(world.to_cols_array(), colour.linear(), 0).with_material(litor_render::material_of(colour.material)),
+                );
+            }
+        }
+        let mut renderer = Renderer::new(&device);
+        renderer.set_show_grid(false);
+        renderer.set_show_backdrop(true);
+        renderer.set_show_edges(false);
+        renderer.resize(&device, cell_w, cell_h);
+        renderer.set_instances(&device, &queue, &catalog, &grouped);
+        renderer.set_photo(scene.render_params(min, max));
+        renderer.set_clear_color(scene.clear_color());
+        renderer.set_detail_scale(f32::MAX);
+
+        let (yaw, pitch, distance) = frame_preset(CameraPreset::Hero, scene.lens, scene.aspect, min, max);
+        let target = (min + max) * 0.5;
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        let eye = target + Vec3::new(cp * sy, sp, cp * cy) * distance;
+        let view_proj = glam::camera::rh::proj::directx::perspective(
+            scene.lens.vertical_fov(),
+            cell_w as f32 / cell_h as f32,
+            4.0,
+            40_000.0,
+        ) * glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cell") });
+        renderer.render(&queue, &mut encoder, CameraView { view_proj, eye, light_dir: Vec3::Y });
+        queue.submit([encoder.finish()]);
+        let pixels = renderer.read_pixels(&device, &queue).ok_or("readback failed")?;
+        let (col, row_index) = (index as u32 % columns, index as u32 / columns);
+        for row in 0..cell_h {
+            let src = (row * cell_w * 4) as usize;
+            let dst = (((row_index * cell_h + row) * sheet_w + col * cell_w) * 4) as usize;
+            sheet[dst..dst + (cell_w * 4) as usize].copy_from_slice(&pixels[src..src + (cell_w * 4) as usize]);
+        }
+        println!("{:>2}  {label}", index + 1);
+    }
+
+    let file = std::fs::File::create(&path)?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), sheet_w, sheet_h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&sheet)?;
+    println!("\nwrote {path} ({sheet_w}x{sheet_h})");
+    Ok(())
+}

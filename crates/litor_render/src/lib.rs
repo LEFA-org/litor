@@ -205,6 +205,22 @@ pub mod material {
     pub const PEARL: u32 = 4;
     pub const RUBBER: u32 = 5;
     pub const GLITTER: u32 = 6;
+    /// Glows of itself: glow-in-the-dark.
+    pub const LUMINOUS: u32 = 7;
+    /// Flecks of a second shade sprayed over the first.
+    pub const SPECKLE: u32 = 8;
+    /// Cloth: no coat, a soft sheen at grazing angles.
+    pub const FABRIC: u32 = 9;
+    /// Cloudy: light wraps round into the shadow side.
+    pub const MILKY: u32 = 10;
+    /// Satin trans with a colour that shifts with the angle.
+    pub const OPAL: u32 = 11;
+    /// Brighter than the light on it.
+    pub const FLUORESCENT: u32 = 12;
+    /// Between matte and glossy: a soft, broad sheen.
+    pub const SATIN: u32 = 13;
+    /// How many classes there are.
+    pub const COUNT: u32 = 14;
 }
 
 /// The material class an LDraw colour is drawn with in Real Photo.
@@ -215,9 +231,15 @@ pub fn material_of(m: litor_parts::Material) -> u32 {
         M::Chrome => material::CHROME,
         M::Metal => material::METAL,
         M::Pearlescent => material::PEARL,
-        M::Rubber | M::Fabric => material::RUBBER,
-        M::Glitter | M::Speckle => material::GLITTER,
-        _ => material::SOLID,
+        M::Rubber => material::RUBBER,
+        M::Fabric => material::FABRIC,
+        M::Glitter => material::GLITTER,
+        M::Speckle => material::SPECKLE,
+        M::Luminous => material::LUMINOUS,
+        M::Milky => material::MILKY,
+        M::Opalescent => material::OPAL,
+        M::Fluorescent => material::FLUORESCENT,
+        M::Solid => material::SOLID,
     }
 }
 

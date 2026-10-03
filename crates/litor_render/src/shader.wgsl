@@ -314,6 +314,13 @@ fn surface_of(material: u32, world: vec3<f32>) -> Surface {
         case 4u: { s = Surface(0.28, 0.55, 0.5); }  // pearl
         case 5u: { s = Surface(0.78, 0.0, 0.0); }   // rubber
         case 6u: { s = Surface(0.35, 0.15, 0.8); }  // glitter
+        case 7u: { s = Surface(0.45, 0.0, 0.5); }   // luminous
+        case 8u: { s = Surface(0.40, 0.0, 0.9); }   // speckle
+        case 9u: { s = Surface(0.92, 0.0, 0.0); }   // fabric
+        case 10u: { s = Surface(0.42, 0.0, 0.7); }  // milky
+        case 11u: { s = Surface(0.30, 0.08, 0.7); } // opal
+        case 12u: { s = Surface(0.38, 0.0, 1.0); }  // fluorescent
+        case 13u: { s = Surface(0.55, 0.0, 0.25); } // satin
         default: {}
     }
     // A moulded surface is never uniform: a faint variation always, and
@@ -343,9 +350,30 @@ fn light_real(n: vec3<f32>, v: vec3<f32>, dir: vec3<f32>, radiance: vec3<f32>, d
     return (body + spec + vec3<f32>(coat)) * radiance * nl;
 }
 
-fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f32, material: u32, world: vec3<f32>) -> vec3<f32> {
+/// A colour that shifts with the angle it is seen at, as an opal's does.
+fn iridescence(nv: f32) -> vec3<f32> {
+    let t = (1.0 - nv) * 6.0;
+    return 0.5 + 0.5 * cos(vec3<f32>(t, t + 2.1, t + 4.2));
+}
+
+fn shade_real(base_in: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow_in: f32, material: u32, world: vec3<f32>) -> vec3<f32> {
     var s = surface_of(material, world);
-    let f0 = mix(vec3<f32>(0.045), base, s.metal);
+    var base = base_in;
+    var shadow = shadow_in;
+    let nv = max(dot(n, v), 0.0);
+    // Speckle: a second shade in small irregular spots.
+    if material == 8u {
+        let spot = step(0.72, hash3(floor(world * 1.6)));
+        base = mix(base, base * 0.35 + vec3<f32>(0.04), spot);
+    }
+    // Milky: light gets into it, so its shadow side is never quite dark.
+    if material == 10u {
+        shadow = mix(shadow, 1.0, 0.4);
+    }
+    var f0 = mix(vec3<f32>(0.045), base, s.metal);
+    if material == 11u {
+        f0 = f0 + iridescence(nv) * 0.12;
+    }
     let diffuse = base * (1.0 - s.metal);
 
     var color = light_real(n, v, photo.key_dir.xyz, photo.key_color.rgb, diffuse, f0, s) * shadow;
@@ -369,7 +397,6 @@ fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f
         ambient = env_ambient(n);
         env = env_at(r, s.rough) * photo.env.w;
     }
-    let nv = max(dot(n, v), 0.0);
     let env_f = schlick(f0, nv) * (1.0 - s.rough * 0.75);
     let coat_env = schlick(vec3<f32>(0.04), nv).x * s.coat;
     color += diffuse * ambient + env * env_f + env * coat_env;
@@ -378,6 +405,22 @@ fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f
     if material == 6u {
         let fleck = step(0.985, hash3(floor(world * 3.0)));
         color += photo.key_color.rgb * fleck * shadow * 0.8;
+    }
+    // Milky: and its body lit from within, a little, by the light around.
+    if material == 10u {
+        color += base * ambient * 0.35;
+    }
+    // Fabric: a soft sheen where the weave is seen edge-on.
+    if material == 9u {
+        color += (photo.key_color.rgb * shadow + ambient) * base * pow(1.0 - nv, 3.0) * 0.6;
+    }
+    // Light of its own: glow-in-the-dark glows, fluorescent paint outshines
+    // the light falling on it.
+    if material == 7u {
+        color += base * 0.55;
+    }
+    if material == 12u {
+        color += base * 0.22;
     }
     // A transparent part's surface is part of what is seen through it.
     if alpha < 0.999 {

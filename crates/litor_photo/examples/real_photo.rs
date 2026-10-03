@@ -33,7 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let catalog = Catalog::with_default_ldraw();
     // `sample` for the shipped model, the small tower otherwise.
-    let workspace = if args.next().as_deref() == Some("sample") {
+    let which = args.next();
+    // `materials` as a fourth argument: one cell per finish instead.
+    let materials = args.next().as_deref() == Some("materials");
+    let workspace = if which.as_deref() == Some("sample") {
         litor_build::demo::sample(&catalog).workspace
     } else {
         litor_build::demo::tower(&catalog)
@@ -69,6 +72,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     shallow.dof = litor_photo::Dof { enabled: true, f_stop: 1.8, focus: 0.0 };
     cells.push(("Depth of field f/1.8".into(), shallow, Stage::default()));
 
+    if materials {
+        cells.clear();
+        for finish in litor_photo::stage::Finish::ALL {
+            let mut scene = Scene::default();
+            if finish == litor_photo::stage::Finish::Glow {
+                RealPreset::MuseumSpot.apply(&mut scene);
+            } else {
+                RealPreset::PremiumProduct.apply(&mut scene);
+            }
+            let mut stage = Stage::default();
+            stage.instances = vec![litor_photo::stage::StageInstance {
+                material: Some(finish),
+                ..litor_photo::stage::StageInstance::new(finish.label())
+            }];
+            cells.push((finish.label().into(), scene, stage));
+        }
+    }
+
     let columns = 3u32;
     let rows = (cells.len() as u32).div_ceil(columns);
     let (sheet_w, sheet_h) = (cell_w * columns, cell_h * rows);
@@ -91,7 +112,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     max = max.max(p);
                 }
                 grouped.entry(part.part).or_default().push(
-                    Instance::new(world.to_cols_array(), colour.linear(), 0).with_material(litor_render::material_of(colour.material)),
+                    Instance::new(world.to_cols_array(), colour.linear(), 0).with_material(
+                        inst.material.map_or_else(|| litor_render::material_of(colour.material), |f| f.material()),
+                    ),
                 );
             }
         }

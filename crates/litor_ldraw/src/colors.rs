@@ -24,6 +24,12 @@ pub enum Material {
     Speckle,
     /// Cloth: capes, sails, flags.
     Fabric,
+    /// Cloudy plastic that light goes a little way into.
+    Milky,
+    /// Satin-finish trans plastic with a colour shift.
+    Opalescent,
+    /// Paint that glows a little in any light.
+    Fluorescent,
 }
 
 impl Material {
@@ -39,6 +45,21 @@ impl Material {
             Self::Glitter => "Glitter",
             Self::Speckle => "Speckle",
             Self::Fabric => "Fabric",
+            Self::Milky => "Milky",
+            Self::Opalescent => "Opalescent",
+            Self::Fluorescent => "Fluorescent",
+        }
+    }
+
+    /// The finish a colour's section implies, where its own line says
+    /// nothing more specific. `LDConfig.ldr` marks milky, opal and
+    /// fluorescent colours only by where it files them.
+    fn refined_by(self, group: Option<ColorGroup>) -> Self {
+        match (self, group) {
+            (Self::Solid | Self::Transparent, Some(ColorGroup::Milky)) => Self::Milky,
+            (Self::Solid | Self::Transparent, Some(ColorGroup::Opalescent)) => Self::Opalescent,
+            (Self::Solid | Self::Transparent, Some(ColorGroup::Fluorescent)) => Self::Fluorescent,
+            (m, _) => m,
         }
     }
 }
@@ -140,6 +161,9 @@ impl ColorGroup {
             Material::Glitter => Self::Glitter,
             Material::Speckle => Self::Speckle,
             Material::Fabric => Self::Fabric,
+            Material::Milky => Self::Milky,
+            Material::Opalescent => Self::Opalescent,
+            Material::Fluorescent => Self::Fluorescent,
             _ if alpha < 255 => Self::Transparent,
             _ => Self::Solid,
         }
@@ -269,6 +293,7 @@ impl ColorTable {
             } else {
                 Material::Solid
             };
+            let material = material.refined_by(group);
             let group = group.unwrap_or_else(|| ColorGroup::from_material(material, alpha));
 
             if colors
@@ -469,6 +494,24 @@ mod tests {
         // A colour with no comment of its own must not inherit the last one.
         assert_eq!(t.get(34).unwrap().legoid, None);
         assert_eq!(t.lego_name(34), None);
+    }
+
+    #[test]
+    fn milky_opal_and_fluorescent_take_their_finish_from_their_section() {
+        let source = "\
+0 // LDraw Fluorescent Paint Colours
+0 !COLOUR Fluorescent_Red_Ink CODE 332 VALUE #D06D4F EDGE #333333
+0 // LDraw Milky Colours
+0 !COLOUR Milky_White CODE 79 VALUE #EEEEEE EDGE #BABABA ALPHA 240
+0 !COLOUR Glow_In_Dark_Opaque CODE 21 VALUE #E0FFB0 EDGE #B8FF4D ALPHA 245 LUMINANCE 15
+0 // LDraw Opalescent Colours
+0 !COLOUR Opal_Trans_Clear CODE 360 VALUE #FCFCFC EDGE #C9C9C9 ALPHA 240";
+        let t = ColorTable::parse(source);
+        assert_eq!(t.get(332).unwrap().material, Material::Fluorescent);
+        assert_eq!(t.get(79).unwrap().material, Material::Milky);
+        assert_eq!(t.get(21).unwrap().material, Material::Luminous, "its own LUMINANCE says more than its section");
+        assert_eq!(t.get(360).unwrap().material, Material::Opalescent);
+        assert!(t.get(79).unwrap().is_blended(), "still blended by its alpha");
     }
 
     #[test]

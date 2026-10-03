@@ -52,10 +52,28 @@ pub enum Finish {
     Chrome,
     Pearl,
     Rubber,
+    Satin,
+    Glitter,
+    Opal,
+    Fabric,
+    /// Glow-in-the-dark.
+    Glow,
 }
 
 impl Finish {
-    pub const ALL: [Self; 6] = [Self::Matte, Self::Glossy, Self::Metallic, Self::Chrome, Self::Pearl, Self::Rubber];
+    pub const ALL: [Self; 11] = [
+        Self::Matte,
+        Self::Satin,
+        Self::Glossy,
+        Self::Metallic,
+        Self::Chrome,
+        Self::Pearl,
+        Self::Opal,
+        Self::Glitter,
+        Self::Rubber,
+        Self::Fabric,
+        Self::Glow,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -65,6 +83,11 @@ impl Finish {
             Self::Chrome => "Chrome",
             Self::Pearl => "Pearl",
             Self::Rubber => "Rubber",
+            Self::Satin => "Satin",
+            Self::Glitter => "Glitter",
+            Self::Opal => "Opal",
+            Self::Fabric => "Fabric",
+            Self::Glow => "Glow",
         }
     }
 
@@ -78,6 +101,11 @@ impl Finish {
             Self::Metallic => material::METAL,
             Self::Chrome => material::CHROME,
             Self::Pearl => material::PEARL,
+            Self::Satin => material::SATIN,
+            Self::Glitter => material::GLITTER,
+            Self::Opal => material::OPAL,
+            Self::Fabric => material::FABRIC,
+            Self::Glow => material::LUMINOUS,
         }
     }
 }

@@ -240,7 +240,7 @@ impl LitorApp {
         let mut scene = self.scene;
         scene.aspect = litor_photo::AspectRatio::Landscape169;
         if let Ok(pixels) =
-            crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &self.camera, size)
+            crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &self.camera, size, self.env_image.as_ref())
         {
             let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
             let texture = ctx.load_texture(format!("litor.pose.{}", saved.name), image, egui::TextureOptions::LINEAR);

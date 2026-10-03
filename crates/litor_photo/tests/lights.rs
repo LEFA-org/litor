@@ -20,8 +20,21 @@ fn gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// Mean brightness of the middle of the frame (the model) and of a top
 /// corner (the backdrop).
 fn render(device: &wgpu::Device, queue: &wgpu::Queue, catalog: &Catalog, scene: &Scene) -> (f32, f32) {
+    let (m, c, _) = render_env(device, queue, catalog, scene, None);
+    (m, c)
+}
+
+/// The same, with an environment picture, and the corner's colour too.
+fn render_env(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    catalog: &Catalog,
+    scene: &Scene,
+    env: Option<(&[[f32; 4]], u32, u32)>,
+) -> (f32, f32, [u8; 3]) {
     let workspace = litor_build::demo::tower(catalog);
     let mut renderer = Renderer::new(device);
+    renderer.set_environment(device, queue, env);
     renderer.set_show_grid(false);
     renderer.set_show_edges(false);
     renderer.set_show_backdrop(true);
@@ -61,7 +74,27 @@ fn render(device: &wgpu::Device, queue: &wgpu::Queue, catalog: &Catalog, scene: 
         }
         sum / (w * h) as f32
     };
-    (mean(W / 2 - 10, H / 2 - 10, 20, 20), mean(4, 4, 20, 20))
+    let corner = [pixels[(4 * W + 4) as usize * 4], pixels[(4 * W + 4) as usize * 4 + 1], pixels[(4 * W + 4) as usize * 4 + 2]];
+    (mean(W / 2 - 10, H / 2 - 10, 20, 20), mean(4, 4, 20, 20), corner)
+}
+
+#[test]
+fn an_environment_lights_the_subject_and_can_stand_behind_it() {
+    let Some((device, queue)) = gpu() else {
+        eprintln!("no adapter — skipping");
+        return;
+    };
+    let catalog = Catalog::new();
+    let red = vec![[2.0f32, 0.05, 0.05, 1.0]; 64 * 32];
+    let mut scene = Scene { backdrop: Backdrop::InfiniteWhite, ..Default::default() };
+    scene.apply_lighting_preset(LightingPreset::SoftWhite);
+    let (_, _, plain) = render_env(&device, &queue, &catalog, &scene, Some((&red, 64, 32)));
+    assert!(plain[1] > 150, "loaded but off, the backdrop is the backdrop: {plain:?}");
+
+    scene.hdri.enabled = true;
+    scene.hdri.background = true;
+    let (_, _, behind) = render_env(&device, &queue, &catalog, &scene, Some((&red, 64, 32)));
+    assert!(behind[0] > 150 && behind[1] < 100, "the environment stands behind: {behind:?}");
 }
 
 #[test]

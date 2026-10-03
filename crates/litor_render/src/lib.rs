@@ -54,6 +54,9 @@ struct CameraUniform {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     light_dir: [f32; 4],
+    /// For turning a pixel back into a direction: the backdrop needs it to
+    /// look up the environment.
+    inv_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -77,11 +80,16 @@ struct PhotoUniform {
     /// Four extra lights, three vec4 each: position and kind, radiance and
     /// softness, reach and backdrop-only.
     extra: [[f32; 4]; 12],
+    /// x on, y rotation, z intensity, w reflection.
+    env: [f32; 4],
+    /// x shown as the background, y how many mips.
+    env2: [f32; 4],
     light_view_proj: [[f32; 4]; 4],
 }
 
 impl PhotoUniform {
-    fn build(p: PhotoParams, viewport: (u32, u32)) -> Self {
+    fn build(p: PhotoParams, viewport: (u32, u32), env_mips: Option<u32>) -> Self {
+        let env_on = p.env.enabled && env_mips.is_some();
         let dir = |l: DirectionalLight| l.direction.extend(0.0).to_array();
         let rgb = |l: DirectionalLight| l.radiance.extend(0.0).to_array();
         Self {
@@ -125,6 +133,8 @@ impl PhotoUniform {
                 }
                 out
             },
+            env: [if env_on { 1.0 } else { 0.0 }, p.env.rotation, p.env.intensity.max(0.0), p.env.reflection.clamp(0.0, 1.0)],
+            env2: [if env_on && p.env.background { 1.0 } else { 0.0 }, env_mips.unwrap_or(1) as f32, 0.0, 0.0],
             light_view_proj: light_view_proj(p).to_cols_array_2d(),
         }
     }
@@ -299,6 +309,8 @@ pub struct PhotoParams {
     pub extra: [ExtraLight; 4],
     /// Shadow edge softness: 1 the usual, more softer.
     pub shadow_softness: f32,
+    /// The environment's settings; it takes effect once one is loaded.
+    pub env: EnvParams,
 }
 
 /// What kind of light an extra one is.
@@ -371,6 +383,7 @@ impl Default for PhotoParams {
             real: RealParams::default(),
             extra: [ExtraLight::default(); 4],
             shadow_softness: 1.0,
+            env: EnvParams::default(),
         }
     }
 }
@@ -581,6 +594,11 @@ pub struct Renderer {
     camera_bind: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
     shadow_bind: wgpu::BindGroup,
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    env_sampler: wgpu::Sampler,
+    /// The environment the subject sits in, `None` until one is loaded.
+    env: Option<Environment>,
     sweep_quad: wgpu::Buffer,
 
     /// Uploaded geometry, keyed by part. Filled in as parts are used.
@@ -619,6 +637,135 @@ pub struct Renderer {
     post: Post,
     /// Reference images on planes in the scene.
     decals: Decals,
+}
+
+/// The world around the subject, as an equirectangular picture with a
+/// chain of ever blurrier mips: the sharp top level for a polished
+/// reflection and the background, the blurry bottom ones for a rough
+/// reflection and the light that falls on everything (PRD §28).
+struct Environment {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    mips: u32,
+}
+
+/// What an environment does to a frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvParams {
+    pub enabled: bool,
+    /// About the vertical, radians.
+    pub rotation: f32,
+    pub intensity: f32,
+    /// How much of it the surfaces reflect, 0..1.
+    pub reflection: f32,
+    /// Seen behind the subject rather than the backdrop.
+    pub background: bool,
+}
+
+impl Default for EnvParams {
+    fn default() -> Self {
+        Self { enabled: false, rotation: 0.0, intensity: 1.0, reflection: 1.0, background: false }
+    }
+}
+
+fn to_half(v: f32) -> u16 {
+    // IEEE 754 binary16, round toward zero, no denormals: plenty for light.
+    let bits = v.max(0.0).min(65_000.0).to_bits();
+    let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    if exp <= 0 {
+        return 0;
+    }
+    ((exp as u16) << 10) | ((bits >> 13) & 0x3ff) as u16
+}
+
+impl Environment {
+    fn blank(device: &wgpu::Device) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.env.blank"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { _texture: texture, view, mips: 1 }
+    }
+
+    /// Upload linear RGBA, building the mips by halving.
+    fn upload(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[[f32; 4]], width: u32, height: u32) -> Self {
+        let mut levels: Vec<(Vec<[f32; 4]>, u32, u32)> = vec![(pixels.to_vec(), width, height)];
+        while let Some((last, w, h)) = levels.last()
+            && (*w > 1 || *h > 1)
+            && levels.len() < 12
+        {
+            let (nw, nh) = ((*w / 2).max(1), (*h / 2).max(1));
+            let mut next = vec![[0.0f32; 4]; (nw * nh) as usize];
+            for y in 0..nh {
+                for x in 0..nw {
+                    let mut sum = [0.0f32; 4];
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let sx = (x * 2 + dx).min(w - 1);
+                        let sy = (y * 2 + dy).min(h - 1);
+                        let p = last[(sy * w + sx) as usize];
+                        for k in 0..4 {
+                            sum[k] += p[k] * 0.25;
+                        }
+                    }
+                    next[(y * nw + x) as usize] = sum;
+                }
+            }
+            levels.push((next, nw, nh));
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.env"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: levels.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, (data, w, h)) in levels.iter().enumerate() {
+            let half: Vec<u16> = data.iter().flat_map(|p| p.map(to_half)).collect();
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytemuck::cast_slice(&half),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(*h) },
+                wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+            );
+        }
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Self { _texture: texture, view, mips: levels.len() as u32 }
+    }
+}
+
+fn shadow_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    shadow: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
+    env: &wgpu::TextureView,
+    env_sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("litor.shadow.bind"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(shadow) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(env) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(env_sampler) },
+        ],
+    })
 }
 
 /// Pictures on planes: reference images to build against (PRD §10).
@@ -964,22 +1111,40 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                // The environment: an equirectangular picture of the world
+                // around the subject, with its own blurred mips.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
-        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("litor.shadow.bind"),
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
+        let env_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("litor.env.sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
+        // Nothing samples the environment until one is loaded; wgpu clears a
+        // new texture to zero, which is all a stand-in needs.
+        let placeholder = Environment::blank(device);
+        let shadow_bind =
+            shadow_bind_group(device, &shadow_layout, &shadow_view, &shadow_sampler, &placeholder.view, &env_sampler);
 
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("litor.pipeline.layout"),
@@ -1160,6 +1325,10 @@ impl Renderer {
             camera_bind,
             shadow_view,
             shadow_bind,
+            shadow_layout,
+            shadow_sampler,
+            env_sampler,
+            env: None,
             sweep_quad,
             geometry: HashMap::new(),
             batches: BTreeMap::new(),
@@ -1235,6 +1404,25 @@ impl Renderer {
 
     pub fn set_culling(&mut self, on: bool) {
         self.culling = on;
+    }
+
+    /// The world around the subject: linear RGBA, equirectangular — or none.
+    pub fn set_environment(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, image: Option<(&[[f32; 4]], u32, u32)>) {
+        self.env = image.map(|(pixels, w, h)| Environment::upload(device, queue, pixels, w, h));
+        let blank;
+        let view = match &self.env {
+            Some(env) => &env.view,
+            None => {
+                blank = Environment::blank(device);
+                &blank.view
+            }
+        };
+        self.shadow_bind =
+            shadow_bind_group(device, &self.shadow_layout, &self.shadow_view, &self.shadow_sampler, view, &self.env_sampler);
+    }
+
+    pub fn has_environment(&self) -> bool {
+        self.env.is_some()
     }
 
     /// Give a reference-image slot a picture, RGBA8, or take it away.
@@ -1580,12 +1768,13 @@ impl Renderer {
                 view_proj: camera.view_proj.to_cols_array_2d(),
                 eye: camera.eye.extend(1.0).to_array(),
                 light_dir: camera.light_dir.normalize_or(Vec3::Y).extend(0.0).to_array(),
+                inv_view_proj: camera.view_proj.inverse().to_cols_array_2d(),
             }),
         );
         queue.write_buffer(
             &self.photo_buf,
             0,
-            bytemuck::bytes_of(&PhotoUniform::build(self.photo, size)),
+            bytemuck::bytes_of(&PhotoUniform::build(self.photo, size, self.env.as_ref().map(|e| e.mips))),
         );
 
         // Shadow pass. Always cleared — the main shader samples the map

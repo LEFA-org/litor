@@ -32,7 +32,7 @@ png = "0.18"
 rfd = "0.16"
 # Only for the WebP encoder. `image` is already in the tree via eframe, so the
 # one crate this actually adds is `image-webp`.
-image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "hdr"] }
 
 [dev-dependencies]
 egui_kittest = "0.36.2"

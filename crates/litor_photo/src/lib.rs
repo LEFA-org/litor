@@ -117,6 +117,50 @@ pub struct Scene {
     /// The photographic look. See [`real`].
     #[serde(default)]
     pub real: real::RealPhoto,
+    /// How an environment picture is used, once one is loaded.
+    #[serde(default)]
+    pub hdri: Hdri,
+    /// Depth of field.
+    #[serde(default)]
+    pub dof: Dof,
+}
+
+/// An environment picture's settings (PRD §28). The picture itself is the
+/// app's: a scene is plain numbers, and a shot copies it freely.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hdri {
+    pub enabled: bool,
+    /// About the vertical, degrees.
+    pub rotation: f32,
+    pub intensity: f32,
+    /// How much of it surfaces reflect, 0..1.
+    pub reflection: f32,
+    /// Seen behind the subject in place of the backdrop.
+    pub background: bool,
+}
+
+impl Default for Hdri {
+    fn default() -> Self {
+        Self { enabled: false, rotation: 0.0, intensity: 1.0, reflection: 1.0, background: false }
+    }
+}
+
+/// Depth of field, as a lens has it (PRD §28).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dof {
+    pub enabled: bool,
+    /// The f-number. Small is shallow.
+    pub f_stop: f32,
+    /// From the camera to what is sharp, in LDU.
+    pub focus: f32,
+}
+
+impl Default for Dof {
+    fn default() -> Self {
+        Self { enabled: false, f_stop: 4.0, focus: 600.0 }
+    }
 }
 
 impl Default for Scene {
@@ -133,6 +177,8 @@ impl Default for Scene {
             export: ExportSize::Hd1080,
             export_format: ImageFormat::Png,
             real: real::RealPhoto::default(),
+            hdri: Hdri::default(),
+            dof: Dof::default(),
         }
     }
 }
@@ -193,6 +239,13 @@ impl Scene {
             real: self.real.params(),
             extra: self.lighting.extra.map(|l| l.render((min + max) * 0.5, subject_radius)),
             shadow_softness: self.lighting.shadow_softness,
+            env: litor_render::EnvParams {
+                enabled: self.hdri.enabled,
+                rotation: self.hdri.rotation.to_radians(),
+                intensity: self.hdri.intensity,
+                reflection: self.hdri.reflection,
+                background: self.hdri.background,
+            },
         }
     }
 

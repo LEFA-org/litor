@@ -11,6 +11,35 @@ use super::{LitorApp, StepView};
 use crate::ui::photo::{StageAction, Subject};
 
 impl LitorApp {
+    /// Use an environment picture, or none.
+    pub(super) fn set_hdri(&mut self, path: Option<String>) {
+        self.env_image = None;
+        self.env_path = None;
+        if let Some(path) = path {
+            match crate::ui::photo::EnvImage::read(std::path::Path::new(&path)) {
+                Ok(env) => {
+                    self.env_image = Some(env);
+                    self.env_path = Some(path);
+                }
+                Err(e) => self.status = format!("Environment picture {path} could not be read — {e}"),
+            }
+        }
+        let env = self.env_image.as_ref().map(|e| (e.pixels.as_slice(), e.width, e.height));
+        self.renderer.set_environment(&self.device, &self.queue, env);
+    }
+
+    pub(super) fn pick_hdri(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("Environment", &["hdr", "png", "jpg", "jpeg"]).pick_file() else {
+            return;
+        };
+        self.set_hdri(Some(path.to_string_lossy().into_owned()));
+        if self.env_image.is_some() {
+            self.scene.hdri.enabled = true;
+            self.touched();
+            self.status = "Environment loaded — it lights and reflects; show it behind with Background.".into();
+        }
+    }
+
     /// Everything on the stage, posed and coloured per instance, grouped by
     /// part for the renderer. One model's geometry, drawn once per instance.
     pub(super) fn photo_instances(&self, stage: &Stage) -> Subject {
@@ -258,7 +287,7 @@ impl LitorApp {
         let subject = self.subject_of(&stage, &posed, &|part| hidden.contains(&part.id));
         let mut camera = self.camera;
         camera.take_photo_camera(&shot.scene.camera);
-        crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path)
+        crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path, self.env_image.as_ref())
             .map(|_| ())
     }
 }

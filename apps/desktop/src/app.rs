@@ -493,6 +493,9 @@ pub struct LitorApp {
     pose_reports: Option<(u64, Vec<litor_build::stability::PoseReport>)>,
     /// Paint each body by its share of the weight, in ANALYZE.
     heatmap: bool,
+    /// The environment picture PHOTO lights with, and where it came from.
+    env_image: Option<ui::photo::EnvImage>,
+    env_path: Option<String>,
     /// Two clicks being taken on a reference image, to calibrate it.
     reference_measure: Option<(crate::reference::Plane, Vec<Vec3>)>,
 }
@@ -663,6 +666,8 @@ impl LitorApp {
             bodies: Vec::new(),
             pose_reports: None,
             heatmap: false,
+            env_image: None,
+            env_path: None,
             reference_measure: None,
         };
         // The sample needs the real library, so it waits for it. See
@@ -818,6 +823,7 @@ impl LitorApp {
             &self.scene,
             &self.camera,
             &path,
+            self.env_image.as_ref(),
         ) {
             Ok((w, h)) => format!("Saved {w} × {h} to {}", path.display()),
             Err(e) => format!("Export failed — {e}"),
@@ -1388,6 +1394,9 @@ impl LitorApp {
                     && let (Some(object), Ok(refs)) = (scene.as_object_mut(), serde_json::to_value(&self.references))
                 {
                     object.insert("references".into(), refs);
+                }
+                if let (Some(object), Some(path)) = (scene.as_object_mut(), &self.env_path) {
+                    object.insert("hdri_path".into(), serde_json::Value::String(path.clone()));
                 }
                 scene
             }),
@@ -4807,6 +4816,8 @@ impl LitorApp {
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
                 self.reload_references();
+                let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
+                self.set_hdri(hdri);
                 self.scene = scene
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
@@ -5342,6 +5353,14 @@ impl eframe::App for LitorApp {
                             progress,
                         )
                     });
+                    match action.hdri {
+                        Some(ui::photo::HdriAction::Load) => self.pick_hdri(),
+                        Some(ui::photo::HdriAction::Clear) => {
+                            self.set_hdri(None);
+                            self.touched();
+                        }
+                        None => {}
+                    }
                     match action.batch.clone() {
                         Some(ui::photo::BatchAction::Start(shots)) => self.start_batch(shots),
                         Some(ui::photo::BatchAction::Cancel) => self.cancel_batch(),

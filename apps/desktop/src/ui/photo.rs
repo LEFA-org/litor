@@ -136,6 +136,14 @@ pub struct PanelAction {
     /// Something about the stage changed and the picture must be rebuilt.
     pub stage_changed: bool,
     pub batch: Option<BatchAction>,
+    pub hdri: Option<HdriAction>,
+}
+
+/// Loading or dropping the environment picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HdriAction {
+    Load,
+    Clear,
 }
 
 /// The batch render queue.
@@ -554,11 +562,26 @@ pub fn panel(
             });
         });
 
-        heading(ui, "BACKDROP");
-        chrome.planned(ui, Tier::P1, |ui| {
-            let mut hdri = false;
-            ui.checkbox(&mut hdri, "HDRI environment");
+        heading(ui, "ENVIRONMENT");
+        chrome.live(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut scene.hdri.enabled, "HDRI");
+                if ui.small_button("Load…").on_hover_text("An equirectangular .hdr, PNG or JPG").clicked() {
+                    action.hdri = Some(HdriAction::Load);
+                }
+                if ui.small_button("Clear").clicked() {
+                    action.hdri = Some(HdriAction::Clear);
+                }
+            });
+            ui.add_enabled_ui(scene.hdri.enabled, |ui| {
+                ui.add(egui::Slider::new(&mut scene.hdri.rotation, -180.0..=180.0).suffix("°").text("rotation"));
+                ui.add(egui::Slider::new(&mut scene.hdri.intensity, 0.0..=4.0).text("intensity"));
+                ui.add(egui::Slider::new(&mut scene.hdri.reflection, 0.0..=1.0).text("reflection"));
+                ui.checkbox(&mut scene.hdri.background, "Show it behind the subject");
+            });
         });
+
+        heading(ui, "BACKDROP");
         for backdrop in Backdrop::PRESETS {
             // Compare by shape: the gradient carries colours that would make a
             // straight equality test fail once the user edits them.
@@ -771,6 +794,37 @@ pub type Subject = (
     Option<litor_model::Aabb>,
 );
 
+/// An environment picture, decoded to linear light.
+#[derive(Debug, Clone)]
+pub struct EnvImage {
+    pub pixels: Vec<[f32; 4]>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl EnvImage {
+    /// Read an equirectangular picture: Radiance `.hdr` as it is, PNG or
+    /// JPG from sRGB to linear. Halved until it is at most 2048 wide.
+    pub fn read(path: &std::path::Path) -> Result<Self, String> {
+        let decoded = image::ImageReader::open(path)
+            .map_err(|e| e.to_string())?
+            .with_guessed_format()
+            .map_err(|e| e.to_string())?
+            .decode()
+            .map_err(|e| e.to_string())?;
+        let hdr = matches!(decoded, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
+        let decoded = if decoded.width() > 2048 {
+            decoded.resize(2048, 1024, image::imageops::FilterType::Triangle)
+        } else {
+            decoded
+        };
+        let rgba = decoded.to_rgba32f();
+        let linear = |c: f32| if hdr { c } else if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        let pixels = rgba.pixels().map(|p| [linear(p[0]), linear(p[1]), linear(p[2]), 1.0]).collect();
+        Ok(Self { pixels, width: rgba.width(), height: rgba.height() })
+    }
+}
+
 /// Render a photograph to RGBA8 pixels at `size`.
 ///
 /// Renders into its own target rather than the viewport's: a 4K export must
@@ -784,11 +838,15 @@ pub fn render_photo(
     scene: &Scene,
     camera: &crate::camera::OrbitCamera,
     (width, height): (u32, u32),
+    env: Option<&EnvImage>,
 ) -> Result<Vec<u8>, String> {
     let (grouped, bounds) = subject;
     let Some(b) = bounds else { return Err("nothing to photograph".into()) };
 
     let mut renderer = litor_render::Renderer::new(device);
+    if let Some(env) = env {
+        renderer.set_environment(device, queue, Some((&env.pixels, env.width, env.height)));
+    }
     renderer.set_show_grid(false);
     renderer.set_show_edges(false);
     renderer.set_show_backdrop(true);
@@ -828,9 +886,10 @@ pub fn export(
     scene: &Scene,
     camera: &crate::camera::OrbitCamera,
     path: &std::path::Path,
+    env: Option<&EnvImage>,
 ) -> Result<(u32, u32), String> {
     let (width, height) = scene.export_resolution();
-    let pixels = render_photo(device, queue, catalog, subject, scene, camera, (width, height))?;
+    let pixels = render_photo(device, queue, catalog, subject, scene, camera, (width, height), env)?;
     // What the file is called decides the format, and the scene decides what
     // the file is called — so a path that already says `.webp` wins, which is
     // what a builder who typed it into the save dialog meant.

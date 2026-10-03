@@ -51,7 +51,7 @@ impl LitorApp {
         let mut scene = self.scene;
         scene.aspect = litor_photo::AspectRatio::Landscape169;
         let pixels =
-            crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &self.camera, size)
+            crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &self.camera, size, self.env_image.as_ref())
                 .ok()?;
         crate::ui::photo::encode_png(&pixels, size.0, size.1).ok()
     }

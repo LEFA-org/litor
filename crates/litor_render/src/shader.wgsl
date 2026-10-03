@@ -8,6 +8,7 @@ struct Camera {
     view_proj: mat4x4<f32>,
     eye: vec4<f32>,
     light_dir: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -35,6 +36,10 @@ struct Photo {
     real: vec4<f32>,
     // Four extra lights, three vec4 each — see `extra_light`.
     extra: array<vec4<f32>, 12>,
+    // x on, y rotation, z intensity, w reflection
+    env: vec4<f32>,
+    // x shown as background, y mip count
+    env2: vec4<f32>,
     light_view_proj: mat4x4<f32>,
 };
 
@@ -77,6 +82,28 @@ fn extra_light(i: u32, world: vec3<f32>, backdrop: bool) -> Lit {
 // key, which is exactly what a photographer sets it up to avoid.
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+@group(1) @binding(2) var env_map: texture_2d<f32>;
+@group(1) @binding(3) var env_sampler: sampler;
+
+fn env_on() -> bool {
+    return photo.env.x > 0.5;
+}
+
+/// The environment in a direction, blurred to `blur` (0 sharp, 1 as blurry
+/// as the mips go).
+fn env_at(dir: vec3<f32>, blur: f32) -> vec3<f32> {
+    let d = normalize(dir);
+    let u = atan2(d.x, -d.z) / (2.0 * 3.14159265) + 0.5 + photo.env.y / (2.0 * 3.14159265);
+    let v = acos(clamp(d.y, -1.0, 1.0)) / 3.14159265;
+    let level = clamp(blur, 0.0, 1.0) * max(photo.env2.y - 1.0, 0.0);
+    return textureSampleLevel(env_map, env_sampler, vec2<f32>(u, v), level).rgb * photo.env.z;
+}
+
+/// The light falling on a surface facing `n` from the environment: its
+/// blurriest mips, which stand in for a convolved irradiance map.
+fn env_ambient(n: vec3<f32>) -> vec3<f32> {
+    return env_at(n, 0.92);
+}
 
 /// Fraction of the key light reaching a point: 1 lit, 0 fully shadowed.
 fn shadow_factor(world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -198,8 +225,12 @@ fn highlight(n: vec3<f32>, view: vec3<f32>, dir: vec3<f32>, radiance: vec3<f32>,
 }
 
 fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32, world: vec3<f32>, backdrop: bool) -> vec3<f32> {
-    // Hemisphere ambient: sky above, bounce off the sweep below.
-    let ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
+    // Hemisphere ambient: sky above, bounce off the sweep below — or the
+    // environment, when there is one.
+    var ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
+    if env_on() {
+        ambient = env_ambient(n);
+    }
 
     // Only the key casts. A fill that cast its own shadow would fight the key,
     // which is exactly what a photographer sets it up to avoid.
@@ -223,6 +254,9 @@ fn shade(base: vec3<f32>, alpha: f32, n: vec3<f32>, view: vec3<f32>, shadow: f32
     // dark backdrop. Untinted, for the same reason as the highlight.
     let fresnel = pow(1.0 - max(dot(n, view), 0.0), 4.0);
     gloss += photo.rim_color.rgb * fresnel * 0.35;
+    if env_on() && !backdrop {
+        gloss += env_at(reflect(-view, n), 0.35) * (0.04 + fresnel * 0.5) * photo.env.w;
+    }
 
     // A transparent part's surface is only part of what the eye sees through
     // it, so its highlight is scaled by its opacity: untinted at full
@@ -327,9 +361,13 @@ fn shade_real(base: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow: f
     // The studio, reflected: the sky and the sweep stand in for an
     // environment map. A rough surface sees a blur of it, a polished one the
     // gradient itself.
-    let ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
+    var ambient = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, n.y * 0.5 + 0.5);
     let r = reflect(-v, n);
-    let env = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+    var env = mix(photo.ambient_ground.rgb, photo.ambient_sky.rgb, clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+    if env_on() {
+        ambient = env_ambient(n);
+        env = env_at(r, s.rough) * photo.env.w;
+    }
     let nv = max(dot(n, v), 0.0);
     let env_f = schlick(f0, nv) * (1.0 - s.rough * 0.75);
     let coat_env = schlick(vec3<f32>(0.04), nv).x * s.coat;
@@ -437,9 +475,18 @@ fn vs_sky(@builtin(vertex_index) index: u32) -> SkyOut {
     return out;
 }
 
+/// Which way a pixel looks, from its place on screen.
+fn view_dir(ndc: vec2<f32>) -> vec3<f32> {
+    let far = camera.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    return normalize(far.xyz / far.w - camera.eye.xyz);
+}
+
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
-    let color = backdrop_at(in.uv.y * 0.5 + 0.5);
+    var color = backdrop_at(in.uv.y * 0.5 + 0.5);
+    if photo.env2.x > 0.5 {
+        color = env_at(view_dir(in.uv), 0.0);
+    }
     let mapped = apply_dither(tonemap(color * photo.params.x), in.clip.xy);
     return vec4<f32>(mapped, photo.sky_top.a);
 }
@@ -492,7 +539,10 @@ fn fs_sweep(in: SweepOut) -> @location(0) vec4<f32> {
     // hide the rings, but it also washed the ground out from under the
     // subject, taking the contact shadow with it.)
     let ndc_y = 1.0 - 2.0 * in.clip.y / max(photo.viewport.y, 1.0);
-    let sky = backdrop_at(ndc_y * 0.5 + 0.5);
+    var sky = backdrop_at(ndc_y * 0.5 + 0.5);
+    if photo.env2.x > 0.5 {
+        sky = env_at(in.world - camera.eye.xyz, 0.0);
+    }
 
     let from_subject = length(in.world.xz - photo.viewport.zw);
     let fade = smoothstep(0.35, 1.0, clamp(from_subject / max(photo.params.z, 1.0), 0.0, 1.0));

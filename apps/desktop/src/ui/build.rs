@@ -196,7 +196,9 @@ pub fn transform(
                         .prefix(format!("{label} "))
                         .suffix(unit)
                         .speed(if label == "Y" { 1.0 } else { draft.grid_studs }),
-                );
+                )
+                .on_hover_text(if label == "Y" { "Height, in plates (3 plates = 1 brick)" } else { "Position, in studs" })
+                .on_disabled_hover_text("Select one or more parts first");
                 // **On commit, not on change.** A `DragValue` fires `changed`
                 // for every pixel of a drag, and acting on that writes one
                 // undo entry per pixel.
@@ -215,7 +217,9 @@ pub fn transform(
             let response = ui.add_enabled(
                 rotation.is_some(),
                 egui::DragValue::new(&mut degrees).suffix("°").speed(90.0),
-            );
+            )
+            .on_hover_text("Turn about the vertical axis")
+            .on_disabled_hover_text("Select one or more parts first");
             if response.drag_stopped() || response.lost_focus() {
                 action = Some(TransformAction::SetRotation(degrees));
             }
@@ -264,6 +268,7 @@ pub fn selection_menu(
             let enabled = has_selection || !by.needs_seed();
             if ui
                 .add_enabled(enabled, egui::Button::new(by.label()).min_size(egui::vec2(ui.available_width(), 20.0)))
+                .on_disabled_hover_text("Select a part to start from first")
                 .clicked()
             {
                 action = Some(by);
@@ -324,6 +329,7 @@ pub fn submodels(
             if ui
                 .add_enabled(active.is_some(), egui::Button::new("Rename"))
                 .on_hover_text("Rename the assembly in focus to the name typed below")
+                .on_disabled_hover_text("Pick an assembly in the list first")
                 .clicked()
             {
                 action = Some(SubmodelAction::Rename);
@@ -331,6 +337,11 @@ pub fn submodels(
             if ui
                 .add_enabled(active.is_some() && has_selection, egui::Button::new("Move here"))
                 .on_hover_text("Put the selected parts into the assembly in focus")
+                .on_disabled_hover_text(if active.is_none() {
+                    "Pick an assembly in the list first"
+                } else {
+                    "Select one or more parts first"
+                })
                 .clicked()
             {
                 action = Some(SubmodelAction::MoveSelection);
@@ -349,6 +360,7 @@ pub fn submodels(
             if ui
                 .add_enabled(real, egui::Button::new("Duplicate linked"))
                 .on_hover_text("Another copy of this assembly beside it; an edit to either is made to both")
+                .on_disabled_hover_text("Pick an assembly in the list first — the whole model cannot be copied this way")
                 .clicked()
             {
                 action = Some(SubmodelAction::DuplicateLinked);
@@ -356,6 +368,7 @@ pub fn submodels(
             if ui
                 .add_enabled(linked, egui::Button::new("Release"))
                 .on_hover_text("Keep the parts, stop following the other instances")
+                .on_disabled_hover_text("Only for an assembly made with Duplicate linked")
                 .clicked()
             {
                 action = Some(SubmodelAction::Release);
@@ -364,6 +377,7 @@ pub fn submodels(
         if ui
             .add_enabled(active.is_some(), egui::Button::new("Select instance"))
             .on_hover_text("Select every part in this assembly — then move it, or hide it")
+            .on_disabled_hover_text("Pick an assembly in the list first")
             .clicked()
         {
             action = Some(SubmodelAction::SelectInstance);

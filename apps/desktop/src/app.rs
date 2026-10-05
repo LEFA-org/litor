@@ -1251,7 +1251,7 @@ impl LitorApp {
                     0 => "Show all".to_owned(),
                     n => format!("Show all ({n} hidden)"),
                 });
-                if ui.add_enabled(hidden > 0, button).clicked() {
+                if ui.add_enabled(hidden > 0, button).on_disabled_hover_text("Nothing is hidden").clicked() {
                     show_all = true;
                     ui.close();
                 }
@@ -2668,14 +2668,25 @@ impl LitorApp {
                 if ui
                     .add_enabled(steps.len() > 1, egui::Button::new("Remove"))
                     .on_hover_text("Remove this step — its parts move to the one beside it")
+                    .on_disabled_hover_text("A model keeps at least one step")
                     .clicked()
                 {
                     action = Some(StepAction::Remove);
                 }
-                if ui.add_enabled(index > 0, egui::Button::new("Up")).clicked() {
+                if ui
+                    .add_enabled(index > 0, egui::Button::new("Up"))
+                    .on_hover_text("Move this step one earlier")
+                    .on_disabled_hover_text("Already the first step")
+                    .clicked()
+                {
                     action = Some(StepAction::MoveUp);
                 }
-                if ui.add_enabled(index < last, egui::Button::new("Down")).clicked() {
+                if ui
+                    .add_enabled(index < last, egui::Button::new("Down"))
+                    .on_hover_text("Move this step one later")
+                    .on_disabled_hover_text("Already the last step")
+                    .clicked()
+                {
                     action = Some(StepAction::MoveDown);
                 }
             });
@@ -5116,12 +5127,14 @@ impl LitorApp {
             ui.separator();
 
             let any = !self.selection.is_empty();
+            const SELECT_FIRST: &str = "Select one or more parts first";
             let mut pressed: Option<fn(&mut Self)> = None;
             let mut pressed_command: Option<Command> = None;
             self.chrome.live(ui, |ui| {
                 if ui
                     .add_enabled(any, egui::Button::new("Hide"))
                     .on_hover_text("Put the selection out of the way — View, Show all brings it back")
+                    .on_disabled_hover_text(SELECT_FIRST)
                     .clicked()
                 {
                     pressed = Some(Self::hide_selection);
@@ -5132,6 +5145,7 @@ impl LitorApp {
                 if ui
                     .add_enabled(any, egui::Button::new("Isolate"))
                     .on_hover_text("Hide everything except the selection")
+                    .on_disabled_hover_text(SELECT_FIRST)
                     .clicked()
                 {
                     pressed = Some(Self::isolate_selection);
@@ -5139,6 +5153,7 @@ impl LitorApp {
                 if ui
                     .add_enabled(any, egui::Button::new("Clone"))
                     .on_hover_text("Duplicate the selection one grid step over")
+                    .on_disabled_hover_text(SELECT_FIRST)
                     .clicked()
                 {
                     pressed = Some(Self::duplicate_selection);
@@ -5162,10 +5177,13 @@ impl LitorApp {
                     })
                     .response
                     .on_hover_text("Mirror the selection across a plane through its centre");
-                });
+                })
+                .response
+                .on_disabled_hover_text(self.blocked(mirror).unwrap_or_default());
                 if ui
                     .add_enabled(self.can_run(Command::Replace), egui::Button::new("Replace"))
                     .on_hover_text("Swap the selected parts for another part, keeping where they are")
+                    .on_disabled_hover_text(self.blocked(Command::Replace).unwrap_or_default())
                     .clicked()
                 {
                     pressed_command = Some(Command::Replace);
@@ -5829,31 +5847,61 @@ mod tests {
         assert_eq!(quantise(5.0, 0.0), 0, "a zero step cannot divide");
     }
 
+    /// Every file that draws UI, for the tests that read the source.
+    const UI_SOURCES: &[(&str, &str)] = &[
+        ("app.rs", include_str!("app.rs")),
+        ("app/command.rs", include_str!("app/command.rs")),
+        ("app/palette.rs", include_str!("app/palette.rs")),
+        ("app/p1build.rs", include_str!("app/p1build.rs")),
+        ("app/p1pose.rs", include_str!("app/p1pose.rs")),
+        ("app/p1photo.rs", include_str!("app/p1photo.rs")),
+        ("app/p1history.rs", include_str!("app/p1history.rs")),
+        ("app/p1palette.rs", include_str!("app/p1palette.rs")),
+        ("app/p1reference.rs", include_str!("app/p1reference.rs")),
+        ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
+        ("app/p1steps.rs", include_str!("app/p1steps.rs")),
+        ("app/undo.rs", include_str!("app/undo.rs")),
+        ("ui/mod.rs", include_str!("ui/mod.rs")),
+        ("ui/build.rs", include_str!("ui/build.rs")),
+        ("ui/photo.rs", include_str!("ui/photo.rs")),
+        ("ui/pose.rs", include_str!("ui/pose.rs")),
+        ("ui/analyze.rs", include_str!("ui/analyze.rs")),
+        ("ui/settings.rs", include_str!("ui/settings.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+    ];
+
     #[test]
     fn every_label_uses_a_character_the_font_has() {
-        for (name, source) in [
-            ("app.rs", include_str!("app.rs")),
-            ("app/command.rs", include_str!("app/command.rs")),
-            ("app/palette.rs", include_str!("app/palette.rs")),
-            ("app/p1build.rs", include_str!("app/p1build.rs")),
-            ("app/p1pose.rs", include_str!("app/p1pose.rs")),
-            ("app/p1photo.rs", include_str!("app/p1photo.rs")),
-            ("app/p1history.rs", include_str!("app/p1history.rs")),
-            ("app/p1palette.rs", include_str!("app/p1palette.rs")),
-            ("app/p1reference.rs", include_str!("app/p1reference.rs")),
-            ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
-            ("app/p1steps.rs", include_str!("app/p1steps.rs")),
-            ("app/undo.rs", include_str!("app/undo.rs")),
-            ("ui/mod.rs", include_str!("ui/mod.rs")),
-            ("ui/build.rs", include_str!("ui/build.rs")),
-            ("ui/photo.rs", include_str!("ui/photo.rs")),
-            ("ui/pose.rs", include_str!("ui/pose.rs")),
-            ("ui/analyze.rs", include_str!("ui/analyze.rs")),
-            ("ui/settings.rs", include_str!("ui/settings.rs")),
-            ("settings.rs", include_str!("settings.rs")),
-        ] {
+        for (name, source) in UI_SOURCES {
             let missing = undrawable(source);
             assert!(missing.is_empty(), "{name} draws empty boxes for {missing:?}");
+        }
+    }
+
+    #[test]
+    fn a_greyed_out_control_says_why() {
+        // egui shows no ordinary tooltip on a disabled widget, so a control
+        // that can be greyed out without `on_disabled_hover_text` is a dead
+        // button with no explanation — the commonest complaint of the GUI
+        // test pass.
+        for (name, source) in UI_SOURCES {
+            for (at, _) in source.match_indices(".add_enabled(") {
+                // This test's own needle.
+                if source[..at].ends_with('"') {
+                    continue;
+                }
+                let rest = &source[at..];
+                let end = [".clicked()", ".changed()", ";\n"]
+                    .iter()
+                    .filter_map(|stop| rest.find(stop))
+                    .min()
+                    .unwrap_or(rest.len());
+                let line = source[..at].lines().count();
+                assert!(
+                    rest[..end].contains("on_disabled_hover_text"),
+                    "{name}:{line} can be greyed out without saying why"
+                );
+            }
         }
     }
 

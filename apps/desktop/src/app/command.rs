@@ -276,22 +276,42 @@ impl Command {
 impl LitorApp {
     /// Whether a command can do anything right now.
     pub(super) fn can_run(&self, command: Command) -> bool {
+        self.blocked(command).is_none()
+    }
+
+    /// Why a command cannot run right now, in words a greyed-out control can
+    /// show on hover. `None` when it can.
+    pub(super) fn blocked(&self, command: Command) -> Option<&'static str> {
+        const SELECT_FIRST: &str = "Select one or more parts first";
         let any = !self.selection.is_empty();
         let building = self.tab == Tab::Build;
+        let ok = |can: bool, why: &'static str| (!can).then_some(why);
         match command {
-            Command::Undo => self.undo_log.can_undo(&self.workspace),
-            Command::Redo => self.undo_log.can_redo(&self.workspace),
-            Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => any,
-            Command::Paste => !self.clipboard.is_empty(),
-            Command::Hide | Command::Isolate | Command::Deselect => any,
-            Command::Select(by) => !by.needs_seed() || any,
-            Command::ShowAll => self.workspace.hidden_count() > 0,
+            Command::Undo => ok(self.undo_log.can_undo(&self.workspace), "Nothing to undo"),
+            Command::Redo => ok(self.undo_log.can_redo(&self.workspace), "Nothing to redo"),
+            Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => ok(any, SELECT_FIRST),
+            Command::Paste => ok(!self.clipboard.is_empty(), "Copy or cut some parts first"),
+            Command::Hide | Command::Isolate | Command::Deselect => ok(any, SELECT_FIRST),
+            Command::Select(by) => ok(!by.needs_seed() || any, "Select a part to start from first"),
+            Command::ShowAll => ok(self.workspace.hidden_count() > 0, "Nothing is hidden"),
             Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
-                any && building && self.loading.is_none()
+                if self.loading.is_some() {
+                    Some("Still reading the part library")
+                } else if !building {
+                    Some("Only in Build")
+                } else {
+                    ok(any, SELECT_FIRST)
+                }
             }
-            Command::SavePose => !self.pose.is_empty(),
-            Command::RenderShots => !self.shots.is_empty() && self.batch.is_none(),
-            _ => true,
+            Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
+            Command::RenderShots => {
+                if self.batch.is_some() {
+                    Some("A batch is already rendering")
+                } else {
+                    ok(!self.shots.is_empty(), "Save a shot first")
+                }
+            }
+            _ => None,
         }
     }
 
@@ -418,7 +438,10 @@ impl LitorApp {
     /// cannot run. Returns whether it was clicked.
     pub(super) fn command_item(&self, ui: &mut egui::Ui, command: Command) -> bool {
         let button = egui::Button::new(command.label()).shortcut_text(command.shortcut_label());
-        ui.add_enabled(self.can_run(command), button).clicked()
+        let blocked = self.blocked(command);
+        ui.add_enabled(blocked.is_none(), button)
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
     }
 }
 

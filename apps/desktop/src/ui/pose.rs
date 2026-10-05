@@ -10,6 +10,11 @@ use litor_parts::joints::Port;
 
 use super::{Chrome, section};
 
+// What the greyed-out controls say on hover.
+const SELECT_PART: &str = "Select a part in the viewport first";
+const MARK_THEN_SELECT: &str = "Mark one part, then select another";
+const NO_POSE: &str = "Move a joint first: the pose is still the rest pose";
+
 /// What the panel wants done.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PoseAction {
@@ -209,6 +214,7 @@ pub fn panel(
                     if ui
                         .add_enabled(selection.is_some(), egui::Button::new("Hold this part still"))
                         .on_hover_text("Select a part in the viewport, then anchor the model on it")
+                        .on_disabled_hover_text(SELECT_PART)
                         .clicked()
                     {
                         action = Some(PoseAction::HoldSelected);
@@ -463,6 +469,7 @@ pub fn panel(
                     if ui
                         .add_enabled(selection.is_some(), egui::Button::new("Mark this part"))
                         .on_hover_text("One end of a joint you want to make by hand")
+                        .on_disabled_hover_text(SELECT_PART)
                         .clicked()
                     {
                         action = Some(PoseAction::MarkPart);
@@ -493,6 +500,7 @@ pub fn panel(
                             "Make a joint between the marked part and the selected one. \
                              Whatever piece runs through them falls in two.",
                         )
+                        .on_disabled_hover_text(MARK_THEN_SELECT)
                         .clicked()
                     {
                         action = Some(PoseAction::Cut(port));
@@ -502,6 +510,7 @@ pub fn panel(
                         .on_hover_text(
                             "Keep these two in one piece, where nothing this can see joins them",
                         )
+                        .on_disabled_hover_text(MARK_THEN_SELECT)
                         .clicked()
                     {
                         action = Some(PoseAction::Bond);
@@ -940,6 +949,7 @@ pub fn panel(
                             ratchets,
                             egui::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
                         )
+                        .on_disabled_hover_text("Tick Clicks every first")
                         .changed();
                 });
                 if edited {
@@ -1008,6 +1018,7 @@ pub fn panel(
             if ui
                 .add_enabled(!pose.is_empty(), egui::Button::new("Mirror left and right"))
                 .on_hover_text("Each joint takes the angles of the one at its mirror image")
+                .on_disabled_hover_text(NO_POSE)
                 .clicked()
             {
                 action = Some(PoseAction::MirrorPose);
@@ -1015,6 +1026,7 @@ pub fn panel(
             if ui
                 .add_enabled(!pose.is_empty(), egui::Button::new("Apply to the model"))
                 .on_hover_text("Writes the pose into the parts, so it can be saved and exported")
+                .on_disabled_hover_text(NO_POSE)
                 .clicked()
             {
                 action = Some(PoseAction::Bake);
@@ -1042,6 +1054,7 @@ pub fn panel(
                 if ui
                     .add_enabled(selection.is_some(), egui::Button::new("Pull by selected"))
                     .on_hover_text("Name the selected part as a hand, a foot or a target to drag")
+                    .on_disabled_hover_text(SELECT_PART)
                     .clicked()
                 {
                     action = Some(PoseAction::AddEffector(draft.ik_label));
@@ -1164,6 +1177,7 @@ pub fn panel(
                         ui.menu_button("···", |ui| {
                             if ui
                                 .add_enabled(!draft.pose_name.trim().is_empty(), egui::Button::new("Rename to the typed name"))
+                                .on_disabled_hover_text("Type the new name in the box above first")
                                 .clicked()
                             {
                                 action = Some(PoseAction::RenamePose(index));

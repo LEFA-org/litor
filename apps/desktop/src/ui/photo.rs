@@ -226,6 +226,9 @@ pub struct Draft {
 
 use super::{ACCENT, MUTED};
 
+/// What a control the camera lock greys out says on hover.
+const CAMERA_LOCKED: &str = "The camera is locked — untick Camera lock to move it";
+
 /// The PHOTO controls. Returns what the user asked for.
 pub fn panel(
     ui: &mut egui::Ui,
@@ -331,11 +334,13 @@ pub fn panel(
                         let ticked: Vec<usize> = draft.batch.iter().copied().collect();
                         if ui
                             .add_enabled(!ticked.is_empty(), egui::Button::new(format!("Render {} ticked", ticked.len())))
+                            .on_hover_text("Render every ticked shot, one file each")
+                            .on_disabled_hover_text("Tick the shots to render first")
                             .clicked()
                         {
                             action.batch = Some(BatchAction::Start(ticked));
                         }
-                        if ui.button("Render all").clicked() {
+                        if ui.button("Render all").on_hover_text("Render every shot, one file each").clicked() {
                             action.batch = Some(BatchAction::Start((0..shots.len()).collect()));
                         }
                     });
@@ -368,7 +373,7 @@ pub fn panel(
             ui.add_enabled_ui(!locked, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for preset in CameraPreset::ALL {
-                        if ui.button(preset.label()).clicked() {
+                        if ui.button(preset.label()).on_disabled_hover_text(CAMERA_LOCKED).clicked() {
                             action.apply_camera = Some(preset);
                         }
                     }
@@ -861,11 +866,13 @@ fn stage_section(
             }
             if ui
                 .add_enabled(stage.instances.len() > 1, egui::Button::new("Remove"))
+                .on_hover_text("Take the selected instance off the stage")
+                .on_disabled_hover_text("The stage keeps at least one instance")
                 .clicked()
             {
                 action.stage = Some(StageAction::Remove(draft.stage_selected));
             }
-            if ui.button("Frame all").clicked() {
+            if ui.button("Frame all").on_hover_text("Turn the camera so every instance is in the picture").clicked() {
                 action.stage = Some(StageAction::Frame);
             }
         });
@@ -878,6 +885,7 @@ fn stage_section(
             if ui
                 .add_enabled(!poses.is_empty(), egui::Button::new("Pose sheet").small())
                 .on_hover_text("One instance per saved pose")
+                .on_disabled_hover_text("Save a pose in Pose first")
                 .clicked()
             {
                 action.stage = Some(StageAction::PoseSheet);

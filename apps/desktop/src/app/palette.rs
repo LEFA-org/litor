@@ -124,7 +124,8 @@ impl LitorApp {
                         ui.add_space(4.0);
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for (row, (_, command)) in found.iter().enumerate() {
-                                let enabled = self.can_run(*command);
+                                let blocked = self.blocked(*command);
+                                let enabled = blocked.is_none();
                                 let current = row == self.palette.cursor;
                                 let ink = if enabled { theme::INK } else { theme::INK_MUTED };
                                 let response = ui
@@ -134,7 +135,9 @@ impl LitorApp {
                                             current,
                                             RichText::new(command.label()).size(theme::text::BODY).color(ink),
                                         );
-                                        let r = ui.add_enabled(enabled, label);
+                                        let r = ui
+                                            .add_enabled(enabled, label)
+                                            .on_disabled_hover_text(blocked.unwrap_or_default());
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {

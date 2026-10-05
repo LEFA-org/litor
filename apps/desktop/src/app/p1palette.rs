@@ -250,6 +250,7 @@ impl LitorApp {
                 if ui
                     .add_enabled(!self.selection.is_empty(), egui::Button::new("Add the selection"))
                     .on_hover_text("The selected parts and their colours, into this palette")
+                    .on_disabled_hover_text("Select one or more parts first")
                     .clicked()
                 {
                     manage.add_selection = true;
@@ -467,11 +468,11 @@ impl LitorApp {
                 }
                 if let Row::Favourite(i) = row {
                     let n = self.settings.palettes.favourites.len();
-                    if ui.add_enabled(i > 0, egui::Button::new("Move up")).clicked() {
+                    if ui.add_enabled(i > 0, egui::Button::new("Move up")).on_disabled_hover_text("Already first").clicked() {
                         *pick = Some(Pick::MoveFavourite(false, i, i - 1));
                         ui.close();
                     }
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).clicked() {
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).on_disabled_hover_text("Already last").clicked() {
                         *pick = Some(Pick::MoveFavourite(false, i, i + 1));
                         ui.close();
                     }
@@ -538,11 +539,11 @@ impl LitorApp {
                         ui.close();
                     }
                     if favourites {
-                        if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
+                        if ui.add_enabled(i > 0, egui::Button::new("Move left")).on_disabled_hover_text("Already first").clicked() {
                             *pick = Some(Pick::MoveFavourite(true, i, i - 1));
                             ui.close();
                         }
-                        if ui.add_enabled(i + 1 < n, egui::Button::new("Move right")).clicked() {
+                        if ui.add_enabled(i + 1 < n, egui::Button::new("Move right")).on_disabled_hover_text("Already last").clicked() {
                             *pick = Some(Pick::MoveFavourite(true, i, i + 1));
                             ui.close();
                         }

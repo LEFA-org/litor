@@ -192,7 +192,7 @@ impl LitorApp {
             }
             StageAction::Frame => {
                 if self.stage.camera_locked {
-                    self.status = "The camera is locked.".into();
+                    self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
                     return;
                 }
                 let (_, bounds) = self.photo_instances(&self.stage.clone());

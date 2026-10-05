@@ -325,6 +325,8 @@ pub struct LitorApp {
     pose_draft: ui::pose::Draft,
     scene: litor_photo::Scene,
     export_status: String,
+    /// What the status line has said lately, and how loudly.
+    status_log: crate::status::Log,
 
     tool: Tool,
     active_part: PartId,
@@ -613,6 +615,7 @@ impl LitorApp {
             pose_draft: ui::pose::Draft::default(),
             scene: litor_photo::Scene::default(),
             export_status: String::new(),
+            status_log: crate::status::Log::default(),
             tool: Tool::Select,
             active_part,
             active_color: 4,
@@ -767,7 +770,7 @@ impl LitorApp {
 
     fn frame_model(&mut self) {
         if self.camera_locked() {
-            self.status = "The camera is locked.".into();
+            self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
             return;
         }
         let aspect = {
@@ -3098,7 +3101,50 @@ impl LitorApp {
                 );
             }
 
-            ui.label(RichText::new(&self.status).size(11.0));
+            let now = std::time::Instant::now();
+            self.status_log.observe(&self.status, now);
+            self.status_log.observe(&self.export_status, now);
+            self.status_line(ui, now);
+        });
+    }
+
+    /// The latest message, marked when it is a failure or a refusal, with
+    /// the ones before it a click away.
+    fn status_line(&self, ui: &mut egui::Ui, now: std::time::Instant) {
+        use crate::status::Kind;
+        let Some(latest) = self.status_log.latest() else { return };
+        let (tag, colour) = match latest.kind {
+            Kind::Error => (Some("Error"), theme::BAD),
+            Kind::Warn => (Some("Note"), theme::WARN),
+            Kind::Info => (None, theme::INK),
+        };
+        let response = ui
+            .horizontal(|ui| {
+                if let Some(tag) = tag {
+                    ui.label(RichText::new(tag).size(theme::text::LABEL).color(colour));
+                }
+                ui.add(egui::Label::new(RichText::new(&latest.text).size(theme::text::BODY).color(colour)).truncate());
+            })
+            .response
+            .interact(egui::Sense::click())
+            .on_hover_text("Click for the earlier messages");
+        egui::Popup::menu(&response).id(egui::Id::new("litor.status.log")).show(|ui| {
+            ui.set_min_width(360.0);
+            for entry in self.status_log.iter() {
+                let colour = match entry.kind {
+                    Kind::Error => theme::BAD,
+                    Kind::Warn => theme::WARN,
+                    Kind::Info => theme::INK,
+                };
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(crate::status::age(now - entry.at))
+                            .size(theme::text::LABEL)
+                            .color(MUTED),
+                    );
+                    ui.label(RichText::new(&entry.text).size(theme::text::BODY).color(colour));
+                });
+            }
         });
     }
 
@@ -3544,7 +3590,7 @@ impl LitorApp {
 
         // A locked camera is the composition variants are compared in.
         if self.camera_locked() && (response.dragged() || (response.hovered() && scroll.abs() > 0.0)) {
-            self.status = "The camera is locked — PHOTO, Camera lock.".into();
+            self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
             self.handle_keys(ui);
             return;
         }
@@ -5924,6 +5970,7 @@ mod tests {
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
         ("ui/help.rs", include_str!("ui/help.rs")),
+        ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];
 

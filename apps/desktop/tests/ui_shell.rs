@@ -121,7 +121,7 @@ fn a_dock_keeps_its_width_while_its_contents_change_width() {
                 .resizable(true)
                 .size_range(200.0..=260.0)
                 .default_size(220.0)
-                .show_inside(ui, |ui| ui::dock_body(ui, |ui| ui.label(egui::RichText::new(row).monospace())));
+                .show(ui, |ui| ui::dock_body(ui, |ui| ui.label(egui::RichText::new(row).monospace())));
             state.1.push((dock.response.rect, ui.available_width()));
         },
         (0, Vec::new()),

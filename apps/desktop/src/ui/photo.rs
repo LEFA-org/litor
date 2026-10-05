@@ -224,7 +224,7 @@ pub struct Draft {
     pub export_name: String,
 }
 
-use super::{ACCENT, MUTED};
+use super::MUTED;
 
 /// What a control the camera lock greys out says on hover.
 const CAMERA_LOCKED: &str = "The camera is locked — untick Camera lock to move it";
@@ -244,482 +244,548 @@ pub fn panel(
 ) -> PanelAction {
     let mut action = PanelAction::default();
 
-    let heading = |ui: &mut egui::Ui, text: &str| {
-        ui.add_space(8.0);
-        ui.label(RichText::new(text).color(MUTED).size(crate::theme::text::LABEL));
-        ui.add_space(3.0);
-    };
+    // Take Photo is what the whole dock is for, so it stays in reach rather
+    // than at the bottom of eleven sections.
+    egui::Panel::bottom("litor.photo.take")
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(0, crate::theme::space::SM as i8)))
+        .resizable(false)
+        .show_separator_line(false)
+        .show(ui, |ui| {
+            let (w, h) = scene.export_resolution();
+            ui.label(
+                RichText::new(format!(
+                    "{w} × {h} · {}{}",
+                    scene.export_format.label(),
+                    if scene.export_has_alpha() { " · transparent" } else { "" }
+                ))
+                .monospace()
+                .size(11.0)
+                .color(MUTED),
+            );
+            ui.add_space(6.0);
+            if ui
+                .add_sized(
+                    [ui.available_width(), 30.0],
+                    // The one primary action in the dock, so it is the one filled button.
+                    egui::Button::new(RichText::new("Take Photo").color(crate::theme::INK_BRIGHT)).fill(crate::theme::ACCENT),
+                )
+                .on_hover_text("Save the photograph, at the size and format above")
+                .clicked()
+            {
+                action.export = true;
+            }
+            if !status.is_empty() {
+                ui.add_space(4.0);
+                let colour = match crate::status::classify(status) {
+                    crate::status::Kind::Error => crate::theme::BAD,
+                    crate::status::Kind::Warn => crate::theme::WARN,
+                    crate::status::Kind::Info => crate::theme::INK,
+                };
+                ui.label(RichText::new(status).size(crate::theme::text::BODY).color(colour));
+            }
+        });
 
     egui::ScrollArea::vertical().id_salt("litor.photo.panel").show(ui, |ui| {
-        heading(ui, "SHOTS");
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.shot_name)
-                        .hint_text("Shot name")
-                        .desired_width(140.0),
-                );
-                if ui
-                    .button("Save")
-                    .on_hover_text("Camera, light, backdrop, pose and what is hidden")
-                    .clicked()
-                {
-                    action.shot = Some(match draft.renaming {
-                        Some(index) => ShotAction::Rename(index),
-                        None => ShotAction::Capture,
-                    });
-                }
-            });
-            for (index, shot) in shots.iter().enumerate() {
+        fold(ui, "SHOTS", true, |ui| {
+            chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut ticked = draft.batch.contains(&index);
-                    if ui.checkbox(&mut ticked, "").on_hover_text("Include in the batch render").changed() {
-                        if ticked {
-                            draft.batch.insert(index);
-                        } else {
-                            draft.batch.remove(&index);
-                        }
-                    }
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.shot_name)
+                            .hint_text("Shot name")
+                            .desired_width(140.0),
+                    );
                     if ui
-                        .selectable_label(false, &shot.name)
-                        .on_hover_text("Put this shot back")
+                        .button("Save")
+                        .on_hover_text("Camera, light, backdrop, pose and what is hidden")
                         .clicked()
                     {
-                        action.shot = Some(ShotAction::Apply(index));
+                        action.shot = Some(match draft.renaming {
+                            Some(index) => ShotAction::Rename(index),
+                            None => ShotAction::Capture,
+                        });
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("x").on_hover_text("Delete").clicked() {
-                            action.shot = Some(ShotAction::Delete(index));
-                        }
-                        if ui.small_button("dup").on_hover_text("Duplicate").clicked() {
-                            action.shot = Some(ShotAction::Duplicate(index));
-                        }
-                        if ui
-                            .small_button("var")
-                            .on_hover_text("A variant: same camera, locked, for another pose or colour")
-                            .clicked()
-                        {
-                            action.shot = Some(ShotAction::Variant(index));
-                        }
-                        if ui.small_button("name").on_hover_text("Rename to the box above").clicked() {
-                            draft.renaming = Some(index);
-                            draft.shot_name = shot.name.clone();
-                        }
-                    });
                 });
-            }
-        });
-        if shots.is_empty() {
-            ui.label(
-                RichText::new("No shots yet. Frame a picture and press Save.")
-                    .color(MUTED)
-                    .size(11.0),
-            );
-        } else {
-            // PRD §39: every ticked shot rendered in one go, one per frame so
-            // the window keeps working, each to its own file.
-            draft.batch.retain(|i| *i < shots.len());
-            chrome.live(ui, |ui| match progress {
-                Some(p) => {
-                    ui.add(
-                        egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32)
-                            .text(format!("{} of {}", p.done, p.total)),
-                    );
-                    if ui.button("Cancel").clicked() {
-                        action.batch = Some(BatchAction::Cancel);
-                    }
-                }
-                None => {
+                for (index, shot) in shots.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        let ticked: Vec<usize> = draft.batch.iter().copied().collect();
+                        let mut ticked = draft.batch.contains(&index);
+                        if ui.checkbox(&mut ticked, "").on_hover_text("Include in the batch render").changed() {
+                            if ticked {
+                                draft.batch.insert(index);
+                            } else {
+                                draft.batch.remove(&index);
+                            }
+                        }
                         if ui
-                            .add_enabled(!ticked.is_empty(), egui::Button::new(format!("Render {} ticked", ticked.len())))
-                            .on_hover_text("Render every ticked shot, one file each")
-                            .on_disabled_hover_text("Tick the shots to render first")
+                            .selectable_label(false, &shot.name)
+                            .on_hover_text("Put this shot back")
                             .clicked()
                         {
-                            action.batch = Some(BatchAction::Start(ticked));
+                            action.shot = Some(ShotAction::Apply(index));
                         }
-                        if ui.button("Render all").on_hover_text("Render every shot, one file each").clicked() {
-                            action.batch = Some(BatchAction::Start((0..shots.len()).collect()));
-                        }
+                        // Words in a menu, as the pose library does it, rather
+                        // than four buttons too small to hold a word.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.menu_button("···", |ui| {
+                                if ui
+                                    .button("Rename…")
+                                    .on_hover_text("Puts the name in the box above: edit it there, then Save")
+                                    .clicked()
+                                {
+                                    draft.renaming = Some(index);
+                                    draft.shot_name = shot.name.clone();
+                                    ui.close();
+                                }
+                                if ui.button("Duplicate").clicked() {
+                                    action.shot = Some(ShotAction::Duplicate(index));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button("Make a variant")
+                                    .on_hover_text("Same camera, locked, for another pose or colour")
+                                    .clicked()
+                                {
+                                    action.shot = Some(ShotAction::Variant(index));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Delete").clicked() {
+                                    action.shot = Some(ShotAction::Delete(index));
+                                    ui.close();
+                                }
+                            })
+                            .response
+                            .on_hover_text("Rename, duplicate, make a variant, delete");
+                        });
                     });
-                    ui.add(
-                        egui::TextEdit::singleline(&mut settings.filename_template)
-                            .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .on_hover_text("File names: {project} {shot} {index} {w} {h} {date} {preset}");
-                    batch_outputs(ui, settings);
                 }
             });
-        }
-
-        heading(ui, "STAGE");
-        stage_section(ui, chrome, stage, draft, poses, &mut action);
-
-        heading(ui, "CAMERA");
-        chrome.live(ui, |ui| {
-            if ui
-                .checkbox(&mut stage.camera_locked, "Camera lock")
-                .on_hover_text("The camera stays put: change poses, colours and what is shown in one composition")
-                .changed()
-            {
-                action.stage_changed = true;
-            }
-        });
-        let locked = stage.camera_locked;
-        chrome.live(ui, |ui| {
-            ui.add_enabled_ui(!locked, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    for preset in CameraPreset::ALL {
-                        if ui.button(preset.label()).on_disabled_hover_text(CAMERA_LOCKED).clicked() {
-                            action.apply_camera = Some(preset);
+            if shots.is_empty() {
+                ui.label(
+                    RichText::new("No shots yet. Frame a picture and press Save.")
+                        .color(MUTED)
+                        .size(11.0),
+                );
+            } else {
+                // PRD §39: every ticked shot rendered in one go, one per frame so
+                // the window keeps working, each to its own file.
+                draft.batch.retain(|i| *i < shots.len());
+                chrome.live(ui, |ui| match progress {
+                    Some(p) => {
+                        ui.add(
+                            egui::ProgressBar::new(p.done as f32 / p.total.max(1) as f32)
+                                .text(format!("{} of {}", p.done, p.total)),
+                        );
+                        if ui.button("Cancel").clicked() {
+                            action.batch = Some(BatchAction::Cancel);
                         }
                     }
+                    None => {
+                        ui.horizontal(|ui| {
+                            let ticked: Vec<usize> = draft.batch.iter().copied().collect();
+                            if ui
+                                .add_enabled(!ticked.is_empty(), egui::Button::new(format!("Render {} ticked", ticked.len())))
+                                .on_hover_text("Render every ticked shot, one file each")
+                                .on_disabled_hover_text("Tick the shots to render first")
+                                .clicked()
+                            {
+                                action.batch = Some(BatchAction::Start(ticked));
+                            }
+                            if ui.button("Render all").on_hover_text("Render every shot, one file each").clicked() {
+                                action.batch = Some(BatchAction::Start((0..shots.len()).collect()));
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut settings.filename_template)
+                                .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .on_hover_text("File names: {project} {shot} {index} {w} {h} {date} {preset}");
+                        batch_outputs(ui, settings);
+                    }
+                });
+            }
+        });
+
+        fold(ui, "STAGE", true, |ui| {
+            stage_section(ui, chrome, stage, draft, poses, &mut action);
+        });
+
+        fold(ui, "CAMERA", true, |ui| {
+            chrome.live(ui, |ui| {
+                if ui
+                    .checkbox(&mut stage.camera_locked, "Camera lock")
+                    .on_hover_text("The camera stays put: change poses, colours and what is shown in one composition")
+                    .changed()
+                {
+                    action.stage_changed = true;
+                }
+            });
+            let locked = stage.camera_locked;
+            chrome.live(ui, |ui| {
+                ui.add_enabled_ui(!locked, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in CameraPreset::ALL {
+                            if ui.button(preset.label()).on_disabled_hover_text(CAMERA_LOCKED).clicked() {
+                                action.apply_camera = Some(preset);
+                            }
+                        }
+                    });
                 });
             });
+            chrome.live(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for projection in litor_photo::Projection::ALL {
+                        ui.selectable_value(
+                            &mut scene.camera.projection,
+                            projection,
+                            projection.label(),
+                        );
+                    }
+                })
+                .response
+                .on_hover_text("Both frame the same thing at the subject, so switching is not a cut");
+            });
+
+            ui.add_space(6.0);
+            chrome.live(ui, |ui| {
+                if locked {
+                    ui.disable();
+                }
+                // One value to a row, each named in words: "dist / yaw / tilt"
+                // in one line was shorthand, and too wide for the dock.
+                egui::Grid::new("litor.photo.camera").num_columns(2).show(ui, |ui| {
+                    let name = |ui: &mut egui::Ui, text: &str| {
+                        ui.label(RichText::new(text).color(MUTED).size(crate::theme::text::LABEL));
+                    };
+                    name(ui, "Looks at");
+                    ui.horizontal(|ui| {
+                        for (label, value) in ["X", "Y", "Z"].into_iter().zip(scene.camera.target.iter_mut()) {
+                            ui.add(egui::DragValue::new(value).prefix(format!("{label} ")).max_decimals(0).speed(2.0))
+                                .on_hover_text("The point the camera turns about, in LDU (20 LDU = 1 stud)")
+                                .on_disabled_hover_text(CAMERA_LOCKED);
+                        }
+                    });
+                    ui.end_row();
+                    // The camera's own limits: a narrower range here clamped the
+                    // distance every frame and undid any framing past it.
+                    name(ui, "Distance");
+                    ui.add(
+                        egui::DragValue::new(&mut scene.camera.distance)
+                            .range(crate::camera::OrbitCamera::MIN_DISTANCE..=crate::camera::OrbitCamera::MAX_DISTANCE)
+                            .max_decimals(0)
+                            .speed(4.0)
+                            .suffix(" LDU"),
+                    )
+                    .on_hover_text("How far the camera is from that point")
+                    .on_disabled_hover_text(CAMERA_LOCKED);
+                    ui.end_row();
+                    let mut yaw = scene.camera.yaw.to_degrees();
+                    let mut pitch = scene.camera.pitch.to_degrees();
+                    name(ui, "Turn");
+                    if ui
+                        .add(egui::DragValue::new(&mut yaw).suffix("°").max_decimals(1).speed(1.0))
+                        .on_hover_text("Around the model, left and right")
+                        .on_disabled_hover_text(CAMERA_LOCKED)
+                        .changed()
+                    {
+                        scene.camera.yaw = yaw.to_radians();
+                    }
+                    ui.end_row();
+                    name(ui, "Tilt");
+                    if ui
+                        .add(egui::DragValue::new(&mut pitch).suffix("°").max_decimals(1).speed(1.0))
+                        .on_hover_text("Looking down on the model, or up at it")
+                        .on_disabled_hover_text(CAMERA_LOCKED)
+                        .changed()
+                    {
+                        scene.camera.pitch = pitch.to_radians();
+                    }
+                    ui.end_row();
+                });
+            });
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Lens").color(MUTED).size(11.0));
+            ui.horizontal_wrapped(|ui| {
+                for lens in Lens::PRESETS {
+                    let on = (scene.lens.focal_length_mm - lens.focal_length_mm).abs() < 0.5;
+                    if ui.selectable_label(on, lens.label()).on_hover_text("Wide shows more around the model; long flattens it, as product shots do").clicked() {
+                        scene.lens = lens;
+                    }
+                }
+            });
+            ui.add(
+                egui::Slider::new(&mut scene.lens.focal_length_mm, 14.0..=200.0)
+                    .suffix(" mm")
+                    .text("focal length"),
+            );
         });
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                for projection in litor_photo::Projection::ALL {
-                    ui.selectable_value(
-                        &mut scene.camera.projection,
-                        projection,
-                        projection.label(),
+
+        fold(ui, "COMPOSITION", true, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for aspect in AspectRatio::ALL {
+                    if ui
+                        .selectable_label(scene.aspect == aspect, aspect.label())
+                        .on_hover_text("The shape of the photograph")
+                        .clicked()
+                    {
+                        scene.aspect = aspect;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.checkbox(&mut scene.guides.thirds, "Rule of thirds");
+            ui.checkbox(&mut scene.guides.centre, "Centre");
+            ui.checkbox(&mut scene.guides.safe_area, "Safe area");
+        });
+
+        fold(ui, "LIGHT", true, |ui| {
+            for preset in LightingPreset::ALL {
+                // Lit only while the lights still *are* the preset. See
+                // `Lighting::matches`.
+                let on = scene.lighting.matches(preset);
+                if ui.selectable_label(on, preset.label()).on_hover_text("Sets the key, fill and rim lights at once; adjust them below").clicked() {
+                    scene.apply_lighting_preset(preset);
+                }
+            }
+            ui.add_space(6.0);
+            ui.add(
+                egui::Slider::new(&mut scene.exposure_ev, -3.0..=3.0)
+                    .suffix(" EV")
+                    .text("exposure"),
+            );
+            ui.add(
+                egui::Slider::new(&mut scene.lighting.shadow_strength, 0.0..=1.0).text("shadow"),
+            );
+            // Key, fill and rim have always reached the renderer; only the
+            // controls were missing, so editing one meant swapping the whole
+            // preset.
+            ui.add(egui::Slider::new(&mut scene.lighting.shadow_softness, 0.25..=4.0).text("shadow softness"));
+            for (label, light) in [
+                ("key", &mut scene.lighting.key),
+                ("fill", &mut scene.lighting.fill),
+                ("rim", &mut scene.lighting.rim),
+            ] {
+                ui.checkbox(&mut light.enabled, format!("{label} light"));
+                ui.add_enabled_ui(light.enabled, |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut light.intensity, 0.0..=4.0)
+                            .text(format!("{label} strength")),
                     );
-                }
-            })
-            .response
-            .on_hover_text("Both frame the same thing at the subject, so switching is not a cut");
-        });
-
-        ui.add_space(6.0);
-        ui.label(RichText::new("Position").color(MUTED).size(11.0));
-        chrome.live(ui, |ui| {
-            if locked {
-                ui.disable();
-            }
-            ui.horizontal(|ui| {
-                for (label, value) in
-                    ["X", "Y", "Z"].into_iter().zip(scene.camera.target.iter_mut())
-                {
-                    ui.add(egui::DragValue::new(value).prefix(format!("{label} ")).speed(2.0));
-                }
-            })
-            .response
-            .on_hover_text("What the camera looks at, in LDU");
-            ui.horizontal(|ui| {
-                // The camera's own limits: a narrower range here clamped the
-                // distance every frame and undid any framing past it.
-                ui.add(
-                    egui::DragValue::new(&mut scene.camera.distance)
-                        .range(crate::camera::OrbitCamera::MIN_DISTANCE..=crate::camera::OrbitCamera::MAX_DISTANCE)
-                        .speed(4.0)
-                        .prefix("dist "),
-                );
-                let mut yaw = scene.camera.yaw.to_degrees();
-                let mut pitch = scene.camera.pitch.to_degrees();
-                if ui
-                    .add(egui::DragValue::new(&mut yaw).suffix("°").prefix("yaw ").speed(1.0))
-                    .changed()
-                {
-                    scene.camera.yaw = yaw.to_radians();
-                }
-                if ui
-                    .add(egui::DragValue::new(&mut pitch).suffix("°").prefix("tilt ").speed(1.0))
-                    .changed()
-                {
-                    scene.camera.pitch = pitch.to_radians();
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-        ui.label(RichText::new("Lens").color(MUTED).size(11.0));
-        ui.horizontal_wrapped(|ui| {
-            for lens in Lens::PRESETS {
-                let on = (scene.lens.focal_length_mm - lens.focal_length_mm).abs() < 0.5;
-                if ui.selectable_label(on, lens.label()).clicked() {
-                    scene.lens = lens;
-                }
+                    ui.add(
+                        egui::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
+                            .suffix(" K")
+                            .text(format!("{label} temp")),
+                    );
+                    // Where it is, the way a photographer says it.
+                    let (mut azimuth, mut elevation) = light.azimuth_elevation();
+                    let moved = ui
+                        .add(egui::Slider::new(&mut azimuth, -180.0..=180.0).suffix("°").text(format!("{label} around")))
+                        .changed()
+                        | ui
+                            .add(egui::Slider::new(&mut elevation, -30.0..=89.0).suffix("°").text(format!("{label} height")))
+                            .changed();
+                    if moved {
+                        light.set_azimuth_elevation(azimuth, elevation);
+                    }
+                });
             }
         });
-        ui.add(
-            egui::Slider::new(&mut scene.lens.focal_length_mm, 14.0..=200.0)
-                .suffix(" mm")
-                .text("focal length"),
-        );
-
-        heading(ui, "COMPOSITION");
-        ui.horizontal_wrapped(|ui| {
-            for aspect in AspectRatio::ALL {
-                if ui
-                    .selectable_label(scene.aspect == aspect, aspect.label())
-                    .clicked()
-                {
-                    scene.aspect = aspect;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        ui.checkbox(&mut scene.guides.thirds, "Rule of thirds");
-        ui.checkbox(&mut scene.guides.centre, "Centre");
-        ui.checkbox(&mut scene.guides.safe_area, "Safe area");
-
-        heading(ui, "LIGHT");
-        for preset in LightingPreset::ALL {
-            // Lit only while the lights still *are* the preset. See
-            // `Lighting::matches`.
-            let on = scene.lighting.matches(preset);
-            if ui.selectable_label(on, preset.label()).clicked() {
-                scene.apply_lighting_preset(preset);
-            }
-        }
-        ui.add_space(6.0);
-        ui.add(
-            egui::Slider::new(&mut scene.exposure_ev, -3.0..=3.0)
-                .suffix(" EV")
-                .text("exposure"),
-        );
-        ui.add(
-            egui::Slider::new(&mut scene.lighting.shadow_strength, 0.0..=1.0).text("shadow"),
-        );
-        // Key, fill and rim have always reached the renderer; only the
-        // controls were missing, so editing one meant swapping the whole
-        // preset.
-        ui.add(egui::Slider::new(&mut scene.lighting.shadow_softness, 0.25..=4.0).text("shadow softness"));
-        for (label, light) in [
-            ("key", &mut scene.lighting.key),
-            ("fill", &mut scene.lighting.fill),
-            ("rim", &mut scene.lighting.rim),
-        ] {
-            ui.checkbox(&mut light.enabled, format!("{label} light"));
-            ui.add_enabled_ui(light.enabled, |ui| {
-                ui.add(
-                    egui::Slider::new(&mut light.intensity, 0.0..=4.0)
-                        .text(format!("{label} strength")),
-                );
-                ui.add(
-                    egui::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
-                        .suffix(" K")
-                        .text(format!("{label} temp")),
-                );
-                // Where it is, the way a photographer says it.
-                let (mut azimuth, mut elevation) = light.azimuth_elevation();
-                let moved = ui
-                    .add(egui::Slider::new(&mut azimuth, -180.0..=180.0).suffix("°").text(format!("{label} around")))
-                    .changed()
-                    | ui
-                        .add(egui::Slider::new(&mut elevation, -30.0..=89.0).suffix("°").text(format!("{label} height")))
-                        .changed();
-                if moved {
-                    light.set_azimuth_elevation(azimuth, elevation);
-                }
-            });
-        }
 
         // PRD §27: lights beyond the three — bulbs, softboxes, a glow on the
         // backdrop.
-        heading(ui, "MORE LIGHTS");
-        chrome.live(ui, |ui| {
-            for (index, extra) in scene.lighting.extra.iter_mut().enumerate() {
-                ui.push_id(("litor.extra.light", index), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut extra.enabled, format!("Light {}", index + 1));
-                        egui::ComboBox::from_id_salt("kind")
-                            .width(80.0)
-                            .selected_text(extra.kind.label())
-                            .show_ui(ui, |ui| {
-                                for kind in litor_photo::LightKind::ALL {
-                                    ui.selectable_value(&mut extra.kind, kind, kind.label());
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("role")
-                            .width(80.0)
-                            .selected_text(extra.role.label())
-                            .show_ui(ui, |ui| {
-                                for role in litor_photo::Role::ALL {
-                                    ui.selectable_value(&mut extra.role, role, role.label());
-                                }
-                            });
-                    });
-                    if extra.enabled {
-                        ui.add(egui::Slider::new(&mut extra.intensity, 0.0..=4.0).text("strength"));
-                        ui.add(egui::Slider::new(&mut extra.temperature_k, 2000.0..=10_000.0).suffix(" K").text("temp"));
-                        ui.add(egui::Slider::new(&mut extra.azimuth, -180.0..=180.0).suffix("°").text("around"));
-                        ui.add(egui::Slider::new(&mut extra.elevation, -30.0..=89.0).suffix("°").text("height"));
-                        if extra.kind != litor_photo::LightKind::Directional {
-                            ui.add(egui::Slider::new(&mut extra.distance, 0.5..=8.0).text("distance (sizes)"));
+        fold(ui, "MORE LIGHTS", false, |ui| {
+            chrome.live(ui, |ui| {
+                for (index, extra) in scene.lighting.extra.iter_mut().enumerate() {
+                    ui.push_id(("litor.extra.light", index), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut extra.enabled, format!("Light {}", index + 1));
+                            egui::ComboBox::from_id_salt("kind")
+                                .width(80.0)
+                                .selected_text(extra.kind.label())
+                                .show_ui(ui, |ui| {
+                                    for kind in litor_photo::LightKind::ALL {
+                                        ui.selectable_value(&mut extra.kind, kind, kind.label());
+                                    }
+                                });
+                            egui::ComboBox::from_id_salt("role")
+                                .width(80.0)
+                                .selected_text(extra.role.label())
+                                .show_ui(ui, |ui| {
+                                    for role in litor_photo::Role::ALL {
+                                        ui.selectable_value(&mut extra.role, role, role.label());
+                                    }
+                                });
+                        });
+                        if extra.enabled {
+                            ui.add(egui::Slider::new(&mut extra.intensity, 0.0..=4.0).text("strength"));
+                            ui.add(egui::Slider::new(&mut extra.temperature_k, 2000.0..=10_000.0).suffix(" K").text("temp"));
+                            ui.add(egui::Slider::new(&mut extra.azimuth, -180.0..=180.0).suffix("°").text("around"));
+                            ui.add(egui::Slider::new(&mut extra.elevation, -30.0..=89.0).suffix("°").text("height"));
+                            if extra.kind != litor_photo::LightKind::Directional {
+                                ui.add(egui::Slider::new(&mut extra.distance, 0.5..=8.0).text("distance (sizes)"));
+                            }
+                            ui.add(egui::Slider::new(&mut extra.softness, 0.0..=1.0).text("softness"));
                         }
-                        ui.add(egui::Slider::new(&mut extra.softness, 0.0..=1.0).text("softness"));
-                    }
-                });
-            }
-        });
-
-        heading(ui, "REAL PHOTO");
-        chrome.live(ui, |ui| {
-            ui.checkbox(&mut scene.real.enabled, "Real Photo")
-                .on_hover_text("Moulded plastic, a clear coat, a lens: a photograph rather than a render");
-            ui.horizontal_wrapped(|ui| {
-                for preset in litor_photo::real::RealPreset::ALL {
-                    if ui
-                        .small_button(preset.label())
-                        .on_hover_text("Light, backdrop and look at once; adjust after")
-                        .clicked()
-                    {
-                        preset.apply(scene);
-                    }
+                    });
                 }
             });
-            looks_row(ui, scene, draft, &mut settings.looks);
-            ui.add_enabled_ui(scene.real.enabled, |ui| {
+        });
+
+        fold(ui, "REAL PHOTO", false, |ui| {
+            chrome.live(ui, |ui| {
+                ui.checkbox(&mut scene.real.enabled, "Real Photo")
+                    .on_hover_text("Moulded plastic, a clear coat, a lens: a photograph rather than a render");
+                ui.horizontal_wrapped(|ui| {
+                    for preset in litor_photo::real::RealPreset::ALL {
+                        if ui
+                            .small_button(preset.label())
+                            .on_hover_text("Light, backdrop and look at once; adjust after")
+                            .clicked()
+                        {
+                            preset.apply(scene);
+                        }
+                    }
+                });
+                looks_row(ui, scene, draft, &mut settings.looks);
+                ui.add_enabled_ui(scene.real.enabled, |ui| {
+                    ui.horizontal(|ui| {
+                        for surface in litor_photo::real::Surface::ALL {
+                            ui.selectable_value(&mut scene.real.surface, surface, surface.label());
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut scene.real.bloom, 0.0..=0.6).text("bloom"));
+                    ui.add(egui::Slider::new(&mut scene.real.vignette, 0.0..=0.6).text("vignette"));
+                    ui.add(egui::Slider::new(&mut scene.real.grain, 0.0..=0.6).text("grain"));
+                    ui.add(egui::Slider::new(&mut scene.real.contrast, -0.4..=0.4).text("contrast"));
+                });
+            });
+        });
+
+        fold(ui, "ENVIRONMENT", false, |ui| {
+            chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    for surface in litor_photo::real::Surface::ALL {
-                        ui.selectable_value(&mut scene.real.surface, surface, surface.label());
+                    ui.checkbox(&mut scene.hdri.enabled, "HDRI")
+                        .on_hover_text("Light and reflections from a panoramic photo of a real place");
+                    if ui.small_button("Load…").on_hover_text("An equirectangular .hdr, PNG or JPG").clicked() {
+                        action.hdri = Some(HdriAction::Load);
+                    }
+                    if ui.small_button("Clear").clicked() {
+                        action.hdri = Some(HdriAction::Clear);
                     }
                 });
-                ui.add(egui::Slider::new(&mut scene.real.bloom, 0.0..=0.6).text("bloom"));
-                ui.add(egui::Slider::new(&mut scene.real.vignette, 0.0..=0.6).text("vignette"));
-                ui.add(egui::Slider::new(&mut scene.real.grain, 0.0..=0.6).text("grain"));
-                ui.add(egui::Slider::new(&mut scene.real.contrast, -0.4..=0.4).text("contrast"));
+                ui.add_enabled_ui(scene.hdri.enabled, |ui| {
+                    ui.add(egui::Slider::new(&mut scene.hdri.rotation, -180.0..=180.0).suffix("°").text("rotation"));
+                    ui.add(egui::Slider::new(&mut scene.hdri.intensity, 0.0..=4.0).text("intensity"));
+                    ui.add(egui::Slider::new(&mut scene.hdri.reflection, 0.0..=1.0).text("reflection"));
+                    ui.checkbox(&mut scene.hdri.background, "Show it behind the subject");
+                });
             });
         });
 
-        heading(ui, "ENVIRONMENT");
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut scene.hdri.enabled, "HDRI");
-                if ui.small_button("Load…").on_hover_text("An equirectangular .hdr, PNG or JPG").clicked() {
-                    action.hdri = Some(HdriAction::Load);
+        fold(ui, "BACKDROP", true, |ui| {
+            for backdrop in Backdrop::PRESETS {
+                // Compare by shape: the gradient carries colours that would make a
+                // straight equality test fail once the user edits them.
+                let on = std::mem::discriminant(&scene.backdrop) == std::mem::discriminant(&backdrop);
+                if ui.selectable_label(on, backdrop.label()).on_hover_text("What is behind the model").clicked() {
+                    // Coming back to a custom backdrop returns the colours that
+                    // were chosen for it, not the swatch it started as.
+                    scene.backdrop = match backdrop {
+                        Backdrop::Solid(default) => Backdrop::Solid(draft.solid.unwrap_or(default)),
+                        Backdrop::Gradient { top, bottom } => {
+                            let (top, bottom) = draft.gradient.unwrap_or((top, bottom));
+                            Backdrop::Gradient { top, bottom }
+                        }
+                        other => other,
+                    };
                 }
-                if ui.small_button("Clear").clicked() {
-                    action.hdri = Some(HdriAction::Clear);
-                }
-            });
-            ui.add_enabled_ui(scene.hdri.enabled, |ui| {
-                ui.add(egui::Slider::new(&mut scene.hdri.rotation, -180.0..=180.0).suffix("°").text("rotation"));
-                ui.add(egui::Slider::new(&mut scene.hdri.intensity, 0.0..=4.0).text("intensity"));
-                ui.add(egui::Slider::new(&mut scene.hdri.reflection, 0.0..=1.0).text("reflection"));
-                ui.checkbox(&mut scene.hdri.background, "Show it behind the subject");
-            });
-        });
-
-        heading(ui, "BACKDROP");
-        for backdrop in Backdrop::PRESETS {
-            // Compare by shape: the gradient carries colours that would make a
-            // straight equality test fail once the user edits them.
-            let on = std::mem::discriminant(&scene.backdrop) == std::mem::discriminant(&backdrop);
-            if ui.selectable_label(on, backdrop.label()).clicked() {
-                // Coming back to a custom backdrop returns the colours that
-                // were chosen for it, not the swatch it started as.
-                scene.backdrop = match backdrop {
-                    Backdrop::Solid(default) => Backdrop::Solid(draft.solid.unwrap_or(default)),
-                    Backdrop::Gradient { top, bottom } => {
-                        let (top, bottom) = draft.gradient.unwrap_or((top, bottom));
-                        Backdrop::Gradient { top, bottom }
+            }
+            // `Backdrop` colours are **linear**; egui's picker is not. Converting
+            // on the way in and out is the difference between a swatch that looks
+            // like the render and one that is mysteriously washed out.
+            chrome.live(ui, |ui| match &mut scene.backdrop {
+                Backdrop::Solid(colour) => {
+                    if edit_linear(ui, "Colour", colour) {
+                        draft.solid = Some(*colour);
                     }
-                    other => other,
-                };
-            }
-        }
-        // `Backdrop` colours are **linear**; egui's picker is not. Converting
-        // on the way in and out is the difference between a swatch that looks
-        // like the render and one that is mysteriously washed out.
-        chrome.live(ui, |ui| match &mut scene.backdrop {
-            Backdrop::Solid(colour) => {
-                if edit_linear(ui, "Colour", colour) {
-                    draft.solid = Some(*colour);
                 }
-            }
-            Backdrop::Gradient { top, bottom } => {
-                let mut touched = edit_linear(ui, "Top", top);
-                touched |= edit_linear(ui, "Bottom", bottom);
-                if touched {
-                    draft.gradient = Some((*top, *bottom));
+                Backdrop::Gradient { top, bottom } => {
+                    let mut touched = edit_linear(ui, "Top", top);
+                    touched |= edit_linear(ui, "Bottom", bottom);
+                    if touched {
+                        draft.gradient = Some((*top, *bottom));
+                    }
                 }
-            }
-            _ => {}
+                _ => {}
+            });
         });
 
-        heading(ui, "DEPTH OF FIELD");
-        chrome.live(ui, |ui| {
-            ui.checkbox(&mut scene.dof.enabled, "Depth of field")
-                .on_hover_text("A real lens at the model's real size: close up, very little is sharp");
-            ui.add_enabled_ui(scene.dof.enabled, |ui| {
-                ui.add(
-                    egui::Slider::new(&mut scene.dof.f_stop, 1.4..=22.0)
-                        .logarithmic(true)
-                        .prefix("f/")
-                        .text("aperture"),
-                );
+        fold(ui, "DEPTH OF FIELD", false, |ui| {
+            chrome.live(ui, |ui| {
+                ui.checkbox(&mut scene.dof.enabled, "Depth of field")
+                    .on_hover_text("A real lens at the model's real size: close up, very little is sharp");
+                ui.add_enabled_ui(scene.dof.enabled, |ui| {
+                    ui.add(
+                        egui::Slider::new(&mut scene.dof.f_stop, 1.4..=22.0)
+                            .logarithmic(true)
+                            .prefix("f/")
+                            .text("aperture"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Focus").color(MUTED).size(11.0));
+                        ui.add(egui::DragValue::new(&mut scene.dof.focus).range(20.0..=20_000.0).speed(4.0).suffix(" LDU"));
+                        if ui.small_button("On subject").clicked() {
+                            action.focus_subject = true;
+                        }
+                    });
+                    ui.label(RichText::new("Click the photograph to focus there").color(MUTED).size(10.0));
+                });
+            });
+        });
+
+        fold(ui, "EXPORT", true, |ui| {
+            chrome.live(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for preset in litor_photo::batch::ExportPreset::ALL {
+                        if ui.small_button(preset.label()).on_hover_text(preset.output().summary()).clicked() {
+                            preset.apply(scene);
+                        }
+                    }
+                });
+                kept_exports(ui, scene, draft, &mut settings.outputs);
+            });
+
+            chrome.live(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for size in ExportSize::ALL {
+                        if ui.selectable_label(scene.export == size, size.label()).on_hover_text("The size of the saved file").clicked() {
+                            scene.export = size;
+                        }
+                    }
+                });
+            });
+            chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Focus").color(MUTED).size(11.0));
-                    ui.add(egui::DragValue::new(&mut scene.dof.focus).range(20.0..=20_000.0).speed(4.0).suffix(" LDU"));
-                    if ui.small_button("On subject").clicked() {
-                        action.focus_subject = true;
+                    for format in litor_photo::ImageFormat::ALL {
+                        ui.selectable_value(&mut scene.export_format, format, format.label());
                     }
-                });
-                ui.label(RichText::new("Click the photograph to focus there").color(MUTED).size(10.0));
+                })
+                .response
+                .on_hover_text("Both are lossless and both keep transparency");
             });
         });
-
-        heading(ui, "EXPORT");
-        chrome.live(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for preset in litor_photo::batch::ExportPreset::ALL {
-                    if ui.small_button(preset.label()).on_hover_text(preset.output().summary()).clicked() {
-                        preset.apply(scene);
-                    }
-                }
-            });
-            kept_exports(ui, scene, draft, &mut settings.outputs);
-        });
-
-        chrome.live(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for size in ExportSize::ALL {
-                    if ui.selectable_label(scene.export == size, size.label()).clicked() {
-                        scene.export = size;
-                    }
-                }
-            });
-        });
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                for format in litor_photo::ImageFormat::ALL {
-                    ui.selectable_value(&mut scene.export_format, format, format.label());
-                }
-            })
-            .response
-            .on_hover_text("Both are lossless and both keep transparency");
-        });
-        let (w, h) = scene.export_resolution();
-        ui.label(
-            RichText::new(format!(
-                "{w} × {h} · {}{}",
-                scene.export_format.label(),
-                if scene.export_has_alpha() { " · transparent" } else { "" }
-            ))
-            .monospace()
-            .size(11.0)
-            .color(MUTED),
-        );
-        ui.add_space(6.0);
-        if ui
-            .add_sized([ui.available_width(), 30.0], egui::Button::new("Take Photo"))
-            .clicked()
-        {
-            action.export = true;
-        }
-        if !status.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(status).size(11.0).color(ACCENT));
-        }
     });
 
     action
+}
+
+/// A section of the dock that folds away. egui remembers which are open.
+fn fold(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+    egui::CollapsingHeader::new(RichText::new(title).color(MUTED).size(crate::theme::text::LABEL))
+        .id_salt(("litor.photo.section", title))
+        .default_open(open)
+        .show(ui, add);
 }
 
 /// Which outputs a batch renders every shot in. None ticked renders each

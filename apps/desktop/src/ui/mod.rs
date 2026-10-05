@@ -77,8 +77,20 @@ impl Chrome {
     /// The marker is a bar under the widget rather than a change to the widget
     /// itself, so turning it on never moves anything: the layout you design
     /// against is the layout you get.
+    ///
+    /// A planned control is always drawn greyed out, switch or no switch: one
+    /// that looks live and does nothing when clicked reads as broken.
     pub fn mark<R>(&self, ui: &mut Ui, state: State, add: impl FnOnce(&mut Ui) -> R) -> R {
-        let result = ui.scope(add);
+        let planned = matches!(state, State::Planned(_));
+        let result = ui.scope(|ui| {
+            if planned {
+                ui.disable();
+            }
+            add(ui)
+        });
+        if planned && !self.show_state {
+            result.response.clone().on_hover_text("Not available yet");
+        }
         if self.show_state {
             let color = match state {
                 State::Live => GOOD,

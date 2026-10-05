@@ -126,6 +126,8 @@ pub enum Command {
     SyncProgress,
     /// Frame times, timings, GPU memory and a report to copy.
     Diagnostics,
+    /// What the mouse and the keys do, in every mode.
+    KeyboardHelp,
 }
 
 impl Command {
@@ -169,6 +171,7 @@ impl Command {
             Self::RenderShots,
             Self::SyncProgress,
             Self::Diagnostics,
+            Self::KeyboardHelp,
         ]);
         out
     }
@@ -211,6 +214,7 @@ impl Command {
             Self::RenderShots => "Render selected shots".into(),
             Self::SyncProgress => "Sync progress".into(),
             Self::Diagnostics => "Diagnostics…".into(),
+            Self::KeyboardHelp => "Keyboard and mouse…".into(),
         }
     }
 
@@ -240,6 +244,7 @@ impl Command {
         const POSE: [Shortcut; 1] = [Shortcut::cmd(Key::Num2)];
         const ANALYZE: [Shortcut; 1] = [Shortcut::cmd(Key::Num3)];
         const PHOTO: [Shortcut; 1] = [Shortcut::cmd(Key::Num4)];
+        const HELP: [Shortcut; 1] = [Shortcut::plain(Key::F1)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -264,6 +269,7 @@ impl Command {
             Self::Mode(Tab::Pose) => &POSE,
             Self::Mode(Tab::Analyze) => &ANALYZE,
             Self::Mode(Tab::Photo) => &PHOTO,
+            Self::KeyboardHelp => &HELP,
             _ => &[],
         }
     }
@@ -277,7 +283,10 @@ impl Command {
     /// The palette and the preferences have to open from wherever the
     /// keyboard is; everything else must not fire while a name is typed.
     pub fn is_global(self) -> bool {
-        matches!(self, Self::Palette | Self::Preferences | Self::Save | Self::SaveAs | Self::Open)
+        matches!(
+            self,
+            Self::Palette | Self::Preferences | Self::Save | Self::SaveAs | Self::Open | Self::KeyboardHelp
+        )
     }
 }
 
@@ -395,6 +404,7 @@ impl LitorApp {
             }
             Command::SyncProgress => self.session.open = true,
             Command::Diagnostics => self.diag.open = true,
+            Command::KeyboardHelp => self.help_open = !self.help_open,
             Command::RenderShots => {
                 self.tab = Tab::Photo;
                 let ticked: Vec<usize> = self.photo_draft.batch.iter().copied().collect();

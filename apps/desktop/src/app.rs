@@ -481,6 +481,8 @@ pub struct LitorApp {
     ik_drag: Option<p1pose::IkDrag>,
     /// Frame timing for the diagnostics and for dynamic resolution.
     frame_clock: FrameClock,
+    /// The Keyboard and mouse window.
+    help_open: bool,
     /// Frame history and timings for the Diagnostics window.
     diag: crate::diagnostics::Diagnostics,
     /// The GPU the app draws with, for the diagnostics report.
@@ -666,6 +668,7 @@ impl LitorApp {
             saved_settings: settings.clone(),
             settings,
             settings_window: ui::settings::Window::default(),
+            help_open: false,
             settings_complaint,
             uploaded: None,
             analysis: litor_build::Analysis::empty(),
@@ -1268,6 +1271,8 @@ impl LitorApp {
                 ui.checkbox(&mut self.settings.viewport.show_centre_of_mass, "Centre of mass overlay");
                 ui.checkbox(&mut self.settings.viewport.show_collisions, "Collision overlay")
                     .on_hover_text("Outline every pair of parts whose bodies run into each other");
+                ui.checkbox(&mut self.settings.viewport.show_hints, "Mouse hints")
+                    .on_hover_text("The line along the bottom of the viewport saying what the mouse does here");
             });
             ui.separator();
             chrome.live(ui, |ui| {
@@ -1294,9 +1299,11 @@ impl LitorApp {
     /// Where to find out how the rest works.
     fn help_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Help", |ui| {
-            if self.command_item(ui, Command::Palette) {
-                self.run(Command::Palette);
-                ui.close();
+            for command in [Command::KeyboardHelp, Command::Palette] {
+                if self.command_item(ui, command) {
+                    self.run(command);
+                    ui.close();
+                }
             }
             ui.separator();
             for tab in Tab::ALL {
@@ -3207,6 +3214,9 @@ impl LitorApp {
             photo::paint_letterbox(ui.painter(), rect, frame);
             photo::paint_guides(ui.painter(), frame, &self.scene);
         }
+        if self.settings.viewport.show_hints {
+            ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
+        }
         // The box being dragged around parts. Painted over the viewport
         // rather than pushed through the renderer: it is a screen rectangle,
         // it lives for one gesture, and the overlay is for things in the
@@ -3232,6 +3242,41 @@ impl LitorApp {
 
         // The offscreen target is redrawn every frame, so keep the clock running.
         ui.ctx().request_repaint();
+    }
+
+    /// What the mouse does in the viewport right now.
+    fn viewport_mode(&self) -> ui::help::Viewport {
+        use ui::help::Viewport;
+        match self.tab {
+            Tab::Build if self.tool == Tool::Place => Viewport::BuildPlace,
+            Tab::Build => Viewport::BuildSelect,
+            Tab::Pose if self.pose_draft.ik_armed.is_some() => Viewport::PoseReach,
+            Tab::Pose => Viewport::Pose,
+            Tab::Analyze => Viewport::Analyze,
+            Tab::Photo if self.camera_locked() => Viewport::PhotoLocked,
+            Tab::Photo => Viewport::Photo,
+        }
+    }
+
+    /// What the mouse and the keys do, everywhere.
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        // Esc closes it, as it does a menu.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.help_open = false;
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Keyboard and mouse")
+            .open(&mut open)
+            .default_width(560.0)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(520.0).show(ui, ui::help::reference);
+            });
+        self.help_open = open;
     }
 
     fn register_viewport_texture(&mut self) {
@@ -5340,6 +5385,7 @@ impl eframe::App for LitorApp {
         self.replace_window(ui.ctx());
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());
+        self.help_window(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -5877,6 +5923,7 @@ mod tests {
         ("ui/pose.rs", include_str!("ui/pose.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
+        ("ui/help.rs", include_str!("ui/help.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];
 

@@ -432,34 +432,19 @@ fn photo(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
 }
 
 fn input(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
-    heading(ui, "NAVIGATION");
-    for (action, binding) in [
-        ("Orbit", "Drag"),
-        ("Pan", "Middle drag, or Shift + drag"),
-        ("Zoom", "Wheel"),
-    ] {
-        super::kv(ui, action, binding);
+    // The same tables as the viewport's hint line and Help, Keyboard and
+    // mouse, so the three cannot disagree.
+    heading(ui, "MOUSE");
+    for mode in super::help::Viewport::ALL {
+        ui.label(RichText::new(mode.title()).size(crate::theme::text::LABEL).color(MUTED));
+        ui.label(mode.strip());
     }
 
-    heading(ui, "EDITING");
-    for (action, binding) in [
-        ("Rotate", "R / Shift + R"),
-        ("Move", "Arrow keys, Shift for up and down"),
-        ("Stop placing / deselect", "Esc"),
-    ] {
-        super::kv(ui, action, binding);
-    }
+    heading(ui, "KEYS");
+    super::help::keys(ui);
 
-    // Read off the command table, so this list cannot drift from what the
-    // keyboard actually does.
     heading(ui, "COMMANDS");
-    for command in crate::app::command::Command::all() {
-        let keys: Vec<String> = command.shortcuts().iter().map(|s| s.label()).collect();
-        if !keys.is_empty() {
-            super::kv(ui, &command.label(), &keys.join(" / "));
-        }
-    }
-    super::kv(ui, "Command palette", "Cmd+K");
+    super::help::commands(ui);
 
     heading(ui, "REBINDING");
     chrome.planned(ui, Tier::P1, |ui| {

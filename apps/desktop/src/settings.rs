@@ -252,6 +252,8 @@ pub struct Viewport {
     pub ghost_opacity: f32,
     /// Opacity of steps that have not been built yet.
     pub future_opacity: f32,
+    /// The line along the bottom of the viewport saying what the mouse does.
+    pub show_hints: bool,
 }
 
 impl Default for Viewport {
@@ -266,6 +268,7 @@ impl Default for Viewport {
             highlight_selected: true,
             ghost_opacity: 0.55,
             future_opacity: 0.22,
+            show_hints: true,
         }
     }
 }

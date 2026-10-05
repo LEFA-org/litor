@@ -5379,10 +5379,10 @@ impl eframe::App for LitorApp {
                 .size_range(theme::metric::DOCK..=260.0)
                 .default_size(theme::metric::DOCK)
                 .frame(theme::bare_frame(theme::PANEL))
-                .show(ui, |ui| match self.tab {
+                .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Left),
                     _ => self.left_dock(ui),
-                });
+                }));
         }
 
         egui::Panel::right("litor.right")
@@ -5390,7 +5390,7 @@ impl eframe::App for LitorApp {
             .size_range(theme::metric::DOCK..=260.0)
             .default_size(theme::metric::DOCK)
             .frame(theme::bare_frame(theme::PANEL))
-            .show(ui, |ui| match self.tab {
+            .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                 Tab::Build => self.right_dock(ui),
                 Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
                 Tab::Analyze => {
@@ -5477,7 +5477,7 @@ impl eframe::App for LitorApp {
                         self.shot_action(shot);
                     }
                 }
-            });
+            }));
 
         if self.tab == Tab::Build {
             egui::Panel::top("litor.tools")

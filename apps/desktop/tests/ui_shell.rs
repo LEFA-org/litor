@@ -109,6 +109,36 @@ fn the_status_tint_does_not_move_anything() {
 }
 
 #[test]
+fn a_dock_keeps_its_width_while_its_contents_change_width() {
+    // Orbiting in PHOTO rewrites the camera readout every frame, and the row
+    // grows and shrinks with the digits. A dock that took its width from its
+    // contents took the viewport and the photograph with it, frame by frame.
+    let rows = ["dist 420.00 yaw -51.57°", "dist 2121.22 yaw -200.42° tilt -36.07° and some", "x", "dist 980.5 yaw 12.3° tilt -4.0° wider still"];
+    let mut harness = Harness::new_ui_state(
+        |ui, state: &mut (usize, Vec<(egui::Rect, f32)>)| {
+            let row = rows[state.0 % rows.len()];
+            let dock = egui::Panel::right("dock")
+                .resizable(true)
+                .size_range(200.0..=260.0)
+                .default_size(220.0)
+                .show_inside(ui, |ui| ui::dock_body(ui, |ui| ui.label(egui::RichText::new(row).monospace())));
+            state.1.push((dock.response.rect, ui.available_width()));
+        },
+        (0, Vec::new()),
+    );
+    for frame in 0..8 {
+        harness.state_mut().0 = frame;
+        harness.run();
+    }
+    let seen = &harness.state().1;
+    let (dock, rest) = seen[0];
+    for (i, (d, r)) in seen.iter().enumerate() {
+        assert_eq!(*d, dock, "frame {i}: the dock moved");
+        assert_eq!(*r, rest, "frame {i}: the space beside the dock changed");
+    }
+}
+
+#[test]
 fn the_left_dock_tabs_are_distinct_and_include_reference() {
     let labels: Vec<&str> = build::LeftTab::ALL.iter().map(|t| t.label()).collect();
     assert_eq!(labels.len(), 4);

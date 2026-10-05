@@ -165,6 +165,30 @@ pub fn empty_note(ui: &mut Ui, text: &str) {
     hint(ui, text);
 }
 
+/// A dock's contents, at the dock's width.
+///
+/// egui sizes a panel from what its contents used the frame before, so a row
+/// whose width follows live values — the PHOTO camera readout while orbiting —
+/// resized the dock every frame, and the viewport and the photograph with it.
+/// Here the contents are laid out in a child the parent does not measure, and
+/// the dock is told it used exactly its own width: only the resize handle
+/// changes it. A row too wide is clipped at the dock's edge, as before.
+pub fn dock_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let rect = ui.available_rect_before_wrap();
+    let mut body = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("litor.dock_body")
+            .max_rect(rect)
+            .layout(*ui.layout()),
+    );
+    let inner = add(&mut body);
+    ui.advance_cursor_after_rect(egui::Rect::from_min_size(
+        rect.min,
+        egui::vec2(rect.width(), body.min_rect().height()),
+    ));
+    inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

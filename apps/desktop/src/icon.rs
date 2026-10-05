@@ -203,6 +203,39 @@ pub fn button(
     response
 }
 
+/// One mode in the rail: its mark with its name under it.
+pub fn rail_tab(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> egui::Response {
+    let size = Vec2::new(theme::metric::RAIL - 2.0 * theme::space::XS, theme::metric::RAIL_TAB);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if on {
+            theme::RAISED
+        } else if response.hovered() {
+            theme::ACCENT_BRIGHT
+        } else {
+            Color32::TRANSPARENT
+        };
+        if fill != Color32::TRANSPARENT {
+            ui.painter().rect_filled(rect, theme::radius::CARD, fill);
+        }
+        let color = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let glyph = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.top() + theme::space::SM + theme::metric::ICON / 2.0),
+            Vec2::splat(theme::metric::ICON),
+        );
+        icon.paint(ui.painter(), glyph, color, 1.0);
+        ui.painter().text(
+            egui::pos2(rect.center().x, rect.bottom() - theme::space::SM),
+            egui::Align2::CENTER_BOTTOM,
+            name,
+            egui::FontId::proportional(theme::text::LABEL),
+            color,
+        );
+    }
+    named(&response, name, on);
+    response
+}
+
 /// Give a drawn control the name a screen reader says and a test finds it
 /// by. An icon has no words of its own; a tooltip is not a name.
 pub fn named(response: &egui::Response, name: &str, on: bool) {

@@ -71,10 +71,20 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Build => "BUILD",
-            Self::Pose => "POSE",
-            Self::Analyze => "ANALYZE",
-            Self::Photo => "PHOTO",
+            Self::Build => "Build",
+            Self::Pose => "Pose",
+            Self::Analyze => "Analyze",
+            Self::Photo => "Photo",
+        }
+    }
+
+    /// What the mode is for, in one line, for the rail's tooltip.
+    fn purpose(self) -> &'static str {
+        match self {
+            Self::Build => "Place, move and colour parts",
+            Self::Pose => "Find the joints and pose the model",
+            Self::Analyze => "Size, weight, balance and stability",
+            Self::Photo => "Light, frame and take product photos",
         }
     }
 
@@ -83,9 +93,7 @@ impl Tab {
         matches!(self, Self::Photo)
     }
 
-    /// The mark in the rail. The rail is 36 px wide and has no room for a
-    /// word, so the drawing is the only thing naming the mode — hence the
-    /// tooltip beside it, which is not decoration.
+    /// The mark in the rail, above the mode's name.
     fn icon(self) -> Icon {
         match self {
             Self::Build => Icon::Brick,
@@ -866,10 +874,9 @@ impl LitorApp {
 
     /// The title bar: the mark, the open document, and a way to start another.
     ///
-    /// **The mark is the menu.** The design gives the bar a logo and a row of
-    /// document chips and no menu titles at all, but File / Edit / View is
-    /// where half the checklist lives — so the mark opens it. Putting the menu
-    /// back as words would cost the row the chips sit in.
+    /// The menu is words, not hidden behind the mark: the design gave the bar
+    /// no menu titles and the logo opened File / Edit / View, which nobody
+    /// guessed. Half the checklist lives in those menus.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
@@ -880,7 +887,9 @@ impl LitorApp {
             } else {
                 theme::space::XL
             });
-            self.mark_menu(ui);
+            self.mark(ui);
+            ui.add_space(theme::space::SM);
+            self.menu_bar(ui);
             ui.add_space(theme::space::MD);
 
             self.document_chips(ui);
@@ -895,23 +904,13 @@ impl LitorApp {
         });
     }
 
-    /// The logo, which opens File / Edit / View.
-    fn mark_menu(&mut self, ui: &mut egui::Ui) {
+    /// The logo.
+    fn mark(&mut self, ui: &mut egui::Ui) {
         let size = theme::metric::ICON_LG;
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-        let color = if response.hovered() { theme::INK } else { MUTED };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         // The supplied page uses the product's isometric box mark, not a stock
         // Lucide glyph.
-        Icon::Logo.paint(ui.painter(), rect, color, 1.4);
-        crate::icon::named(&response, "Menu", false);
-        response.clone().on_hover_text("File, Edit, View");
-
-        let popup = egui::Popup::menu(&response).id(egui::Id::new("litor.mark.menu"));
-        popup.show(|ui| {
-            ui.set_min_width(190.0);
-            self.menu_bar(ui);
-        });
+        Icon::Logo.paint(ui.painter(), rect, MUTED, 1.4);
     }
 
     /// The open document, as a chip, with a way to close it and a way to add
@@ -1006,18 +1005,11 @@ impl LitorApp {
             ui.add_space(theme::space::SM);
             for tab in Tab::ALL {
                 ui.horizontal(|ui| {
-                    ui.add_space(theme::space::SM);
+                    ui.add_space(theme::space::XS);
                     let on = self.tab == tab;
-                    let response = crate::icon::button(
-                        ui,
-                        tab.icon(),
-                        theme::metric::RAIL_BUTTON,
-                        theme::metric::ICON,
-                        on,
-                        false,
-                    );
-                    crate::icon::named(&response, tab.label(), on);
-                    if response.on_hover_text(tab.label()).clicked() {
+                    let response = crate::icon::rail_tab(ui, tab.icon(), tab.label(), on);
+                    let shortcut = Command::Mode(tab).shortcut_label();
+                    if response.on_hover_text(format!("{} · {shortcut}", tab.purpose())).clicked() {
                         self.tab = tab;
                     }
                 });
@@ -1027,7 +1019,7 @@ impl LitorApp {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::SM);
                 ui.horizontal(|ui| {
-                    ui.add_space(theme::space::SM);
+                    ui.add_space((theme::metric::RAIL - theme::metric::RAIL_BUTTON) / 2.0);
                     let on = self.settings_window.open;
                     let gear = crate::icon::button(
                         ui,
@@ -1294,6 +1286,24 @@ impl LitorApp {
             if diagnostics {
                 self.run(Command::Diagnostics);
                 ui.close();
+            }
+        });
+        self.help_menu(ui);
+    }
+
+    /// Where to find out how the rest works.
+    fn help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Help", |ui| {
+            if self.command_item(ui, Command::Palette) {
+                self.run(Command::Palette);
+                ui.close();
+            }
+            ui.separator();
+            for tab in Tab::ALL {
+                if self.command_item(ui, Command::Mode(tab)) {
+                    self.run(Command::Mode(tab));
+                    ui.close();
+                }
             }
         });
     }

@@ -164,8 +164,11 @@ pub mod text {
 
 /// Fixed sizes that the layout is built on.
 pub mod metric {
-    /// The mode rail down the left edge.
-    pub const RAIL: f32 = 36.0;
+    /// The mode rail down the left edge. Wide enough for each mode's name
+    /// under its mark: the design's 36 px rail left the marks to be guessed.
+    pub const RAIL: f32 = 56.0;
+    /// One mode in the rail: its mark and its name.
+    pub const RAIL_TAB: f32 = 44.0;
     /// An icon button in the rail.
     pub const RAIL_BUTTON: f32 = 24.0;
     /// Either dock.

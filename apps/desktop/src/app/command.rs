@@ -236,6 +236,10 @@ impl Command {
         const HIDE: [Shortcut; 1] = [Shortcut::plain(Key::H)];
         const SHOW_ALL: [Shortcut; 1] = [Shortcut::cmd_shift(Key::H)];
         const REPLACE: [Shortcut; 1] = [Shortcut::cmd_shift(Key::R)];
+        const BUILD: [Shortcut; 1] = [Shortcut::cmd(Key::Num1)];
+        const POSE: [Shortcut; 1] = [Shortcut::cmd(Key::Num2)];
+        const ANALYZE: [Shortcut; 1] = [Shortcut::cmd(Key::Num3)];
+        const PHOTO: [Shortcut; 1] = [Shortcut::cmd(Key::Num4)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -256,6 +260,10 @@ impl Command {
             Self::Hide => &HIDE,
             Self::ShowAll => &SHOW_ALL,
             Self::Replace => &REPLACE,
+            Self::Mode(Tab::Build) => &BUILD,
+            Self::Mode(Tab::Pose) => &POSE,
+            Self::Mode(Tab::Analyze) => &ANALYZE,
+            Self::Mode(Tab::Photo) => &PHOTO,
             _ => &[],
         }
     }

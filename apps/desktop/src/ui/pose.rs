@@ -1041,6 +1041,7 @@ pub fn panel(
         // PRD §22: pull a hand or a foot, and let the joints above it work
         // out the rest.
         section(ui, "reach");
+        super::hint(ui, "Pull a hand or a foot and the joints above it follow. Name the part first.");
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt("litor.pose.ik.label")

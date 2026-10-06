@@ -298,6 +298,15 @@ enum Tool {
     Place,
 }
 
+/// The Getting started card, a line at a time.
+const WELCOME: &[(&str, &str)] = &[
+    ("Modes", "Build, Pose, Analyze and Photo are down the left. Cmd+1 to 4 switch."),
+    ("Build", "Pick a part on the left, click in the view to place it. Esc stops placing."),
+    ("Your model", "File, Open, or drop a Studio .io, .ldr or .mpd file on the window."),
+    ("Mouse", "The line along the bottom of the view says what it does in each mode."),
+    ("Anything else", "Cmd+K finds any command. F1 lists every key."),
+];
+
 impl Tool {
     fn hint(self) -> &'static str {
         match self {
@@ -485,6 +494,8 @@ pub struct LitorApp {
     frame_clock: FrameClock,
     /// The Keyboard and mouse window.
     help_open: bool,
+    /// The Getting started card.
+    welcome_open: bool,
     /// Frame history and timings for the Diagnostics window.
     diag: crate::diagnostics::Diagnostics,
     /// The GPU the app draws with, for the diagnostics report.
@@ -597,6 +608,7 @@ impl LitorApp {
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
         let (settings, settings_complaint) = crate::settings::Settings::load();
+        let welcome_open = !settings.general.seen_welcome;
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
 
         let app = Self {
@@ -672,6 +684,7 @@ impl LitorApp {
             settings,
             settings_window: ui::settings::Window::default(),
             help_open: false,
+            welcome_open,
             settings_complaint,
             uploaded: None,
             analysis: litor_build::Analysis::empty(),
@@ -1302,6 +1315,10 @@ impl LitorApp {
     /// Where to find out how the rest works.
     fn help_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Help", |ui| {
+            if ui.button("Getting started").clicked() {
+                self.welcome_open = true;
+                ui.close();
+            }
             for command in [Command::KeyboardHelp, Command::Palette] {
                 if self.command_item(ui, command) {
                     self.run(command);
@@ -2857,7 +2874,12 @@ impl LitorApp {
                 match inst.grid() {
                     Some((pos, orient)) => {
                         kv(ui, "Position", &grid_label(pos));
-                        kv(ui, "· in LDU", &format!("{}, {}, {}", pos.x, pos.y, pos.z));
+                        kv_explained(
+                            ui,
+                            "· in LDU",
+                            &format!("{}, {}, {}", pos.x, pos.y, pos.z),
+                            "LDraw units: 20 LDU = 1 stud across, 8 LDU = 1 plate high",
+                        );
                         kv(ui, "Rotation", &orient.label());
                     }
                     None => {
@@ -2891,7 +2913,7 @@ impl LitorApp {
                     "Weight",
                     &format!("{:.2} g · {}", def.weight_g, def.weight_grade.label()),
                 );
-                kv(ui, "Top studs", &def.top_stud_count().to_string());
+                kv_explained(ui, "Top studs", &def.top_stud_count().to_string(), "Studs on top, for other parts to press onto");
                 kv(ui, "Category", self.catalog.category_of(inst.part));
                 let step = self
                     .workspace
@@ -2943,7 +2965,7 @@ impl LitorApp {
 
         let a = &self.analysis;
         kv(ui, "Parts", &a.part_count.to_string());
-        kv(ui, "Batches", &a.distinct_batches.to_string());
+        kv_explained(ui, "Batches", &a.distinct_batches.to_string(), ui::analyze::BATCHES);
         kv(ui, "Total weight", &format_weight(a.total_weight_g));
         kv(
             ui,
@@ -2955,7 +2977,7 @@ impl LitorApp {
         );
         kv(ui, "Connections", &a.connections.len().to_string());
         let studs: u32 = a.connections.iter().map(|c| c.count).sum();
-        kv(ui, "Studs engaged", &studs.to_string());
+        kv_explained(ui, "Studs engaged", &studs.to_string(), "Studs pressed into another part: what holds the model together");
 
         if !a.floating.is_empty() {
             ui.add_space(2.0);
@@ -3301,6 +3323,42 @@ impl LitorApp {
             Tab::Analyze => Viewport::Analyze,
             Tab::Photo if self.camera_locked() => Viewport::PhotoLocked,
             Tab::Photo => Viewport::Photo,
+        }
+    }
+
+    /// Five lines for the first launch: where the modes are, how to start,
+    /// and where the rest is written down.
+    fn welcome_card(&mut self, ctx: &egui::Context) {
+        if !self.welcome_open {
+            return;
+        }
+        let mut done = false;
+        egui::Window::new("Getting started")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                for (head, line) in WELCOME {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(*head).size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(*line).size(theme::text::BODY).color(MUTED));
+                    });
+                    ui.add_space(theme::space::XS);
+                }
+                ui.add_space(theme::space::SM);
+                ui.horizontal(|ui| {
+                    done = ui.button("Got it").clicked();
+                    if ui.button("Keyboard and mouse…").clicked() {
+                        self.help_open = true;
+                        done = true;
+                    }
+                });
+                ui.label(RichText::new("Help, Getting started shows this again.").size(theme::text::LABEL).color(MUTED));
+            });
+        if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.welcome_open = false;
+            self.settings.general.seen_welcome = true;
         }
     }
 
@@ -5252,7 +5310,7 @@ impl LitorApp {
                     pressed = Some(Self::isolate_selection);
                 }
                 if ui
-                    .add_enabled(any, egui::Button::new("Clone"))
+                    .add_enabled(any, egui::Button::new("Duplicate"))
                     .on_hover_text("Duplicate the selection one grid step over")
                     .on_disabled_hover_text(SELECT_FIRST)
                     .clicked()
@@ -5432,6 +5490,7 @@ impl eframe::App for LitorApp {
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());
         self.help_window(ui.ctx());
+        self.welcome_card(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
@@ -5688,6 +5747,13 @@ fn grid_label(pos: litor_model::Pos) -> String {
         if plates.fract() == 0.0 { format!("{plates:.0}") } else { format!("{plates:.2}") }
     };
     format!("{} st, {} pl, {} st", across(pos.x), up(pos.y), across(pos.z))
+}
+
+/// `kv`, and on hover what the key means.
+fn kv_explained(ui: &mut egui::Ui, key: &str, value: &str, why: &str) {
+    let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
+    ui.interact(rect, ui.id().with(("litor.kv", key)), egui::Sense::hover())
+        .on_hover_text(why);
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str) {

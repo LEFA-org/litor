@@ -395,6 +395,8 @@ pub struct Settings {
 pub struct General {
     /// Where Save As starts. Empty means the documents folder.
     pub project_directory: String,
+    /// Whether the Getting started card has been put away.
+    pub seen_welcome: bool,
 }
 
 impl General {

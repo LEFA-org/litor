@@ -149,6 +149,14 @@ pub fn kv(ui: &mut Ui, key: &str, value: &str) {
     theme::kv(ui, key, value);
 }
 
+/// A label and its value, and on hover what the label means — for the
+/// numbers named in the trade's words rather than a builder's.
+pub fn kv_explained(ui: &mut Ui, key: &str, value: &str, why: &str) {
+    let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
+    ui.interact(rect, ui.id().with(("litor.kv", key)), egui::Sense::hover())
+        .on_hover_text(why);
+}
+
 /// A note in the margin: what a panel would say if it could speak.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED).size(theme::text::LABEL));

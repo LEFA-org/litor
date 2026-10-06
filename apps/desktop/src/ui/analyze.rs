@@ -5,6 +5,10 @@
 //! and joint load are drawn but not yet wired.
 
 use egui::{RichText, Ui};
+
+/// What "Batches" counts, for its hover.
+pub(crate) const BATCHES: &str =
+    "Different part-and-colour pairs: what drawing the model costs, more than the part count";
 use litor_build::{Analysis, Balance};
 
 use super::{Chrome, Tier, kv, kv_pending, section};
@@ -42,7 +46,7 @@ pub fn panel(
         section(ui, "model");
         chrome.live(ui, |ui| {
             kv(ui, "Parts", &super::thousands(analysis.part_count as u64));
-            kv(ui, "Batches", &analysis.distinct_batches.to_string());
+            super::kv_explained(ui, "Batches", &analysis.distinct_batches.to_string(), BATCHES);
             kv(ui, "Total weight", &weight(analysis.total_weight_g, units.weight));
         });
 
@@ -83,7 +87,7 @@ pub fn panel(
         chrome.live(ui, |ui| {
             kv(ui, "Connections", &analysis.connections.len().to_string());
             let engaged: u32 = analysis.connections.iter().map(|c| c.count).sum();
-            kv(ui, "Connectors engaged", &engaged.to_string());
+            super::kv_explained(ui, "Connectors engaged", &engaged.to_string(), "Studs, pins, axles and clips that are actually joined to something");
             if analysis.groups.len() > 1 {
                 kv(ui, "Separate groups", &analysis.groups.len().to_string());
             }

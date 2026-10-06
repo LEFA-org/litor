@@ -96,7 +96,7 @@ pub fn panel(
             ui.label(
                 RichText::new(format!("{} unsupported part(s)", analysis.floating.len()))
                     .color(super::WARN)
-                    .size(12.0),
+                    .size(crate::theme::text::BODY),
             );
         }
         // An imported part is not unsupported, it is unexamined — see
@@ -110,7 +110,7 @@ pub fn panel(
                     analysis.free_parts
                 ))
                 .color(super::MUTED)
-                .size(11.0),
+                .size(crate::theme::text::LABEL),
             );
         }
         // A posed part is off the lattice too, and for a reason this knows
@@ -123,7 +123,7 @@ pub fn panel(
                     analysis.posed_parts
                 ))
                 .color(super::MUTED)
-                .size(11.0),
+                .size(crate::theme::text::LABEL),
             );
         }
         chrome.live(ui, |ui| {
@@ -136,7 +136,7 @@ pub fn panel(
                             analysis.groups.first().map_or(0, Vec::len)
                         ))
                         .color(super::WARN)
-                        .size(11.0),
+                        .size(crate::theme::text::LABEL),
                     );
                 }
             }
@@ -161,7 +161,7 @@ pub fn panel(
                 }
             };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Balance").color(super::MUTED).size(12.0));
+                ui.label(RichText::new("Balance").color(super::MUTED).size(crate::theme::text::BODY));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(RichText::new(verdict).color(tint).size(crate::theme::text::BODY));
                 });
@@ -232,7 +232,7 @@ pub fn panel(
                             _ => super::MUTED,
                         };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(&r.name).size(11.0));
+                            ui.label(RichText::new(&r.name).size(crate::theme::text::LABEL));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -241,7 +241,7 @@ pub fn panel(
                                         r.margin_mm,
                                         r.shift_mm
                                     ))
-                                    .size(11.0)
+                                    .size(crate::theme::text::LABEL)
                                     .color(tint),
                                 );
                             });
@@ -275,7 +275,7 @@ pub fn panel(
                         today.parts
                     ))
                     .color(super::MUTED)
-                    .size(10.0),
+                    .size(crate::theme::text::LABEL),
                 );
             }
             for record in log.iter().rev().take(12) {
@@ -284,7 +284,7 @@ pub fn panel(
                         RichText::new(format!("r{}", record.revision))
                             .monospace()
                             .color(super::ACCENT)
-                            .size(11.0),
+                            .size(crate::theme::text::LABEL),
                     );
                     if ui
                         .small_button("Open")
@@ -313,11 +313,11 @@ pub fn panel(
                             what.join(", ")
                         })
                         .color(super::MUTED)
-                        .size(11.0),
+                        .size(crate::theme::text::LABEL),
                     );
                 });
                 if !record.note.is_empty() {
-                    ui.label(RichText::new(&record.note).size(11.0));
+                    ui.label(RichText::new(&record.note).size(crate::theme::text::LABEL));
                 }
             }
         });
@@ -333,7 +333,7 @@ pub fn panel(
         ui.label(
             RichText::new("Simulation Estimate")
                 .color(super::MUTED)
-                .size(10.0),
+                .size(crate::theme::text::LABEL),
         );
     });
     open

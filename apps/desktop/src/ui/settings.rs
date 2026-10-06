@@ -149,8 +149,22 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
             ui.selectable_value(&mut theme, 1, "Light");
             ui.selectable_value(&mut theme, 2, "Dark");
         });
-        let mut scale = 100.0;
-        ui.add(egui::Slider::new(&mut scale, 75.0..=150.0).suffix("%").text("UI scale"));
+    });
+    chrome.live(ui, |ui| {
+        ui.label(RichText::new("UI scale").color(MUTED).size(crate::theme::text::LABEL));
+        ui.horizontal_wrapped(|ui| {
+            let current = (settings.general.ui_scale() * 100.0).round() as u32;
+            for percent in crate::settings::General::UI_SCALES {
+                if ui
+                    .selectable_label(current == percent, format!("{percent}%"))
+                    .on_hover_text("Everything larger or smaller: text, controls and panels")
+                    .clicked()
+                {
+                    settings.general.ui_scale_percent = percent;
+                    changed = true;
+                }
+            }
+        });
     });
 
     heading(ui, "STARTUP");
@@ -276,7 +290,7 @@ fn parts(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("When availability is unknown").size(12.0));
+    ui.label(RichText::new("When availability is unknown").size(crate::theme::text::BODY));
     for policy in UnknownColors::ALL {
         changed |= ui.radio_value(&mut p.unknown_colors, policy, policy.label()).changed();
     }
@@ -501,13 +515,13 @@ fn advanced(
     heading(ui, "LIBRARIES");
     let path = |ui: &mut egui::Ui, label: &str, value: Option<String>| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(label).color(MUTED).size(11.0));
+            ui.label(RichText::new(label).color(MUTED).size(crate::theme::text::LABEL));
             match value {
                 Some(text) => {
-                    ui.label(RichText::new(text).monospace().size(10.0));
+                    ui.label(RichText::new(text).monospace().size(crate::theme::text::LABEL));
                 }
                 None => {
-                    ui.label(RichText::new("not found").color(MUTED).size(10.0));
+                    ui.label(RichText::new("not found").color(MUTED).size(crate::theme::text::LABEL));
                 }
             }
         });
@@ -545,7 +559,7 @@ fn advanced(
             },
         ))
         .color(MUTED)
-        .size(10.0),
+        .size(crate::theme::text::LABEL),
     );
     note(ui, "Set LITOR_LDRAW_EXTRA to change or disable the extra libraries.");
 

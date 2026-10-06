@@ -160,3 +160,33 @@ fn a_pending_value_reads_as_pending_rather_than_as_zero() {
     assert!(harness.query_by_label("Torque").is_some());
     assert!(harness.query_by_label("—").is_some(), "pending shows a dash, not a number");
 }
+
+#[test]
+fn every_button_in_the_photo_dock_has_a_name() {
+    // A screen reader says a button's name; a button drawn without words —
+    // an icon, a glyph — says nothing unless it is given one.
+    struct State {
+        scene: litor_photo::Scene,
+        draft: ui::photo::Draft,
+        stage: litor_photo::stage::Stage,
+        settings: litor_desktop::settings::Photo,
+    }
+    let mut harness = Harness::new_ui_state(
+        |ui, s: &mut State| {
+            ui.set_max_width(260.0);
+            ui::photo::panel(ui, &Chrome::default(), &mut s.scene, &mut s.draft, &[], "", &mut s.stage, &[], &mut s.settings, None);
+        },
+        State { scene: Default::default(), draft: Default::default(), stage: Default::default(), settings: Default::default() },
+    );
+    harness.run();
+    let mut buttons = 0;
+    for node in harness.root().children_recursive() {
+        let node = node.accesskit_node();
+        if node.role() == egui::accesskit::Role::Button {
+            buttons += 1;
+            let label = node.label().unwrap_or_default();
+            assert!(!label.trim().is_empty(), "a button with no name at {:?}", node.bounding_box());
+        }
+    }
+    assert!(buttons > 10, "the dock drew only {buttons} buttons");
+}

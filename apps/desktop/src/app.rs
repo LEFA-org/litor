@@ -496,6 +496,8 @@ pub struct LitorApp {
     help_open: bool,
     /// The Getting started card.
     welcome_open: bool,
+    /// The UI scale last handed to egui.
+    applied_scale: Option<f32>,
     /// Frame history and timings for the Diagnostics window.
     diag: crate::diagnostics::Diagnostics,
     /// The GPU the app draws with, for the diagnostics report.
@@ -685,6 +687,7 @@ impl LitorApp {
             settings_window: ui::settings::Window::default(),
             help_open: false,
             welcome_open,
+            applied_scale: None,
             settings_complaint,
             uploaded: None,
             analysis: litor_build::Analysis::empty(),
@@ -1519,7 +1522,7 @@ impl LitorApp {
                     thousands(found.parts as u64)
                 ));
                 if let Some(doc) = &found.document {
-                    ui.label(RichText::new(doc).color(MUTED).size(11.0));
+                    ui.label(RichText::new(doc).color(MUTED).size(crate::theme::text::LABEL));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -2419,7 +2422,7 @@ impl LitorApp {
                         self.active_color
                     ))
                     .color(MUTED)
-                    .size(11.0),
+                    .size(crate::theme::text::LABEL),
                 );
             });
         });
@@ -2532,7 +2535,7 @@ impl LitorApp {
                 }
             };
             egui::ComboBox::from_id_salt("color_group")
-                .selected_text(RichText::new(selected).size(11.0))
+                .selected_text(RichText::new(selected).size(crate::theme::text::LABEL))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.color_group, None, format!("All ({total})"));
@@ -2608,7 +2611,7 @@ impl LitorApp {
 
         self.chrome.live(ui, |ui| {
             egui::ComboBox::from_id_salt("step_view")
-                .selected_text(RichText::new(self.step_view.label()).size(11.0))
+                .selected_text(RichText::new(self.step_view.label()).size(crate::theme::text::LABEL))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for view in StepView::ALL {
@@ -2984,7 +2987,7 @@ impl LitorApp {
             ui.label(
                 RichText::new(format!("{} unsupported part(s)", a.floating.len()))
                     .color(WARN)
-                    .size(12.0),
+                    .size(crate::theme::text::BODY),
             );
         }
         if a.free_parts > 0 {
@@ -2994,7 +2997,7 @@ impl LitorApp {
                     thousands(a.free_parts as u64)
                 ))
                 .color(MUTED)
-                .size(11.0),
+                .size(crate::theme::text::LABEL),
             );
         }
 
@@ -3007,7 +3010,7 @@ impl LitorApp {
             Balance::Unknown | Balance::Indeterminate => (MUTED, a.balance.label()),
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Balance").color(MUTED).size(12.0));
+            ui.label(RichText::new("Balance").color(MUTED).size(crate::theme::text::BODY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(verdict).color(tint).size(theme::text::BODY));
             });
@@ -3020,7 +3023,7 @@ impl LitorApp {
                     thousands(a.free_parts as u64)
                 ))
                 .color(MUTED)
-                .size(10.0),
+                .size(crate::theme::text::LABEL),
             );
         }
         if !matches!(a.balance, Balance::Unknown | Balance::Indeterminate) {
@@ -3032,7 +3035,7 @@ impl LitorApp {
                     "Centre of mass outside the support area"
                 })
                 .color(MUTED)
-                .size(10.0),
+                .size(crate::theme::text::LABEL),
             );
         }
         ui.add_space(4.0);
@@ -3049,7 +3052,7 @@ impl LitorApp {
         let stats = self.renderer.stats();
         ui.horizontal(|ui| {
             let cell = |ui: &mut egui::Ui, text: String| {
-                ui.label(RichText::new(text).monospace().size(11.0).color(MUTED));
+                ui.label(RichText::new(text).monospace().size(crate::theme::text::LABEL).color(MUTED));
                 ui.separator();
             };
             ui.add_space(4.0);
@@ -3135,15 +3138,24 @@ impl LitorApp {
     fn status_line(&self, ui: &mut egui::Ui, now: std::time::Instant) {
         use crate::status::Kind;
         let Some(latest) = self.status_log.latest() else { return };
-        let (tag, colour) = match latest.kind {
-            Kind::Error => (Some("Error"), theme::BAD),
-            Kind::Warn => (Some("Note"), theme::WARN),
-            Kind::Info => (None, theme::INK),
-        };
+        // Red text reads on these greys; the warning red does not, so a
+        // note is a filled tag in front of ordinary text instead.
+        let colour = if latest.kind == Kind::Error { theme::BAD } else { theme::INK };
         let response = ui
             .horizontal(|ui| {
-                if let Some(tag) = tag {
-                    ui.label(RichText::new(tag).size(theme::text::LABEL).color(colour));
+                match latest.kind {
+                    Kind::Error => {
+                        ui.label(RichText::new("Error").size(theme::text::LABEL).color(theme::BAD));
+                    }
+                    Kind::Warn => {
+                        ui.label(
+                            RichText::new(" Note ")
+                                .size(theme::text::LABEL)
+                                .color(theme::INK)
+                                .background_color(theme::ACCENT),
+                        );
+                    }
+                    Kind::Info => {}
                 }
                 ui.add(egui::Label::new(RichText::new(&latest.text).size(theme::text::BODY).color(colour)).truncate());
             })
@@ -3153,11 +3165,7 @@ impl LitorApp {
         egui::Popup::menu(&response).id(egui::Id::new("litor.status.log")).show(|ui| {
             ui.set_min_width(360.0);
             for entry in self.status_log.iter() {
-                let colour = match entry.kind {
-                    Kind::Error => theme::BAD,
-                    Kind::Warn => theme::WARN,
-                    Kind::Info => theme::INK,
-                };
+                let colour = if entry.kind == Kind::Error { theme::BAD } else { theme::INK };
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(crate::status::age(now - entry.at))
@@ -5393,11 +5401,11 @@ impl LitorApp {
                 self.catalog.color_name(self.active_color),
                 self.active_orient.label()
             );
-            let width = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(11.0), MUTED).size().x;
+            let width = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(crate::theme::text::LABEL), MUTED).size().x;
             if ui.available_width() > width + theme::space::MD {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(theme::space::SM);
-                    ui.label(RichText::new(text).size(11.0).color(MUTED));
+                    ui.label(RichText::new(text).size(crate::theme::text::LABEL).color(MUTED));
                 });
             }
         });
@@ -5519,6 +5527,14 @@ impl eframe::App for LitorApp {
                     .stroke(egui::Stroke::new(1.0, theme::HAIRLINE)),
             )
             .show(ui, |ui| self.top_bar(ui));
+
+        // Only when the preference changes, so egui's own Cmd +/- zoom still
+        // works between changes.
+        let scale = self.settings.general.ui_scale();
+        if self.applied_scale != Some(scale) {
+            ui.ctx().set_zoom_factor(scale);
+            self.applied_scale = Some(scale);
+        }
 
         if self.settings != self.saved_settings {
             match self.settings.save() {
@@ -5761,22 +5777,22 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
     // they do not: right-aligned into a line already holding the key, a long
     // value was drawn over it.
     let width = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, MUTED).size().x;
-    let needed = width(key, egui::FontId::proportional(12.0))
-        + width(value, egui::FontId::monospace(12.0))
+    let needed = width(key, egui::FontId::proportional(crate::theme::text::BODY))
+        + width(value, egui::FontId::monospace(crate::theme::text::BODY))
         + ui.spacing().item_spacing.x * 2.0;
     if needed > ui.available_width() {
-        ui.label(RichText::new(key).color(MUTED).size(12.0));
+        ui.label(RichText::new(key).color(MUTED).size(crate::theme::text::BODY));
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(value).monospace().size(12.0));
+                ui.label(RichText::new(value).monospace().size(crate::theme::text::BODY));
             });
         });
         return;
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new(key).color(MUTED).size(12.0));
+        ui.label(RichText::new(key).color(MUTED).size(crate::theme::text::BODY));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(value).monospace().size(12.0));
+            ui.label(RichText::new(value).monospace().size(crate::theme::text::BODY));
         });
     });
 }
@@ -6045,6 +6061,22 @@ mod tests {
         for (name, source) in UI_SOURCES {
             let missing = undrawable(source);
             assert!(missing.is_empty(), "{name} draws empty boxes for {missing:?}");
+        }
+    }
+
+    #[test]
+    fn text_sizes_come_from_the_theme() {
+        // Three sizes in `theme::text`; a number typed into a panel is a
+        // fourth size, and the drift the a11y pass had to sweep up.
+        for (name, source) in UI_SOURCES {
+            for (at, _) in source.match_indices(".size(") {
+                let after = &source[at + ".size(".len()..];
+                let line = source[..at].lines().count();
+                assert!(
+                    !after.starts_with(|c: char| c.is_ascii_digit()),
+                    "{name}:{line} sets a text size by number; use theme::text"
+                );
+            }
         }
     }
 

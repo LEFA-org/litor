@@ -204,7 +204,7 @@ pub fn panel(
                         pose.turned()
                     ))
                     .color(super::MUTED)
-                    .size(11.0),
+                    .size(crate::theme::text::LABEL),
                 );
 
                 // Which piece the whole model hangs from. Every rule for working
@@ -236,7 +236,7 @@ pub fn panel(
                         format!("Held on {root_name} — {root_parts} parts stay put")
                     })
                     .color(super::MUTED)
-                    .size(10.0),
+                    .size(crate::theme::text::LABEL),
                 );
             });
 
@@ -251,7 +251,7 @@ pub fn panel(
                             "{} joints · {} high · {} medium · {} review",
                             review.joints, review.high, review.medium, review.review
                         ))
-                        .size(11.0)
+                        .size(crate::theme::text::LABEL)
                         .color(if review.review > 0 { super::WARN } else { super::MUTED }),
                     );
                     let doubtful: Vec<_> = rig
@@ -278,7 +278,7 @@ pub fn panel(
                                 .filter(|n| !n.is_empty())
                                 .unwrap_or(joint.port.label());
                             let text = RichText::new(format!("{} · {carries} — {why}", level.label()))
-                                .size(10.0)
+                                .size(crate::theme::text::LABEL)
                                 .color(if *level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED });
                             if ui.selectable_label(draft.selected == Some(joint.id), text).clicked() {
                                 draft.selected = Some(joint.id);
@@ -314,7 +314,7 @@ pub fn panel(
                                 list.join(", ")
                             ))
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     // Parts dropped next to a connection without making it. The
@@ -331,7 +331,7 @@ pub fn panel(
                                  held by nothing"
                             ))
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                         if ui
                             .small_button("Seat them")
@@ -352,7 +352,7 @@ pub fn panel(
                                 check.rehung
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.roots > 1 {
@@ -363,7 +363,7 @@ pub fn panel(
                                 check.roots
                             ))
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.islands > 0 {
@@ -373,7 +373,7 @@ pub fn panel(
                                 check.islands, check.island_parts
                             ))
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.welded_shut > 0 {
@@ -384,7 +384,7 @@ pub fn panel(
                                 check.welded_shut
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.loops > 0 {
@@ -395,7 +395,7 @@ pub fn panel(
                                 check.loops
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.locked > 0 {
@@ -406,7 +406,7 @@ pub fn panel(
                                 check.locked
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.rejected > 0 {
@@ -417,7 +417,7 @@ pub fn panel(
                                 check.rejected
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.unseated > 0 {
@@ -428,7 +428,7 @@ pub fn panel(
                                 check.unseated
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.inferred > 0 {
@@ -440,7 +440,7 @@ pub fn panel(
                                 check.inferred_parts, check.inferred
                             ))
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                     if check.doubled > 0 {
@@ -451,7 +451,7 @@ pub fn panel(
                                 check.doubled
                             ))
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                         );
                     }
                 });
@@ -527,7 +527,7 @@ pub fn panel(
                             format!("{corrections} corrections")
                         })
                         .color(super::MUTED)
-                        .size(10.0),
+                        .size(crate::theme::text::LABEL),
                     );
                     if corrections > 0
                         && ui
@@ -555,7 +555,7 @@ pub fn panel(
                     ui.label(
                         RichText::new(format!("{} — {} relations", name_of(part), links.len()))
                             .color(super::MUTED)
-                            .size(11.0),
+                            .size(crate::theme::text::LABEL),
                     );
 
                     // What moves this part. A builder who says "this one is
@@ -571,7 +571,7 @@ pub fn panel(
                                     rig.moved_by(joint.id).len()
                                 ))
                                 .color(super::ACCENT)
-                                .size(10.0),
+                                .size(crate::theme::text::LABEL),
                             );
                             if ui
                                 .small_button("fix")
@@ -589,7 +589,7 @@ pub fn panel(
                         ui.label(
                             RichText::new("Held by nothing, touching nothing: it moves with nothing")
                                 .color(super::WARN)
-                                .size(10.0),
+                                .size(crate::theme::text::LABEL),
                         );
                     }
                     egui::ScrollArea::vertical()
@@ -613,7 +613,7 @@ pub fn panel(
                                             link.verdict.label()
                                         ))
                                         .color(egui::Color32::from_rgb(color[0], color[1], color[2]))
-                                        .size(10.0),
+                                        .size(crate::theme::text::LABEL),
                                     );
                                     // What the rig decided, decided differently —
                                     // from the part a builder is looking at,
@@ -711,7 +711,7 @@ pub fn panel(
                                 if joint.anchored_by_size { "  ?" } else { "" }
                             );
                             let label = RichText::new(text)
-                                .size(12.0)
+                                .size(crate::theme::text::BODY)
                                 .color(if turned { super::ACCENT } else { egui::Color32::GRAY });
                             ui.horizontal(|ui| {
                                 ui.add_space(depth as f32 * 12.0);
@@ -756,7 +756,7 @@ pub fn panel(
                         p.z
                     ))
                     .color(super::MUTED)
-                    .size(11.0),
+                    .size(crate::theme::text::LABEL),
                 );
                 // Normally the socket holds still and the ball swings. When both
                 // halves of a joint share a name and neither says which it is,
@@ -766,14 +766,14 @@ pub fn panel(
                     ui.label(
                         RichText::new("Neither half says which is the socket — the larger side is held")
                             .color(super::WARN)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                     );
                 }
                 let (level, why) = selected.confidence(rig);
                 ui.label(
                     RichText::new(format!("Confidence {} — {why}", level.label()))
                         .color(if level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED })
-                        .size(10.0),
+                        .size(crate::theme::text::LABEL),
                 );
                 let mut checked = selected.checked;
                 if ui
@@ -800,7 +800,7 @@ pub fn panel(
                              red tilt, green swing, blue twist",
                         )
                         .color(super::MUTED)
-                        .size(10.0),
+                        .size(crate::theme::text::LABEL),
                     );
                 }
                 for (index, label) in labels.iter().enumerate() {
@@ -839,7 +839,7 @@ pub fn panel(
                             rig.moved_by(selected.id).len()
                         ))
                         .color(super::MUTED)
-                        .size(10.0),
+                        .size(crate::theme::text::LABEL),
                     );
                 });
             });
@@ -851,7 +851,7 @@ pub fn panel(
             section(ui, "where it turns");
             chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Kind").color(super::MUTED).size(11.0));
+                    ui.label(RichText::new("Kind").color(super::MUTED).size(crate::theme::text::LABEL));
                     egui::ComboBox::from_id_salt("litor.pose.port")
                         .width(110.0)
                         .selected_text(selected.port.label())
@@ -870,7 +870,7 @@ pub fn panel(
                 let mut pivot = selected.pivot;
                 let mut moved = false;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pivot").color(super::MUTED).size(11.0));
+                    ui.label(RichText::new("Pivot").color(super::MUTED).size(crate::theme::text::LABEL));
                     for k in 0..3 {
                         moved |= ui
                             .add(egui::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
@@ -886,7 +886,7 @@ pub fn panel(
                     let mut axis = selected.axis;
                     let mut turned = false;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Axis").color(super::MUTED).size(11.0));
+                        ui.label(RichText::new("Axis").color(super::MUTED).size(crate::theme::text::LABEL));
                         for k in 0..3 {
                             turned |= ui
                                 .add(
@@ -925,7 +925,7 @@ pub fn panel(
                     ui.label(
                         RichText::new("The cone a ball swings in. Its twist is free whatever this says")
                             .color(super::MUTED)
-                            .size(10.0),
+                            .size(crate::theme::text::LABEL),
                     );
                 }
                 let mut limits = selected.limits;
@@ -980,7 +980,7 @@ pub fn panel(
                 }
                 if selected.is_ball() {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Hold").color(super::MUTED).size(11.0));
+                        ui.label(RichText::new("Hold").color(super::MUTED).size(crate::theme::text::LABEL));
                         for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
                             let mut held = selected.axis_locked[k];
                             if ui.checkbox(&mut held, name).changed() {
@@ -1110,12 +1110,12 @@ pub fn panel(
                 });
                 ui.label(
                     RichText::new("Drag the armed one; Shift-click a surface to reach for it")
-                        .size(10.0)
+                        .size(crate::theme::text::LABEL)
                         .color(super::MUTED),
                 );
             }
             if !draft.ik_status.is_empty() {
-                ui.label(RichText::new(&draft.ik_status).size(10.0).color(super::MUTED));
+                ui.label(RichText::new(&draft.ik_status).size(crate::theme::text::LABEL).color(super::MUTED));
             }
         });
         if edits.effectors.is_empty() {
@@ -1151,7 +1151,7 @@ pub fn panel(
                 }
             });
             if pose.is_empty() {
-                ui.label(RichText::new("Turn a joint to have a pose to save").size(10.0).color(super::MUTED));
+                ui.label(RichText::new("Turn a joint to have a pose to save").size(crate::theme::text::LABEL).color(super::MUTED));
             }
 
             ui.add_space(2.0);

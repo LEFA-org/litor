@@ -91,7 +91,7 @@ fn edit_linear(ui: &mut egui::Ui, label: &str, colour: &mut [f32; 3]) -> bool {
     let mut bytes = [to_srgb(colour[0]), to_srgb(colour[1]), to_srgb(colour[2])];
     let changed = ui
         .horizontal(|ui| {
-            ui.label(RichText::new(label).color(MUTED).size(11.0));
+            ui.label(RichText::new(label).color(MUTED).size(crate::theme::text::LABEL));
             ui.color_edit_button_srgb(&mut bytes).changed()
         })
         .inner;
@@ -259,7 +259,7 @@ pub fn panel(
                     if scene.export_has_alpha() { " · transparent" } else { "" }
                 ))
                 .monospace()
-                .size(11.0)
+                .size(crate::theme::text::LABEL)
                 .color(MUTED),
             );
             ui.add_space(6.0);
@@ -278,8 +278,7 @@ pub fn panel(
                 ui.add_space(4.0);
                 let colour = match crate::status::classify(status) {
                     crate::status::Kind::Error => crate::theme::BAD,
-                    crate::status::Kind::Warn => crate::theme::WARN,
-                    crate::status::Kind::Info => crate::theme::INK,
+                    crate::status::Kind::Warn | crate::status::Kind::Info => crate::theme::INK,
                 };
                 ui.label(RichText::new(status).size(crate::theme::text::BODY).color(colour));
             }
@@ -363,7 +362,7 @@ pub fn panel(
                 ui.label(
                     RichText::new("No shots yet. Frame a picture and press Save.")
                         .color(MUTED)
-                        .size(11.0),
+                        .size(crate::theme::text::LABEL),
                 );
             } else {
                 // PRD §39: every ticked shot rendered in one go, one per frame so
@@ -505,7 +504,7 @@ pub fn panel(
             });
 
             ui.add_space(6.0);
-            ui.label(RichText::new("Lens").color(MUTED).size(11.0));
+            ui.label(RichText::new("Lens").color(MUTED).size(crate::theme::text::LABEL));
             ui.horizontal_wrapped(|ui| {
                 for lens in Lens::PRESETS {
                     let on = (scene.lens.focal_length_mm - lens.focal_length_mm).abs() < 0.5;
@@ -733,13 +732,13 @@ pub fn panel(
                             .text("aperture"),
                     );
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Focus").color(MUTED).size(11.0));
+                        ui.label(RichText::new("Focus").color(MUTED).size(crate::theme::text::LABEL));
                         ui.add(egui::DragValue::new(&mut scene.dof.focus).range(20.0..=20_000.0).speed(4.0).suffix(" LDU"));
                         if ui.small_button("On subject").clicked() {
                             action.focus_subject = true;
                         }
                     });
-                    ui.label(RichText::new("Click the photograph to focus there").color(MUTED).size(10.0));
+                    ui.label(RichText::new("Click the photograph to focus there").color(MUTED).size(crate::theme::text::LABEL));
                 });
             });
         });
@@ -860,7 +859,7 @@ fn kept_exports(ui: &mut egui::Ui, scene: &mut Scene, draft: &mut Draft, outputs
 fn looks_row(ui: &mut egui::Ui, scene: &mut Scene, draft: &mut Draft, looks: &mut Vec<litor_photo::real::Look>) {
     use litor_photo::real::{Look, keep_look};
     ui.add_space(4.0);
-    ui.label(RichText::new("My looks").color(MUTED).size(11.0));
+    ui.label(RichText::new("My looks").color(MUTED).size(crate::theme::text::LABEL));
     let mut forget = None;
     let mut replace = None;
     ui.horizontal_wrapped(|ui| {
@@ -1042,7 +1041,7 @@ fn stage_section(
         });
         if !inst.hidden.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} parts left out", inst.hidden.len())).size(10.0).color(MUTED));
+                ui.label(RichText::new(format!("{} parts left out", inst.hidden.len())).size(crate::theme::text::LABEL).color(MUTED));
                 if ui.small_button("Show them").clicked() {
                     inst.hidden.clear();
                     changed = true;

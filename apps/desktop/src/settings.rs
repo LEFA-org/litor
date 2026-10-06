@@ -397,9 +397,23 @@ pub struct General {
     pub project_directory: String,
     /// Whether the Getting started card has been put away.
     pub seen_welcome: bool,
+    /// Everything drawn larger or smaller, in percent. 0 (a file from before
+    /// the setting) means 100.
+    pub ui_scale_percent: u32,
 }
 
 impl General {
+    /// The choices Preferences offers.
+    pub const UI_SCALES: [u32; 5] = [90, 100, 110, 125, 150];
+
+    /// The zoom factor to draw at.
+    pub fn ui_scale(&self) -> f32 {
+        match self.ui_scale_percent {
+            50..=200 => self.ui_scale_percent as f32 / 100.0,
+            _ => 1.0,
+        }
+    }
+
     pub fn resolved_directory(&self) -> std::path::PathBuf {
         if !self.project_directory.trim().is_empty() {
             return std::path::PathBuf::from(self.project_directory.trim());

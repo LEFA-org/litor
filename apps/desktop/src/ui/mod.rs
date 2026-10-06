@@ -127,10 +127,10 @@ impl Chrome {
         if !self.show_state {
             return;
         }
-        ui.label(RichText::new("live").size(10.0).color(GOOD));
-        ui.label(RichText::new("P0").size(10.0).color(BAD));
-        ui.label(RichText::new("P1").size(10.0).color(WARN));
-        ui.label(RichText::new("P2").size(10.0).color(MUTED));
+        ui.label(RichText::new("live").size(crate::theme::text::LABEL).color(GOOD));
+        ui.label(RichText::new("P0").size(crate::theme::text::LABEL).color(BAD));
+        ui.label(RichText::new("P1").size(crate::theme::text::LABEL).color(WARN));
+        ui.label(RichText::new("P2").size(crate::theme::text::LABEL).color(MUTED));
     }
 }
 

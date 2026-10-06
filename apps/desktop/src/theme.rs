@@ -53,7 +53,10 @@ pub const COLORS: Colors = Colors {
     background_fourth: Color32::from_rgb(255, 255, 255),
 
     font_primary: Color32::from_rgb(242, 242, 242),
-    font_secondary: Color32::from_rgb(114, 101, 101),
+    // The export's 114, 101, 101 is 3.2:1 on the raised grey: below WCAG AA
+    // for the 11 px labels it is used for. Same hue, lighter, 4.7:1 or more
+    // on every grey here (`muted_text_passes_aa`).
+    font_secondary: Color32::from_rgb(143, 128, 128),
 
     border_primary: Color32::from_rgb(38, 34, 34),
 
@@ -155,7 +158,9 @@ pub mod space {
 /// Type sizes. Three, and the design means it.
 pub mod text {
     /// A field label, a part number, a section heading, a complaint.
-    pub const LABEL: f32 = 10.0;
+    /// 11 rather than the export's 10: the smallest size that stays legible
+    /// on these greys at 1x.
+    pub const LABEL: f32 = 11.0;
     /// Everything you read as content.
     pub const BODY: f32 = 12.0;
     /// The name of the panel, and the name of the selected part.
@@ -662,6 +667,30 @@ mod tests {
             (WARN, COLORS.brand_hover),
         ] {
             assert_eq!(role, spec);
+        }
+    }
+
+    /// WCAG contrast ratio of two colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let lin = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.039_28 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn muted_text_passes_aa() {
+        // Labels are 11 px, so they get no large-text allowance: 4.5:1.
+        for ground in [CANVAS, PANEL, RAISED] {
+            for (name, ink) in [("INK", INK), ("INK_MUTED", INK_MUTED), ("BAD", BAD)] {
+                let ratio = contrast(ink, ground);
+                assert!(ratio >= 4.5, "{name} on {ground:?} is {ratio:.2}:1");
+            }
         }
     }
 

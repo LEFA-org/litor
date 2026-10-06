@@ -25,7 +25,7 @@
 | `background_third` | `27, 24, 24` | `RAISED` | 쉬고 있는 컨트롤 — 칩 · 필드 · 카드 |
 | `background_fourth` | `255, 255, 255` | `INK_BRIGHT` | 지금 있는 패널의 제목. **표면으로 이름 붙었지만 잉크로 쓰인다** |
 | `font_primary` | `242, 242, 242` | `INK` | 값 |
-| `font_secondary` | `114, 101, 101` | `INK_MUTED` | 레이블 · 비활성 · 쉬는 아이콘 |
+| `font_secondary` | `143, 128, 128` | `INK_MUTED` | 레이블 · 비활성 · 쉬는 아이콘. **export는 `114, 101, 101`** — RAISED 위 3.2:1로 WCAG AA 미달이라 같은 색조로 밝혔다(모든 회색 위 4.7:1 이상, 테스트로 고정) |
 | `border_primary` | `38, 34, 34` | `HAIRLINE` | 1px 구분선 |
 | `brand_secondary` | `72, 33, 30` | `ACCENT_DEEP` | 작업 중인 그룹의 몸통 |
 | `brand_primary` | `115, 53, 49` | `ACCENT` | 그 안의 선택된 행 · 슬라이더 손잡이 |
@@ -34,7 +34,8 @@
 스펙에 없고 export에서 잰 것: `EDGE`(81,72,72 — 속 없는 버튼 테두리), `SLOT`(64,64,64 — 아직 안 그려진 썸네일), `BAD`(237,62,62 — 거절·유실). 마지막 건 원래 인스펙터 색 칩이고 **크롬이 아니라 브릭의 빨강**이다.
 
 - **굵기는 하나** — Wanted Sans `wght` 500. 위계는 크기와 색이 만든다. 패널에 `.strong()`은 없다.
-- **크기는 셋** — 10 레이블 / 12 값 / 14 패널 제목.
+- **크기는 셋** — 11 레이블 / 12 값 / 14 패널 제목. 레이블은 export의 10에서 11로 올렸다(1x에서 읽히는 최소). 패널에 숫자로 쓴 크기는 테스트가 막는다.
+- **UI 배율** — Preferences ▸ General ▸ UI scale, 90~150%.
 - **깊이는 그림자가 아니라 회색의 단계** — export에 effect가 하나도 없다.
 - **상태는 브랜드 램프** — 호버하면 밝아진다(`brand_secondary → brand_primary → brand_hover`). 회색을 밝히면 컨트롤이 깊이 스택을 한 단 올라가 다른 종류로 읽힌다.
 - **아이콘은 Lucide**(`assets/icons/lucide`, ISC). `svg.rs`가 SVG 부분집합을 읽어 폴리라인으로 편다 — 글리프였다면 폰트에 없는 문자가 빈 네모로 조용히 실패한다. 로고만 직접 그린 것: 제품 마크는 재고 아이콘이면 안 된다.
@@ -46,18 +47,19 @@
 
 | 컨트롤 | 상태 | 비고 |
 |---|---|---|
-| 로고 마크 | 작동 | **누르면 File / Edit / View가 열린다.** 디자인에 메뉴 제목 자리가 없어서 마크가 메뉴다 |
+| 로고 마크 | 작동 | 마크일 뿐이다. 예전엔 누르면 메뉴가 열렸지만 아무도 찾지 못했다 |
+| File · Edit · View · Help | 작동 | **메뉴가 글자로 보인다.** Help: Getting started · Keyboard and mouse(F1) · Command palette(Cmd+K) · 모드 이동 |
 | 문서 칩 | 작동 | 열린 파일 이름, 안 저장했으면 `*`. `×`는 닫기(저장 안 된 작업은 먼저 묻는다) |
 | `+` | 작동 | 새 모델 |
 | **Sample** | 작동 | 샘플 모델(`gao-icarus.io` · 2,644파트 · 19스텝)을 다시 올린다 |
 
-> 워크스페이스 탭은 여기 없다. **왼쪽 36px 레일로 옮겼다** — 디자인이 타이틀바를 문서에 쓴다.
+> 워크스페이스 탭은 여기 없다. **왼쪽 레일로 옮겼다** — 디자인이 타이틀바를 문서에 쓴다.
 
-## 1-b. 모드 레일 (왼쪽 36px)
+## 1-b. 모드 레일 (왼쪽 56px)
 
 | 컨트롤 | 상태 | 비고 |
 |---|---|---|
-| BUILD / POSE / ANALYZE / PHOTO | 작동 | 24px 아이콘 버튼. 이름은 툴팁에 있다 |
+| Build / Pose / Analyze / Photo | 작동 | 아이콘 아래 이름. 툴팁은 모드가 하는 일과 단축키(Cmd+1~4). 디자인의 36px 레일은 이름 자리가 없어 넓혔다 |
 | 톱니 (맨 아래) | 작동 | Preferences. 모드가 아니라서 모드들과 떨어져 있다 |
 
 > 레일은 어느 모드에서도 조건 없이 그려진다. 움직이는 모드 전환은 두 번 겨냥해야 한다.
@@ -96,7 +98,7 @@
 |---|---|---|
 | **Select** | 작동 | 기본 상태. 클릭하면 선택, `Del`로 삭제, 색을 누르면 칠해진다 |
 | **Placing 〈파트 이름〉** + Stop | 작동 | 브라우저에서 파트를 고르면 들어온다. 클릭하면 놓이고, `Esc`나 Stop으로 내려놓는다 |
-| Clone · Hide · Isolate | **작동** — Hide는 되돌리기 대신 `View ▸ Show all` | |
+| Duplicate · Hide · Isolate | **작동** — Hide는 되돌리기 대신 `View ▸ Show all` | 메뉴와 같은 이름(예전 Clone) |
 | Mirror · Replace | 자리만 `P1` | |
 | **Snap** | 작동 | 커넥터로 앉힌다. 닿는 게 없으면 격자 배치로 떨어진다 |
 | Collision | 자리만 `P0` | 충돌 검사는 **항상 켜져 있고 끌 수 없다** |
@@ -321,3 +323,15 @@ Front / Side / Top 평면, Offset · Scale · Rotate · Opacity · Lock.
 - **Import ▸ 일부 부품** — Studio가 깔려 있으면 그쪽 미인증 라이브러리도 함께 읽어 샘플 결손이 27개 → 7개(0.26%)가 된다. 남은 건 어느 라이브러리에도 없는 번호
 - **Instruction Maker** — 스텝 데이터는 준비됐고 페이지 레이아웃이 없다
 - **BrickLink 가격 · Wanted List**
+
+---
+
+## 사용성 · 접근성 정리 (2026-10)
+
+- **흐린 컨트롤은 이유를 말한다.** 비활성 버튼 위에 올리면 "Select one or more parts first" 같은 이유가 뜬다. 명령은 `blocked()` 한 곳에서 이유를 내고, `add_enabled`가 이유 없이 쓰이면 테스트가 실패한다.
+- **자리만 있는 컨트롤은 흐리게 그린다.** "Not available yet". Status 틴트 스위치는 그대로.
+- **뷰포트 아래 마우스 안내줄** — 모드·도구마다 다르다(View ▸ Mouse hints로 끈다). 같은 표(`ui/help.rs`)가 Keyboard and mouse 창과 Preferences ▸ Input을 채운다.
+- **상태줄** — 실패는 Error(빨강), 거절은 Note 태그. 누르면 최근 20개.
+- **Photo 독** — 섹션이 접히고, Take Photo는 아래에 고정. 샷 행은 `···` 메뉴, 카메라는 Looks at / Distance / Turn / Tilt.
+- **처음 실행** — Getting started 카드(Help에서 다시).
+- **독 폭** — 내용 폭이 아니라 독 자신의 폭(`ui::dock_body`). 카메라를 돌릴 때 독이 흔들리던 문제.

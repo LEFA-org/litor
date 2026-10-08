@@ -165,7 +165,7 @@ fn a_pending_value_reads_as_pending_rather_than_as_zero() {
 }
 
 #[test]
-fn every_button_in_the_photo_dock_has_a_name() {
+fn every_button_in_the_photo_panels_has_a_name() {
     // A screen reader says a button's name; a button drawn without words —
     // an icon, a glyph — says nothing unless it is given one.
     struct State {
@@ -177,7 +177,8 @@ fn every_button_in_the_photo_dock_has_a_name() {
     let mut harness = Harness::new_ui_state(
         |ui, s: &mut State| {
             ui.set_max_width(260.0);
-            ui::photo::panel(ui, &Chrome::default(), &mut s.scene, &mut s.draft, &[], "", &mut s.stage, &[], &mut s.settings, None);
+            ui::photo::context(ui, &Chrome::default(), &mut s.draft, &[], &mut s.stage, &[], &mut s.settings, None);
+            ui::photo::inspector(ui, &Chrome::default(), &mut s.scene, &mut s.draft, "", &mut s.stage, &mut s.settings);
         },
         State { scene: Default::default(), draft: Default::default(), stage: Default::default(), settings: Default::default() },
     );

@@ -5301,22 +5301,42 @@ impl LitorApp {
     /// PHOTO's inspector.
     fn photo_dock(&mut self, ui: &mut egui::Ui) {
         let status = self.export_status.clone();
-        let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
-        let progress = self.batch_progress();
         let action = Self::dock_section(ui, |ui| {
-            photo::panel(
+            photo::inspector(
                 ui,
                 &self.chrome,
                 &mut self.scene,
                 &mut self.photo_draft,
-                &self.shots,
                 &status,
+                &mut self.stage,
+                &mut self.settings.photo,
+            )
+        });
+        self.photo_action(action);
+    }
+
+    /// PHOTO's context panel: the shots and the stage.
+    fn photo_context(&mut self, ui: &mut egui::Ui) {
+        self.dock_title(ui, Tab::Photo.title());
+        let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
+        let progress = self.batch_progress();
+        let action = Self::dock_section(ui, |ui| {
+            photo::context(
+                ui,
+                &self.chrome,
+                &mut self.photo_draft,
+                &self.shots,
                 &mut self.stage,
                 &poses,
                 &mut self.settings.photo,
                 progress,
             )
         });
+        self.photo_action(action);
+    }
+
+    /// Do what either Photo panel asked for.
+    fn photo_action(&mut self, action: ui::photo::PanelAction) {
         if action.focus_subject
             && let Some((min, max)) = self.model_bounds
         {
@@ -5370,10 +5390,50 @@ impl LitorApp {
         }
     }
 
+    /// Photo's floating bar: frame everything, lock the camera, the guides.
+    fn photo_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        let mut frame = false;
+        let mut lock_changed = false;
+        egui::Area::new(egui::Id::new("litor.floating.photo"))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+                    .corner_radius(theme::radius::CARD)
+                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            frame = ui
+                                .button("Frame all")
+                                .on_hover_text("Turn the camera so every instance is in the picture")
+                                .clicked();
+                            lock_changed = ui
+                                .checkbox(&mut self.stage.camera_locked, "Camera lock")
+                                .on_hover_text("The camera stays put while poses and colours change")
+                                .changed();
+                            ui.checkbox(&mut self.scene.guides.thirds, "Guides")
+                                .on_hover_text("Rule of thirds over the photograph");
+                        });
+                    });
+            });
+        if frame {
+            self.stage_action(ui::photo::StageAction::Frame);
+        }
+        if lock_changed {
+            self.stage_changed();
+        }
+    }
+
     /// The few actions that belong to what is happening in the viewport
     /// right now (UI_STRUCTURE §8): placing a part, or a selection. Nothing
     /// otherwise — the fixed strip of every tool above the viewport is gone.
     fn floating_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        if self.tab == Tab::Photo {
+            self.photo_toolbar(ctx, viewport);
+            return;
+        }
         let placing = self.tool == Tool::Place;
         if self.tab != Tab::Build || (!placing && self.selection.is_empty()) {
             return;
@@ -5600,7 +5660,7 @@ impl eframe::App for LitorApp {
         // keep the rig, so the right dock can be about one joint.
         // Left finds, right edits; Analyze has nothing to find, so no left.
         // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
-        if matches!(self.tab, Tab::Build | Tab::Pose) && self.settings.viewport.show_context {
+        if matches!(self.tab, Tab::Build | Tab::Pose | Tab::Photo) && self.settings.viewport.show_context {
             egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -5612,6 +5672,7 @@ impl eframe::App for LitorApp {
                 .frame(theme::bare_frame(theme::PANEL))
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Left),
+                    Tab::Photo => self.photo_context(ui),
                     _ => self.left_dock(ui),
                 }));
         }

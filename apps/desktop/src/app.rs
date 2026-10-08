@@ -918,12 +918,54 @@ impl LitorApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::XL);
+                self.app_bar_actions(ui);
                 // The implementation-status tint is a developer's tool and now
                 // lives in Settings, Advanced. Its legend stays here, because
                 // when the tint is on the colours need explaining.
                 self.chrome.legend(ui);
             });
         });
+    }
+
+    /// The global actions at the right of the app bar, laid out right to
+    /// left: the panels, the palette, whether the work is saved, undo and redo.
+    fn app_bar_actions(&mut self, ui: &mut egui::Ui) {
+        let mut pressed = None;
+        let mut icon = |ui: &mut egui::Ui, app: &Self, icon: Icon, command: Command, on: bool| {
+            let blocked = app.blocked(command);
+            let response = ui
+                .add_enabled_ui(blocked.is_none(), |ui| {
+                    crate::icon::button(ui, icon, theme::metric::RAIL_BUTTON, theme::metric::ICON, on, false)
+                })
+                .inner;
+            let label = command.label();
+            crate::icon::named(&response, &label, on);
+            let shortcut = command.shortcut_label();
+            let tip = if shortcut.is_empty() { label } else { format!("{label} · {shortcut}") };
+            if response
+                .on_hover_text(tip)
+                .on_disabled_hover_text(blocked.unwrap_or_default())
+                .clicked()
+            {
+                pressed = Some(command);
+            }
+        };
+        icon(ui, self, Icon::PanelRight, Command::ToggleInspector, self.settings.viewport.show_inspector);
+        icon(ui, self, Icon::PanelLeft, Command::ToggleContext, self.settings.viewport.show_context);
+        icon(ui, self, Icon::Command, Command::Palette, false);
+        ui.add_space(theme::space::MD);
+        let (text, colour) = if self.is_dirty() { ("Unsaved", theme::INK) } else { ("Saved", MUTED) };
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(colour)).on_hover_text(if self.is_dirty() {
+            "Changes since the last save · Cmd+S"
+        } else {
+            "Everything is saved"
+        });
+        ui.add_space(theme::space::MD);
+        icon(ui, self, Icon::Redo, Command::Redo, false);
+        icon(ui, self, Icon::Undo, Command::Undo, false);
+        if let Some(command) = pressed {
+            self.run(command);
+        }
     }
 
     /// The logo.
@@ -1293,6 +1335,13 @@ impl LitorApp {
                 ui.checkbox(&mut self.settings.viewport.show_hints, "Mouse hints")
                     .on_hover_text("The line along the bottom of the viewport saying what the mouse does here");
             });
+            ui.separator();
+            for command in [Command::ToggleContext, Command::ToggleInspector] {
+                if self.command_item(ui, command) {
+                    self.run(command);
+                    ui.close();
+                }
+            }
             ui.separator();
             chrome.live(ui, |ui| {
                 for preset in litor_photo::CameraPreset::ALL {
@@ -5182,6 +5231,94 @@ impl LitorApp {
         self.preview_hovered_pose();
     }
 
+    /// ANALYZE's one dock: the numbers.
+    fn analyze_dock(&mut self, ui: &mut egui::Ui) {
+        let reports = self
+            .pose_reports
+            .as_ref()
+            .filter(|(at, _)| *at == self.workspace.revision())
+            .map(|(_, r)| r.clone());
+        let mut heatmap = self.heatmap;
+        let action = Self::dock_section(ui, |ui| {
+            self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
+            ui::analyze::panel(
+                ui,
+                &self.chrome,
+                &self.analysis,
+                self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
+                self.settings.analyze,
+                &self.build_log,
+                &self.bodies,
+                reports.as_deref(),
+                &mut heatmap,
+            )
+        });
+        if heatmap != self.heatmap {
+            self.heatmap = heatmap;
+            self.uploaded = None;
+        }
+        match action {
+            Some(ui::analyze::AnalyzeAction::OpenRevision(revision)) => self.ask_open_revision(revision),
+            Some(ui::analyze::AnalyzeAction::ComparePoses) => self.compare_poses(),
+            None => {}
+        }
+    }
+
+    /// PHOTO's inspector.
+    fn photo_dock(&mut self, ui: &mut egui::Ui) {
+        let status = self.export_status.clone();
+        let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
+        let progress = self.batch_progress();
+        let action = Self::dock_section(ui, |ui| {
+            photo::panel(
+                ui,
+                &self.chrome,
+                &mut self.scene,
+                &mut self.photo_draft,
+                &self.shots,
+                &status,
+                &mut self.stage,
+                &poses,
+                &mut self.settings.photo,
+                progress,
+            )
+        });
+        if action.focus_subject
+            && let Some((min, max)) = self.model_bounds
+        {
+            self.scene.dof.focus = self.camera.eye().distance((min + max) * 0.5);
+        }
+        match action.hdri {
+            Some(ui::photo::HdriAction::Load) => self.pick_hdri(),
+            Some(ui::photo::HdriAction::Clear) => {
+                self.set_hdri(None);
+                self.touched();
+            }
+            None => {}
+        }
+        match action.batch.clone() {
+            Some(ui::photo::BatchAction::Start(shots)) => self.start_batch(shots),
+            Some(ui::photo::BatchAction::Cancel) => self.cancel_batch(),
+            None => {}
+        }
+        if let Some(stage) = action.stage {
+            self.stage_action(stage);
+        } else if action.stage_changed {
+            self.stage_changed();
+        }
+        if let Some(preset) = action.apply_camera
+            && !self.camera_locked()
+        {
+            self.apply_camera_preset(preset);
+        }
+        if action.export {
+            self.take_photo();
+        }
+        if let Some(shot) = action.shot {
+            self.shot_action(shot);
+        }
+    }
+
     /// Right dock: what is selected, and how the model is organised.
     fn right_dock(&mut self, ui: &mut egui::Ui) {
         Self::dock_section(ui, |ui| {
@@ -5564,7 +5701,9 @@ impl eframe::App for LitorApp {
 
         // BUILD needs somewhere to take parts from; POSE needs somewhere to
         // keep the rig, so the right dock can be about one joint.
-        if matches!(self.tab, Tab::Build | Tab::Pose) {
+        // Left finds, right edits; Analyze has nothing to find, so no left.
+        // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
+        if matches!(self.tab, Tab::Build | Tab::Pose) && self.settings.viewport.show_context {
             egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -5580,99 +5719,19 @@ impl eframe::App for LitorApp {
                 }));
         }
 
-        egui::Panel::right("litor.right")
-            .resizable(true)
-            .size_range(theme::metric::DOCK..=260.0)
-            .default_size(theme::metric::DOCK)
-            .frame(theme::bare_frame(theme::PANEL))
-            .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
-                Tab::Build => self.right_dock(ui),
-                Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
-                Tab::Analyze => {
-                    let reports = self
-                        .pose_reports
-                        .as_ref()
-                        .filter(|(at, _)| *at == self.workspace.revision())
-                        .map(|(_, r)| r.clone());
-                    let mut heatmap = self.heatmap;
-                    let action = Self::dock_section(ui, |ui| {
-                        self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
-                        ui::analyze::panel(
-                            ui,
-                            &self.chrome,
-                            &self.analysis,
-                            self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
-                            self.settings.analyze,
-                            &self.build_log,
-                            &self.bodies,
-                            reports.as_deref(),
-                            &mut heatmap,
-                        )
-                    });
-                    if heatmap != self.heatmap {
-                        self.heatmap = heatmap;
-                        self.uploaded = None;
-                    }
-                    match action {
-                        Some(ui::analyze::AnalyzeAction::OpenRevision(revision)) => self.ask_open_revision(revision),
-                        Some(ui::analyze::AnalyzeAction::ComparePoses) => self.compare_poses(),
-                        None => {}
-                    }
-                }
-                Tab::Photo => {
-                    let status = self.export_status.clone();
-                    let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
-                    let progress = self.batch_progress();
-                    let action = Self::dock_section(ui, |ui| {
-                        photo::panel(
-                            ui,
-                            &self.chrome,
-                            &mut self.scene,
-                            &mut self.photo_draft,
-                            &self.shots,
-                            &status,
-                            &mut self.stage,
-                            &poses,
-                            &mut self.settings.photo,
-                            progress,
-                        )
-                    });
-                    if action.focus_subject
-                        && let Some((min, max)) = self.model_bounds
-                    {
-                        self.scene.dof.focus = self.camera.eye().distance((min + max) * 0.5);
-                    }
-                    match action.hdri {
-                        Some(ui::photo::HdriAction::Load) => self.pick_hdri(),
-                        Some(ui::photo::HdriAction::Clear) => {
-                            self.set_hdri(None);
-                            self.touched();
-                        }
-                        None => {}
-                    }
-                    match action.batch.clone() {
-                        Some(ui::photo::BatchAction::Start(shots)) => self.start_batch(shots),
-                        Some(ui::photo::BatchAction::Cancel) => self.cancel_batch(),
-                        None => {}
-                    }
-                    if let Some(stage) = action.stage {
-                        self.stage_action(stage);
-                    } else if action.stage_changed {
-                        self.stage_changed();
-                    }
-                    if let Some(preset) = action.apply_camera
-                        && !self.camera_locked()
-                    {
-                        self.apply_camera_preset(preset);
-                    }
-                    if action.export {
-                        self.take_photo();
-                    }
-                    if let Some(shot) = action.shot {
-                        self.shot_action(shot);
-                    }
-                }
-            }));
+        if self.settings.viewport.show_inspector {
+            egui::Panel::right("litor.right")
+                .resizable(true)
+                .size_range(theme::metric::DOCK..=260.0)
+                .default_size(theme::metric::DOCK)
+                .frame(theme::bare_frame(theme::PANEL))
+                .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
+                    Tab::Build => self.right_dock(ui),
+                    Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
+                    Tab::Analyze => self.analyze_dock(ui),
+                    Tab::Photo => self.photo_dock(ui),
+                }));
+        }
 
         if self.tab == Tab::Build {
             egui::Panel::top("litor.tools")

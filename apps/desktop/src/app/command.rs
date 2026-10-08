@@ -128,6 +128,10 @@ pub enum Command {
     Diagnostics,
     /// What the mouse and the keys do, in every mode.
     KeyboardHelp,
+    /// Show or hide the panel on the left.
+    ToggleContext,
+    /// Show or hide the panel on the right.
+    ToggleInspector,
 }
 
 impl Command {
@@ -172,6 +176,8 @@ impl Command {
             Self::SyncProgress,
             Self::Diagnostics,
             Self::KeyboardHelp,
+            Self::ToggleContext,
+            Self::ToggleInspector,
         ]);
         out
     }
@@ -215,6 +221,8 @@ impl Command {
             Self::SyncProgress => "Sync progress".into(),
             Self::Diagnostics => "Diagnostics…".into(),
             Self::KeyboardHelp => "Keyboard and mouse…".into(),
+            Self::ToggleContext => "Toggle context panel".into(),
+            Self::ToggleInspector => "Toggle inspector".into(),
         }
     }
 
@@ -245,6 +253,8 @@ impl Command {
         const ANALYZE: [Shortcut; 1] = [Shortcut::cmd(Key::Num3)];
         const PHOTO: [Shortcut; 1] = [Shortcut::cmd(Key::Num4)];
         const HELP: [Shortcut; 1] = [Shortcut::plain(Key::F1)];
+        const CONTEXT: [Shortcut; 1] = [Shortcut::cmd(Key::OpenBracket)];
+        const INSPECTOR: [Shortcut; 1] = [Shortcut::cmd(Key::CloseBracket)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -270,6 +280,8 @@ impl Command {
             Self::Mode(Tab::Analyze) => &ANALYZE,
             Self::Mode(Tab::Photo) => &PHOTO,
             Self::KeyboardHelp => &HELP,
+            Self::ToggleContext => &CONTEXT,
+            Self::ToggleInspector => &INSPECTOR,
             _ => &[],
         }
     }
@@ -405,6 +417,12 @@ impl LitorApp {
             Command::SyncProgress => self.session.open = true,
             Command::Diagnostics => self.diag.open = true,
             Command::KeyboardHelp => self.help_open = !self.help_open,
+            Command::ToggleContext => {
+                self.settings.viewport.show_context = !self.settings.viewport.show_context;
+            }
+            Command::ToggleInspector => {
+                self.settings.viewport.show_inspector = !self.settings.viewport.show_inspector;
+            }
             Command::RenderShots => {
                 self.tab = Tab::Photo;
                 let ticked: Vec<usize> = self.photo_draft.batch.iter().copied().collect();

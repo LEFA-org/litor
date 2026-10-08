@@ -50,6 +50,18 @@ pub enum Icon {
     EyeOff,
     /// A part inside a step — the row marker.
     Piece,
+    /// Undo, in the app bar.
+    Undo,
+    /// Redo, in the app bar.
+    Redo,
+    /// Show or hide the context panel on the left.
+    PanelLeft,
+    /// Show or hide the inspector on the right.
+    PanelRight,
+    /// More: the rest of a menu.
+    More,
+    /// The command palette.
+    Command,
     /// The window's own mark, in the title bar.
     ///
     /// **Not Lucide.** Every other icon here names a common action, and
@@ -59,7 +71,7 @@ pub enum Icon {
 }
 
 impl Icon {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 20] = [
         Self::Brick,
         Self::Rig,
         Self::Balance,
@@ -73,6 +85,12 @@ impl Icon {
         Self::Eye,
         Self::EyeOff,
         Self::Piece,
+        Self::Undo,
+        Self::Redo,
+        Self::PanelLeft,
+        Self::PanelRight,
+        Self::More,
+        Self::Command,
         Self::Logo,
     ];
 
@@ -92,6 +110,12 @@ impl Icon {
             Self::Eye => include_str!("../../../assets/icons/lucide/eye.svg"),
             Self::EyeOff => include_str!("../../../assets/icons/lucide/eye-off.svg"),
             Self::Piece => include_str!("../../../assets/icons/lucide/box.svg"),
+            Self::Undo => include_str!("../../../assets/icons/lucide/undo-2.svg"),
+            Self::Redo => include_str!("../../../assets/icons/lucide/redo-2.svg"),
+            Self::PanelLeft => include_str!("../../../assets/icons/lucide/panel-left.svg"),
+            Self::PanelRight => include_str!("../../../assets/icons/lucide/panel-right.svg"),
+            Self::More => include_str!("../../../assets/icons/lucide/ellipsis.svg"),
+            Self::Command => include_str!("../../../assets/icons/lucide/command.svg"),
             Self::Logo => return None,
         })
     }

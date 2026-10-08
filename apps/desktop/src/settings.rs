@@ -254,6 +254,10 @@ pub struct Viewport {
     pub future_opacity: f32,
     /// The line along the bottom of the viewport saying what the mouse does.
     pub show_hints: bool,
+    /// The panel on the left, where things are found (Cmd+[).
+    pub show_context: bool,
+    /// The panel on the right, where the selection is edited (Cmd+]).
+    pub show_inspector: bool,
 }
 
 impl Default for Viewport {
@@ -269,6 +273,8 @@ impl Default for Viewport {
             ghost_opacity: 0.55,
             future_opacity: 0.22,
             show_hints: true,
+            show_context: true,
+            show_inspector: true,
         }
     }
 }

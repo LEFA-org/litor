@@ -3147,46 +3147,69 @@ impl LitorApp {
                 ui.separator();
             };
             ui.add_space(4.0);
-            cell(ui, format!("{} parts", thousands(self.analysis.part_count as u64)));
-            // Hidden work must never be invisible *and* forgotten — that is
-            // the obligation that comes with Hide not being undoable.
-            let hidden = self.workspace.hidden_count();
-            if hidden > 0 {
-                cell(ui, format!("{hidden} hidden"));
-            }
-            if self.selection.len() > 1 {
-                cell(ui, format!("{} selected", self.selection.len()));
-            }
-
+            // What UI_STRUCTURE §12 has each mode say: the state of the work,
+            // never controls.
+            let saved = if self.is_dirty() { "Unsaved" } else { "Saved" };
+            let parts = format!("{} parts", thousands(self.analysis.part_count as u64));
             match self.tab {
+                Tab::Build => {
+                    cell(ui, parts);
+                    // Hidden work must never be invisible *and* forgotten —
+                    // that is the obligation that comes with Hide not being
+                    // undoable.
+                    let hidden = self.workspace.hidden_count();
+                    if hidden > 0 {
+                        cell(ui, format!("{hidden} hidden"));
+                    }
+                    if !self.selection.is_empty() {
+                        cell(ui, format!("{} selected", self.selection.len()));
+                    }
+                    let steps = self.workspace.model().steps();
+                    let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
+                    cell(ui, format!("Step {}/{}", index + 1, steps.len()));
+                    cell(
+                        ui,
+                        if self.settings.build.snap {
+                            format!("Snap {} stud", self.settings.build.grid_studs)
+                        } else {
+                            "Snap off".into()
+                        },
+                    );
+                    cell(ui, saved.into());
+                }
+                Tab::Pose => {
+                    cell(ui, parts);
+                    if let Some(name) = self.pose_draft.selected.and_then(|id| self.rig.joint(id)).map(|j| {
+                        self.rig
+                            .segment(j.child)
+                            .map(|s| s.name.clone())
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| j.port.label().to_owned())
+                    }) {
+                        cell(ui, format!("{name} selected"));
+                    }
+                    cell(ui, format!("{} joints", self.rig.joints.len()));
+                    cell(ui, saved.into());
+                }
                 Tab::Analyze => {
-                    cell(ui, ui::analyze::weight(
-                        self.analysis.total_weight_g,
-                        self.settings.analyze.weight,
-                    ));
+                    cell(ui, ui::analyze::weight(self.analysis.total_weight_g, self.settings.analyze.weight));
                     cell(
                         ui,
                         match self.analysis.balance {
-                            Balance::Unknown => "no contact".into(),
-                            Balance::Indeterminate => "balance not computed".into(),
-                            _ => format!(
-                                "{} {:+.1}mm",
-                                self.analysis.balance.label(),
-                                self.analysis.balance_margin_mm
-                            ),
+                            Balance::Unknown => "No ground contact".into(),
+                            Balance::Indeterminate => "Balance not worked out".into(),
+                            _ => format!("Balance {}", self.analysis.balance.label().to_lowercase()),
                         },
                     );
+                    let issues = ui::analyze::issues(&self.analysis).len();
+                    cell(ui, if issues == 0 { "No issues".into() } else { format!("{issues} issue(s)") });
                 }
                 Tab::Photo => {
                     let (w, h) = self.scene.export_resolution();
-                    cell(ui, format!("{} · {w}x{h}", self.scene.lens.label()));
-                }
-                _ => {
-                    let steps = self.workspace.model().steps();
-                    let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
-                    cell(ui, format!("step {} / {}", index + 1, steps.len()));
-                    cell(ui, format!("snap {}", if self.settings.build.snap { "on" } else { "off" }));
-                    cell(ui, format!("grid {} st", self.settings.build.grid_studs));
+                    cell(ui, self.scene.lens.label());
+                    cell(ui, format!("{w} × {h}"));
+                    cell(ui, self.scene.export_format.label().to_owned());
+                    cell(ui, saved.into());
                 }
             }
 
@@ -3217,10 +3240,14 @@ impl LitorApp {
                 );
             }
 
+            // The latest message at the far right, as §12 has it.
             let now = std::time::Instant::now();
             self.status_log.observe(&self.status, now);
             self.status_log.observe(&self.export_status, now);
-            self.status_line(ui, now);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(theme::space::MD);
+                self.status_line(ui, now);
+            });
         });
     }
 

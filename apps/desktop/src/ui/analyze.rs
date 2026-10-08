@@ -29,6 +29,48 @@ pub fn format_weight(grams: f32) -> String {
     }
 }
 
+/// A group heading above a few sections: MODEL, MEASURE, STRUCTURE, PHYSICS.
+fn group(ui: &mut Ui, title: &str) {
+    ui.add_space(crate::theme::space::MD);
+    ui.label(RichText::new(title).size(crate::theme::text::LABEL).color(super::MUTED));
+}
+
+/// What is wrong with the model, in words, read off the analysis.
+pub fn issues(analysis: &Analysis) -> Vec<String> {
+    let mut out = Vec::new();
+    if !analysis.floating.is_empty() {
+        out.push(format!("{} unsupported part(s)", analysis.floating.len()));
+    }
+    if analysis.groups.len() > 1 {
+        out.push(format!("{} separate groups", analysis.groups.len()));
+    }
+    match analysis.balance {
+        Balance::Unstable => out.push("Tips over".into()),
+        Balance::Marginal => out.push("Only just balances".into()),
+        _ => {}
+    }
+    out
+}
+
+/// One line for the state of the model, and what is behind it.
+fn health(ui: &mut Ui, analysis: &Analysis) {
+    let found = issues(analysis);
+    let (verdict, colour) = match (analysis.part_count, found.len()) {
+        (0, _) => ("Nothing built yet".to_owned(), super::MUTED),
+        (_, 0) => ("Good".to_owned(), super::GOOD),
+        (_, n) => (format!("{n} issue(s)"), super::BAD),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Model health").color(super::MUTED).size(crate::theme::text::BODY));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(verdict).color(colour).size(crate::theme::text::BODY));
+        });
+    });
+    for issue in found {
+        super::hint(ui, &format!("· {issue}"));
+    }
+}
+
 /// The full ANALYZE panel.
 pub fn panel(
     ui: &mut Ui,
@@ -43,13 +85,17 @@ pub fn panel(
 ) -> Option<AnalyzeAction> {
     let mut open = None;
     egui::ScrollArea::vertical().id_salt("litor.analyze").show(ui, |ui| {
+        group(ui, "MODEL");
+        health(ui, analysis);
         section(ui, "model");
         chrome.live(ui, |ui| {
             kv(ui, "Parts", &super::thousands(analysis.part_count as u64));
             super::kv_explained(ui, "Batches", &analysis.distinct_batches.to_string(), BATCHES);
-            kv(ui, "Total weight", &weight(analysis.total_weight_g, units.weight));
         });
 
+        group(ui, "MEASURE");
+        section(ui, "weight");
+        chrome.live(ui, |ui| kv(ui, "Total weight", &weight(analysis.total_weight_g, units.weight)));
         section(ui, "dimensions");
         match bounds {
             Some((min, max)) => chrome.live(ui, |ui| {
@@ -83,6 +129,7 @@ pub fn panel(
             None => super::empty_note(ui, "Nothing built yet."),
         }
 
+        group(ui, "STRUCTURE");
         section(ui, "connectivity");
         chrome.live(ui, |ui| {
             kv(ui, "Connections", &analysis.connections.len().to_string());
@@ -142,6 +189,7 @@ pub fn panel(
             }
         });
 
+        group(ui, "PHYSICS");
         section(ui, "balance");
         chrome.live(ui, |ui| {
             kv(
@@ -184,157 +232,165 @@ pub fn panel(
             );
         });
 
-        section(ui, "load");
-        chrome.planned(ui, Tier::P2, |ui| {
-            kv_pending(ui, "Heaviest joint");
-            kv_pending(ui, "Torque");
-            super::empty_note(
-                ui,
-                "Not worked out yet: the load on each joint needs how hard each \
-                 joint grips, and no part library records that.",
-            );
-        });
-
-        // PRD §24: where the weight is, body by body — the rig's pieces,
-        // heaviest first, each with its share.
-        section(ui, "weight by body");
-        chrome.live(ui, |ui| {
-            ui.checkbox(heatmap, "Heatmap").on_hover_text("Paint each body by its weight; crosses are each body's centre");
-            let total: f32 = bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
-            for body in bodies.iter().take(8) {
-                kv(
-                    ui,
-                    &format!("{} · {}", body.name, body.parts),
-                    &format!("{:.1} g · {:.0}%", body.mass_g, body.mass_g / total * 100.0),
-                );
-            }
-            if bodies.len() > 8 {
-                super::empty_note(ui, &format!("and {} lighter bodies", bodies.len() - 8));
-            }
-        });
-
-        section(ui, "poses compared");
-        chrome.live(ui, |ui| {
-            if ui
-                .button("Compare poses")
-                .on_hover_text("Weigh the model as built and in every saved pose")
-                .clicked()
-            {
-                open = Some(AnalyzeAction::ComparePoses);
-            }
-            match reports {
-                Some(reports) => {
-                    for r in reports {
-                        let tint = match r.balance {
-                            Balance::Stable => super::GOOD,
-                            Balance::Marginal => super::WARN,
-                            Balance::Unstable => super::BAD,
-                            _ => super::MUTED,
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&r.name).size(crate::theme::text::LABEL));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} {:+.1} mm · moved {:.1} mm",
-                                        r.balance.label(),
-                                        r.margin_mm,
-                                        r.shift_mm
-                                    ))
-                                    .size(crate::theme::text::LABEL)
-                                    .color(tint),
-                                );
-                            });
-                        });
-                        if r.lost > 0 {
-                            super::empty_note(ui, &format!("{} joints of it no longer in the rig", r.lost));
-                        }
-                    }
-                }
-                None => super::empty_note(ui, "Margins and how far the centre of mass moves, pose by pose."),
-            }
-        });
-
-        section(ui, "history");
-        chrome.live(ui, |ui| {
-            if log.is_empty() {
+        // Rarely needed, so folded until asked for (UI_STRUCTURE §5).
+        egui::CollapsingHeader::new(
+            RichText::new("ADVANCED").size(crate::theme::text::LABEL).color(super::MUTED),
+        )
+        .id_salt("litor.analyze.advanced")
+        .default_open(false)
+        .show(ui, |ui| {
+            section(ui, "load");
+            chrome.planned(ui, Tier::P2, |ui| {
+                kv_pending(ui, "Heaviest joint");
+                kv_pending(ui, "Torque");
                 super::empty_note(
                     ui,
-                    "Every save writes a revision here, with what changed in it. \
-                     File, Save revision attaches a note.",
+                    "Not worked out yet: the load on each joint needs how hard each \
+                     joint grips, and no part library records that.",
                 );
-            }
-            // A day's revisions as one update, the way a build log reads.
-            if let Some(today) = litor_build::revision::daily(log).last() {
-                ui.label(
-                    RichText::new(format!(
-                        "Latest day: {} revision(s), +{} -{} parts, {} parts now",
-                        today.revisions.len(),
-                        today.added,
-                        today.removed,
-                        today.parts
-                    ))
-                    .color(super::MUTED)
-                    .size(crate::theme::text::LABEL),
-                );
-            }
-            for record in log.iter().rev().take(12) {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("r{}", record.revision))
-                            .monospace()
-                            .color(super::ACCENT)
-                            .size(crate::theme::text::LABEL),
+            });
+
+            // PRD §24: where the weight is, body by body — the rig's pieces,
+            // heaviest first, each with its share.
+            section(ui, "weight by body");
+            chrome.live(ui, |ui| {
+                ui.checkbox(heatmap, "Heatmap").on_hover_text("Paint each body by its weight; crosses are each body's centre");
+                let total: f32 = bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
+                for body in bodies.iter().take(8) {
+                    kv(
+                        ui,
+                        &format!("{} · {}", body.name, body.parts),
+                        &format!("{:.1} g · {:.0}%", body.mass_g, body.mass_g / total * 100.0),
                     );
-                    if ui
-                        .small_button("Open")
-                        .on_hover_text("The model as it was at this revision, as a new unsaved model")
-                        .clicked()
-                    {
-                        open = Some(AnalyzeAction::OpenRevision(record.revision));
-                    }
-                    let s = &record.stats;
-                    let mut what = Vec::new();
-                    for (n, label) in [
-                        (s.added, "added"),
-                        (s.removed, "removed"),
-                        (s.moved, "moved"),
-                        (s.painted, "painted"),
-                        (s.restepped, "restepped"),
-                    ] {
-                        if n > 0 {
-                            what.push(format!("{n} {label}"));
+                }
+                if bodies.len() > 8 {
+                    super::empty_note(ui, &format!("and {} lighter bodies", bodies.len() - 8));
+                }
+            });
+
+            section(ui, "poses compared");
+            chrome.live(ui, |ui| {
+                if ui
+                    .button("Compare poses")
+                    .on_hover_text("Weigh the model as built and in every saved pose")
+                    .clicked()
+                {
+                    open = Some(AnalyzeAction::ComparePoses);
+                }
+                match reports {
+                    Some(reports) => {
+                        for r in reports {
+                            let tint = match r.balance {
+                                Balance::Stable => super::GOOD,
+                                Balance::Marginal => super::WARN,
+                                Balance::Unstable => super::BAD,
+                                _ => super::MUTED,
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&r.name).size(crate::theme::text::LABEL));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} {:+.1} mm · moved {:.1} mm",
+                                            r.balance.label(),
+                                            r.margin_mm,
+                                            r.shift_mm
+                                        ))
+                                        .size(crate::theme::text::LABEL)
+                                        .color(tint),
+                                    );
+                                });
+                            });
+                            if r.lost > 0 {
+                                super::empty_note(ui, &format!("{} joints of it no longer in the rig", r.lost));
+                            }
                         }
                     }
+                    None => super::empty_note(ui, "Margins and how far the centre of mass moves, pose by pose."),
+                }
+            });
+
+            section(ui, "history");
+            chrome.live(ui, |ui| {
+                if log.is_empty() {
+                    super::empty_note(
+                        ui,
+                        "Every save writes a revision here, with what changed in it. \
+                         File, Save revision attaches a note.",
+                    );
+                }
+                // A day's revisions as one update, the way a build log reads.
+                if let Some(today) = litor_build::revision::daily(log).last() {
                     ui.label(
-                        RichText::new(if what.is_empty() {
-                            format!("{} parts", s.parts)
-                        } else {
-                            what.join(", ")
-                        })
+                        RichText::new(format!(
+                            "Latest day: {} revision(s), +{} -{} parts, {} parts now",
+                            today.revisions.len(),
+                            today.added,
+                            today.removed,
+                            today.parts
+                        ))
                         .color(super::MUTED)
                         .size(crate::theme::text::LABEL),
                     );
-                });
-                if !record.note.is_empty() {
-                    ui.label(RichText::new(&record.note).size(crate::theme::text::LABEL));
                 }
+                for record in log.iter().rev().take(12) {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("r{}", record.revision))
+                                .monospace()
+                                .color(super::ACCENT)
+                                .size(crate::theme::text::LABEL),
+                        );
+                        if ui
+                            .small_button("Open")
+                            .on_hover_text("The model as it was at this revision, as a new unsaved model")
+                            .clicked()
+                        {
+                            open = Some(AnalyzeAction::OpenRevision(record.revision));
+                        }
+                        let s = &record.stats;
+                        let mut what = Vec::new();
+                        for (n, label) in [
+                            (s.added, "added"),
+                            (s.removed, "removed"),
+                            (s.moved, "moved"),
+                            (s.painted, "painted"),
+                            (s.restepped, "restepped"),
+                        ] {
+                            if n > 0 {
+                                what.push(format!("{n} {label}"));
+                            }
+                        }
+                        ui.label(
+                            RichText::new(if what.is_empty() {
+                                format!("{} parts", s.parts)
+                            } else {
+                                what.join(", ")
+                            })
+                            .color(super::MUTED)
+                            .size(crate::theme::text::LABEL),
+                        );
+                    });
+                    if !record.note.is_empty() {
+                        ui.label(RichText::new(&record.note).size(crate::theme::text::LABEL));
+                    }
+                }
+            });
+            if !log.is_empty() {
+                super::empty_note(
+                    ui,
+                    "Kept beside the project. Nothing leaves this machine — there is \
+                     no service to send it to yet.",
+                );
             }
-        });
-        if !log.is_empty() {
-            super::empty_note(
-                ui,
-                "Kept beside the project. Nothing leaves this machine — there is \
-                 no service to send it to yet.",
-            );
-        }
 
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Simulation Estimate")
-                .color(super::MUTED)
-                .size(crate::theme::text::LABEL),
-        );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("Simulation Estimate")
+                    .color(super::MUTED)
+                    .size(crate::theme::text::LABEL),
+            );
+        });
     });
     open
 }
@@ -344,4 +400,23 @@ pub fn panel(
 pub enum AnalyzeAction {
     OpenRevision(u64),
     ComparePoses,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_names_each_problem_and_only_problems() {
+        let mut a = Analysis::empty();
+        a.part_count = 10;
+        a.balance = Balance::Stable;
+        assert!(issues(&a).is_empty(), "a sound model has nothing to say");
+        a.balance = Balance::Unstable;
+        a.groups = vec![vec![], vec![]];
+        let found = issues(&a);
+        assert_eq!(found.len(), 2);
+        assert!(found.iter().any(|i| i.contains("Tips over")));
+        assert!(found.iter().any(|i| i.contains("2 separate groups")));
+    }
 }

@@ -141,8 +141,11 @@ fn a_dock_keeps_its_width_while_its_contents_change_width() {
 #[test]
 fn the_left_dock_tabs_are_distinct_and_include_reference() {
     let labels: Vec<&str> = build::LeftTab::ALL.iter().map(|t| t.label()).collect();
-    assert_eq!(labels.len(), 4);
-    assert!(labels.contains(&"Reference"));
+    // UI_STRUCTURE §3.2: parts to add, the model's structure and steps, and a
+    // guide — steps and submodels moved here from the inspector.
+    for wanted in ["Parts", "Favorites", "Recent", "Collection", "Structure", "Steps", "Reference"] {
+        assert!(labels.contains(&wanted), "no {wanted}");
+    }
     let mut seen = std::collections::HashSet::new();
     for label in labels {
         assert!(seen.insert(label), "duplicate tab label {label}");

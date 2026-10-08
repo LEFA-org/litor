@@ -470,6 +470,19 @@ impl LitorApp {
         }
     }
 
+    /// A button for a command, greyed with the reason when it cannot run.
+    pub(super) fn command_button(&self, ui: &mut egui::Ui, command: Command) -> bool {
+        let label = command.label();
+        let label = label.trim_end_matches('…').trim_end_matches(" part").trim_end_matches(" selection");
+        let blocked = self.blocked(command);
+        let shortcut = command.shortcut_label();
+        let tip = if shortcut.is_empty() { command.label() } else { format!("{} · {shortcut}", command.label()) };
+        ui.add_enabled(blocked.is_none(), egui::Button::new(label))
+            .on_hover_text(tip)
+            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .clicked()
+    }
+
     /// A menu row for a command: its label, its shortcut, greyed when it
     /// cannot run. Returns whether it was clicked.
     pub(super) fn command_item(&self, ui: &mut egui::Ui, command: Command) -> bool {

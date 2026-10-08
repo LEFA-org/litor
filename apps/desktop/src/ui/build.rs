@@ -9,49 +9,95 @@ use egui::{RichText, Ui};
 
 use super::{Chrome, Tier, section};
 
-/// Which tab the left dock shows.
+/// What the left panel is showing. The left panel is where things are
+/// found (UI_STRUCTURE §2.3), so these are the kinds of thing a builder looks
+/// for, grouped by why: something to add, the model's own structure, a guide.
+///
+/// The right panel has no list of its own any more: it is the inspector, and
+/// steps and submodels — things to find, not properties — moved here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LeftTab {
     #[default]
     Parts,
-    Palette,
+    Favourites,
+    Recent,
     Collection,
+    Structure,
+    Steps,
     Reference,
 }
 
 impl LeftTab {
-    pub const ALL: [Self; 4] =
-        [Self::Parts, Self::Palette, Self::Collection, Self::Reference];
+    pub const ALL: [Self; 7] = [
+        Self::Parts,
+        Self::Favourites,
+        Self::Recent,
+        Self::Collection,
+        Self::Structure,
+        Self::Steps,
+        Self::Reference,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Parts => "Parts",
-            Self::Palette => "Palette",
+            Self::Favourites => "Favorites",
+            Self::Recent => "Recent",
             Self::Collection => "Collection",
+            Self::Structure => "Structure",
+            Self::Steps => "Steps",
             Self::Reference => "Reference",
         }
     }
-}
 
-/// Which tab the right dock shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RightTab {
-    #[default]
-    Inspector,
-    Submodels,
-    Steps,
-}
-
-impl RightTab {
-    pub const ALL: [Self; 3] = [Self::Inspector, Self::Submodels, Self::Steps];
-
-    pub fn label(self) -> &'static str {
+    /// The heading it sits under.
+    pub fn group(self) -> &'static str {
         match self {
-            Self::Inspector => "Inspector",
-            Self::Submodels => "Submodels",
-            Self::Steps => "Steps",
+            Self::Parts | Self::Favourites | Self::Recent | Self::Collection => "ADD",
+            Self::Structure | Self::Steps => "SCENE",
+            Self::Reference => "GUIDE",
         }
     }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Parts => "Every part in the library: pick one to place it",
+            Self::Favourites => "Parts and colours you pinned, and your palettes",
+            Self::Recent => "Parts you picked up lately, and what this model uses",
+            Self::Collection => "Build from the parts you own",
+            Self::Structure => "The model's assemblies (submodels)",
+            Self::Steps => "The build, step by step",
+            Self::Reference => "Images to build over",
+        }
+    }
+}
+
+/// The left panel's list of places: a heading per group, the places in it
+/// as one wrapped row of chips. Returns whether the choice changed.
+pub fn find_nav(ui: &mut Ui, current: &mut LeftTab) -> bool {
+    let mut changed = false;
+    // Drawn per group so each group's chips wrap together under its heading.
+    let mut first = true;
+    for heading in ["ADD", "SCENE", "GUIDE"] {
+        if !first {
+            ui.add_space(crate::theme::space::XS);
+        }
+        first = false;
+        ui.label(RichText::new(heading).size(crate::theme::text::LABEL).color(super::MUTED));
+        ui.horizontal_wrapped(|ui| {
+            for tab in LeftTab::ALL.into_iter().filter(|t| t.group() == heading) {
+                if ui
+                    .selectable_label(*current == tab, tab.label())
+                    .on_hover_text(tab.hint())
+                    .clicked()
+                {
+                    changed |= *current != tab;
+                    *current = tab;
+                }
+            }
+        });
+    }
+    changed
 }
 
 /// Rotation increment, per the checklist's recommended steps.
@@ -103,7 +149,6 @@ pub struct Draft {
     /// Put the cursor in the rename box the next time it is drawn.
     pub palette_rename_focus: bool,
     pub left_tab: LeftTab,
-    pub right_tab: RightTab,
     pub local_axis: bool,
     pub rotation_step: RotationStep,
     pub grid_studs: f32,
@@ -122,7 +167,6 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             left_tab: LeftTab::default(),
-            right_tab: RightTab::default(),
             submodel_name: String::new(),
             palette: 0,
             palette_filter: String::new(),
@@ -572,7 +616,6 @@ mod tests {
     fn the_draft_opens_on_the_parts_tab_with_snapping_on() {
         let draft = Draft::default();
         assert_eq!(draft.left_tab, LeftTab::Parts);
-        assert_eq!(draft.right_tab, RightTab::Inspector);
         assert!(draft.snap, "a brick editor with snapping off is a 3D editor");
         assert!(draft.collision);
     }
@@ -581,7 +624,7 @@ mod tests {
     fn every_dock_tab_has_a_distinct_name() {
         let left: std::collections::HashSet<_> = LeftTab::ALL.iter().map(|t| t.label()).collect();
         assert_eq!(left.len(), LeftTab::ALL.len());
-        let right: std::collections::HashSet<_> = RightTab::ALL.iter().map(|t| t.label()).collect();
-        assert_eq!(right.len(), RightTab::ALL.len());
+        // Every place is under one of the three headings the nav draws.
+        assert!(LeftTab::ALL.iter().all(|t| ["ADD", "SCENE", "GUIDE"].contains(&t.group())));
     }
 }

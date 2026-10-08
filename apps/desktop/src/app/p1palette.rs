@@ -106,7 +106,10 @@ impl LitorApp {
         }
     }
 
-    pub(super) fn palette_panel(&mut self, ui: &mut egui::Ui) {
+    /// Favorites (what was pinned, and the named palettes) or Recent (what
+    /// was picked up lately, and what this model already uses).
+    pub(super) fn palette_panel(&mut self, ui: &mut egui::Ui, view: crate::ui::build::LeftTab) {
+        let recent = view == crate::ui::build::LeftTab::Recent;
         let chrome = self.chrome;
         let mut pick: Option<Pick> = None;
         let mut manage = Manage::default();
@@ -128,60 +131,62 @@ impl LitorApp {
             });
         });
 
-        egui::ScrollArea::vertical().id_salt("litor.palette").show(ui, |ui| {
-            crate::ui::section(ui, "this model");
-            chrome.live(ui, |ui| {
-                if !filtering {
-                    self.color_row(ui, colors.iter().map(|(c, _)| *c), Row::Model, &mut pick);
-                }
-                for (d, n) in parts.iter().filter(|(d, _)| self.shows(&filter, d)).take(30) {
-                    self.part_row(ui, d, Some(*n), Row::Model, &mut pick);
-                }
-            });
-            if parts.is_empty() {
-                crate::ui::empty_note(ui, "The parts and colours this model uses gather here.");
-            }
-
-            crate::ui::section(ui, "favourites");
-            chrome.live(ui, |ui| {
-                let favourite_colors = self.settings.palettes.favourite_colors.clone();
-                if !filtering {
-                    self.color_row(ui, favourite_colors.into_iter(), Row::Favourite(0), &mut pick);
-                }
-                for (i, d) in self.settings.palettes.favourites.clone().iter().enumerate() {
-                    if self.shows(&filter, d) {
-                        self.part_row(ui, d, None, Row::Favourite(i), &mut pick);
-                    }
-                }
-                ui.horizontal(|ui| {
-                    if ui.small_button("Pin part").on_hover_text("The part being placed, or the one selected").clicked() {
-                        let part = self
-                            .selection
-                            .primary()
-                            .and_then(|id| self.workspace.model().get(id))
-                            .map_or(self.active_part, |i| i.part);
-                        pick = Some(Pick::Pin(self.catalog.designation(part).to_owned()));
-                    }
-                    if ui.small_button("Pin colour").on_hover_text("The colour picked in Parts").clicked() {
-                        pick = Some(Pick::PinColor(self.active_color));
+        egui::ScrollArea::vertical().id_salt(("litor.palette", recent)).show(ui, |ui| {
+            if recent {
+                crate::ui::section(ui, "recently used");
+                chrome.live(ui, |ui| {
+                    for d in self.settings.palettes.recent.clone() {
+                        if self.shows(&filter, &d) {
+                            self.part_row(ui, &d, None, Row::Recent, &mut pick);
+                        }
                     }
                 });
-            });
-
-            crate::ui::section(ui, "recently used");
-            chrome.live(ui, |ui| {
-                for d in self.settings.palettes.recent.clone() {
-                    if self.shows(&filter, &d) {
-                        self.part_row(ui, &d, None, Row::Recent, &mut pick);
-                    }
+                if self.settings.palettes.recent.is_empty() {
+                    crate::ui::empty_note(ui, "Parts you pick up appear here.");
                 }
-            });
-            if self.settings.palettes.recent.is_empty() {
-                crate::ui::empty_note(ui, "Parts you pick up appear here.");
-            }
 
-            crate::ui::section(ui, "palettes");
-            chrome.live(ui, |ui| self.custom_palettes(ui, &filter, &mut pick, &mut manage));
+                crate::ui::section(ui, "this model");
+                chrome.live(ui, |ui| {
+                    if !filtering {
+                        self.color_row(ui, colors.iter().map(|(c, _)| *c), Row::Model, &mut pick);
+                    }
+                    for (d, n) in parts.iter().filter(|(d, _)| self.shows(&filter, d)).take(30) {
+                        self.part_row(ui, d, Some(*n), Row::Model, &mut pick);
+                    }
+                });
+                if parts.is_empty() {
+                    crate::ui::empty_note(ui, "The parts and colours this model uses gather here.");
+                }
+            } else {
+                crate::ui::section(ui, "favourites");
+                chrome.live(ui, |ui| {
+                    let favourite_colors = self.settings.palettes.favourite_colors.clone();
+                    if !filtering {
+                        self.color_row(ui, favourite_colors.into_iter(), Row::Favourite(0), &mut pick);
+                    }
+                    for (i, d) in self.settings.palettes.favourites.clone().iter().enumerate() {
+                        if self.shows(&filter, d) {
+                            self.part_row(ui, d, None, Row::Favourite(i), &mut pick);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Pin part").on_hover_text("The part being placed, or the one selected").clicked() {
+                            let part = self
+                                .selection
+                                .primary()
+                                .and_then(|id| self.workspace.model().get(id))
+                                .map_or(self.active_part, |i| i.part);
+                            pick = Some(Pick::Pin(self.catalog.designation(part).to_owned()));
+                        }
+                        if ui.small_button("Pin colour").on_hover_text("The colour picked in Parts").clicked() {
+                            pick = Some(Pick::PinColor(self.active_color));
+                        }
+                    });
+                });
+
+                crate::ui::section(ui, "palettes");
+                chrome.live(ui, |ui| self.custom_palettes(ui, &filter, &mut pick, &mut manage));
+            }
         });
 
         self.apply_pick(pick);

@@ -48,9 +48,6 @@ use command::Command;
 use crate::icon::Icon;
 use crate::theme;
 const ACCENT: Color32 = theme::ACCENT;
-const WARN: Color32 = theme::WARN;
-const BAD: Color32 = theme::BAD;
-const GOOD: Color32 = theme::GOOD;
 const MUTED: Color32 = theme::INK_MUTED;
 
 /// Which workspace tab is open. BUILD and PHOTO are implemented; the rest are
@@ -2459,23 +2456,41 @@ impl LitorApp {
             self.arm_part(id);
         }
 
-        ui.add_space(8.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            theme::label(ui, "colors");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        self.catalog.color_name(self.active_color),
-                        self.active_color
-                    ))
-                    .color(MUTED)
-                    .size(crate::theme::text::LABEL),
-                );
-            });
-        });
-        ui.add_space(4.0);
+        ui.add_space(theme::space::SM);
+        self.colour_fold(ui, "litor.colour.parts", "The colour new parts are placed in", self.active_color, self.active_part);
+    }
+
+    /// A row naming the colour in hand that opens the full picker under it:
+    /// in Parts, the colour new parts get; in the inspector, the selection's.
+    fn colour_fold(&mut self, ui: &mut egui::Ui, id: &str, hint: &str, shown: u16, part: PartId) {
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            egui::Id::new(id),
+            false,
+        );
+        let open = state.is_open();
+        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+        let label = format!("Colour · {}", self.catalog.color_name(shown));
+        let response = ui
+            .horizontal(|ui| {
+                let c = self.catalog.color(shown);
+                swatch(ui, c.rgb, c.alpha, false, theme::metric::ICON);
+                theme::row(ui, &label, Some(theme::RAISED), None, Some(chevron))
+            })
+            .inner;
+        if response.on_hover_text(hint).clicked() {
+            state.toggle(ui);
+        }
+        state.store(ui.ctx());
+        if open {
+            ui.add_space(theme::space::XS);
+            self.colour_picker(ui, shown, part);
+        }
+    }
+
+    /// Every colour on offer, filtered the way Preferences, Parts & Colors
+    /// says. A click picks it for new parts and paints the selection.
+    fn colour_picker(&mut self, ui: &mut egui::Ui, shown: u16, part: PartId) {
 
         // Checklist §8 P0, "Current Model Colors". The colours already in the
         // model are the ones a builder reaches for next, and there are never
@@ -2491,7 +2506,7 @@ impl LitorApp {
         // from the catalogue, and offering it nothing would be a lie.
         let made_in = self
             .catalog
-            .colors_for(self.active_part)
+            .colors_for(part)
             .map(|(codes, source)| (codes.to_vec(), source));
 
         // The quick filter: every colour the part can take, or only the ones
@@ -2604,7 +2619,7 @@ impl LitorApp {
             ui.add_space(4.0);
         }
 
-        let active = self.active_color;
+        let active = shown;
         egui::ScrollArea::vertical().max_height(148.0).id_salt("colors").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
@@ -2899,27 +2914,80 @@ impl LitorApp {
         self.step_totals.map(|(_, totals)| totals).unwrap_or((0, 0.0))
     }
 
-    fn inspector_panel(&mut self, ui: &mut egui::Ui) {
-        theme::label(ui, "inspector");
-        ui.add_space(theme::space::XS);
-
+    /// Build's inspector, top to bottom as UI_STRUCTURE §3.5 has it: what is
+    /// selected (or about to be placed), its appearance, transform, how parts
+    /// are placed, what it is, and what can be done to it. Returns what the
+    /// transform fields and the select buttons asked for.
+    fn inspector_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+    ) -> (Option<ui::build::TransformAction>, Option<litor_build::select::SelectBy>) {
         let many = self.selection.len() > 1;
         if many {
             self.inspect_many(ui);
         }
-        match self.selection.primary().and_then(|id| self.workspace.model().get(id)).cloned().filter(|_| !many) {
-            None if many => {}
-            None => {
-                ui.label(
-                    RichText::new("No selection").color(MUTED).size(theme::text::BODY),
-                );
-                ui.add_space(theme::space::XXS);
-                ui::hint(ui, self.tool.hint());
-            }
+        let selected = self
+            .selection
+            .primary()
+            .and_then(|id| self.workspace.model().get(id))
+            .cloned()
+            .filter(|_| !many);
+
+        // Who it is, and its colour.
+        match &selected {
             Some(inst) => {
                 let def = self.catalog.part(inst.part);
                 theme::titled(ui, &def.name, &def.designation, true);
-                ui.add_space(theme::space::SM);
+                ui::section(ui, "appearance");
+                self.colour_fold(ui, "litor.colour.inspector", "Paint this part", inst.color, inst.part);
+            }
+            None if many => {
+                ui::section(ui, "appearance");
+                self.colour_fold(ui, "litor.colour.inspector", "Paint every selected part", self.active_color, self.active_part);
+            }
+            None if self.tool == Tool::Place => {
+                let def = self.catalog.part(self.active_part);
+                theme::titled(ui, &def.name, &def.designation, true);
+                ui::hint(ui, Tool::Place.hint());
+                ui::section(ui, "appearance");
+                self.colour_fold(ui, "litor.colour.inspector", "The colour it is placed in", self.active_color, self.active_part);
+            }
+            None => {
+                ui.label(RichText::new("Nothing selected").color(theme::INK).size(theme::text::BODY));
+                ui.add_space(theme::space::XXS);
+                ui::hint(ui, "Select a part in the viewport to edit it, or pick one in Parts to place it.");
+                ui::section(ui, "model");
+                let a = &self.analysis;
+                kv(ui, "Parts", &thousands(a.part_count as u64));
+                kv(ui, "Total weight", &format_weight(a.total_weight_g));
+                kv(ui, "Balance", a.balance.label());
+                ui::hint(ui, "Analyze (Cmd+3) has the rest.");
+            }
+        }
+
+        // Where it is.
+        let mut moved = None;
+        if !self.selection.is_empty() {
+            // The numeric panel speaks studs and plates, which a part off the
+            // grid is not measured in; it shows the origin anyway, since that
+            // is where the part is.
+            let position = selected.as_ref().map(|i| {
+                let o = i.origin();
+                [o.x / LDU_PER_STUD, o.y / LDU_PER_PLATE, o.z / LDU_PER_STUD]
+            });
+            let rotation = selected
+                .as_ref()
+                .and_then(|i| i.grid().and_then(|(_, orient)| orient.yaw()))
+                .map(|r| r.radians().to_degrees());
+            moved = ui::build::transform(ui, &self.chrome, &mut self.build_draft, position, rotation);
+        }
+
+        self.placement_section(ui);
+
+        // What it is.
+        if let Some(inst) = selected.clone() {
+            ui::section(ui, "info");
+                let def = self.catalog.part(inst.part);
                 // In the units a builder thinks in, with the exact position
                 // under it. A part off the grid — from an imported model —
                 // says so rather than pretending to whole studs.
@@ -2940,26 +3008,6 @@ impl LitorApp {
                         kv(ui, "Rotation", "free");
                     }
                 }
-                // The colour is shown, not spelled. A name and a code tell you
-                // which colour it is called; the chip tells you which colour
-                // it is, and that is the question in front of a model.
-                ui.horizontal(|ui| {
-                    ui.set_height(theme::metric::ICON);
-                    theme::label(ui, "color");
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let c = self.catalog.color(inst.color);
-                            swatch(ui, c.rgb, c.alpha, false, theme::metric::ICON).on_hover_text(
-                                format!(
-                                    "{} · {}",
-                                    self.catalog.color_name(inst.color),
-                                    inst.color
-                                ),
-                            );
-                        },
-                    );
-                });
                 kv(
                     ui,
                     "Weight",
@@ -2988,107 +3036,101 @@ impl LitorApp {
                 }
                 kv(ui, "Geometry", self.catalog.source(inst.part).label());
                 self.inspect_part(ui, inst.id);
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    // Turning works whether the part is on the grid or
-                    // carries a transform of its own.
-                    if ui.button("Rotate").clicked() {
-                        let r = self.workspace.turn_part(
-                            &self.catalog,
-                            inst.id,
-                            Orientation::IDENTITY.yaw_cw(),
-                        );
-                        self.report(r, "Rotated.");
-                    }
-                    if ui.button("Delete").clicked() {
-                        let r = self.workspace.remove_part(&self.catalog, inst.id);
-                        self.selection.clear();
-                        self.report(r, "Deleted.");
-                    }
-                });
-            }
         }
 
-        ui.add_space(12.0);
-        ui.separator();
-        theme::label(ui, "analyze");
-        ui.add_space(4.0);
-
-        let a = &self.analysis;
-        kv(ui, "Parts", &a.part_count.to_string());
-        kv_explained(ui, "Batches", &a.distinct_batches.to_string(), ui::analyze::BATCHES);
-        kv(ui, "Total weight", &format_weight(a.total_weight_g));
-        kv(
-            ui,
-            "Centre of mass",
-            &format!(
-                "{:.0}, {:.0}, {:.0} LDU",
-                a.centre_of_mass[0], a.centre_of_mass[1], a.centre_of_mass[2]
-            ),
-        );
-        kv(ui, "Connections", &a.connections.len().to_string());
-        let studs: u32 = a.connections.iter().map(|c| c.count).sum();
-        kv_explained(ui, "Studs engaged", &studs.to_string(), "Studs pressed into another part: what holds the model together");
-
-        if !a.floating.is_empty() {
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!("{} unsupported part(s)", a.floating.len()))
-                    .color(WARN)
-                    .size(crate::theme::text::BODY),
-            );
+        // What can be done to it.
+        let mut grew = None;
+        if !self.selection.is_empty() {
+            self.actions_section(ui);
+            grew = ui::build::selection_menu(ui, &self.chrome, selected.is_some());
         }
-        if a.free_parts > 0 {
-            ui.label(
-                RichText::new(format!(
-                    "{} part(s) not examined — imported, off the lattice",
-                    thousands(a.free_parts as u64)
-                ))
-                .color(MUTED)
-                .size(crate::theme::text::LABEL),
-            );
-        }
+        (moved, grew)
+    }
 
-        ui.add_space(8.0);
-        // §21.1: a signed margin in millimetres, never a bare percentage.
-        let (tint, verdict) = match a.balance {
-            Balance::Stable => (GOOD, a.balance.label()),
-            Balance::Marginal => (WARN, a.balance.label()),
-            Balance::Unstable => (BAD, a.balance.label()),
-            Balance::Unknown | Balance::Indeterminate => (MUTED, a.balance.label()),
-        };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Balance").color(MUTED).size(crate::theme::text::BODY));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(verdict).color(tint).size(theme::text::BODY));
+    /// How parts are placed: snapping, what happens on a collision, the grid.
+    /// Settings, not properties of the part — but the ones a builder changes
+    /// while building, so they sit beside the part rather than in Preferences.
+    fn placement_section(&mut self, ui: &mut egui::Ui) {
+        ui::section(ui, "placement");
+        self.chrome.live(ui, |ui| {
+            ui.checkbox(&mut self.settings.build.snap, "Snap to connectors")
+                .on_hover_text("Seat the part on connectors — studs, pins, axle holes");
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Collision").color(MUTED).size(theme::text::LABEL));
+                // The policy that actually decides is three-state.
+                let policy = &mut self.settings.build.collision;
+                egui::ComboBox::from_id_salt("litor.collision")
+                    .selected_text(policy.label())
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for option in crate::settings::Collision::ALL {
+                            ui.selectable_value(policy, option, option.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("What happens when a part would land inside another");
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.settings.viewport.show_grid, "Grid");
+                // `nudge_step` reads this: how far an arrow key moves a part.
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.build.grid_studs)
+                        .range(0.25..=8.0)
+                        .speed(0.25)
+                        .suffix(" stud"),
+                )
+                .on_hover_text("How far an arrow key moves a part");
             });
         });
-        if a.balance == Balance::Indeterminate {
-            ui.label(
-                RichText::new(format!(
-                    "{} freely-placed parts — balance follows connections, and \
-                     those are not worked out off the lattice yet",
-                    thousands(a.free_parts as u64)
-                ))
-                .color(MUTED)
-                .size(crate::theme::text::LABEL),
-            );
-        }
-        if !matches!(a.balance, Balance::Unknown | Balance::Indeterminate) {
-            kv(ui, "Margin", &format!("{:+.1} mm", a.balance_margin_mm));
-            ui.label(
-                RichText::new(if a.balance_margin_mm >= 0.0 {
-                    "Centre of mass inside the support area"
-                } else {
-                    "Centre of mass outside the support area"
+    }
+
+    /// What can be done to the selection.
+    fn actions_section(&mut self, ui: &mut egui::Ui) {
+        ui::section(ui, "actions");
+        let mut pressed = None;
+        let mut rotate = false;
+        self.chrome.live(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                rotate = ui.button("Rotate").on_hover_text("A quarter turn · R, Shift+R the other way").clicked();
+                for command in [Command::Duplicate, Command::Replace, Command::Hide, Command::Isolate, Command::Delete] {
+                    if self.command_button(ui, command) {
+                        pressed = Some(command);
+                    }
+                }
+                ui.menu_button("Mirror", |ui| {
+                    for axis in command::Axis::ALL {
+                        for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
+                            if self.command_item(ui, command) {
+                                pressed = Some(command);
+                                ui.close();
+                            }
+                        }
+                    }
                 })
-                .color(MUTED)
-                .size(crate::theme::text::LABEL),
-            );
+                .response
+                .on_hover_text("Mirror the selection across a plane through its centre");
+            });
+        });
+        if rotate {
+            self.rotate(false);
         }
-        ui.add_space(4.0);
-        ui::hint(ui, "Simulation estimate");
+        if let Some(command) = pressed {
+            self.run(command);
+        }
+    }
+
+    /// A quarter turn: of the selection when there is one, of the part about
+    /// to be placed otherwise.
+    fn rotate(&mut self, back: bool) {
+        let rot = if back { self.active_orient.yaw_ccw() } else { self.active_orient.yaw_cw() };
+        self.active_orient = rot;
+        if let Some(id) = self.selection.primary() {
+            let turn = if back { Orientation::IDENTITY.yaw_ccw() } else { Orientation::IDENTITY.yaw_cw() };
+            let r = self.workspace.turn_part(&self.catalog, id, turn);
+            self.report(r, "Rotated.");
+        } else {
+            self.status = format!("Placing at {}.", rot.label());
+        }
     }
 
     /// The status bar: what the builder is doing, and — only if asked —
@@ -3342,6 +3384,7 @@ impl LitorApp {
         if self.settings.viewport.show_hints {
             ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
         }
+        self.floating_toolbar(ui.ctx(), rect);
         // The box being dragged around parts. Painted over the viewport
         // rather than pushed through the renderer: it is a screen rectangle,
         // it lives for one gesture, and the overlay is for things in the
@@ -3885,26 +3928,7 @@ impl LitorApp {
         for key in pressed {
             match key {
                 Key::R if modifiers.command => {}
-                Key::R => {
-                    let rot = if modifiers.shift {
-                        self.active_orient.yaw_ccw()
-                    } else {
-                        self.active_orient.yaw_cw()
-                    };
-                    self.active_orient = rot;
-                    if !self.selection.is_empty() {
-                        let turn = if modifiers.shift {
-                            Orientation::IDENTITY.yaw_ccw()
-                        } else {
-                            Orientation::IDENTITY.yaw_cw()
-                        };
-                        let id = self.selection.primary().expect("not empty");
-                        let r = self.workspace.turn_part(&self.catalog, id, turn);
-                        self.report(r, "Rotated.");
-                    } else {
-                        self.status = format!("Placing at {}.", rot.label());
-                    }
-                }
+                Key::R => self.rotate(modifiers.shift),
                 Key::Escape => {
                     // Whichever is in hand: the part being placed, then the
                     // selection. One key, in the order a builder expects.
@@ -5150,29 +5174,39 @@ impl LitorApp {
 }
 
 impl LitorApp {
-    /// Left dock: where parts come from.
+    /// Build's context panel: where things are found — parts to add, the
+    /// model's structure and steps, a reference to build over.
     fn left_dock(&mut self, ui: &mut egui::Ui) {
         self.dock_title(ui, Tab::Build.title());
         Self::dock_section(ui, |ui| {
-            theme::segmented(
-                ui,
-                &mut self.build_draft.left_tab,
-                &ui::build::LeftTab::ALL,
-                ui::build::LeftTab::label,
-            );
+            ui::build::find_nav(ui, &mut self.build_draft.left_tab);
         });
         theme::hairline(ui);
         Self::dock_section(ui, |ui| self.left_dock_body(ui));
     }
 
     fn left_dock_body(&mut self, ui: &mut egui::Ui) {
+        use ui::build::LeftTab;
         match self.build_draft.left_tab {
-            ui::build::LeftTab::Parts => self.parts_panel(ui),
-            ui::build::LeftTab::Palette => self.palette_panel(ui),
-            ui::build::LeftTab::Reference => {
-                self.reference_panel(ui)
+            LeftTab::Parts => self.parts_panel(ui),
+            LeftTab::Favourites | LeftTab::Recent => self.palette_panel(ui, self.build_draft.left_tab),
+            LeftTab::Structure => {
+                let action = ui::build::submodels(
+                    ui,
+                    &self.chrome,
+                    self.workspace.model(),
+                    self.active_submodel,
+                    self.isolate_submodel,
+                    &mut self.build_draft.submodel_name,
+                    !self.selection.is_empty(),
+                );
+                if let Some(action) = action {
+                    self.submodel_action(action);
+                }
             }
-            ui::build::LeftTab::Collection => {
+            LeftTab::Steps => self.steps_panel(ui),
+            LeftTab::Reference => self.reference_panel(ui),
+            LeftTab::Collection => {
                 ui::section(ui, "my collection");
                 self.chrome.planned(ui, Tier::P1, |ui| {
                     let _ = ui.add_sized(
@@ -5319,233 +5353,96 @@ impl LitorApp {
         }
     }
 
-    /// Right dock: what is selected, and how the model is organised.
+    /// Build's inspector: the selection's properties and nothing to browse.
     fn right_dock(&mut self, ui: &mut egui::Ui) {
-        Self::dock_section(ui, |ui| {
-            theme::segmented(
-                ui,
-                &mut self.build_draft.right_tab,
-                &ui::build::RightTab::ALL,
-                ui::build::RightTab::label,
-            );
+        self.dock_title(ui, "inspector");
+        let (moved, grew) = Self::dock_section(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("litor.inspector.scroll")
+                .show(ui, |ui| self.inspector_panel(ui))
+                .inner
         });
-        theme::hairline(ui);
-        Self::dock_section(ui, |ui| self.right_dock_body(ui));
-    }
-
-    fn right_dock_body(&mut self, ui: &mut egui::Ui) {
-        match self.build_draft.right_tab {
-            ui::build::RightTab::Inspector => {
-                let mut moved: Option<ui::build::TransformAction> = None;
-                let mut grew: Option<litor_build::select::SelectBy> = None;
-                egui::ScrollArea::vertical()
-                    .id_salt("litor.inspector.scroll")
-                    .show(ui, |ui| {
-                        self.inspector_panel(ui);
-
-                        let selected = self
-                            .selection
-                            .primary()
-                            .and_then(|id| self.workspace.model().get(id))
-                            .cloned();
-                        // The numeric panel speaks studs and plates, which a
-                        // part off the grid is not measured in; it shows the
-                        // origin anyway, since that is where the part is.
-                        let position = selected.as_ref().map(|i| {
-                            let o = i.origin();
-                            [o.x / LDU_PER_STUD, o.y / LDU_PER_PLATE, o.z / LDU_PER_STUD]
-                        });
-                        let rotation = selected
-                            .as_ref()
-                            .and_then(|i| i.grid().and_then(|(_, orient)| orient.yaw()))
-                            .map(|r| r.radians().to_degrees());
-                        moved = ui::build::transform(
-                            ui,
-                            &self.chrome,
-                            &mut self.build_draft,
-                            position,
-                            rotation,
-                        );
-                        grew = ui::build::selection_menu(ui, &self.chrome, selected.is_some());
-                    });
-                if let Some(action) = moved {
-                    self.apply_transform(action);
-                }
-                if let Some(by) = grew {
-                    self.grow_selection(by);
-                }
-            }
-            ui::build::RightTab::Submodels => {
-                let action = ui::build::submodels(
-                    ui,
-                    &self.chrome,
-                    self.workspace.model(),
-                    self.active_submodel,
-                    self.isolate_submodel,
-                    &mut self.build_draft.submodel_name,
-                    !self.selection.is_empty(),
-                );
-                if let Some(action) = action {
-                    self.submodel_action(action);
-                }
-            }
-            ui::build::RightTab::Steps => self.steps_panel(ui),
+        if let Some(action) = moved {
+            self.apply_transform(action);
+        }
+        if let Some(by) = grew {
+            self.grow_selection(by);
         }
     }
 
-    /// The strip above the viewport.
-    fn tools_bar(&mut self, ui: &mut egui::Ui) {
-        // Scrolls sideways rather than losing its right end when the window
-        // is narrower than the controls.
-        egui::ScrollArea::horizontal().id_salt("litor.tools").show(ui, |ui| self.tools_row(ui));
-    }
-
-    fn tools_row(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            // Clear of the dock's edge, or the first word is cut by it.
-            ui.add_space(theme::space::SM);
-            // What a click will do, rather than a row of modes to choose
-            // between. Picking a part in the browser arms it; Esc puts it down.
-            self.chrome.live(ui, |ui| {
-                match self.tool {
-                    Tool::Select => {
-                        ui.label(RichText::new("Select").size(theme::text::BODY))
-                            .on_hover_text(Tool::Select.hint());
-                    }
-                    Tool::Place => {
-                        ui.label(
-                            RichText::new(format!(
-                                "Placing {}",
-                                self.catalog.part(self.active_part).name
-                            ))
-                            .color(ACCENT)
-                            .size(theme::text::BODY),
-                        )
-                        .on_hover_text(Tool::Place.hint());
-                        if ui.small_button("Stop").clicked() {
-                            self.tool = Tool::Select;
-                        }
-                    }
-                }
-            });
-            ui.separator();
-
-            let any = !self.selection.is_empty();
-            const SELECT_FIRST: &str = "Select one or more parts first";
-            let mut pressed: Option<fn(&mut Self)> = None;
-            let mut pressed_command: Option<Command> = None;
-            self.chrome.live(ui, |ui| {
-                if ui
-                    .add_enabled(any, egui::Button::new("Hide"))
-                    .on_hover_text("Put the selection out of the way — View, Show all brings it back")
-                    .on_disabled_hover_text(SELECT_FIRST)
-                    .clicked()
-                {
-                    pressed = Some(Self::hide_selection);
-                }
-                // Not the submodel Isolate in the assemblies tab: that one
-                // fades an assembly for context, this one takes parts out of
-                // the way so you can reach what is behind them.
-                if ui
-                    .add_enabled(any, egui::Button::new("Isolate"))
-                    .on_hover_text("Hide everything except the selection")
-                    .on_disabled_hover_text(SELECT_FIRST)
-                    .clicked()
-                {
-                    pressed = Some(Self::isolate_selection);
-                }
-                if ui
-                    .add_enabled(any, egui::Button::new("Duplicate"))
-                    .on_hover_text("Duplicate the selection one grid step over")
-                    .on_disabled_hover_text(SELECT_FIRST)
-                    .clicked()
-                {
-                    pressed = Some(Self::duplicate_selection);
-                }
-            });
-            if let Some(action) = pressed {
-                action(self);
-            }
-            self.chrome.live(ui, |ui| {
-                let mirror = Command::MirrorCopy(command::Axis::X);
-                ui.add_enabled_ui(self.can_run(mirror), |ui| {
-                    ui.menu_button("Mirror", |ui| {
-                        for axis in command::Axis::ALL {
-                            for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
-                                if self.command_item(ui, command) {
-                                    pressed_command = Some(command);
-                                    ui.close();
+    /// The few actions that belong to what is happening in the viewport
+    /// right now (UI_STRUCTURE §8): placing a part, or a selection. Nothing
+    /// otherwise — the fixed strip of every tool above the viewport is gone.
+    fn floating_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
+        let placing = self.tool == Tool::Place;
+        if self.tab != Tab::Build || (!placing && self.selection.is_empty()) {
+            return;
+        }
+        let mut pressed = None;
+        let mut rotate = false;
+        let mut stop = false;
+        egui::Area::new(egui::Id::new("litor.floating"))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+                    .corner_radius(theme::radius::CARD)
+                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if placing {
+                                let name = &self.catalog.part(self.active_part).name;
+                                ui.label(RichText::new(format!("Placing {name}")).color(theme::INK).size(theme::text::BODY));
+                                ui.separator();
+                                rotate = ui.button("Rotate").on_hover_text("R · Shift+R the other way").clicked();
+                                ui.checkbox(&mut self.settings.build.snap, "Snap")
+                                    .on_hover_text("Seat the part on connectors");
+                                stop = ui.button("Stop").on_hover_text("Put the part down · Esc").clicked();
+                            } else {
+                                let n = self.selection.len();
+                                ui.label(RichText::new(format!("{n} selected")).color(theme::INK).size(theme::text::BODY));
+                                ui.separator();
+                                rotate = ui.button("Rotate").on_hover_text("R · Shift+R the other way").clicked();
+                                for command in [Command::Duplicate, Command::Hide] {
+                                    if self.command_button(ui, command) {
+                                        pressed = Some(command);
+                                    }
                                 }
+                                ui.menu_button("More", |ui| {
+                                    for command in [Command::Isolate, Command::Replace, Command::Delete] {
+                                        if self.command_item(ui, command) {
+                                            pressed = Some(command);
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    for axis in command::Axis::ALL {
+                                        for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
+                                            if self.command_item(ui, command) {
+                                                pressed = Some(command);
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Isolate, replace, delete, mirror");
                             }
-                        }
-                    })
-                    .response
-                    .on_hover_text("Mirror the selection across a plane through its centre");
-                })
-                .response
-                .on_disabled_hover_text(self.blocked(mirror).unwrap_or_default());
-                if ui
-                    .add_enabled(self.can_run(Command::Replace), egui::Button::new("Replace"))
-                    .on_hover_text("Swap the selected parts for another part, keeping where they are")
-                    .on_disabled_hover_text(self.blocked(Command::Replace).unwrap_or_default())
-                    .clicked()
-                {
-                    pressed_command = Some(Command::Replace);
-                }
+                        });
+                    });
             });
-            if let Some(command) = pressed_command.take() {
-                self.run(command);
-            }
-            ui.separator();
-
-            self.chrome.live(ui, |ui| {
-                ui.checkbox(&mut self.settings.build.snap, "Snap")
-                    .on_hover_text("Seat the part on connectors — studs, pins, axle holes");
-            });
-            self.chrome.live(ui, |ui| {
-                // Was a two-state checkbox over a field nothing read, while
-                // the policy that actually decides is three-state.
-                let policy = &mut self.settings.build.collision;
-                egui::ComboBox::from_id_salt("litor.collision")
-                    .selected_text(policy.label())
-                    .width(84.0)
-                    .show_ui(ui, |ui| {
-                        for option in crate::settings::Collision::ALL {
-                            ui.selectable_value(policy, option, option.label());
-                        }
-                    })
-                    .response
-                    .on_hover_text("What happens when a part would land inside another");
-            });
-            self.chrome.live(ui, |ui| {
-                ui.checkbox(&mut self.settings.viewport.show_grid, "Grid");
-            });
-            // Mismarked as unfinished: `nudge_step` has always read this.
-            self.chrome.live(ui, |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut self.settings.build.grid_studs)
-                        .range(0.25..=8.0)
-                        .speed(0.25)
-                        .suffix(" stud"),
-                );
-            });
-
-            // What a click would place, at the far end — only when there is
-            // room for it; the status bar says it too.
-            let text = format!(
-                "{} · {} · {}",
-                self.catalog.part(self.active_part).name,
-                self.catalog.color_name(self.active_color),
-                self.active_orient.label()
-            );
-            let width = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(crate::theme::text::LABEL), MUTED).size().x;
-            if ui.available_width() > width + theme::space::MD {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(theme::space::SM);
-                    ui.label(RichText::new(text).size(crate::theme::text::LABEL).color(MUTED));
-                });
-            }
-        });
+        if rotate {
+            self.rotate(false);
+        }
+        if stop {
+            self.tool = Tool::Select;
+            self.status = "Stopped placing.".into();
+        }
+        if let Some(command) = pressed {
+            self.run(command);
+        }
     }
 }
 
@@ -5733,12 +5630,6 @@ impl eframe::App for LitorApp {
                 }));
         }
 
-        if self.tab == Tab::Build {
-            egui::Panel::top("litor.tools")
-                .exact_size(theme::metric::PANEL_HEADER)
-                .frame(theme::bare_frame(theme::PANEL))
-                .show(ui, |ui| self.tools_bar(ui));
-        }
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
     }

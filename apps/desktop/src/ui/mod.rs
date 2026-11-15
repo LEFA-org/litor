@@ -153,8 +153,18 @@ pub fn kv(ui: &mut Ui, key: &str, value: &str) {
 /// numbers named in the trade's words rather than a builder's.
 pub fn kv_explained(ui: &mut Ui, key: &str, value: &str, why: &str) {
     let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
-    ui.interact(rect, ui.id().with(("litor.kv", key)), egui::Sense::hover())
+    ui.interact(rect, ui.scope_id().with(("litor.kv", key)), egui::Sense::hover())
         .on_hover_text(why);
+}
+
+/// Give a control with no visible label a name a screen reader can say.
+///
+/// A combo box that shows its current value, or a field that shows its
+/// contents, has nothing that says what it *is*. kittest refuses an unnamed
+/// widget, and so does anyone navigating by name.
+pub fn name(response: &egui::Response, name: &str) {
+    let name = name.to_owned();
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
 /// A note in the margin: what a panel would say if it could speak.

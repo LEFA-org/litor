@@ -18,6 +18,14 @@
 use egui::{Event, ImeEvent};
 use egui_kittest::Harness;
 
+/// A harness dressed as the app is: Ultima's fonts and styles installed
+/// before the first frame. The widgets read their fonts from the theme, and
+/// egui's stock faces have no Hangul — under kittest a missing glyph panics.
+fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
+    Harness::<State>::builder().with_context_setup(litor_desktop::theme::apply)
+}
+
+
 fn preedit(text: &str) -> Event {
     Event::Ime(ImeEvent::Preedit { text: text.to_owned(), active_range_chars: None })
 }
@@ -33,11 +41,11 @@ const SEARCH_ID: &str = "litor.test.search";
 /// Mirroring the real construction matters: the claim being made is about the
 /// app's search box, not about `TextEdit` in the abstract.
 fn search_box() -> Harness<'static, String> {
-    let mut harness = Harness::new_ui_state(
+    let mut harness = themed().build_ui_state(
         |ui, text: &mut String| {
             ui.add(
                 egui::TextEdit::singleline(text)
-                    .id(egui::Id::new(SEARCH_ID))
+                    .id(egui::Id::unique(SEARCH_ID))
                     .hint_text("Search name or part number…")
                     .desired_width(f32::INFINITY),
             );
@@ -47,7 +55,7 @@ fn search_box() -> Harness<'static, String> {
     harness.run();
     harness
         .ctx
-        .memory_mut(|m| m.request_focus(egui::Id::new(SEARCH_ID)));
+        .memory_mut(|m| m.request_focus(egui::Id::unique(SEARCH_ID)));
     harness.run();
     harness
 }

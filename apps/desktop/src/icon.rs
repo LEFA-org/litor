@@ -210,10 +210,12 @@ pub fn button(
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(box_size), egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let radius = if round { theme::radius::PILL } else { theme::radius::CARD };
-        let fill = if on {
-            theme::RAISED
+        let fill = if on && response.hovered() {
+            theme::PRESSED
+        } else if on {
+            theme::SELECTED
         } else if response.hovered() {
-            theme::ACCENT_BRIGHT
+            theme::HOVER
         } else {
             Color32::TRANSPARENT
         };
@@ -232,10 +234,12 @@ pub fn rail_tab(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> egui::Response
     let size = Vec2::new(theme::metric::RAIL - 2.0 * theme::space::XS, theme::metric::RAIL_TAB);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     if ui.is_rect_visible(rect) {
-        let fill = if on {
-            theme::RAISED
+        let fill = if on && response.hovered() {
+            theme::PRESSED
+        } else if on {
+            theme::SELECTED
         } else if response.hovered() {
-            theme::ACCENT_BRIGHT
+            theme::HOVER
         } else {
             Color32::TRANSPARENT
         };
@@ -264,7 +268,7 @@ pub fn rail_tab(ui: &mut Ui, icon: Icon, name: &str, on: bool) -> egui::Response
 /// by. An icon has no words of its own; a tooltip is not a name.
 pub fn named(response: &egui::Response, name: &str, on: bool) {
     let name = name.to_owned();
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, response.enabled(), on, name.clone()));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), on, name.clone()));
 }
 
 #[cfg(test)]

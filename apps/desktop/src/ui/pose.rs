@@ -282,7 +282,7 @@ pub fn panel(
                             );
                             let label = RichText::new(text)
                                 .size(crate::theme::text::BODY)
-                                .color(if turned { super::ACCENT } else { egui::Color32::GRAY });
+                                .color(if turned { super::ACCENT } else { crate::theme::INK_MUTED });
                             ui.horizontal(|ui| {
                                 ui.add_space(depth as f32 * 12.0);
                                 if ui.selectable_label(draft.selected == Some(id), label).clicked() {

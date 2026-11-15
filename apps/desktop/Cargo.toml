@@ -23,6 +23,7 @@ litor_render.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
+ultima-egui.workspace = true
 wgpu.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
@@ -35,4 +36,4 @@ rfd = "0.16"
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "hdr"] }
 
 [dev-dependencies]
-egui_kittest = "0.36.2"
+egui_kittest = "0.37.0"

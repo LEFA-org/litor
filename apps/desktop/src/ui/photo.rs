@@ -404,12 +404,8 @@ pub fn inspector(
                 .color(MUTED),
             );
             ui.add_space(6.0);
-            if ui
-                .add_sized(
-                    [ui.available_width(), 30.0],
-                    // The one primary action in the dock, so it is the one filled button.
-                    egui::Button::new(RichText::new("Take Photo").color(crate::theme::INK_BRIGHT)).fill(crate::theme::ACCENT),
-                )
+            // The one primary action in the dock, so it is the one filled button.
+            if crate::theme::primary_button(ui, "Take Photo")
                 .on_hover_text("Save the photograph, at the size and format above")
                 .clicked()
             {
@@ -683,7 +679,7 @@ pub fn inspector(
                         ui.push_id(("litor.extra.light", index), |ui| {
                             ui.horizontal(|ui| {
                                 ui.checkbox(&mut extra.enabled, format!("Light {}", index + 1));
-                                egui::ComboBox::from_id_salt("kind")
+                                let combo = egui::ComboBox::from_id_salt("kind")
                                     .width(80.0)
                                     .selected_text(extra.kind.label())
                                     .show_ui(ui, |ui| {
@@ -691,7 +687,8 @@ pub fn inspector(
                                             ui.selectable_value(&mut extra.kind, kind, kind.label());
                                         }
                                     });
-                                egui::ComboBox::from_id_salt("role")
+                                super::name(&combo.response, "Light kind");
+                                let combo = egui::ComboBox::from_id_salt("role")
                                     .width(80.0)
                                     .selected_text(extra.role.label())
                                     .show_ui(ui, |ui| {
@@ -699,6 +696,7 @@ pub fn inspector(
                                             ui.selectable_value(&mut extra.role, role, role.label());
                                         }
                                     });
+                                super::name(&combo.response, "Light role");
                             });
                             if extra.enabled {
                                 ui.add(egui::Slider::new(&mut extra.intensity, 0.0..=4.0).text("strength"));
@@ -819,7 +817,7 @@ fn batch_outputs(ui: &mut egui::Ui, settings: &mut crate::settings::Photo) {
     };
     ui.horizontal(|ui| {
         // Stays open while outputs are ticked: it is a list to choose several from.
-        egui::ComboBox::from_id_salt("litor.batch.outputs")
+        let combo = egui::ComboBox::from_id_salt("litor.batch.outputs")
             .width(170.0)
             .selected_text(label)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -835,6 +833,7 @@ fn batch_outputs(ui: &mut egui::Ui, settings: &mut crate::settings::Photo) {
                 }
             }
         });
+        super::name(&combo.response, "Batch outputs");
         ui.checkbox(&mut settings.folder_per_output, "Folders")
             .on_hover_text("Each output in a folder of its own");
     });
@@ -984,7 +983,7 @@ fn stage_section(
             }
         });
         ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt("litor.stage.compare")
+            let combo = egui::ComboBox::from_id_salt("litor.stage.compare")
                 .width(110.0)
                 .selected_text(draft.compare_pose.clone().unwrap_or_else(|| "Current pose".into()))
                 .show_ui(ui, |ui| {
@@ -993,6 +992,7 @@ fn stage_section(
                         ui.selectable_value(&mut draft.compare_pose, Some(name.clone()), name);
                     }
                 });
+            super::name(&combo.response, "Compare with pose");
             if ui.small_button("Compare").on_hover_text("As built beside this pose").clicked() {
                 action.stage = Some(StageAction::Comparison);
             }
@@ -1004,7 +1004,9 @@ fn stage_section(
         let Some(inst) = stage.instances.get_mut(index) else { return };
         ui.add_space(4.0);
         let mut changed = false;
-        changed |= ui.add(egui::TextEdit::singleline(&mut inst.name).desired_width(f32::INFINITY)).changed();
+        let field = ui.add(egui::TextEdit::singleline(&mut inst.name).desired_width(f32::INFINITY));
+        super::name(&field, "Instance name");
+        changed |= field.changed();
         ui.horizontal(|ui| {
             for (label, value) in ["X", "Y", "Z"].into_iter().zip(inst.offset.iter_mut()) {
                 changed |= ui.add(egui::DragValue::new(value).prefix(format!("{label} ")).speed(2.0)).changed();
@@ -1013,7 +1015,7 @@ fn stage_section(
         changed |= ui
             .add(egui::Slider::new(&mut inst.yaw_degrees, -180.0..=180.0).suffix("°").text("turn"))
             .changed();
-        egui::ComboBox::from_id_salt("litor.stage.pose")
+        let combo = egui::ComboBox::from_id_salt("litor.stage.pose")
             .width(140.0)
             .selected_text(inst.pose.clone().unwrap_or_else(|| "Current pose".into()))
             .show_ui(ui, |ui| {
@@ -1028,8 +1030,9 @@ fn stage_section(
                     }
                 }
             });
+        super::name(&combo.response, "Instance pose");
         changed |= ui.checkbox(&mut inst.unposed, "As built").on_hover_text("Ignore any pose: the model as it was built").changed();
-        egui::ComboBox::from_id_salt("litor.stage.finish")
+        let combo = egui::ComboBox::from_id_salt("litor.stage.finish")
             .width(140.0)
             .selected_text(inst.material.map_or("Own finish", |f| f.label()))
             .show_ui(ui, |ui| {
@@ -1044,6 +1047,7 @@ fn stage_section(
                     }
                 }
             });
+        super::name(&combo.response, "Instance finish");
         ui.horizontal(|ui| {
             if ui.small_button("Recolour").on_hover_text("Every part in the palette's colour").clicked() {
                 action.stage = Some(StageAction::Recolour(index, true));

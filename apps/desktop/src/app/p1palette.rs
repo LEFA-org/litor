@@ -211,7 +211,7 @@ impl LitorApp {
                 // The name on a line of its own and the buttons under it: on
                 // one line the last button ran past the dock's edge.
                 let r = ui.add(
-                    egui::TextEdit::singleline(name).id(egui::Id::new(RENAME_FIELD)).desired_width(ui.available_width()),
+                    egui::TextEdit::singleline(name).id(egui::Id::unique(RENAME_FIELD)).desired_width(ui.available_width()),
                 );
                 if std::mem::take(&mut self.build_draft.palette_rename_focus) {
                     r.request_focus();

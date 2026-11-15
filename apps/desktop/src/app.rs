@@ -1018,7 +1018,7 @@ impl LitorApp {
         );
         let close = ui.interact(
             close_rect,
-            egui::Id::new("litor.document.close"),
+            egui::Id::unique("litor.document.close"),
             egui::Sense::click(),
         );
         Icon::Close.paint(
@@ -1134,6 +1134,7 @@ impl LitorApp {
     /// itself, not just the handful of buttons that happen to work.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let chrome = self.chrome;
+        theme::ghost(ui);
         ui.menu_button("File", |ui| {
             chrome.live(ui, |ui| {
                 if ui.button("New").clicked() {
@@ -2285,7 +2286,7 @@ impl LitorApp {
         );
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
-            egui::Id::new("litor.categories"),
+            egui::Id::unique("litor.categories"),
             false,
         );
         let open = state.is_open();
@@ -2307,7 +2308,7 @@ impl LitorApp {
                         let on = self.category_filter == Some(id);
                         let label =
                             format!("{}  ·  {}", info.name, thousands(info.parts as u64));
-                        let fill = on.then_some(theme::ACCENT);
+                        let fill = on.then_some(theme::SELECTED);
                         if theme::row(ui, &label, fill, None, None).clicked() {
                             self.category_filter = if on { None } else { Some(id) };
                         }
@@ -2356,14 +2357,22 @@ impl LitorApp {
                     );
                     if ui.is_rect_visible(rect) {
                         visible.push(*id);
-                        let fill = if selected {
-                            theme::ACCENT
-                        } else if row.hovered() {
-                            theme::HAIRLINE
-                        } else {
-                            theme::RAISED
+                        // Ultima's card: the second surface with a subtle
+                        // edge at rest, the state greys under the pointer
+                        // and when chosen.
+                        let (fill, edge) = match (selected, row.hovered()) {
+                            (true, true) => (theme::PRESSED, theme::EDGE),
+                            (true, false) => (theme::SELECTED, theme::EDGE),
+                            (false, true) => (theme::HOVER, theme::HAIRLINE),
+                            (false, false) => (theme::PANEL, theme::HAIRLINE),
                         };
-                        ui.painter().rect_filled(rect, theme::radius::CARD, fill);
+                        ui.painter().rect(
+                            rect,
+                            theme::radius::CARD,
+                            fill,
+                            egui::Stroke::new(1.0, edge),
+                            egui::StrokeKind::Inside,
+                        );
 
                         let inner = rect.shrink(theme::space::SM);
                         let mut left = inner.left();
@@ -2465,7 +2474,7 @@ impl LitorApp {
     fn colour_fold(&mut self, ui: &mut egui::Ui, id: &str, hint: &str, shown: u16, part: PartId) {
         let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
             ui.ctx(),
-            egui::Id::new(id),
+            egui::Id::unique(id),
             false,
         );
         let open = state.is_open();
@@ -2731,14 +2740,14 @@ impl LitorApp {
                         continue;
                     }
                     egui::Frame::NONE
-                        .fill(theme::ACCENT_DEEP)
+                        .fill(theme::GROUP)
                         .corner_radius(theme::radius::CARD)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = theme::space::SM;
                             theme::row(
                                 ui,
                                 &label,
-                                Some(theme::ACCENT),
+                                Some(theme::SELECTED),
                                 Some(Icon::ChevronDown),
                                 None,
                             );
@@ -2761,7 +2770,7 @@ impl LitorApp {
         let last = steps.len().saturating_sub(1);
         let mut action: Option<StepAction> = None;
         self.chrome.live(ui, |ui| {
-            if theme::outlined_button(ui, Icon::Plus, "add step")
+            if theme::outlined_button(ui, ultima_egui::icons::PLUS, "add step")
                 .on_hover_text("Add a step at the end")
                 .clicked()
             {
@@ -3256,22 +3265,17 @@ impl LitorApp {
     fn status_line(&self, ui: &mut egui::Ui, now: std::time::Instant) {
         use crate::status::Kind;
         let Some(latest) = self.status_log.latest() else { return };
-        // Red text reads on these greys; the warning red does not, so a
-        // note is a filled tag in front of ordinary text instead.
+        // The kind is a badge in front of the message, so the message itself
+        // stays ordinary text and only a failure turns it red.
         let colour = if latest.kind == Kind::Error { theme::BAD } else { theme::INK };
         let response = ui
             .horizontal(|ui| {
                 match latest.kind {
                     Kind::Error => {
-                        ui.label(RichText::new("Error").size(theme::text::LABEL).color(theme::BAD));
+                        ui.add(ultima_egui::Badge::new("Error").danger());
                     }
                     Kind::Warn => {
-                        ui.label(
-                            RichText::new(" Note ")
-                                .size(theme::text::LABEL)
-                                .color(theme::INK)
-                                .background_color(theme::ACCENT),
-                        );
+                        ui.add(ultima_egui::Badge::new("Note").brand());
                     }
                     Kind::Info => {}
                 }
@@ -3280,7 +3284,7 @@ impl LitorApp {
             .response
             .interact(egui::Sense::click())
             .on_hover_text("Click for the earlier messages");
-        egui::Popup::menu(&response).id(egui::Id::new("litor.status.log")).show(|ui| {
+        egui::Popup::menu(&response).id(egui::Id::unique("litor.status.log")).show(|ui| {
             ui.set_min_width(360.0);
             for entry in self.status_log.iter() {
                 let colour = if entry.kind == Kind::Error { theme::BAD } else { theme::INK };
@@ -5421,7 +5425,7 @@ impl LitorApp {
     fn photo_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
         let mut frame = false;
         let mut lock_changed = false;
-        egui::Area::new(egui::Id::new("litor.floating.photo"))
+        egui::Area::new(egui::Id::unique("litor.floating.photo"))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
             .show(ctx, |ui| {
@@ -5468,7 +5472,7 @@ impl LitorApp {
         let mut pressed = None;
         let mut rotate = false;
         let mut stop = false;
-        egui::Area::new(egui::Id::new("litor.floating"))
+        egui::Area::new(egui::Id::unique("litor.floating"))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
             .show(ctx, |ui| {
@@ -5806,7 +5810,7 @@ fn grid_label(pos: litor_model::Pos) -> String {
 /// `kv`, and on hover what the key means.
 fn kv_explained(ui: &mut egui::Ui, key: &str, value: &str, why: &str) {
     let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
-    ui.interact(rect, ui.id().with(("litor.kv", key)), egui::Sense::hover())
+    ui.interact(rect, ui.scope_id().with(("litor.kv", key)), egui::Sense::hover())
         .on_hover_text(why);
 }
 

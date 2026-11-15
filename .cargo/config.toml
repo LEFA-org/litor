@@ -27,3 +27,8 @@ c = "check --workspace --lib --tests"
 tw = "test --workspace"
 # Run a diagnostic probe: `cargo probe ball_check`.
 probe = "run -p litor_build --example"
+
+# The design system is a git dependency, and libgit2 cannot reach GitHub
+# from every machine the plain git client can.
+[net]
+git-fetch-with-cli = true

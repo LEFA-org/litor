@@ -515,7 +515,7 @@ impl LitorApp {
         let mut apply = false;
         let mut cancel = false;
         let mut replan: Option<MirrorPlane> = None;
-        egui::Area::new(egui::Id::new("litor.preview"))
+        egui::Area::new(egui::Id::unique("litor.preview"))
             .order(egui::Order::Foreground)
             .fixed_pos(viewport.center_top() + egui::vec2(-210.0, 12.0))
             .show(ctx, |ui| {

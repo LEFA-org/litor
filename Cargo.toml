@@ -28,9 +28,12 @@ litor_render = { path = "crates/litor_render" }
 litor_snap = { path = "crates/litor_snap" }
 litor_io = { path = "crates/litor_io" }
 
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
-egui = "0.36.2"
-egui-wgpu = "0.36.2"
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
+egui = "0.37.0"
+egui-wgpu = "0.37.0"
+# The design system: tokens, Wanted Sans, lucide, widgets. Pinned to a commit,
+# because a git dependency on a branch is a design that changes under you.
+ultima-egui = { git = "https://github.com/officeshinyujun/ultima-rust", rev = "016d80a1147d8ccb40510c396a60eef41977a349" }
 wgpu = "30.0"
 glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["derive"] }

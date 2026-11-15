@@ -99,7 +99,7 @@ impl LitorApp {
         }
 
         let width = 420.0;
-        egui::Area::new(egui::Id::new("litor.palette"))
+        egui::Area::new(egui::Id::unique("litor.palette"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
             .show(ctx, |ui| {

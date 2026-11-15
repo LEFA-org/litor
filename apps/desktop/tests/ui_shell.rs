@@ -13,12 +13,20 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::ui::{self, Chrome, build};
 
+/// A harness dressed as the app is: Ultima's fonts and styles installed
+/// before the first frame. The widgets read their fonts from the theme, and
+/// egui's stock faces have no Hangul — under kittest a missing glyph panics.
+fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
+    Harness::<State>::builder().with_context_setup(litor_desktop::theme::apply)
+}
+
+
 /// A panel hosted in a harness, with the draft state it edits.
 fn panel(
     chrome: Chrome,
     add: fn(&mut egui::Ui, &Chrome, &mut build::Draft),
 ) -> Harness<'static, build::Draft> {
-    let mut harness = Harness::new_ui_state(
+    let mut harness = themed().build_ui_state(
         move |ui, draft: &mut build::Draft| {
             ui.set_max_width(280.0);
             add(ui, &chrome, draft);
@@ -68,7 +76,7 @@ fn the_reference_panel_offers_what_working_from_a_photo_needs() {
 
 #[test]
 fn the_selection_menu_covers_the_p1_select_modes() {
-    let mut harness = Harness::new_ui(|ui| {
+    let mut harness = themed().build_ui(|ui| {
         build::selection_menu(ui, &Chrome::default(), true);
     });
     harness.run();
@@ -114,7 +122,7 @@ fn a_dock_keeps_its_width_while_its_contents_change_width() {
     // grows and shrinks with the digits. A dock that took its width from its
     // contents took the viewport and the photograph with it, frame by frame.
     let rows = ["dist 420.00 yaw -51.57°", "dist 2121.22 yaw -200.42° tilt -36.07° and some", "x", "dist 980.5 yaw 12.3° tilt -4.0° wider still"];
-    let mut harness = Harness::new_ui_state(
+    let mut harness = themed().build_ui_state(
         |ui, state: &mut (usize, Vec<(egui::Rect, f32)>)| {
             let row = rows[state.0 % rows.len()];
             let dock = egui::Panel::right("dock")
@@ -156,7 +164,7 @@ fn the_left_dock_tabs_are_distinct_and_include_reference() {
 fn a_pending_value_reads_as_pending_rather_than_as_zero() {
     // A "—" is honest; a 0 g weight or a 0-stud dimension is a lie that looks
     // like data.
-    let mut harness = Harness::new_ui(|ui| {
+    let mut harness = themed().build_ui(|ui| {
         ui::kv_pending(ui, "Torque");
     });
     harness.run();
@@ -174,7 +182,7 @@ fn every_button_in_the_photo_panels_has_a_name() {
         stage: litor_photo::stage::Stage,
         settings: litor_desktop::settings::Photo,
     }
-    let mut harness = Harness::new_ui_state(
+    let mut harness = themed().build_ui_state(
         |ui, s: &mut State| {
             ui.set_max_width(260.0);
             ui::photo::context(ui, &Chrome::default(), &mut s.draft, &[], &mut s.stage, &[], &mut s.settings, None);

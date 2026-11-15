@@ -2,6 +2,7 @@
 //! mirror and replace — the app side of `litor_build::{select, mirror,
 //! replace}`.
 
+use crate::ui::kit::{self, Tip};
 use litor_build::{mirror, replace};
 use litor_build::select::{self, SelectBy};
 use litor_model::PartInstanceId;
@@ -128,7 +129,7 @@ impl LitorApp {
             let text = format!("{} — {}", name(other), r.explain());
             if ui
                 .add(egui::Label::new(egui::RichText::new(text).size(crate::theme::text::LABEL).color(color)).sense(egui::Sense::click()))
-                .on_hover_text("Click to select it")
+                .tip("Click to select it")
                 .clicked()
             {
                 pick = Some(other);
@@ -253,29 +254,29 @@ impl LitorApp {
                 ui.close();
             }
         };
-        ui.menu_button("Select", |ui| {
+        kit::menu_button(ui, "Select", |ui| {
             for by in SelectBy::SIMPLE {
                 item(self, ui, Command::Select(by));
             }
             item(self, ui, Command::SelectThroughStep);
         });
         if self.tab == Tab::Build {
-            ui.menu_button("Mirror", |ui| {
+            kit::menu_button(ui, "Mirror", |ui| {
                 for axis in Axis::ALL {
                     item(self, ui, Command::MirrorCopy(axis));
                 }
-                ui.separator();
+                kit::separator(ui);
                 for axis in Axis::ALL {
                     item(self, ui, Command::MirrorInPlace(axis));
                 }
             });
             item(self, ui, Command::Replace);
-            ui.separator();
+            kit::separator(ui);
             item(self, ui, Command::Duplicate);
             item(self, ui, Command::Copy);
             item(self, ui, Command::Delete);
         }
-        ui.separator();
+        kit::separator(ui);
         item(self, ui, Command::Hide);
         item(self, ui, Command::Isolate);
         item(self, ui, Command::ShowAll);
@@ -331,7 +332,7 @@ impl LitorApp {
             for (code, count) in colors.iter().take(24) {
                 let c = self.catalog.color(*code);
                 super::swatch(ui, c.rgb, c.alpha, false, 16.0)
-                    .on_hover_text(format!("{} · {count} part(s)", self.catalog.color_name(*code)));
+                    .tip(format!("{} · {count} part(s)", self.catalog.color_name(*code)));
             }
         });
         // And the kinds of part, most used first.
@@ -344,7 +345,7 @@ impl LitorApp {
                 egui::Label::new(egui::RichText::new(format!("×{count}  {name}")).size(crate::theme::text::BODY))
                     .truncate(),
             )
-            .on_hover_text(name);
+            .tip(name);
         }
         if kinds.len() > 6 {
             crate::ui::hint(ui, &format!("and {} more kinds", kinds.len() - 6));
@@ -352,10 +353,10 @@ impl LitorApp {
         ui.add_space(8.0);
         let mut run = None;
         ui.horizontal(|ui| {
-            if ui.button("Hide").clicked() {
+            if kit::button(ui, "Hide").clicked() {
                 run = Some(Command::Hide);
             }
-            if ui.button("Delete").clicked() {
+            if kit::button(ui, "Delete").clicked() {
                 run = Some(Command::Delete);
             }
         });
@@ -533,7 +534,7 @@ impl LitorApp {
                         ui.horizontal(|ui| {
                             if let Some(Redo::Mirror { plane, .. }) = preview.redo {
                                 for option in MirrorPlane::ALL {
-                                    if ui.selectable_label(plane == option, option.label()).clicked() {
+                                    if kit::selectable_label(ui, plane == option, option.label()).clicked() {
                                         replan = Some(option);
                                     }
                                 }
@@ -541,14 +542,14 @@ impl LitorApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let blocked = preview.clashes.blocked;
                                 if ui
-                                    .add_enabled(!blocked, egui::Button::new("Apply"))
-                                    .on_hover_text("Enter")
-                                    .on_disabled_hover_text("It would collide — see the note")
+                                    .add_enabled(!blocked, kit::Button::new("Apply"))
+                                    .tip("Enter")
+                                    .disabled_tip("It would collide — see the note")
                                     .clicked()
                                 {
                                     apply = true;
                                 }
-                                if ui.button("Cancel").on_hover_text("Esc").clicked() {
+                                if kit::button(ui, "Cancel").tip("Esc").clicked() {
                                     cancel = true;
                                 }
                             });
@@ -696,18 +697,18 @@ impl LitorApp {
             .show(ctx, |ui| {
                 ui.label(egui::RichText::new(format!("Replacing {from_name}")).size(crate::theme::text::BODY));
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.replace.scope, ReplaceScope::Selection, "Selected parts");
-                    ui.selectable_value(&mut self.replace.scope, ReplaceScope::SameType, "Every one in the model");
+                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::Selection, "Selected parts");
+                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::SameType, "Every one in the model");
                 });
-                ui.checkbox(&mut self.replace.keep_color, "Keep each part's colour")
-                    .on_hover_text("Off: every replacement takes the colour picked in the palette");
+                kit::checkbox(ui, &mut self.replace.keep_color, "Keep each part's colour")
+                    .tip("Off: every replacement takes the colour picked in the palette");
                 ui.label(
                     egui::RichText::new(format!("{targets} part(s) will change"))
                         .size(crate::theme::text::LABEL)
                         .color(crate::theme::INK_MUTED),
                 );
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.replace.query)
+                    kit::TextEdit::singleline(&mut self.replace.query)
                         .hint_text("Search, or leave empty for the same category")
                         .desired_width(f32::INFINITY),
                 );
@@ -730,7 +731,7 @@ impl LitorApp {
                         let color = if c.lost() == 0 { crate::theme::INK } else { crate::theme::INK_MUTED };
                         if ui
                             .add(
-                                egui::Button::new(egui::RichText::new(text).size(crate::theme::text::BODY).color(color))
+                                kit::Button::new(egui::RichText::new(text).size(crate::theme::text::BODY).color(color))
                                     .min_size(egui::vec2(ui.available_width(), 0.0)),
                             )
                             .clicked()

@@ -4,6 +4,7 @@
 //! balance margin are computed for real by `litor_build::analyze`; connectivity
 //! and joint load are drawn but not yet wired.
 
+use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 
 /// What "Batches" counts, for its hover.
@@ -233,12 +234,7 @@ pub fn panel(
         });
 
         // Rarely needed, so folded until asked for (UI_STRUCTURE §5).
-        egui::CollapsingHeader::new(
-            RichText::new("ADVANCED").size(crate::theme::text::LABEL).color(super::MUTED),
-        )
-        .id_salt("litor.analyze.advanced")
-        .default_open(false)
-        .show(ui, |ui| {
+        kit::collapsing(ui, "litor.analyze.advanced", "Advanced", false, |ui| {
             section(ui, "load");
             chrome.planned(ui, Tier::P2, |ui| {
                 kv_pending(ui, "Heaviest joint");
@@ -254,7 +250,7 @@ pub fn panel(
             // heaviest first, each with its share.
             section(ui, "weight by body");
             chrome.live(ui, |ui| {
-                ui.checkbox(heatmap, "Heatmap").on_hover_text("Paint each body by its weight; crosses are each body's centre");
+                kit::checkbox(ui, heatmap, "Heatmap").tip("Paint each body by its weight; crosses are each body's centre");
                 let total: f32 = bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
                 for body in bodies.iter().take(8) {
                     kv(
@@ -270,9 +266,8 @@ pub fn panel(
 
             section(ui, "poses compared");
             chrome.live(ui, |ui| {
-                if ui
-                    .button("Compare poses")
-                    .on_hover_text("Weigh the model as built and in every saved pose")
+                if kit::button(ui, "Compare poses")
+                    .tip("Weigh the model as built and in every saved pose")
                     .clicked()
                 {
                     open = Some(AnalyzeAction::ComparePoses);
@@ -341,9 +336,8 @@ pub fn panel(
                                 .color(super::ACCENT)
                                 .size(crate::theme::text::LABEL),
                         );
-                        if ui
-                            .small_button("Open")
-                            .on_hover_text("The model as it was at this revision, as a new unsaved model")
+                        if kit::small_button(ui, "Open")
+                            .tip("The model as it was at this revision, as a new unsaved model")
                             .clicked()
                         {
                             open = Some(AnalyzeAction::OpenRevision(record.revision));

@@ -1,6 +1,7 @@
 //! History: checkpoints, old revisions reopened, and the session summary —
 //! the app side of `litor_build::revision`. PRD §44–48.
 
+use crate::ui::kit::{self, Tip};
 use litor_build::revision;
 
 use super::{LitorApp, Pending};
@@ -127,15 +128,14 @@ impl LitorApp {
             super::kv(ui, "Steps", &format!("{:+}", steps_now as i64 - steps_then as i64));
             super::kv(ui, "Time", &format!("{}h {:02}m", minutes / 60, minutes % 60));
             ui.add(
-                egui::TextEdit::multiline(&mut self.session.note)
+                kit::TextEdit::multiline(&mut self.session.note)
                     .hint_text("Add a note")
                     .desired_rows(2)
                     .desired_width(260.0),
             );
             ui.horizontal(|ui| {
-                if ui
-                    .button("Sync progress")
-                    .on_hover_text("Save a revision with this note to the build log beside the project")
+                if kit::button(ui, "Sync progress")
+                    .tip("Save a revision with this note to the build log beside the project")
                     .clicked()
                 {
                     sync = true;

@@ -6,6 +6,7 @@
 //! The architecture doc's rule — *the menu path and the keyboard shortcut must
 //! call the same function* — is this file.
 
+use crate::ui::kit::{self, Tip};
 use litor_build::select::SelectBy;
 
 use super::{LitorApp, Tab, Tool};
@@ -477,19 +478,19 @@ impl LitorApp {
         let blocked = self.blocked(command);
         let shortcut = command.shortcut_label();
         let tip = if shortcut.is_empty() { command.label() } else { format!("{} · {shortcut}", command.label()) };
-        ui.add_enabled(blocked.is_none(), egui::Button::new(label))
-            .on_hover_text(tip)
-            .on_disabled_hover_text(blocked.unwrap_or_default())
+        ui.add_enabled(blocked.is_none(), kit::Button::new(label))
+            .tip(tip)
+            .disabled_tip(blocked.unwrap_or_default())
             .clicked()
     }
 
     /// A menu row for a command: its label, its shortcut, greyed when it
     /// cannot run. Returns whether it was clicked.
     pub(super) fn command_item(&self, ui: &mut egui::Ui, command: Command) -> bool {
-        let button = egui::Button::new(command.label()).shortcut_text(command.shortcut_label());
+        let button = kit::Button::new(command.label()).shortcut_text(command.shortcut_label());
         let blocked = self.blocked(command);
         ui.add_enabled(blocked.is_none(), button)
-            .on_disabled_hover_text(blocked.unwrap_or_default())
+            .disabled_tip(blocked.unwrap_or_default())
             .clicked()
     }
 }

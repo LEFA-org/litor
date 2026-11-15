@@ -38,7 +38,8 @@
 - **UI 배율** — Preferences ▸ General ▸ UI scale, 90~150%.
 - **깊이는 그림자가 아니라 회색의 단계** — export에 effect가 하나도 없다.
 - **상태는 브랜드 램프** — 호버하면 밝아진다(`brand_secondary → brand_primary → brand_hover`). 회색을 밝히면 컨트롤이 깊이 스택을 한 단 올라가 다른 종류로 읽힌다.
-- **아이콘은 Lucide**(`assets/icons/lucide`, ISC). `svg.rs`가 SVG 부분집합을 읽어 폴리라인으로 편다 — 글리프였다면 폰트에 없는 문자가 빈 네모로 조용히 실패한다. 로고만 직접 그린 것: 제품 마크는 재고 아이콘이면 안 된다.
+- **아이콘은 Lucide**, Ultima(`ultima-egui`)의 lucide 글꼴로 그린다(`icon.rs`). 글꼴에 없는 글리프는 `every_icon_is_in_the_font` 테스트와 kittest가 잡는다. 로고만 직접 그린 것: 제품 마크는 재고 아이콘이면 안 된다.
+- **컨트롤은 Ultima.** 패널 코드는 `ui::kit`를 부르고, kit가 Ultima 위젯으로 그린다(버튼은 메뉴 안에서 MenuItem, 패널에서 Button 등). 드래그 값(DragValue)과 바깥에서 포커스를 주는 입력칸만 Ultima에 없어 egui 위젯에 Ultima 필드 모양을 입힌다.
 - 폰트를 번들한 덕에 **검색창 한글이 실제로 그려진다**. 그 전엔 egui 기본 폰트에 한글이 없었다.
 
 ---

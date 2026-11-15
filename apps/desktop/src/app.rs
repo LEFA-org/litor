@@ -9,6 +9,7 @@
 //! state, which is the whole argument of v0.2 §10.2 for staying native — the UI
 //! toolkit can be swapped without touching the renderer.
 
+use crate::ui::kit::{self, Tip};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -90,7 +91,7 @@ impl Tab {
         matches!(self, Self::Photo)
     }
 
-    /// The mark in the rail, above the mode's name.
+    /// The mark in the rail.
     fn icon(self) -> Icon {
         match self {
             Self::Build => Icon::Brick,
@@ -930,20 +931,15 @@ impl LitorApp {
         let mut pressed = None;
         let mut icon = |ui: &mut egui::Ui, app: &Self, icon: Icon, command: Command, on: bool| {
             let blocked = app.blocked(command);
-            let response = ui
-                .add_enabled_ui(blocked.is_none(), |ui| {
-                    crate::icon::button(ui, icon, theme::metric::RAIL_BUTTON, theme::metric::ICON, on, false)
-                })
-                .inner;
+            // The name, then the keys: the tooltip is the label, and the
+            // label is the name a screen reader says.
             let label = command.label();
-            crate::icon::named(&response, &label, on);
             let shortcut = command.shortcut_label();
-            let tip = if shortcut.is_empty() { label } else { format!("{label} · {shortcut}") };
-            if response
-                .on_hover_text(tip)
-                .on_disabled_hover_text(blocked.unwrap_or_default())
-                .clicked()
-            {
+            let label = if shortcut.is_empty() { label } else { format!("{label} · {shortcut}") };
+            let response = ui
+                .add_enabled_ui(blocked.is_none(), |ui| crate::icon::button(ui, icon, &label, on))
+                .inner;
+            if response.disabled_tip(blocked.unwrap_or_default()).clicked() {
                 pressed = Some(command);
             }
         };
@@ -952,7 +948,7 @@ impl LitorApp {
         icon(ui, self, Icon::Command, Command::Palette, false);
         ui.add_space(theme::space::MD);
         let (text, colour) = if self.is_dirty() { ("Unsaved", theme::INK) } else { ("Saved", MUTED) };
-        ui.label(RichText::new(text).size(theme::text::LABEL).color(colour)).on_hover_text(if self.is_dirty() {
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(colour)).tip(if self.is_dirty() {
             "Changes since the last save · Cmd+S"
         } else {
             "Everything is saved"
@@ -974,8 +970,7 @@ impl LitorApp {
         Icon::Logo.paint(ui.painter(), rect, MUTED, 1.4);
     }
 
-    /// The open document, as a chip, with a way to close it and a way to add
-    /// another.
+    /// The open document, with a way to close it and a way to start another.
     ///
     /// The design draws three chips; Litor holds one document at a time, so
     /// there is one. Drawing three would be drawing a feature that is not
@@ -990,62 +985,16 @@ impl LitorApp {
         let dirty = self.is_dirty();
         let label = if dirty { format!("{name} *") } else { name };
 
-        // 120 wide as the design draws it, but a chip that clips the name it
-        // exists to show is worse than a wide one.
-        let galley = ui.painter().layout_no_wrap(
-            label.clone(),
-            egui::FontId::proportional(theme::text::BODY),
-            theme::INK,
-        );
-        let width = 120.0f32.max(galley.size().x + 44.0);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(width, theme::metric::FIELD),
-            egui::Sense::click(),
-        );
-        ui.painter().rect_filled(rect, theme::radius::CARD, theme::RAISED);
-        let inner = rect.shrink2(egui::vec2(theme::space::LG, theme::space::SM));
-        ui.painter().text(
-            inner.left_center(),
-            egui::Align2::LEFT_CENTER,
-            &label,
-            egui::FontId::proportional(theme::text::BODY),
-            theme::INK,
-        );
-        // The close box is its own target inside the chip.
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(inner.right() - theme::metric::ICON / 2.0, inner.center().y),
-            egui::Vec2::splat(theme::metric::ICON),
-        );
-        let close = ui.interact(
-            close_rect,
-            egui::Id::unique("litor.document.close"),
-            egui::Sense::click(),
-        );
-        Icon::Close.paint(
-            ui.painter(),
-            close_rect.shrink(4.0),
-            if close.hovered() { theme::INK } else { theme::INK_MUTED },
-            1.0,
-        );
-        crate::icon::named(&close, "Close this model", false);
+        // Ultima's pieces, side by side: the document as a secondary button
+        // (its path is the tooltip), then close and new as icon buttons.
+        let response = ui.add(ultima_egui::Button::new(&label).secondary().size(ultima_egui::Size::Sm));
         crate::icon::named(&response, &label, true);
-        close.clone().on_hover_text("Close this model");
-        response.on_hover_text(match &self.document {
+        response.tip(match &self.document {
             Some(p) => p.display().to_string(),
             None => "Not saved anywhere yet".to_owned(),
         });
-
-        ui.add_space(theme::space::XS);
-        let new = crate::icon::button(
-            ui,
-            Icon::Plus,
-            28.0,
-            theme::metric::ICON,
-            false,
-            true,
-        );
-        crate::icon::named(&new, "Start a new model", false);
-        new.clone().on_hover_text("Start a new model");
+        let close = crate::icon::button(ui, Icon::Close, "Close this model", false);
+        let new = crate::icon::button(ui, Icon::Plus, "Start a new model", false);
 
         // Both doors lead to the same room: an empty document. The guard is
         // what stands between the click and losing unsaved work.
@@ -1054,49 +1003,38 @@ impl LitorApp {
         }
     }
 
-    /// The mode rail down the left edge.
+    /// The mode rail down the left edge: Ultima's `Rail`, one `RailItem` per
+    /// mode and Preferences in its footer.
     ///
-    /// The modes used to be words in the title bar, which is where the design
-    /// puts documents. Down here they are 24 px marks, so the mark carries the
-    /// name — and a mark nobody can read is a mode nobody can find, which is
-    /// what the tooltips are for.
+    /// A mark nobody can read is a mode nobody can find, which is what the
+    /// tooltips are for: each says the mode's name, its keys and its purpose.
     fn mode_rail(&mut self, ui: &mut egui::Ui) {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, theme::space::SM);
-            ui.add_space(theme::space::SM);
-            for tab in Tab::ALL {
-                ui.horizontal(|ui| {
-                    ui.add_space(theme::space::XS);
-                    let on = self.tab == tab;
-                    let response = crate::icon::rail_tab(ui, tab.icon(), tab.label(), on);
-                    let shortcut = Command::Mode(tab).shortcut_label();
-                    if response.on_hover_text(format!("{} · {shortcut}", tab.purpose())).clicked() {
-                        self.tab = tab;
-                    }
-                });
-            }
+        let mut settings_open = self.settings_window.open;
+        let mut tab_pressed = None;
+        ultima_egui::Rail::new()
             // Preferences sit at the bottom of the rail, away from the modes:
             // it is not a fifth place to work.
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.add_space(theme::space::SM);
-                ui.horizontal(|ui| {
-                    ui.add_space((theme::metric::RAIL - theme::metric::RAIL_BUTTON) / 2.0);
-                    let on = self.settings_window.open;
-                    let gear = crate::icon::button(
-                        ui,
-                        Icon::Gear,
-                        theme::metric::RAIL_BUTTON,
-                        theme::metric::ICON,
-                        on,
-                        false,
-                    );
-                    crate::icon::named(&gear, "Preferences", on);
-                    if gear.on_hover_text("Preferences").clicked() {
-                        self.settings_window.open = !self.settings_window.open;
+            .footer(|ui| {
+                if crate::icon::button(ui, Icon::Gear, "Preferences · Cmd+,", settings_open).clicked() {
+                    settings_open = !settings_open;
+                }
+            })
+            .show(ui, |ui| {
+                for tab in Tab::ALL {
+                    let shortcut = Command::Mode(tab).shortcut_label();
+                    // The mark has no words under it, so the tooltip says
+                    // the name, the keys, and what the mode is for.
+                    let name = format!("{} · {shortcut} — {}", tab.label(), tab.purpose());
+                    let response = crate::icon::rail_tab(ui, tab.icon(), &name, self.tab == tab);
+                    if response.clicked() {
+                        tab_pressed = Some(tab);
                     }
-                });
+                }
             });
-        });
+        self.settings_window.open = settings_open;
+        if let Some(tab) = tab_pressed {
+            self.tab = tab;
+        }
     }
 
     /// A dock's title strip: the name of the mode, and a hairline under it.
@@ -1135,32 +1073,31 @@ impl LitorApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let chrome = self.chrome;
         theme::ghost(ui);
-        ui.menu_button("File", |ui| {
+        kit::menu_button(ui, "File", |ui| {
             chrome.live(ui, |ui| {
-                if ui.button("New").clicked() {
+                if kit::button(ui, "New").clicked() {
                     self.guard(Pending::New);
                     ui.close();
                 }
-                if ui.button("Open…").clicked() {
+                if kit::button(ui, "Open…").clicked() {
                     self.open_project();
                     ui.close();
                 }
-                if ui.button("Save").clicked() {
+                if kit::button(ui, "Save").clicked() {
                     self.save_project();
                     ui.close();
                 }
-                if ui.button("Save As…").clicked() {
+                if kit::button(ui, "Save As…").clicked() {
                     self.save_project_as();
                     ui.close();
                 }
             });
-            ui.separator();
+            kit::separator(ui);
             // Checklist §22: the formats a Studio user arrives with.
-            ui.menu_button("Import", |ui| {
+            kit::menu_button(ui, "Import", |ui| {
                 chrome.live(ui, |ui| {
-                    if ui
-                        .button("Model…")
-                        .on_hover_text(".io from Studio, or .ldr / .mpd. Dropping a file \
+                    if kit::button(ui, "Model…")
+                        .tip(".io from Studio, or .ldr / .mpd. Dropping a file \
                                         on the window does the same thing.")
                         .clicked()
                     {
@@ -1170,19 +1107,18 @@ impl LitorApp {
                 });
                 chrome.planned(ui, Tier::P2, |ui| {
                     for label in [".lxf", ".lxfml"] {
-                        let _ = ui.button(label);
+                        let _ = kit::button(ui, label);
                     }
                 });
             });
             // §23. `.litor` is Save; the rest are conversions.
-            ui.menu_button("Export", |ui| {
+            kit::menu_button(ui, "Export", |ui| {
                 // A photograph is taken in PHOTO, where the camera and the
                 // light are — an Export menu item for it would be a second
                 // door onto the same room with none of the controls in it.
                 chrome.live(ui, |ui| {
-                    if ui
-                        .button("Photograph…")
-                        .on_hover_text("PNG or WebP, from the PHOTO tab's camera")
+                    if kit::button(ui, "Photograph…")
+                        .tip("PNG or WebP, from the PHOTO tab's camera")
                         .clicked()
                     {
                         self.tab = Tab::Photo;
@@ -1192,16 +1128,16 @@ impl LitorApp {
                 });
                 chrome.planned(ui, Tier::P0, |ui| {
                     for label in [".ldr", ".mpd"] {
-                        let _ = ui.button(label);
+                        let _ = kit::button(ui, label);
                     }
                 });
                 chrome.planned(ui, Tier::P1, |ui| {
                     for label in ["Wanted List XML", "CSV", "glTF"] {
-                        let _ = ui.button(label);
+                        let _ = kit::button(ui, label);
                     }
                 });
             });
-            ui.separator();
+            kit::separator(ui);
             // A save with something to say about it. The note goes into the
             // build log beside the project; everything else about the save is
             // the same.
@@ -1210,14 +1146,13 @@ impl LitorApp {
                 ui.horizontal(|ui| {
                     ui.label("Note");
                     ui.add(
-                        egui::TextEdit::singleline(&mut self.revision_note)
+                        kit::TextEdit::singleline(&mut self.revision_note)
                             .hint_text("What changed")
                             .desired_width(150.0),
                     );
                 });
-                if ui
-                    .button("Save revision")
-                    .on_hover_text("Save, and record the note in this project's build log")
+                if kit::button(ui, "Save revision")
+                    .tip("Save, and record the note in this project's build log")
                     .clicked()
                 {
                     save_with_note = true;
@@ -1227,13 +1162,13 @@ impl LitorApp {
             if save_with_note {
                 self.save_project();
             }
-            ui.separator();
+            kit::separator(ui);
             chrome.live(ui, |ui| {
-                if ui.button("Load sample model").clicked() {
+                if kit::button(ui, "Load sample model").clicked() {
                     self.guard(Pending::Sample);
                     ui.close();
                 }
-                let prefs = egui::Button::new("Preferences…").shortcut_text("Cmd+,");
+                let prefs = kit::Button::new("Preferences…").shortcut_text("Cmd+,");
                 if ui.add(prefs).clicked() {
                     self.settings_window.open = true;
                     ui.close();
@@ -1241,7 +1176,7 @@ impl LitorApp {
             });
         });
 
-        ui.menu_button("Edit", |ui| {
+        kit::menu_button(ui, "Edit", |ui| {
             // Every row is a `Command`, so the shortcut printed is the one
             // the keyboard runs and the palette lists the same thing.
             let mut pressed: Option<Command> = None;
@@ -1257,7 +1192,7 @@ impl LitorApp {
             ];
             for (n, group) in groups.into_iter().enumerate() {
                 if n > 0 {
-                    ui.separator();
+                    kit::separator(ui);
                 }
                 chrome.live(ui, |ui| {
                     for command in group {
@@ -1268,7 +1203,7 @@ impl LitorApp {
                     }
                 });
             }
-            ui.menu_button("Select", |ui| {
+            kit::menu_button(ui, "Select", |ui| {
                 chrome.live(ui, |ui| {
                     for by in litor_build::select::SelectBy::SIMPLE {
                         let command = Command::Select(by);
@@ -1283,7 +1218,7 @@ impl LitorApp {
                     }
                 });
             });
-            ui.separator();
+            kit::separator(ui);
             chrome.live(ui, |ui| {
                 if self.command_item(ui, Command::Palette) {
                     pressed = Some(Command::Palette);
@@ -1295,17 +1230,17 @@ impl LitorApp {
             }
         });
 
-        ui.menu_button("View", |ui| {
+        kit::menu_button(ui, "View", |ui| {
             // The way back from Hide, which is not undoable. Always reachable
             // and always says how much there is to bring back.
             let hidden = self.workspace.hidden_count();
             let mut show_all = false;
             chrome.live(ui, |ui| {
-                let button = egui::Button::new(match hidden {
+                let button = kit::Button::new(match hidden {
                     0 => "Show all".to_owned(),
                     n => format!("Show all ({n} hidden)"),
                 });
-                if ui.add_enabled(hidden > 0, button).on_disabled_hover_text("Nothing is hidden").clicked() {
+                if ui.add_enabled(hidden > 0, button).disabled_tip("Nothing is hidden").clicked() {
                     show_all = true;
                     ui.close();
                 }
@@ -1314,12 +1249,11 @@ impl LitorApp {
                 let n = self.workspace.show_all();
                 self.status = format!("Showing {n} part(s) again.");
             }
-            ui.separator();
+            kit::separator(ui);
             chrome.live(ui, |ui| {
-                ui.checkbox(&mut self.settings.viewport.show_grid, "Grid");
-                if ui
-                    .checkbox(&mut self.settings.viewport.show_edges, "Edges")
-                    .on_hover_text(
+                kit::checkbox(ui, &mut self.settings.viewport.show_grid, "Grid");
+                if kit::checkbox(ui, &mut self.settings.viewport.show_edges, "Edges")
+                    .tip(
                         "Part outlines — real parts meet with no gap, so without \
                          these adjacent bricks read as one block",
                     )
@@ -1327,29 +1261,29 @@ impl LitorApp {
                 {
                     self.renderer.set_show_edges(self.settings.viewport.show_edges);
                 }
-                ui.checkbox(&mut self.settings.viewport.show_centre_of_mass, "Centre of mass overlay");
-                ui.checkbox(&mut self.settings.viewport.show_collisions, "Collision overlay")
-                    .on_hover_text("Outline every pair of parts whose bodies run into each other");
-                ui.checkbox(&mut self.settings.viewport.show_hints, "Mouse hints")
-                    .on_hover_text("The line along the bottom of the viewport saying what the mouse does here");
+                kit::checkbox(ui, &mut self.settings.viewport.show_centre_of_mass, "Centre of mass overlay");
+                kit::checkbox(ui, &mut self.settings.viewport.show_collisions, "Collision overlay")
+                    .tip("Outline every pair of parts whose bodies run into each other");
+                kit::checkbox(ui, &mut self.settings.viewport.show_hints, "Mouse hints")
+                    .tip("The line along the bottom of the viewport saying what the mouse does here");
             });
-            ui.separator();
+            kit::separator(ui);
             for command in [Command::ToggleContext, Command::ToggleInspector] {
                 if self.command_item(ui, command) {
                     self.run(command);
                     ui.close();
                 }
             }
-            ui.separator();
+            kit::separator(ui);
             chrome.live(ui, |ui| {
                 for preset in litor_photo::CameraPreset::ALL {
-                    if ui.button(preset.label()).clicked() {
+                    if kit::button(ui, preset.label()).clicked() {
                         self.apply_camera_preset(preset);
                         ui.close();
                     }
                 }
             });
-            ui.separator();
+            kit::separator(ui);
             let mut diagnostics = false;
             chrome.live(ui, |ui| {
                 diagnostics = self.command_item(ui, Command::Diagnostics);
@@ -1364,8 +1298,8 @@ impl LitorApp {
 
     /// Where to find out how the rest works.
     fn help_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Help", |ui| {
-            if ui.button("Getting started").clicked() {
+        kit::menu_button(ui, "Help", |ui| {
+            if kit::button(ui, "Getting started").clicked() {
                 self.welcome_open = true;
                 ui.close();
             }
@@ -1375,7 +1309,7 @@ impl LitorApp {
                     ui.close();
                 }
             }
-            ui.separator();
+            kit::separator(ui);
             for tab in Tab::ALL {
                 if self.command_item(ui, Command::Mode(tab)) {
                     self.run(Command::Mode(tab));
@@ -1558,30 +1492,31 @@ impl LitorApp {
     fn recovery_window(&mut self, ctx: &egui::Context) {
         let Some(found) = self.recovery.clone() else { return };
         let mut choice: Option<u8> = None;
-        egui::Window::new("Litor closed unexpectedly")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.label(format!(
-                    "There is unsaved work from the last session: '{}', {} parts.",
-                    found.name,
-                    thousands(found.parts as u64)
-                ));
+        // Asked until answered: Escape and a click outside do not count as
+        // an answer, because every answer here does something to the work.
+        let mut open = true;
+        ultima_egui::Dialog::new("litor.recovery", "Litor closed unexpectedly")
+            .description(format!(
+                "There is unsaved work from the last session: '{}', {} parts.",
+                found.name,
+                thousands(found.parts as u64)
+            ))
+            .dismissible(false)
+            .show(ctx, &mut open, |ui| {
+                kit::dialog_body(ui);
                 if let Some(doc) = &found.document {
                     ui.label(RichText::new(doc).color(MUTED).size(crate::theme::text::LABEL));
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Recover").clicked() {
+                // Right to left: the one to press is the one at the edge.
+                ultima_egui::dialog_footer(ui, |ui| {
+                    if ui.add(kit::Button::new("Recover").primary()).clicked() {
                         choice = Some(0);
                     }
-                    if ui.button("Discard").clicked() {
+                    if kit::button(ui, "Discard").clicked() {
                         choice = Some(1);
                     }
-                    if ui
-                        .button("Keep for later")
-                        .on_hover_text("Put it aside without opening it, and stop asking")
+                    if kit::button(ui, "Keep for later")
+                        .tip("Put it aside without opening it, and stop asking")
                         .clicked()
                     {
                         choice = Some(2);
@@ -1623,33 +1558,33 @@ impl LitorApp {
         let Some(pending) = self.confirm.clone() else { return };
         let mut answered: Option<bool> = None;
         let mut cancelled = false;
-        egui::Window::new("Unsaved changes")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                let where_to = match &self.document {
-                    Some(path) => format!("'{}'", path.display()),
-                    None => "this model".to_owned(),
-                };
-                ui.label(format!(
-                    "You have changes to {where_to} that are not saved. Save them before you \
-                     {}?",
-                    pending.describe()
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Save").clicked() {
+        let where_to = match &self.document {
+            Some(path) => format!("'{}'", path.display()),
+            None => "this model".to_owned(),
+        };
+        // Escape is Cancel; a stray click outside is not an answer.
+        let mut open = true;
+        ultima_egui::Dialog::new("litor.confirm", "Unsaved changes")
+            .description(format!(
+                "You have changes to {where_to} that are not saved. Save them before you {}?",
+                pending.describe()
+            ))
+            .dismissible(false)
+            .show(ctx, &mut open, |ui| {
+                kit::dialog_body(ui);
+                ultima_egui::dialog_footer(ui, |ui| {
+                    if ui.add(kit::Button::new("Save").primary()).clicked() {
                         answered = Some(true);
                     }
-                    if ui.button("Discard").clicked() {
+                    if ui.add(kit::Button::new("Discard").danger()).clicked() {
                         answered = Some(false);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if kit::button(ui, "Cancel").clicked() {
                         cancelled = true;
                     }
                 });
             });
+        cancelled |= !open;
         if cancelled {
             self.confirm = None;
             return;
@@ -2236,40 +2171,16 @@ impl LitorApp {
         self.results_key = Some(key);
     }
 
-    /// A search box shaped like the design's: one raised pill with the lens
-    /// inside it, rather than egui's framed field with a separate button.
+    /// Ultima's search field: the lens in front, the hint inside.
     ///
     /// Also the Korean IME probe called for in v0.2 §10.3 — type into it.
     /// Hangul only appears at all because `theme.rs` bundles a face that has
     /// it; egui's own draws every syllable as an empty box.
     fn search_box(&mut self, ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), 28.0),
-            egui::Sense::hover(),
-        );
-        ui.painter().rect_filled(rect, theme::radius::CARD, theme::RAISED);
-        let inner = rect.shrink2(egui::vec2(theme::space::SM, 0.0));
-        let lens = egui::Rect::from_center_size(
-            egui::pos2(inner.right() - theme::metric::ICON / 2.0, inner.center().y),
-            egui::Vec2::splat(theme::metric::ICON),
-        );
-        Icon::Search.paint(ui.painter(), lens, theme::INK_MUTED, 1.0);
-        let field = egui::Rect::from_min_max(
-            inner.min,
-            egui::pos2(lens.left() - theme::space::XS, inner.max.y),
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(field)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.search)
-                        .frame(egui::Frame::NONE)
-                        .hint_text("searching parts")
-                        .desired_width(f32::INFINITY),
-                );
-            },
+        ui.add(
+            ultima_egui::TextInput::new(&mut self.search)
+                .leading_icon(ultima_egui::icons::SEARCH)
+                .hint("Search name or part number…"),
         );
     }
 
@@ -2442,7 +2353,7 @@ impl LitorApp {
                         pick_part = Some(*id);
                     }
                     if unofficial {
-                        row.on_hover_text(
+                        row.tip(
                             "Not in the official LDraw library — supplied by another \
                              parts library on this machine",
                         );
@@ -2487,7 +2398,7 @@ impl LitorApp {
                 theme::row(ui, &label, Some(theme::RAISED), None, Some(chevron))
             })
             .inner;
-        if response.on_hover_text(hint).clicked() {
+        if response.tip(hint).clicked() {
             state.toggle(ui);
         }
         state.store(ui.ctx());
@@ -2524,16 +2435,14 @@ impl LitorApp {
         // Settings ▸ Parts & Colors.
         self.chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .selectable_label(!self.color_filter_model, "All")
-                    .on_hover_text("Every colour the part can take")
+                if kit::selectable_label(ui, !self.color_filter_model, "All")
+                    .tip("Every colour the part can take")
                     .clicked()
                 {
                     self.color_filter_model = false;
                 }
-                if ui
-                    .selectable_label(self.color_filter_model, format!("Model ({})", used.len()))
-                    .on_hover_text("Only the colours already in this model")
+                if kit::selectable_label(ui, self.color_filter_model, format!("Model ({})", used.len()))
+                    .tip("Only the colours already in this model")
                     .clicked()
                 {
                     self.color_filter_model = true;
@@ -2607,13 +2516,13 @@ impl LitorApp {
                     format!("{} ({count})", group.label())
                 }
             };
-            egui::ComboBox::from_id_salt("color_group")
+            kit::ComboBox::from_id_salt("color_group")
                 .selected_text(RichText::new(selected).size(crate::theme::text::LABEL))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.color_group, None, format!("All ({total})"));
+                    kit::selectable_value(ui, &mut self.color_group, None, format!("All ({total})"));
                     for (group, count) in &groups {
-                        ui.selectable_value(
+                        kit::selectable_value(ui, 
                             &mut self.color_group,
                             Some(*group),
                             format!("{} ({count})", group.label()),
@@ -2638,7 +2547,7 @@ impl LitorApp {
                     }
                     let response =
                         swatch(ui, entry.rgb, entry.alpha, entry.code == active, 20.0);
-                    if response.on_hover_text(entry.tooltip()).clicked() {
+                    if response.tip(entry.tooltip()).clicked() {
                         pick_color = Some(entry.code);
                     }
                 }
@@ -2660,9 +2569,8 @@ impl LitorApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).color(MUTED).size(theme::text::LABEL));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .small_button("Settings")
-                    .on_hover_text("Preferences for this panel")
+                if kit::small_button(ui, "Settings")
+                    .tip("Preferences for this panel")
                     .clicked()
                 {
                     self.settings_window.open = true;
@@ -2683,12 +2591,12 @@ impl LitorApp {
         self.panel_header(ui, "steps", ui::settings::Section::Steps);
 
         self.chrome.live(ui, |ui| {
-            egui::ComboBox::from_id_salt("step_view")
+            kit::ComboBox::from_id_salt("step_view")
                 .selected_text(RichText::new(self.step_view.label()).size(crate::theme::text::LABEL))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     for view in StepView::ALL {
-                        ui.selectable_value(&mut self.step_view, view, view.label());
+                        kit::selectable_value(ui, &mut self.step_view, view, view.label());
                     }
                 });
         });
@@ -2771,7 +2679,7 @@ impl LitorApp {
         let mut action: Option<StepAction> = None;
         self.chrome.live(ui, |ui| {
             if theme::outlined_button(ui, ultima_egui::icons::PLUS, "add step")
-                .on_hover_text("Add a step at the end")
+                .tip("Add a step at the end")
                 .clicked()
             {
                 action = Some(StepAction::Add);
@@ -2779,25 +2687,25 @@ impl LitorApp {
             ui.add_space(theme::space::XS);
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(steps.len() > 1, egui::Button::new("Remove"))
-                    .on_hover_text("Remove this step — its parts move to the one beside it")
-                    .on_disabled_hover_text("A model keeps at least one step")
+                    .add_enabled(steps.len() > 1, kit::Button::new("Remove"))
+                    .tip("Remove this step — its parts move to the one beside it")
+                    .disabled_tip("A model keeps at least one step")
                     .clicked()
                 {
                     action = Some(StepAction::Remove);
                 }
                 if ui
-                    .add_enabled(index > 0, egui::Button::new("Up"))
-                    .on_hover_text("Move this step one earlier")
-                    .on_disabled_hover_text("Already the first step")
+                    .add_enabled(index > 0, kit::Button::new("Up"))
+                    .tip("Move this step one earlier")
+                    .disabled_tip("Already the first step")
                     .clicked()
                 {
                     action = Some(StepAction::MoveUp);
                 }
                 if ui
-                    .add_enabled(index < last, egui::Button::new("Down"))
-                    .on_hover_text("Move this step one later")
-                    .on_disabled_hover_text("Already the last step")
+                    .add_enabled(index < last, kit::Button::new("Down"))
+                    .tip("Move this step one later")
+                    .disabled_tip("Already the last step")
                     .clicked()
                 {
                     action = Some(StepAction::MoveDown);
@@ -2822,7 +2730,7 @@ impl LitorApp {
         self.chrome.live(ui, |ui| {
             if ui
                 .add(
-                    egui::TextEdit::singleline(&mut self.step_name)
+                    kit::TextEdit::singleline(&mut self.step_name)
                         .hint_text("Step name")
                         .desired_width(f32::INFINITY),
                 )
@@ -2853,7 +2761,7 @@ impl LitorApp {
                 if ui
                     .add_sized(
                         [ui.available_width(), 22.0],
-                        egui::Button::new("Move selection to this step"),
+                        kit::Button::new("Move selection to this step"),
                     )
                     .clicked()
                 {
@@ -3062,33 +2970,33 @@ impl LitorApp {
     fn placement_section(&mut self, ui: &mut egui::Ui) {
         ui::section(ui, "placement");
         self.chrome.live(ui, |ui| {
-            ui.checkbox(&mut self.settings.build.snap, "Snap to connectors")
-                .on_hover_text("Seat the part on connectors — studs, pins, axle holes");
+            kit::checkbox(ui, &mut self.settings.build.snap, "Snap to connectors")
+                .tip("Seat the part on connectors — studs, pins, axle holes");
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Collision").color(MUTED).size(theme::text::LABEL));
                 // The policy that actually decides is three-state.
                 let policy = &mut self.settings.build.collision;
-                egui::ComboBox::from_id_salt("litor.collision")
+                kit::ComboBox::from_id_salt("litor.collision")
                     .selected_text(policy.label())
                     .width(ui.available_width())
                     .show_ui(ui, |ui| {
                         for option in crate::settings::Collision::ALL {
-                            ui.selectable_value(policy, option, option.label());
+                            kit::selectable_value(ui, policy, option, option.label());
                         }
                     })
                     .response
-                    .on_hover_text("What happens when a part would land inside another");
+                    .tip("What happens when a part would land inside another");
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.settings.viewport.show_grid, "Grid");
+                kit::checkbox(ui, &mut self.settings.viewport.show_grid, "Grid");
                 // `nudge_step` reads this: how far an arrow key moves a part.
                 ui.add(
-                    egui::DragValue::new(&mut self.settings.build.grid_studs)
+                    kit::DragValue::new(&mut self.settings.build.grid_studs)
                         .range(0.25..=8.0)
                         .speed(0.25)
                         .suffix(" stud"),
                 )
-                .on_hover_text("How far an arrow key moves a part");
+                .tip("How far an arrow key moves a part");
             });
         });
     }
@@ -3100,13 +3008,13 @@ impl LitorApp {
         let mut rotate = false;
         self.chrome.live(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                rotate = ui.button("Rotate").on_hover_text("A quarter turn · R, Shift+R the other way").clicked();
+                rotate = kit::button(ui, "Rotate").tip("A quarter turn · R, Shift+R the other way").clicked();
                 for command in [Command::Duplicate, Command::Replace, Command::Hide, Command::Isolate, Command::Delete] {
                     if self.command_button(ui, command) {
                         pressed = Some(command);
                     }
                 }
-                ui.menu_button("Mirror", |ui| {
+                kit::menu_button(ui, "Mirror", |ui| {
                     for axis in command::Axis::ALL {
                         for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
                             if self.command_item(ui, command) {
@@ -3117,7 +3025,7 @@ impl LitorApp {
                     }
                 })
                 .response
-                .on_hover_text("Mirror the selection across a plane through its centre");
+                .tip("Mirror the selection across a plane through its centre");
             });
         });
         if rotate {
@@ -3153,7 +3061,7 @@ impl LitorApp {
         ui.horizontal(|ui| {
             let cell = |ui: &mut egui::Ui, text: String| {
                 ui.label(RichText::new(text).monospace().size(crate::theme::text::LABEL).color(MUTED));
-                ui.separator();
+                kit::separator(ui);
             };
             ui.add_space(4.0);
             // What UI_STRUCTURE §12 has each mode say: the state of the work,
@@ -3283,9 +3191,8 @@ impl LitorApp {
             })
             .response
             .interact(egui::Sense::click())
-            .on_hover_text("Click for the earlier messages");
-        egui::Popup::menu(&response).id(egui::Id::unique("litor.status.log")).show(|ui| {
-            ui.set_min_width(360.0);
+            .tip("Click for the earlier messages");
+        ultima_egui::dropdown_menu(&response, 400.0, |ui| {
             for entry in self.status_log.iter() {
                 let colour = if entry.kind == Kind::Error { theme::BAD } else { theme::INK };
                 ui.horizontal(|ui| {
@@ -3464,12 +3371,12 @@ impl LitorApp {
             return;
         }
         let mut done = false;
-        egui::Window::new("Getting started")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(380.0)
-            .show(ctx, |ui| {
+        let mut open = true;
+        ultima_egui::Dialog::new("litor.welcome", "Getting started")
+            .size(ultima_egui::DialogSize::Md)
+            .show(ctx, &mut open, |ui| {
+                kit::dialog_body(ui);
+                ui.spacing_mut().item_spacing.y = theme::space::SM;
                 for (head, line) in WELCOME {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(*head).size(theme::text::BODY).color(theme::INK));
@@ -3477,17 +3384,18 @@ impl LitorApp {
                     });
                     ui.add_space(theme::space::XS);
                 }
-                ui.add_space(theme::space::SM);
-                ui.horizontal(|ui| {
-                    done = ui.button("Got it").clicked();
-                    if ui.button("Keyboard and mouse…").clicked() {
+                ui.label(RichText::new("Help, Getting started shows this again.").size(theme::text::LABEL).color(MUTED));
+                ultima_egui::dialog_footer(ui, |ui| {
+                    if ui.add(kit::Button::new("Got it").primary()).clicked() {
+                        done = true;
+                    }
+                    if kit::button(ui, "Keyboard and mouse…").clicked() {
                         self.help_open = true;
                         done = true;
                     }
                 });
-                ui.label(RichText::new("Help, Getting started shows this again.").size(theme::text::LABEL).color(MUTED));
             });
-        if done || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if done || !open {
             self.welcome_open = false;
             self.settings.general.seen_welcome = true;
         }
@@ -5242,7 +5150,7 @@ impl LitorApp {
                 self.chrome.planned(ui, Tier::P1, |ui| {
                     let _ = ui.add_sized(
                         [ui.available_width(), 22.0],
-                        egui::Button::new("Import collection"),
+                        kit::Button::new("Import collection"),
                     );
                     ui::kv_pending(ui, "Owned");
                     ui::kv_pending(ui, "Needed");
@@ -5436,16 +5344,14 @@ impl LitorApp {
                     .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            frame = ui
-                                .button("Frame all")
-                                .on_hover_text("Turn the camera so every instance is in the picture")
+                            frame = kit::button(ui, "Frame all")
+                                .tip("Turn the camera so every instance is in the picture")
                                 .clicked();
-                            lock_changed = ui
-                                .checkbox(&mut self.stage.camera_locked, "Camera lock")
-                                .on_hover_text("The camera stays put while poses and colours change")
+                            lock_changed = kit::checkbox(ui, &mut self.stage.camera_locked, "Camera lock")
+                                .tip("The camera stays put while poses and colours change")
                                 .changed();
-                            ui.checkbox(&mut self.scene.guides.thirds, "Guides")
-                                .on_hover_text("Rule of thirds over the photograph");
+                            kit::checkbox(ui, &mut self.scene.guides.thirds, "Guides")
+                                .tip("Rule of thirds over the photograph");
                         });
                     });
             });
@@ -5486,29 +5392,29 @@ impl LitorApp {
                             if placing {
                                 let name = &self.catalog.part(self.active_part).name;
                                 ui.label(RichText::new(format!("Placing {name}")).color(theme::INK).size(theme::text::BODY));
-                                ui.separator();
-                                rotate = ui.button("Rotate").on_hover_text("R · Shift+R the other way").clicked();
-                                ui.checkbox(&mut self.settings.build.snap, "Snap")
-                                    .on_hover_text("Seat the part on connectors");
-                                stop = ui.button("Stop").on_hover_text("Put the part down · Esc").clicked();
+                                kit::separator(ui);
+                                rotate = kit::button(ui, "Rotate").tip("R · Shift+R the other way").clicked();
+                                kit::checkbox(ui, &mut self.settings.build.snap, "Snap")
+                                    .tip("Seat the part on connectors");
+                                stop = kit::button(ui, "Stop").tip("Put the part down · Esc").clicked();
                             } else {
                                 let n = self.selection.len();
                                 ui.label(RichText::new(format!("{n} selected")).color(theme::INK).size(theme::text::BODY));
-                                ui.separator();
-                                rotate = ui.button("Rotate").on_hover_text("R · Shift+R the other way").clicked();
+                                kit::separator(ui);
+                                rotate = kit::button(ui, "Rotate").tip("R · Shift+R the other way").clicked();
                                 for command in [Command::Duplicate, Command::Hide] {
                                     if self.command_button(ui, command) {
                                         pressed = Some(command);
                                     }
                                 }
-                                ui.menu_button("More", |ui| {
+                                kit::menu_button(ui, "More", |ui| {
                                     for command in [Command::Isolate, Command::Replace, Command::Delete] {
                                         if self.command_item(ui, command) {
                                             pressed = Some(command);
                                             ui.close();
                                         }
                                     }
-                                    ui.separator();
+                                    kit::separator(ui);
                                     for axis in command::Axis::ALL {
                                         for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
                                             if self.command_item(ui, command) {
@@ -5519,7 +5425,7 @@ impl LitorApp {
                                     }
                                 })
                                 .response
-                                .on_hover_text("Isolate, replace, delete, mirror");
+                                .tip("Isolate, replace, delete, mirror");
                             }
                         });
                     });
@@ -5811,7 +5717,7 @@ fn grid_label(pos: litor_model::Pos) -> String {
 fn kv_explained(ui: &mut egui::Ui, key: &str, value: &str, why: &str) {
     let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
     ui.interact(rect, ui.scope_id().with(("litor.kv", key)), egui::Sense::hover())
-        .on_hover_text(why);
+        .tip(why);
 }
 
 fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
@@ -6022,8 +5928,8 @@ mod tests {
 
     #[test]
     fn the_glyph_check_would_catch_the_bug_it_was_written_for() {
-        assert_eq!(undrawable("ui.button(\"\u{ff0b}\")"), vec!['\u{ff0b}']);
-        assert_eq!(undrawable("ui.button(\"\u{25b2}\")"), vec!['\u{25b2}']);
+        assert_eq!(undrawable("kit::button(ui, \"\u{ff0b}\")"), vec!['\u{ff0b}']);
+        assert_eq!(undrawable("kit::button(ui, \"\u{25b2}\")"), vec!['\u{25b2}']);
         // And it must not flag what the font does have, nor anything outside
         // a string: comments are for us, not for the screen.
         assert!(undrawable("ui.label(\"1 · 2 × 3\")").is_empty());
@@ -6124,8 +6030,8 @@ mod tests {
 
     #[test]
     fn a_greyed_out_control_says_why() {
-        // egui shows no ordinary tooltip on a disabled widget, so a control
-        // that can be greyed out without `on_disabled_hover_text` is a dead
+        // No ordinary tooltip shows on a disabled widget, so a control that
+        // can be greyed out without `disabled_tip` (`ui::kit::Tip`) is a dead
         // button with no explanation — the commonest complaint of the GUI
         // test pass.
         for (name, source) in UI_SOURCES {
@@ -6142,7 +6048,7 @@ mod tests {
                     .unwrap_or(rest.len());
                 let line = source[..at].lines().count();
                 assert!(
-                    rest[..end].contains("on_disabled_hover_text"),
+                    rest[..end].contains("disabled_tip("),
                     "{name}:{line} can be greyed out without saying why"
                 );
             }

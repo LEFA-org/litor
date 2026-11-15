@@ -2,6 +2,7 @@
 //! app cost, what is on the GPU, and a report to copy — the app side of
 //! `crate::diagnostics`.
 
+use crate::ui::kit::{self, Tip};
 use egui::RichText;
 
 use super::LitorApp;
@@ -114,9 +115,9 @@ impl LitorApp {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                copy = ui.button("Copy report").on_hover_text("As text, to paste into an issue").clicked();
-                save = ui.button("Save report…").clicked();
-                reset = ui.button("Reset").on_hover_text("Forget the frames and timings so far").clicked();
+                copy = kit::button(ui, "Copy report").tip("As text, to paste into an issue").clicked();
+                save = kit::button(ui, "Save report…").clicked();
+                reset = kit::button(ui, "Reset").tip("Forget the frames and timings so far").clicked();
             });
         });
         self.diag.open = open;

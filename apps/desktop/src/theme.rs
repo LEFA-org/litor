@@ -132,13 +132,8 @@ pub mod text {
 pub mod metric {
     use ultima_egui::tokens::foundation as fd;
 
-    /// The mode rail down the left edge. Wide enough for each mode's name
-    /// under its mark.
-    pub const RAIL: f32 = 64.0;
-    /// One mode in the rail: its mark and its name.
-    pub const RAIL_TAB: f32 = 48.0;
-    /// An icon button in the rail.
-    pub const RAIL_BUTTON: f32 = fd::SIZE_CONTROL_SM;
+    /// The mode rail down the left edge: Ultima's rail width.
+    pub const RAIL: f32 = fd::LAYOUT_RAIL;
     /// Either dock. Ultima's body text is 14, so the dock is wider than the
     /// 200 it was at 12.
     pub const DOCK: f32 = 240.0;

@@ -5,6 +5,7 @@
 //! cannot do anything yet are drawn with the same "not wired up" marking the
 //! rest of the shell uses, so the window never implies more than it does.
 
+use crate::ui::kit::{self, Tip};
 use egui::RichText;
 
 use super::{Chrome, MUTED, Tier};
@@ -85,10 +86,10 @@ pub fn show(
                 ui.vertical(|ui| {
                     ui.set_width(140.0);
                     for section in Section::ALL {
-                        ui.selectable_value(&mut window.section, section, section.label());
+                        kit::selectable_value(ui, &mut window.section, section, section.label());
                     }
                 });
-                ui.separator();
+                kit::separator(ui);
                 ui.vertical(|ui| {
                     ui.set_min_width(420.0);
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -130,7 +131,7 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
         ui.label("Where Save As starts looking");
         changed |= ui
             .add(
-                egui::TextEdit::singleline(&mut settings.general.project_directory)
+                kit::TextEdit::singleline(&mut settings.general.project_directory)
                     .hint_text("Leave empty for your documents folder")
                     .desired_width(ui.available_width()),
             )
@@ -145,9 +146,9 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
     chrome.planned(ui, Tier::P2, |ui| {
         let mut theme = 2;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut theme, 0, "System");
-            ui.selectable_value(&mut theme, 1, "Light");
-            ui.selectable_value(&mut theme, 2, "Dark");
+            kit::selectable_value(ui, &mut theme, 0, "System");
+            kit::selectable_value(ui, &mut theme, 1, "Light");
+            kit::selectable_value(ui, &mut theme, 2, "Dark");
         });
     });
     chrome.live(ui, |ui| {
@@ -155,9 +156,8 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
         ui.horizontal_wrapped(|ui| {
             let current = (settings.general.ui_scale() * 100.0).round() as u32;
             for percent in crate::settings::General::UI_SCALES {
-                if ui
-                    .selectable_label(current == percent, format!("{percent}%"))
-                    .on_hover_text("Everything larger or smaller: text, controls and panels")
+                if kit::selectable_label(ui, current == percent, format!("{percent}%"))
+                    .tip("Everything larger or smaller: text, controls and panels")
                     .clicked()
                 {
                     settings.general.ui_scale_percent = percent;
@@ -170,8 +170,8 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
     heading(ui, "STARTUP");
     chrome.planned(ui, Tier::P1, |ui| {
         let mut restore = false;
-        ui.checkbox(&mut restore, "Restore previous project");
-        ui.checkbox(&mut restore, "Open last used workspace");
+        kit::checkbox(ui, &mut restore, "Restore previous project");
+        kit::checkbox(ui, &mut restore, "Open last used workspace");
     });
     changed
 }
@@ -181,17 +181,15 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     let b = &mut settings.build;
 
     heading(ui, "PLACEMENT");
-    changed |= ui.checkbox(&mut b.snap, "Snap parts to connectors").changed();
-    changed |= ui
-        .checkbox(&mut b.rotate_to_connector, "Turn the part to meet a connector")
-        .on_hover_text(
+    changed |= kit::checkbox(ui, &mut b.snap, "Snap parts to connectors").changed();
+    changed |= kit::checkbox(ui, &mut b.rotate_to_connector, "Turn the part to meet a connector")
+        .tip(
             "Off, a part is only placed where the rotation you chose already \
              fits. On, it may turn itself — which is the only way a pin enters \
              a sideways hole.",
         )
         .changed();
-    changed |= ui
-        .checkbox(&mut b.fallback_to_grid, "Fall back to the grid when nothing is in reach")
+    changed |= kit::checkbox(ui, &mut b.fallback_to_grid, "Fall back to the grid when nothing is in reach")
         .changed();
 
     heading(ui, "GRID");
@@ -203,7 +201,7 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
             } else {
                 format!("{step} st")
             };
-            if ui.selectable_label((b.grid_studs - step).abs() < 0.001, label).clicked() {
+            if kit::selectable_label(ui, (b.grid_studs - step).abs() < 0.001, label).clicked() {
                 b.grid_studs = step;
                 changed = true;
             }
@@ -212,7 +210,7 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     ui.horizontal(|ui| {
         ui.label("Vertical step");
         for (plates, label) in [(1, "1 plate"), (3, "1 brick")] {
-            if ui.selectable_label(b.grid_plates == plates, label).clicked() {
+            if kit::selectable_label(ui, b.grid_plates == plates, label).clicked() {
                 b.grid_plates = plates;
                 changed = true;
             }
@@ -222,7 +220,7 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
 
     heading(ui, "COLLISION");
     for policy in Collision::ALL {
-        changed |= ui.radio_value(&mut b.collision, policy, policy.label()).changed();
+        changed |= kit::radio_value(ui, &mut b.collision, policy, policy.label()).changed();
     }
     note(ui, "Collision checking used to be on with no way to turn it off.");
 
@@ -231,7 +229,7 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
         let mut step = 0;
         ui.horizontal(|ui| {
             for (index, label) in ["90°", "45°", "5°", "1°"].into_iter().enumerate() {
-                ui.selectable_value(&mut step, index, label);
+                kit::selectable_value(ui, &mut step, index, label);
             }
         });
     });
@@ -256,11 +254,11 @@ fn build(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     chrome.planned(ui, Tier::P1, |ui| {
         let mut local = false;
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut local, false, "Global");
-            ui.selectable_value(&mut local, true, "Local");
+            kit::selectable_value(ui, &mut local, false, "Global");
+            kit::selectable_value(ui, &mut local, true, "Local");
         });
         let mut size = 100.0;
-        ui.add(egui::Slider::new(&mut size, 50.0..=200.0).suffix("%").text("size"));
+        ui.add(kit::Slider::new(&mut size, 50.0..=200.0).suffix("%").text("size"));
     });
     changed
 }
@@ -270,29 +268,26 @@ fn parts(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     let p = &mut settings.parts;
 
     heading(ui, "COLORS");
-    changed |= ui
-        .checkbox(&mut p.only_part_colors, "Only show colours produced for the selected part")
+    changed |= kit::checkbox(ui, &mut p.only_part_colors, "Only show colours produced for the selected part")
         .changed();
-    changed |= ui
-        .checkbox(&mut p.prioritise_model_colors, "Put colours already in the model first")
+    changed |= kit::checkbox(ui, &mut p.prioritise_model_colors, "Put colours already in the model first")
         .changed();
     ui.horizontal(|ui| {
         ui.label("Group by");
         for grouping in ColorGrouping::ALL {
-            changed |= ui
-                .selectable_value(&mut p.grouping, grouping, grouping.label())
+            changed |= kit::selectable_value(ui, &mut p.grouping, grouping, grouping.label())
                 .changed();
         }
     });
     chrome.planned(ui, Tier::P2, |ui| {
         let mut hue = false;
-        ui.checkbox(&mut hue, "Group by hue");
+        kit::checkbox(ui, &mut hue, "Group by hue");
     });
 
     ui.add_space(4.0);
     ui.label(RichText::new("When availability is unknown").size(crate::theme::text::BODY));
     for policy in UnknownColors::ALL {
-        changed |= ui.radio_value(&mut p.unknown_colors, policy, policy.label()).changed();
+        changed |= kit::radio_value(ui, &mut p.unknown_colors, policy, policy.label()).changed();
     }
     note(
         ui,
@@ -301,9 +296,9 @@ fn parts(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     );
 
     heading(ui, "RESULTS");
-    changed |= ui.checkbox(&mut p.show_thumbnail, "Thumbnail").changed();
-    changed |= ui.checkbox(&mut p.show_number, "Part number").changed();
-    changed |= ui.checkbox(&mut p.show_name, "Name").changed();
+    changed |= kit::checkbox(ui, &mut p.show_thumbnail, "Thumbnail").changed();
+    changed |= kit::checkbox(ui, &mut p.show_number, "Part number").changed();
+    changed |= kit::checkbox(ui, &mut p.show_name, "Name").changed();
     note(
         ui,
         "The browser lists every match. There is no cap to raise: only the \
@@ -317,28 +312,27 @@ fn viewport(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
     let v = &mut settings.viewport;
 
     heading(ui, "APPEARANCE");
-    changed |= ui.checkbox(&mut v.show_grid, "Show grid").changed();
-    changed |= ui.checkbox(&mut v.show_edges, "Show part outlines").changed();
-    changed |= ui.checkbox(&mut v.show_centre_of_mass, "Show centre of mass").changed();
+    changed |= kit::checkbox(ui, &mut v.show_grid, "Show grid").changed();
+    changed |= kit::checkbox(ui, &mut v.show_edges, "Show part outlines").changed();
+    changed |= kit::checkbox(ui, &mut v.show_centre_of_mass, "Show centre of mass").changed();
     note(ui, "The View menu toggles these as you work; this is where they start.");
 
     heading(ui, "SELECTION");
-    changed |= ui.checkbox(&mut v.highlight_hovered, "Highlight the part under the cursor").changed();
-    changed |= ui.checkbox(&mut v.highlight_selected, "Highlight the selected part").changed();
+    changed |= kit::checkbox(ui, &mut v.highlight_hovered, "Highlight the part under the cursor").changed();
+    changed |= kit::checkbox(ui, &mut v.highlight_selected, "Highlight the selected part").changed();
 
     heading(ui, "GHOST");
     changed |= ui
-        .add(egui::Slider::new(&mut v.ghost_opacity, 0.1..=1.0).text("placement preview"))
+        .add(kit::Slider::new(&mut v.ghost_opacity, 0.1..=1.0).text("placement preview"))
         .changed();
     changed |= ui
-        .add(egui::Slider::new(&mut v.future_opacity, 0.05..=0.6).text("future steps"))
+        .add(kit::Slider::new(&mut v.future_opacity, 0.05..=0.6).text("future steps"))
         .changed();
 
     heading(ui, "PERFORMANCE");
-    changed |= ui
-        .checkbox(&mut v.dynamic_resolution, "Lower the resolution while frames are slow")
+    changed |= kit::checkbox(ui, &mut v.dynamic_resolution, "Lower the resolution while frames are slow")
         .changed();
-    changed |= ui.checkbox(&mut v.show_collisions, "Outline colliding parts").changed();
+    changed |= kit::checkbox(ui, &mut v.show_collisions, "Outline colliding parts").changed();
     note(
         ui,
         "Parts out of view are never drawn, and far away ones are drawn with \
@@ -353,25 +347,25 @@ fn steps(ui: &mut egui::Ui, settings: &mut Settings) -> bool {
 
     heading(ui, "FUTURE STEPS");
     for future in FutureSteps::ALL {
-        changed |= ui.radio_value(&mut s.future, future, future.label()).changed();
+        changed |= kit::radio_value(ui, &mut s.future, future, future.label()).changed();
     }
     note(ui, "Applies when the panel is showing the model through a step.");
 
     heading(ui, "WHEN ADDING A PART");
     for add in AddTo::ALL {
-        changed |= ui.radio_value(&mut s.add_to, add, add.label()).changed();
+        changed |= kit::radio_value(ui, &mut s.add_to, add, add.label()).changed();
     }
 
     heading(ui, "REVIEW");
-    changed |= ui.checkbox(&mut s.highlight_new, "Highlight what each step adds").changed();
+    changed |= kit::checkbox(ui, &mut s.highlight_new, "Highlight what each step adds").changed();
     changed |= ui
-        .add(egui::Slider::new(&mut s.playback_seconds, 0.2..=5.0).suffix(" s").text("playback, per step"))
+        .add(kit::Slider::new(&mut s.playback_seconds, 0.2..=5.0).suffix(" s").text("playback, per step"))
         .changed();
-    changed |= ui.checkbox(&mut s.playback_loop, "Loop playback").changed();
+    changed |= kit::checkbox(ui, &mut s.playback_loop, "Loop playback").changed();
 
     heading(ui, "INFORMATION");
-    changed |= ui.checkbox(&mut s.show_part_count, "Part count per step").changed();
-    changed |= ui.checkbox(&mut s.show_cumulative, "Parts and weight so far").changed();
+    changed |= kit::checkbox(ui, &mut s.show_part_count, "Part count per step").changed();
+    changed |= kit::checkbox(ui, &mut s.show_cumulative, "Parts and weight so far").changed();
     changed
 }
 
@@ -383,22 +377,22 @@ fn analyze(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
     ui.horizontal(|ui| {
         ui.label("Length");
         for unit in Length::ALL {
-            changed |= ui.selectable_value(&mut a.length, unit, unit.label()).changed();
+            changed |= kit::selectable_value(ui, &mut a.length, unit, unit.label()).changed();
         }
     });
     ui.horizontal(|ui| {
         ui.label("Weight");
         for unit in Weight::ALL {
-            changed |= ui.selectable_value(&mut a.weight, unit, unit.label()).changed();
+            changed |= kit::selectable_value(ui, &mut a.weight, unit, unit.label()).changed();
         }
     });
     note(ui, "Balance margin is always in millimetres; it is a tolerance, not a size.");
 
     heading(ui, "OVERLAYS");
-    ui.checkbox(&mut settings.viewport.show_centre_of_mass, "Centre of mass and support polygon");
+    kit::checkbox(ui, &mut settings.viewport.show_centre_of_mass, "Centre of mass and support polygon");
     chrome.planned(ui, Tier::P1, |ui| {
         let mut on = false;
-        ui.checkbox(&mut on, "Highlight disconnected groups");
+        kit::checkbox(ui, &mut on, "Highlight disconnected groups");
     });
     changed
 }
@@ -411,7 +405,7 @@ fn photo(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
         ui.label("Save to");
         changed |= ui
             .add(
-                egui::TextEdit::singleline(&mut settings.photo.directory)
+                kit::TextEdit::singleline(&mut settings.photo.directory)
                     .hint_text("~/Pictures/Litor")
                     .desired_width(260.0),
             )
@@ -423,9 +417,8 @@ fn photo(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     );
 
     chrome.live(ui, |ui| {
-        changed |= ui
-            .checkbox(&mut settings.photo.ask_where, "Ask where to save every photo")
-            .on_hover_text("Off, the generated name goes into the folder above")
+        changed |= kit::checkbox(ui, &mut settings.photo.ask_where, "Ask where to save every photo")
+            .tip("Off, the generated name goes into the folder above")
             .changed();
     });
     note(
@@ -438,9 +431,9 @@ fn photo(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
     heading(ui, "RENDERING");
     chrome.planned(ui, Tier::P1, |ui| {
         let mut on = false;
-        ui.checkbox(&mut on, "Ambient occlusion");
-        ui.checkbox(&mut on, "High quality shadows");
-        ui.checkbox(&mut on, "Transparent background");
+        kit::checkbox(ui, &mut on, "Ambient occlusion");
+        kit::checkbox(ui, &mut on, "High quality shadows");
+        kit::checkbox(ui, &mut on, "Transparent background");
     });
     changed
 }
@@ -462,7 +455,7 @@ fn input(ui: &mut egui::Ui, chrome: &Chrome) -> bool {
 
     heading(ui, "REBINDING");
     chrome.planned(ui, Tier::P1, |ui| {
-        let _ = ui.button("Reset shortcuts");
+        let _ = kit::button(ui, "Reset shortcuts");
     });
     note(ui, "Shortcuts are fixed for now; this lists what they are.");
     false
@@ -474,21 +467,20 @@ fn files(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool {
 
     heading(ui, "RECOVERY");
     chrome.live(ui, |ui| {
-        changed |= ui
-            .checkbox(&mut f.autosave, "Keep a recovery copy of unsaved work")
-            .on_hover_text("Written while you are not doing anything, and deleted the moment you save")
+        changed |= kit::checkbox(ui, &mut f.autosave, "Keep a recovery copy of unsaved work")
+            .tip("Written while you are not doing anything, and deleted the moment you save")
             .changed();
         ui.horizontal(|ui| {
             ui.label("Every");
             changed |= ui
-                .add(egui::DragValue::new(&mut f.interval_minutes).range(1..=60).suffix(" min"))
+                .add(kit::DragValue::new(&mut f.interval_minutes).range(1..=60).suffix(" min"))
                 .changed();
         });
         ui.horizontal(|ui| {
             ui.label("Sessions kept aside");
             changed |= ui
-                .add(egui::DragValue::new(&mut f.keep_backups).range(1..=100))
-                .on_hover_text("How many 'keep for later' copies to hold on to")
+                .add(kit::DragValue::new(&mut f.keep_backups).range(1..=100))
+                .tip("How many 'keep for later' copies to hold on to")
                 .changed();
         });
     });
@@ -564,15 +556,13 @@ fn advanced(
     note(ui, "Set LITOR_LDRAW_EXTRA to change or disable the extra libraries.");
 
     heading(ui, "DIAGNOSTICS");
-    changed |= ui
-        .checkbox(&mut a.diagnostics, "Show frame statistics in the status bar")
-        .on_hover_text("Draw calls, triangles, level of detail, viewport size, loader state")
+    changed |= kit::checkbox(ui, &mut a.diagnostics, "Show frame statistics in the status bar")
+        .tip("Draw calls, triangles, level of detail, viewport size, loader state")
         .changed();
 
     heading(ui, "DEVELOPER");
-    changed |= ui
-        .checkbox(&mut a.implementation_status, "Tint controls by whether they are wired up")
-        .on_hover_text("Green is working; red, amber and grey are P0, P1 and P2 of the checklist")
+    changed |= kit::checkbox(ui, &mut a.implementation_status, "Tint controls by whether they are wired up")
+        .tip("Green is working; red, amber and grey are P0, P1 and P2 of the checklist")
         .changed();
     note(
         ui,
@@ -581,8 +571,8 @@ fn advanced(
     );
     chrome.planned(ui, Tier::P2, |ui| {
         let mut on = false;
-        ui.checkbox(&mut on, "Draw collision bounds");
-        ui.checkbox(&mut on, "Draw spatial hash cells");
+        kit::checkbox(ui, &mut on, "Draw collision bounds");
+        kit::checkbox(ui, &mut on, "Draw spatial hash cells");
     });
     changed
 }

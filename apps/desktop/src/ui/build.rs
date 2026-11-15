@@ -5,6 +5,7 @@
 //! the surrounding structure — transform, selection, submodels, steps — most of
 //! which is drawn but not yet connected.
 
+use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 
 use super::{Chrome, Tier, section};
@@ -86,9 +87,8 @@ pub fn find_nav(ui: &mut Ui, current: &mut LeftTab) -> bool {
         ui.label(RichText::new(heading).size(crate::theme::text::LABEL).color(super::MUTED));
         ui.horizontal_wrapped(|ui| {
             for tab in LeftTab::ALL.into_iter().filter(|t| t.group() == heading) {
-                if ui
-                    .selectable_label(*current == tab, tab.label())
-                    .on_hover_text(tab.hint())
+                if kit::selectable_label(ui, *current == tab, tab.label())
+                    .tip(tab.hint())
                     .clicked()
                 {
                     changed |= *current != tab;
@@ -190,12 +190,12 @@ impl Default for Draft {
 pub fn dock_tabs<T: PartialEq + Copy>(ui: &mut Ui, current: &mut T, tabs: &[T], label: fn(T) -> &'static str) {
     ui.horizontal(|ui| {
         for tab in tabs {
-            if ui.selectable_label(*current == *tab, label(*tab)).clicked() {
+            if kit::selectable_label(ui, *current == *tab, label(*tab)).clicked() {
                 *current = *tab;
             }
         }
     });
-    ui.separator();
+    kit::separator(ui);
 }
 
 /// Transform: numeric entry, axis space and rotation step.
@@ -217,8 +217,8 @@ pub fn transform(
 
     chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut draft.local_axis, false, "Global");
-            ui.selectable_value(&mut draft.local_axis, true, "Local");
+            kit::selectable_value(ui, &mut draft.local_axis, false, "Global");
+            kit::selectable_value(ui, &mut draft.local_axis, true, "Local");
         });
     });
 
@@ -235,14 +235,14 @@ pub fn transform(
                 let unit = if label == "Y" { " pl" } else { " st" };
                 let response = ui.add_enabled(
                     position.is_some(),
-                    egui::DragValue::new(&mut xyz[index])
+                    kit::DragValue::new(&mut xyz[index])
                         .max_decimals(2)
                         .prefix(format!("{label} "))
                         .suffix(unit)
                         .speed(if label == "Y" { 1.0 } else { draft.grid_studs }),
                 )
-                .on_hover_text(if label == "Y" { "Height, in plates (3 plates = 1 brick)" } else { "Position, in studs" })
-                .on_disabled_hover_text("Select one or more parts first");
+                .tip(if label == "Y" { "Height, in plates (3 plates = 1 brick)" } else { "Position, in studs" })
+                .disabled_tip("Select one or more parts first");
                 // **On commit, not on change.** A `DragValue` fires `changed`
                 // for every pixel of a drag, and acting on that writes one
                 // undo entry per pixel.
@@ -260,10 +260,10 @@ pub fn transform(
             ui.label(RichText::new("Rot").color(super::MUTED).size(crate::theme::text::LABEL));
             let response = ui.add_enabled(
                 rotation.is_some(),
-                egui::DragValue::new(&mut degrees).suffix("°").speed(90.0),
+                kit::DragValue::new(&mut degrees).suffix("°").speed(90.0),
             )
-            .on_hover_text("Turn about the vertical axis")
-            .on_disabled_hover_text("Select one or more parts first");
+            .tip("Turn about the vertical axis")
+            .disabled_tip("Select one or more parts first");
             if response.drag_stopped() || response.lost_focus() {
                 action = Some(TransformAction::SetRotation(degrees));
             }
@@ -279,7 +279,7 @@ pub fn transform(
     chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal_wrapped(|ui| {
             for step in RotationStep::ALL {
-                ui.selectable_value(&mut draft.rotation_step, step, step.label());
+                kit::selectable_value(ui, &mut draft.rotation_step, step, step.label());
             }
         });
     });
@@ -311,8 +311,8 @@ pub fn selection_menu(
         for by in SelectBy::SIMPLE {
             let enabled = has_selection || !by.needs_seed();
             if ui
-                .add_enabled(enabled, egui::Button::new(by.label()).min_size(egui::vec2(ui.available_width(), 20.0)))
-                .on_disabled_hover_text("Select a part to start from first")
+                .add_enabled(enabled, kit::Button::new(by.label()).min_size(egui::vec2(ui.available_width(), 20.0)))
+                .disabled_tip("Select a part to start from first")
                 .clicked()
             {
                 action = Some(by);
@@ -363,25 +363,24 @@ pub fn submodels(
     section(ui, "submodels");
     chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui
-                .button("New")
-                .on_hover_text("A new assembly, inside the one in focus")
+            if kit::button(ui, "New")
+                .tip("A new assembly, inside the one in focus")
                 .clicked()
             {
                 action = Some(SubmodelAction::New);
             }
             if ui
-                .add_enabled(active.is_some(), egui::Button::new("Rename"))
-                .on_hover_text("Rename the assembly in focus to the name typed below")
-                .on_disabled_hover_text("Pick an assembly in the list first")
+                .add_enabled(active.is_some(), kit::Button::new("Rename"))
+                .tip("Rename the assembly in focus to the name typed below")
+                .disabled_tip("Pick an assembly in the list first")
                 .clicked()
             {
                 action = Some(SubmodelAction::Rename);
             }
             if ui
-                .add_enabled(active.is_some() && has_selection, egui::Button::new("Move here"))
-                .on_hover_text("Put the selected parts into the assembly in focus")
-                .on_disabled_hover_text(if active.is_none() {
+                .add_enabled(active.is_some() && has_selection, kit::Button::new("Move here"))
+                .tip("Put the selected parts into the assembly in focus")
+                .disabled_tip(if active.is_none() {
                     "Pick an assembly in the list first"
                 } else {
                     "Select one or more parts first"
@@ -392,7 +391,7 @@ pub fn submodels(
             }
         });
         ui.add(
-            egui::TextEdit::singleline(name)
+            kit::TextEdit::singleline(name)
                 .hint_text("Assembly name")
                 .desired_width(ui.available_width()),
         );
@@ -402,26 +401,26 @@ pub fn submodels(
     chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(real, egui::Button::new("Duplicate linked"))
-                .on_hover_text("Another copy of this assembly beside it; an edit to either is made to both")
-                .on_disabled_hover_text("Pick an assembly in the list first — the whole model cannot be copied this way")
+                .add_enabled(real, kit::Button::new("Duplicate linked"))
+                .tip("Another copy of this assembly beside it; an edit to either is made to both")
+                .disabled_tip("Pick an assembly in the list first — the whole model cannot be copied this way")
                 .clicked()
             {
                 action = Some(SubmodelAction::DuplicateLinked);
             }
             if ui
-                .add_enabled(linked, egui::Button::new("Release"))
-                .on_hover_text("Keep the parts, stop following the other instances")
-                .on_disabled_hover_text("Only for an assembly made with Duplicate linked")
+                .add_enabled(linked, kit::Button::new("Release"))
+                .tip("Keep the parts, stop following the other instances")
+                .disabled_tip("Only for an assembly made with Duplicate linked")
                 .clicked()
             {
                 action = Some(SubmodelAction::Release);
             }
         });
         if ui
-            .add_enabled(active.is_some(), egui::Button::new("Select instance"))
-            .on_hover_text("Select every part in this assembly — then move it, or hide it")
-            .on_disabled_hover_text("Pick an assembly in the list first")
+            .add_enabled(active.is_some(), kit::Button::new("Select instance"))
+            .tip("Select every part in this assembly — then move it, or hide it")
+            .disabled_tip("Pick an assembly in the list first")
             .clicked()
         {
             action = Some(SubmodelAction::SelectInstance);
@@ -431,9 +430,8 @@ pub fn submodels(
     ui.add_space(4.0);
     chrome.live(ui, |ui| {
         let mut isolate = isolate;
-        if ui
-            .checkbox(&mut isolate, "Show only the selected assembly")
-            .on_hover_text("The rest of the model stays visible, faded")
+        if kit::checkbox(ui, &mut isolate, "Show only the selected assembly")
+            .tip("The rest of the model stays visible, faded")
             .changed()
         {
             action = Some(SubmodelAction::Isolate(isolate));
@@ -467,8 +465,8 @@ pub fn submodels(
                             label.push_str(&format!("  ·  linked ×{}", model.link_members(link.group).len()));
                         }
                         let row = ui
-                            .add(egui::Button::selectable(active == Some(*id), label.clone()).truncate())
-                            .on_hover_text(label);
+                            .add(kit::Button::selectable(active == Some(*id), label.clone()).truncate())
+                            .tip(label);
                         if row.clicked() {
                             action = Some(SubmodelAction::Focus(*id));
                         }
@@ -502,17 +500,17 @@ pub fn reference(
         for (index, plane) in Plane::ALL.into_iter().enumerate() {
             ui.horizontal(|ui| {
                 let active = draft.reference_plane == index;
-                if ui.selectable_label(active, plane.label()).clicked() {
+                if kit::list_item(ui, active, plane.label()).clicked() {
                     draft.reference_plane = index;
                 }
                 if let Some(img) = refs.slot_mut(plane) {
-                    ui.checkbox(&mut img.visible, "").on_hover_text("Shown");
+                    kit::tick(ui, &mut img.visible, "Shown");
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if refs.slot(plane).is_some() && ui.small_button("Clear").clicked() {
+                    if refs.slot(plane).is_some() && kit::small_button(ui, "Clear").clicked() {
                         action = Some(ReferenceAction::Clear(plane));
                     }
-                    if ui.small_button("Load…").on_hover_text("A JPG or PNG on this plane").clicked() {
+                    if kit::small_button(ui, "Load…").tip("A JPG or PNG on this plane").clicked() {
                         action = Some(ReferenceAction::Load(plane));
                     }
                 });
@@ -538,45 +536,44 @@ pub fn reference(
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Centre").color(super::MUTED).size(crate::theme::text::LABEL));
                 for value in &mut img.centre {
-                    ui.add(egui::DragValue::new(value).speed(1.0).suffix(" LDU"));
+                    ui.add(kit::DragValue::new(value).speed(1.0).suffix(" LDU"));
                 }
             });
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Width").color(super::MUTED).size(crate::theme::text::LABEL));
                 let mut studs = img.width / litor_model::LDU_PER_STUD;
-                if ui.add(egui::DragValue::new(&mut studs).range(1.0..=2000.0).speed(0.25).suffix(" stud")).changed() {
+                if ui.add(kit::DragValue::new(&mut studs).range(1.0..=2000.0).speed(0.25).suffix(" stud")).changed() {
                     img.width = studs * litor_model::LDU_PER_STUD;
                 }
                 ui.label(RichText::new("Rotate").color(super::MUTED).size(crate::theme::text::LABEL));
-                ui.add(egui::DragValue::new(&mut img.rotation).range(-180.0..=180.0).speed(1.0).suffix("°"));
+                ui.add(kit::DragValue::new(&mut img.rotation).range(-180.0..=180.0).speed(1.0).suffix("°"));
             });
             if plane == Plane::Custom {
-                ui.add(egui::Slider::new(&mut img.turn, -180.0..=180.0).suffix("°").text("Turn"));
+                ui.add(kit::Slider::new(&mut img.turn, -180.0..=180.0).suffix("°").text("Turn"));
             }
         });
         ui.add_enabled_ui(loaded, |ui| {
-            ui.add(egui::Slider::new(&mut img.opacity, 0.0..=1.0).text("Opacity").show_value(false));
-            ui.checkbox(&mut img.locked, "Lock");
+            ui.add(kit::Slider::new(&mut img.opacity, 0.0..=1.0).text("Opacity").show_value(false));
+            kit::checkbox(ui, &mut img.locked, "Lock");
         });
     });
 
     super::section(ui, "calibrate");
     chrome.live(ui, |ui| {
         ui.add_enabled_ui(editable, |ui| {
-            if ui
-                .button("Measure two points")
-                .on_hover_text("Click two points on the image whose real distance you know")
+            if kit::button(ui, "Measure two points")
+                .tip("Click two points on the image whose real distance you know")
                 .clicked()
             {
                 action = Some(ReferenceAction::Measure(plane));
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Real length").color(super::MUTED).size(crate::theme::text::LABEL));
-                ui.add(egui::DragValue::new(&mut draft.reference_known).range(0.25..=1000.0).speed(0.25).suffix(" stud"));
+                ui.add(kit::DragValue::new(&mut draft.reference_known).range(0.25..=1000.0).speed(0.25).suffix(" stud"));
             });
             if let Some(m) = measured {
                 ui.label(RichText::new(format!("Measured {:.1} studs", m / litor_model::LDU_PER_STUD)).size(crate::theme::text::LABEL));
-                if ui.button("Apply").clicked() {
+                if kit::button(ui, "Apply").clicked() {
                     action = Some(ReferenceAction::Calibrate(plane));
                 }
             }

@@ -11,11 +11,13 @@
 //! draft. So the default is that everything looks finished, and a switch in the
 //! title bar tints each control by its state.
 
+use self::kit::Tip;
 use egui::{Color32, RichText, Ui};
 
 pub mod analyze;
 pub mod build;
 pub mod help;
+pub mod kit;
 pub mod photo;
 pub mod settings;
 pub mod pose;
@@ -89,7 +91,7 @@ impl Chrome {
             add(ui)
         });
         if planned && !self.show_state {
-            result.response.clone().on_hover_text("Not available yet");
+            result.response.clone().tip("Not available yet");
         }
         if self.show_state {
             let color = match state {
@@ -103,7 +105,7 @@ impl Chrome {
                 egui::Stroke::new(1.5, color.gamma_multiply(0.75)),
             );
             if let State::Planned(tier) = state {
-                result.response.clone().on_hover_text(format!(
+                result.response.clone().tip(format!(
                     "Not wired up yet — {} in the parity checklist",
                     tier.label()
                 ));
@@ -154,7 +156,7 @@ pub fn kv(ui: &mut Ui, key: &str, value: &str) {
 pub fn kv_explained(ui: &mut Ui, key: &str, value: &str, why: &str) {
     let rect = ui.scope(|ui| kv(ui, key, value)).response.rect;
     ui.interact(rect, ui.scope_id().with(("litor.kv", key)), egui::Sense::hover())
-        .on_hover_text(why);
+        .tip(why);
 }
 
 /// Give a control with no visible label a name a screen reader can say.

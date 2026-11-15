@@ -17,7 +17,6 @@ pub mod selection;
 pub mod settings;
 pub mod status;
 pub mod storage;
-pub mod svg;
 pub mod theme;
 pub mod thumbnails;
 pub mod ui;

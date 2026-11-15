@@ -3,6 +3,7 @@
 //! The rig is read off the model rather than authored — see
 //! [`litor_build::rig`]. This panel shows what that found and lets you turn it.
 
+use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 use glam::Vec3;
 use litor_build::rig::{JointId, Limits, LinkKind, LinkVerdict, PoseLibrary, Rig, RigEdits};
@@ -185,14 +186,13 @@ pub fn panel(
             section(ui, "rig");
             chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("Auto-rig")
-                        .on_hover_text("Find the joints in the model again")
+                    if kit::button(ui, "Auto-rig")
+                        .tip("Find the joints in the model again")
                         .clicked()
                     {
                         action = Some(PoseAction::Rebuild);
                     }
-                    if ui.button("Reset pose").clicked() {
+                    if kit::button(ui, "Reset pose").clicked() {
                         action = Some(PoseAction::ResetAll);
                     }
                 });
@@ -212,14 +212,14 @@ pub fn panel(
                 // them can pick wrong — so pointing at the piece settles it.
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(selection.is_some(), egui::Button::new("Hold this part still"))
-                        .on_hover_text("Select a part in the viewport, then anchor the model on it")
-                        .on_disabled_hover_text(SELECT_PART)
+                        .add_enabled(selection.is_some(), kit::Button::new("Hold this part still"))
+                        .tip("Select a part in the viewport, then anchor the model on it")
+                        .disabled_tip(SELECT_PART)
                         .clicked()
                     {
                         action = Some(PoseAction::HoldSelected);
                     }
-                    if rig.held.is_some() && ui.button("Release").clicked() {
+                    if rig.held.is_some() && kit::button(ui, "Release").clicked() {
                         action = Some(PoseAction::ReleaseHold);
                     }
                 });
@@ -285,7 +285,7 @@ pub fn panel(
                                 .color(if turned { super::ACCENT } else { crate::theme::INK_MUTED });
                             ui.horizontal(|ui| {
                                 ui.add_space(depth as f32 * 12.0);
-                                if ui.selectable_label(draft.selected == Some(id), label).clicked() {
+                                if kit::list_item(ui, draft.selected == Some(id), label).clicked() {
                                     draft.selected = Some(id);
                                     action = Some(PoseAction::Select(id));
                                 }
@@ -298,7 +298,7 @@ pub fn panel(
             chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::TextEdit::singleline(&mut draft.pose_name)
+                        kit::TextEdit::singleline(&mut draft.pose_name)
                             .hint_text("Name this pose")
                             .desired_width(140.0),
                     );
@@ -310,9 +310,9 @@ pub fn panel(
                         "Give the pose a name first"
                     };
                     if ui
-                        .add_enabled(can_save, egui::Button::new("Save"))
-                        .on_hover_text("Stores the angles, not the parts")
-                        .on_disabled_hover_text(why)
+                        .add_enabled(can_save, kit::Button::new("Save"))
+                        .tip("Stores the angles, not the parts")
+                        .disabled_tip(why)
                         .clicked()
                     {
                         action = Some(PoseAction::SavePose);
@@ -330,9 +330,8 @@ pub fn panel(
                             ui.add(egui::Image::new((*texture, egui::vec2(48.0, 27.0))).corner_radius(2.0));
                         }
                         let label = format!("{}  ·  {} joints", saved.name, saved.angles.len());
-                        let row = ui
-                            .selectable_label(draft.selected_pose == Some(index), label)
-                            .on_hover_text(if saved.note.is_empty() { "Hover to preview, click to apply" } else { &saved.note });
+                        let row = kit::list_item(ui, draft.selected_pose == Some(index), label)
+                            .tip(if saved.note.is_empty() { "Hover to preview, click to apply" } else { &saved.note });
                         // Pointing at a pose shows it; moving off puts the
                         // current pose back. Clicking is what keeps it.
                         if row.hovered() {
@@ -343,20 +342,20 @@ pub fn panel(
                             action = Some(PoseAction::LoadPose(index));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button("···", |ui| {
+                            kit::menu_button(ui, "···", |ui| {
                                 if ui
-                                    .add_enabled(!draft.pose_name.trim().is_empty(), egui::Button::new("Rename to the typed name"))
-                                    .on_disabled_hover_text("Type the new name in the box above first")
+                                    .add_enabled(!draft.pose_name.trim().is_empty(), kit::Button::new("Rename to the typed name"))
+                                    .disabled_tip("Type the new name in the box above first")
                                     .clicked()
                                 {
                                     action = Some(PoseAction::RenamePose(index));
                                     ui.close();
                                 }
-                                if ui.button("Duplicate").clicked() {
+                                if kit::button(ui, "Duplicate").clicked() {
                                     action = Some(PoseAction::DuplicatePose(index));
                                     ui.close();
                                 }
-                                if ui.button("Delete").clicked() {
+                                if kit::button(ui, "Delete").clicked() {
                                     action = Some(PoseAction::DeletePose(index));
                                     ui.close();
                                 }
@@ -372,7 +371,7 @@ pub fn panel(
                         draft.pose_note_for = Some(index);
                     }
                     let note = ui.add(
-                        egui::TextEdit::multiline(&mut draft.pose_note)
+                        kit::TextEdit::multiline(&mut draft.pose_note)
                             .hint_text("A note about this pose")
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),
@@ -394,12 +393,7 @@ pub fn panel(
             // Review, check, cutting and welding, and why a part is where it
             // is: the rig's workings, folded away until wanted (UI_STRUCTURE
             // §4.1 — status and help, not places to go).
-            egui::CollapsingHeader::new(
-                RichText::new("rig details").size(crate::theme::text::LABEL).color(super::MUTED),
-            )
-            .id_salt("litor.pose.details")
-            .default_open(false)
-            .show(ui, |ui| {
+            kit::collapsing(ui, "litor.pose.details", "rig details", false, |ui| {
                 // PRD §18: what came out, in words — how many joints, how many
                 // to trust, how many to look at — and the ones to look at, first.
                 if !rig.joints.is_empty() {
@@ -423,7 +417,7 @@ pub fn panel(
                             .collect();
                         if !doubtful.is_empty() {
                             let label = if draft.show_review { "Hide the doubtful ones" } else { "Show the doubtful ones" };
-                            if ui.small_button(label).clicked() {
+                            if kit::small_button(ui, label).clicked() {
                                 draft.show_review = !draft.show_review;
                             }
                         }
@@ -440,7 +434,7 @@ pub fn panel(
                                 let text = RichText::new(format!("{} · {carries} — {why}", level.label()))
                                     .size(crate::theme::text::LABEL)
                                     .color(if *level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED });
-                                if ui.selectable_label(draft.selected == Some(joint.id), text).clicked() {
+                                if kit::list_item(ui, draft.selected == Some(joint.id), text).clicked() {
                                     draft.selected = Some(joint.id);
                                     action = Some(PoseAction::Select(joint.id));
                                 }
@@ -493,9 +487,8 @@ pub fn panel(
                                 .color(super::WARN)
                                 .size(crate::theme::text::LABEL),
                             );
-                            if ui
-                                .small_button("Seat them")
-                                .on_hover_text(
+                            if kit::small_button(ui, "Seat them")
+                                .tip(
                                     "Move each onto the connection its connectors point at, \
                                      then re-rig",
                                 )
@@ -627,14 +620,14 @@ pub fn panel(
                 chrome.live(ui, |ui| {
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(selection.is_some(), egui::Button::new("Mark this part"))
-                            .on_hover_text("One end of a joint you want to make by hand")
-                            .on_disabled_hover_text(SELECT_PART)
+                            .add_enabled(selection.is_some(), kit::Button::new("Mark this part"))
+                            .tip("One end of a joint you want to make by hand")
+                            .disabled_tip(SELECT_PART)
                             .clicked()
                         {
                             action = Some(PoseAction::MarkPart);
                         }
-                        if draft.marked.is_some() && ui.small_button("Clear").clicked() {
+                        if draft.marked.is_some() && kit::small_button(ui, "Clear").clicked() {
                             action = Some(PoseAction::ClearMark);
                         }
                     });
@@ -643,34 +636,34 @@ pub fn panel(
                         && selection.is_some()
                         && draft.marked != selection;
                     let port = draft.cut_port.unwrap_or(Port::Hinge);
-                    egui::ComboBox::from_id_salt("litor.pose.cutport")
+                    kit::ComboBox::from_id_salt("litor.pose.cutport")
                         .width(ui.available_width())
                         .selected_text(port.label())
                         .show_ui(ui, |ui| {
                             for kind in Port::ALL {
-                                if ui.selectable_label(kind == port, kind.label()).clicked() {
+                                if kit::selectable_label(ui, kind == port, kind.label()).clicked() {
                                     draft.cut_port = Some(kind);
                                 }
                             }
                         });
                     ui.horizontal(|ui| {
                         if ui
-                            .add_enabled(ready, egui::Button::new("Cut here"))
-                            .on_hover_text(
+                            .add_enabled(ready, kit::Button::new("Cut here"))
+                            .tip(
                                 "Make a joint between the marked part and the selected one. \
                                  Whatever piece runs through them falls in two.",
                             )
-                            .on_disabled_hover_text(MARK_THEN_SELECT)
+                            .disabled_tip(MARK_THEN_SELECT)
                             .clicked()
                         {
                             action = Some(PoseAction::Cut(port));
                         }
                         if ui
-                            .add_enabled(ready, egui::Button::new("Hold together"))
-                            .on_hover_text(
+                            .add_enabled(ready, kit::Button::new("Hold together"))
+                            .tip(
                                 "Keep these two in one piece, where nothing this can see joins them",
                             )
-                            .on_disabled_hover_text(MARK_THEN_SELECT)
+                            .disabled_tip(MARK_THEN_SELECT)
                             .clicked()
                         {
                             action = Some(PoseAction::Bond);
@@ -690,9 +683,8 @@ pub fn panel(
                             .size(crate::theme::text::LABEL),
                         );
                         if corrections > 0
-                            && ui
-                                .small_button("Forget all")
-                                .on_hover_text("Go back to what auto-rigging found")
+                            && kit::small_button(ui, "Forget all")
+                                .tip("Go back to what auto-rigging found")
                                 .clicked()
                         {
                             action = Some(PoseAction::ForgetAll);
@@ -733,9 +725,8 @@ pub fn panel(
                                     .color(super::ACCENT)
                                     .size(crate::theme::text::LABEL),
                                 );
-                                if ui
-                                    .small_button("fix")
-                                    .on_hover_text("This does not move: weld that joint and re-rig")
+                                if kit::small_button(ui, "fix")
+                                    .tip("This does not move: weld that joint and re-rig")
                                     .clicked()
                                 {
                                     action = Some(PoseAction::WeldPair(litor_build::rig::pair(
@@ -780,9 +771,8 @@ pub fn panel(
                                         // rather than from a list of seventy joints.
                                         match link.verdict {
                                             LinkVerdict::Joint => {
-                                                if ui
-                                                    .small_button("fix")
-                                                    .on_hover_text("These two do not move against each other")
+                                                if kit::small_button(ui, "fix")
+                                                    .tip("These two do not move against each other")
                                                     .clicked()
                                                 {
                                                     action = Some(PoseAction::WeldPair(link.parts));
@@ -790,9 +780,8 @@ pub fn panel(
                                             }
                                             LinkVerdict::Shallow => {
                                                 if let LinkKind::Port(port) = link.kind
-                                                    && ui
-                                                        .small_button("turn")
-                                                        .on_hover_text("These two do move: make it a joint")
+                                                    && kit::small_button(ui, "turn")
+                                                        .tip("These two do move: make it a joint")
                                                         .clicked()
                                                 {
                                                     action = Some(PoseAction::CutPair(link.parts, port));
@@ -812,17 +801,17 @@ pub fn panel(
                 chrome.live(ui, |ui| {
                     // One to a line. The dock is 200 wide, and a `horizontal`
                     // that does not fit answers by widening the dock.
-                    ui.checkbox(&mut draft.show_bodies, "Colour the pieces");
-                    ui.checkbox(&mut draft.show_joints, "Show every joint");
-                    ui.checkbox(&mut draft.show_connectors, "Show connectors")
-                        .on_hover_text(
+                    kit::checkbox(ui, &mut draft.show_bodies, "Colour the pieces");
+                    kit::checkbox(ui, &mut draft.show_joints, "Show every joint");
+                    kit::checkbox(ui, &mut draft.show_connectors, "Show connectors")
+                        .tip(
                             "Every stud, tube, pin, axle and hole the library declares, \
                              where it is and which way it faces",
                         );
-                    ui.checkbox(&mut draft.show_candidates, "and near misses")
-                        .on_hover_text("Pairs that are close but not confirmed");
-                    ui.checkbox(&mut draft.show_links, "Show connections")
-                        .on_hover_text(
+                    kit::checkbox(ui, &mut draft.show_candidates, "and near misses")
+                        .tip("Pairs that are close but not confirmed");
+                    kit::checkbox(ui, &mut draft.show_links, "Show connections")
+                        .tip(
                             "Green rigid · dull green touching in one assembly · orange joint · \
                              yellow locked · red rejected · magenta held by contact alone",
                         );
@@ -883,9 +872,8 @@ pub fn panel(
                         .size(crate::theme::text::LABEL),
                 );
                 let mut checked = selected.checked;
-                if ui
-                    .checkbox(&mut checked, "Looks right")
-                    .on_hover_text("Mark this joint as checked; it stops being listed for review")
+                if kit::checkbox(ui, &mut checked, "Looks right")
+                    .tip("Mark this joint as checked; it stops being listed for review")
                     .changed()
                 {
                     action = Some(PoseAction::MarkChecked(selected.id, checked));
@@ -916,7 +904,7 @@ pub fn panel(
                     // asks for its own.
                     let limits = selected.limits_of(index);
                     let (lo, hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-                    let mut slider = egui::Slider::new(&mut angles[index], lo..=hi)
+                    let mut slider = kit::Slider::new(&mut angles[index], lo..=hi)
                         .suffix("°")
                         .text(*label);
                     // A ratcheted joint holds only where it clicks, so the slider
@@ -931,7 +919,7 @@ pub fn panel(
                     action = Some(PoseAction::Turn(selected.id, angles.map(f32::to_radians)));
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("Straighten").clicked() {
+                    if kit::button(ui, "Straighten").clicked() {
                         action = Some(PoseAction::ResetJoint(selected.id));
                     }
                     let carries = rig
@@ -959,13 +947,12 @@ pub fn panel(
             chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Kind").color(super::MUTED).size(crate::theme::text::LABEL));
-                    egui::ComboBox::from_id_salt("litor.pose.port")
+                    kit::ComboBox::from_id_salt("litor.pose.port")
                         .width(110.0)
                         .selected_text(selected.port.label())
                         .show_ui(ui, |ui| {
                             for kind in Port::ALL {
-                                if ui
-                                    .selectable_label(kind == selected.port, kind.label())
+                                if kit::selectable_label(ui, kind == selected.port, kind.label())
                                     .clicked()
                                 {
                                     action = Some(PoseAction::SetPort(selected.id, kind));
@@ -980,7 +967,7 @@ pub fn panel(
                     ui.label(RichText::new("Pivot").color(super::MUTED).size(crate::theme::text::LABEL));
                     for k in 0..3 {
                         moved |= ui
-                            .add(egui::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
+                            .add(kit::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
                             .changed();
                     }
                 });
@@ -997,7 +984,7 @@ pub fn panel(
                         for k in 0..3 {
                             turned |= ui
                                 .add(
-                                    egui::DragValue::new(&mut axis[k])
+                                    kit::DragValue::new(&mut axis[k])
                                         .speed(0.02)
                                         .range(-1.0..=1.0),
                                 )
@@ -1010,9 +997,8 @@ pub fn panel(
                 }
 
                 ui.horizontal(|ui| {
-                    if ui
-                        .button("Does not move")
-                        .on_hover_text("Weld this joint shut — the two pieces become one")
+                    if kit::button(ui, "Does not move")
+                        .tip("Weld this joint shut — the two pieces become one")
                         .clicked()
                     {
                         action = Some(PoseAction::Weld(selected.id));
@@ -1020,7 +1006,7 @@ pub fn panel(
                     let key = litor_build::rig::pair(selected.parts.0, selected.parts.1);
                     let tuned = edits.tuning.contains_key(&key)
                         || edits.cuts.iter().any(|(k, _)| *k == key);
-                    if tuned && ui.button("Forget my changes").clicked() {
+                    if tuned && kit::button(ui, "Forget my changes").clicked() {
                         action = Some(PoseAction::Forget(selected.id));
                     }
                 });
@@ -1038,25 +1024,24 @@ pub fn panel(
                 let mut limits = selected.limits;
                 let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
                 let mut edited = ui
-                    .add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least"))
+                    .add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least"))
                     .changed();
                 edited |= ui
-                    .add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most"))
+                    .add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most"))
                     .changed();
 
                 let mut ratchets = limits.step.is_some();
                 let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
                 ui.horizontal(|ui| {
-                    edited |= ui
-                        .checkbox(&mut ratchets, "Clicks every")
-                        .on_hover_text("A click hinge holds sixteen positions in a turn")
+                    edited |= kit::checkbox(ui, &mut ratchets, "Clicks every")
+                        .tip("A click hinge holds sixteen positions in a turn")
                         .changed();
                     edited |= ui
                         .add_enabled(
                             ratchets,
-                            egui::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
+                            kit::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
                         )
-                        .on_disabled_hover_text("Tick Clicks every first")
+                        .disabled_tip("Tick Clicks every first")
                         .changed();
                 });
                 if edited {
@@ -1066,21 +1051,19 @@ pub fn panel(
                     action = Some(PoseAction::SetLimits(selected.id, limits));
                 }
                 ui.horizontal(|ui| {
-                    if ui
-                        .button(format!("Usual for a {}", selected.port.label()))
+                    if kit::button(ui, format!("Usual for a {}", selected.port.label()))
                         .clicked()
                     {
                         action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
                     }
-                    if ui.button("Free").on_hover_text("Turns any amount either way").clicked() {
+                    if kit::button(ui, "Free").tip("Turns any amount either way").clicked() {
                         action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
                     }
                 });
 
                 let mut locked = selected.locked;
-                if ui
-                    .checkbox(&mut locked, "Locked")
-                    .on_hover_text("Held at its built angle; still a joint, so unlocking gives it back")
+                if kit::checkbox(ui, &mut locked, "Locked")
+                    .tip("Held at its built angle; still a joint, so unlocking gives it back")
                     .changed()
                 {
                     action = Some(PoseAction::SetLocked(selected.id, locked));
@@ -1090,7 +1073,7 @@ pub fn panel(
                         ui.label(RichText::new("Hold").color(super::MUTED).size(crate::theme::text::LABEL));
                         for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
                             let mut held = selected.axis_locked[k];
-                            if ui.checkbox(&mut held, name).changed() {
+                            if kit::checkbox(ui, &mut held, name).changed() {
                                 action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
                             }
                         }
@@ -1098,10 +1081,10 @@ pub fn panel(
                     let mut limited = selected.twist.is_some();
                     let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
                     let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
-                    let mut edited = ui.checkbox(&mut limited, "Limit the twist").changed();
+                    let mut edited = kit::checkbox(ui, &mut limited, "Limit the twist").changed();
                     if limited {
-                        edited |= ui.add(egui::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
-                        edited |= ui.add(egui::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+                        edited |= ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
+                        edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
                     }
                     if edited {
                         let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
@@ -1126,18 +1109,18 @@ pub fn panel(
         super::hint(ui, "Pull a hand or a foot and the joints above it follow. Name the part first.");
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("litor.pose.ik.label")
+                kit::ComboBox::from_id_salt("litor.pose.ik.label")
                     .width(80.0)
                     .selected_text(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)])
                     .show_ui(ui, |ui| {
                         for (i, label) in EFFECTOR_LABELS.iter().enumerate() {
-                            ui.selectable_value(&mut draft.ik_label, i, *label);
+                            kit::selectable_value(ui, &mut draft.ik_label, i, *label);
                         }
                     });
                 if ui
-                    .add_enabled(selection.is_some(), egui::Button::new("Pull by selected"))
-                    .on_hover_text("Name the selected part as a hand, a foot or a target to drag")
-                    .on_disabled_hover_text(SELECT_PART)
+                    .add_enabled(selection.is_some(), kit::Button::new("Pull by selected"))
+                    .tip("Name the selected part as a hand, a foot or a target to drag")
+                    .disabled_tip(SELECT_PART)
                     .clicked()
                 {
                     action = Some(PoseAction::AddEffector(draft.ik_label));
@@ -1147,32 +1130,30 @@ pub fn panel(
                 // Wrapped: name, chain and four buttons do not fit a dock.
                 ui.horizontal_wrapped(|ui| {
                     let armed = draft.ik_armed == Some(index);
-                    if ui
-                        .selectable_label(armed, &effector.label)
-                        .on_hover_text("Armed: drag it in the viewport")
+                    if kit::selectable_label(ui, armed, &effector.label)
+                        .tip("Armed: drag it in the viewport")
                         .clicked()
                     {
                         action = Some(PoseAction::ArmIk(if armed { None } else { Some(index) }));
                     }
                     let mut chain = effector.chain;
                     if ui
-                        .add(egui::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
-                        .on_hover_text("How many joints above it may turn")
+                        .add(kit::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
+                        .tip("How many joints above it may turn")
                         .changed()
                     {
                         action = Some(PoseAction::SetChain(index, chain));
                     }
-                    if ui
-                        .selectable_label(effector.pinned, "pin")
-                        .on_hover_text("Held where it is while another is dragged")
+                    if kit::selectable_label(ui, effector.pinned, "pin")
+                        .tip("Held where it is while another is dragged")
                         .clicked()
                     {
                         action = Some(PoseAction::TogglePin(index));
                     }
-                    if ui.small_button("Plant").on_hover_text("Down (or up) until it stands on the ground").clicked() {
+                    if kit::small_button(ui, "Plant").tip("Down (or up) until it stands on the ground").clicked() {
                         action = Some(PoseAction::Plant(index));
                     }
-                    if ui.small_button("Remove").clicked() {
+                    if kit::small_button(ui, "Remove").clicked() {
                         action = Some(PoseAction::RemoveEffector(index));
                     }
                 });
@@ -1180,11 +1161,10 @@ pub fn panel(
             if let Some(index) = draft.ik_armed.filter(|i| *i < edits.effectors.len()) {
                 ui.horizontal(|ui| {
                     for (axis, label) in ["X ", "Y ", "Z "].iter().enumerate() {
-                        ui.add(egui::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
+                        ui.add(kit::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
                     }
-                    if ui
-                        .small_button("Move by")
-                        .on_hover_text("Move the armed effector this many studs: right, up, toward the front")
+                    if kit::small_button(ui, "Move by")
+                        .tip("Move the armed effector this many studs: right, up, toward the front")
                         .clicked()
                     {
                         action = Some(PoseAction::Nudge(index));
@@ -1211,17 +1191,17 @@ pub fn panel(
         section(ui, "actions");
         chrome.live(ui, |ui| {
             if ui
-                .add_enabled(!pose.is_empty(), egui::Button::new("Mirror left and right"))
-                .on_hover_text("Each joint takes the angles of the one at its mirror image")
-                .on_disabled_hover_text(NO_POSE)
+                .add_enabled(!pose.is_empty(), kit::Button::new("Mirror left and right"))
+                .tip("Each joint takes the angles of the one at its mirror image")
+                .disabled_tip(NO_POSE)
                 .clicked()
             {
                 action = Some(PoseAction::MirrorPose);
             }
             if ui
-                .add_enabled(!pose.is_empty(), egui::Button::new("Apply to the model"))
-                .on_hover_text("Writes the pose into the parts, so it can be saved and exported")
-                .on_disabled_hover_text(NO_POSE)
+                .add_enabled(!pose.is_empty(), kit::Button::new("Apply to the model"))
+                .tip("Writes the pose into the parts, so it can be saved and exported")
+                .disabled_tip(NO_POSE)
                 .clicked()
             {
                 action = Some(PoseAction::Bake);

@@ -6,7 +6,7 @@
 //! hidden — "why is Mirror not here" is a worse question than "why is it
 //! grey".
 
-use egui::RichText;
+use crate::ui::kit::Tip;
 
 use super::LitorApp;
 use super::command::Command;
@@ -98,21 +98,21 @@ impl LitorApp {
             chosen = Some(*command);
         }
 
-        let width = 420.0;
+        let width = 480.0;
         egui::Area::new(egui::Id::unique("litor.palette"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
             .show(ctx, |ui| {
-                theme::bare_frame(theme::RAISED)
-                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
-                    .corner_radius(6.0)
-                    .inner_margin(8.0)
+                // Ultima's floating surface, field and menu items: the
+                // palette is a menu you type into.
+                ultima_egui::popup_frame(ui.ctx())
+                    .inner_margin(theme::space::MD as i8)
                     .show(ui, |ui| {
                         ui.set_width(width);
                         let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.palette.query)
-                                .hint_text("Type a command")
-                                .desired_width(width),
+                            ultima_egui::TextInput::new(&mut self.palette.query)
+                                .leading_icon(ultima_egui::icons::SEARCH)
+                                .hint("Type a command"),
                         );
                         if self.palette.fresh {
                             edit.request_focus();
@@ -121,37 +121,31 @@ impl LitorApp {
                         if edit.changed() {
                             self.palette.cursor = 0;
                         }
-                        ui.add_space(4.0);
+                        ui.add_space(theme::space::XS);
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                             for (row, (_, command)) in found.iter().enumerate() {
                                 let blocked = self.blocked(*command);
-                                let enabled = blocked.is_none();
                                 let current = row == self.palette.cursor;
-                                let ink = if enabled { theme::INK } else { theme::INK_MUTED };
+                                // The arrow keys' row is lit as the pointer's
+                                // would be, under the item rather than over it.
+                                let under = ui.painter().add(egui::Shape::Noop);
                                 let response = ui
-                                    .horizontal(|ui| {
-                                        ui.set_width(width);
-                                        let label = egui::Button::selectable(
-                                            current,
-                                            RichText::new(command.label()).size(theme::text::BODY).color(ink),
-                                        );
-                                        let r = ui
-                                            .add_enabled(enabled, label)
-                                            .on_disabled_hover_text(blocked.unwrap_or_default());
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(command.shortcut_label())
-                                                        .size(theme::text::LABEL)
-                                                        .color(theme::INK_MUTED),
-                                                );
-                                            },
-                                        );
-                                        r
-                                    })
-                                    .inner;
+                                    .add(
+                                        ultima_egui::MenuItem::new(command.label())
+                                            .hint(command.shortcut_label())
+                                            .enabled(blocked.is_none()),
+                                    )
+                                    .disabled_tip(blocked.unwrap_or_default());
                                 if current {
+                                    ui.painter().set(
+                                        under,
+                                        egui::epaint::RectShape::filled(
+                                            response.rect,
+                                            theme::radius::CARD,
+                                            ultima_egui::hover_fill(ui),
+                                        ),
+                                    );
                                     response.scroll_to_me(None);
                                 }
                                 if response.clicked() {
@@ -159,7 +153,10 @@ impl LitorApp {
                                 }
                             }
                             if found.is_empty() {
-                                ui.label(RichText::new("No command matches").color(theme::INK_MUTED));
+                                ultima_egui::EmptyState::new("No command matches")
+                                    .icon(ultima_egui::icons::SEARCH_X)
+                                    .description("Try fewer letters, or the first letter of each word")
+                                    .show(ui);
                             }
                         });
                     });

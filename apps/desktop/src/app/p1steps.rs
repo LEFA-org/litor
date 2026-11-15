@@ -1,6 +1,7 @@
 //! Steps: notes, a view per step, what each adds, thumbnails and build
 //! playback. PRD §42–43.
 
+use crate::ui::kit::{self, Tip};
 use egui::RichText;
 use litor_model::StepId;
 
@@ -68,13 +69,13 @@ impl LitorApp {
         crate::ui::section(ui, "playback");
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("Prev").clicked()
+                if kit::small_button(ui, "Prev").clicked()
                     && let Some(id) = self.step_offset(-1)
                 {
                     self.go_to_step(id);
                 }
                 let playing = self.playback.is_some();
-                if ui.small_button(if playing { "Pause" } else { "Play" }).clicked() {
+                if kit::small_button(ui, if playing { "Pause" } else { "Play" }).clicked() {
                     if playing {
                         self.playback = None;
                     } else {
@@ -86,15 +87,15 @@ impl LitorApp {
                         self.playback = Some(Playback { last: std::time::Instant::now() });
                     }
                 }
-                if ui.small_button("Next").clicked()
+                if kit::small_button(ui, "Next").clicked()
                     && let Some(id) = self.step_offset(1)
                 {
                     self.go_to_step(id);
                 }
-                ui.checkbox(&mut self.settings.steps.playback_loop, "Loop");
+                kit::checkbox(ui, &mut self.settings.steps.playback_loop, "Loop");
             });
             ui.add(
-                egui::Slider::new(&mut self.settings.steps.playback_seconds, 0.2..=5.0)
+                kit::Slider::new(&mut self.settings.steps.playback_seconds, 0.2..=5.0)
                     .suffix(" s")
                     .text("per step"),
             );
@@ -132,7 +133,7 @@ impl LitorApp {
         }
         chrome.live(ui, |ui| {
             let r = ui.add(
-                egui::TextEdit::multiline(&mut self.step_note)
+                kit::TextEdit::multiline(&mut self.step_note)
                     .hint_text("What happens in this step")
                     .desired_rows(2)
                     .desired_width(f32::INFINITY),
@@ -145,14 +146,14 @@ impl LitorApp {
         // A view per step.
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.small_button("Use this view").on_hover_text("Opening this step looks from here").clicked() {
+                if kit::small_button(ui, "Use this view").tip("Opening this step looks from here").clicked() {
                     let c = &self.camera;
                     let view = [c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.distance];
                     self.workspace.set_step_camera(current, Some(view));
                     self.status = "This step now opens on this view.".into();
                 }
                 let has = self.workspace.model().step(current).is_some_and(|s| s.camera.is_some());
-                if has && ui.small_button("Forget view").clicked() {
+                if has && kit::small_button(ui, "Forget view").clicked() {
                     self.workspace.set_step_camera(current, None);
                 }
             });
@@ -163,9 +164,9 @@ impl LitorApp {
         let count = self.workspace.model().steps().len();
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut self.step_range.0).range(1..=count).prefix("from "));
-                ui.add(egui::DragValue::new(&mut self.step_range.1).range(1..=count).prefix("to "));
-                if ui.small_button("Select").clicked() {
+                ui.add(kit::DragValue::new(&mut self.step_range.0).range(1..=count).prefix("from "));
+                ui.add(kit::DragValue::new(&mut self.step_range.1).range(1..=count).prefix("to "));
+                if kit::small_button(ui, "Select").clicked() {
                     let (a, b) = (self.step_range.0.max(1) - 1, self.step_range.1.max(1) - 1);
                     self.grow_selection(litor_build::select::SelectBy::StepRange { from: a, to: b });
                 }

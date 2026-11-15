@@ -1,6 +1,7 @@
 //! The Palette tab: the project's own parts and colours, favourites, recent
 //! parts and named palettes — the app side of `crate::palettes`.
 
+use crate::ui::kit::{self, Tip};
 use egui::RichText;
 use litor_model::{PartId, PartInstanceId};
 
@@ -121,11 +122,11 @@ impl LitorApp {
         chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.build_draft.palette_filter)
+                    kit::TextEdit::singleline(&mut self.build_draft.palette_filter)
                         .hint_text("Filter by number or name")
                         .desired_width(ui.available_width() - 28.0),
                 );
-                if filtering && ui.small_button("x").on_hover_text("Clear the filter").clicked() {
+                if filtering && kit::small_button(ui, "x").tip("Clear the filter").clicked() {
                     self.build_draft.palette_filter.clear();
                 }
             });
@@ -170,7 +171,7 @@ impl LitorApp {
                         }
                     }
                     ui.horizontal(|ui| {
-                        if ui.small_button("Pin part").on_hover_text("The part being placed, or the one selected").clicked() {
+                        if kit::small_button(ui, "Pin part").tip("The part being placed, or the one selected").clicked() {
                             let part = self
                                 .selection
                                 .primary()
@@ -178,7 +179,7 @@ impl LitorApp {
                                 .map_or(self.active_part, |i| i.part);
                             pick = Some(Pick::Pin(self.catalog.designation(part).to_owned()));
                         }
-                        if ui.small_button("Pin colour").on_hover_text("The colour picked in Parts").clicked() {
+                        if kit::small_button(ui, "Pin colour").tip("The colour picked in Parts").clicked() {
                             pick = Some(Pick::PinColor(self.active_color));
                         }
                     });
@@ -211,39 +212,38 @@ impl LitorApp {
                 // The name on a line of its own and the buttons under it: on
                 // one line the last button ran past the dock's edge.
                 let r = ui.add(
-                    egui::TextEdit::singleline(name).id(egui::Id::unique(RENAME_FIELD)).desired_width(ui.available_width()),
+                    kit::TextEdit::singleline(name).id(egui::Id::unique(RENAME_FIELD)).desired_width(ui.available_width()),
                 );
                 if std::mem::take(&mut self.build_draft.palette_rename_focus) {
                     r.request_focus();
                 }
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 ui.horizontal(|ui| {
-                    if ui.small_button("Rename").clicked() || enter {
+                    if kit::small_button(ui, "Rename").clicked() || enter {
                         manage.rename = Some(name.clone());
                     }
-                    if ui.small_button("Cancel").clicked() {
+                    if kit::small_button(ui, "Cancel").clicked() {
                         manage.rename = Some(String::new());
                     }
                 });
             }
             None => {
-                egui::ComboBox::from_id_salt("litor.palette.custom")
+                kit::ComboBox::from_id_salt("litor.palette.custom")
                     .width(ui.available_width() - 8.0)
                     .selected_text(names.get(current).cloned().unwrap_or_else(|| "None yet".into()))
                     .show_ui(ui, |ui| {
                         for (i, name) in names.iter().enumerate() {
-                            ui.selectable_value(&mut self.build_draft.palette, i, name);
+                            kit::selectable_value(ui, &mut self.build_draft.palette, i, name);
                         }
                     });
             }
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.small_button("From selection").on_hover_text("A new palette of the selected parts and their colours").clicked() {
+            if kit::small_button(ui, "From selection").tip("A new palette of the selected parts and their colours").clicked() {
                 manage.from_selection = true;
             }
-            if ui
-                .small_button("From a file…")
-                .on_hover_text("Every part and colour in a model file — an official set, say — or a palette file")
+            if kit::small_button(ui, "From a file…")
+                .tip("Every part and colour in a model file — an official set, say — or a palette file")
                 .clicked()
             {
                 manage.from_file = true;
@@ -251,17 +251,17 @@ impl LitorApp {
             if names.is_empty() {
                 return;
             }
-            ui.menu_button("More", |ui| {
+            kit::menu_button(ui, "More", |ui| {
                 if ui
-                    .add_enabled(!self.selection.is_empty(), egui::Button::new("Add the selection"))
-                    .on_hover_text("The selected parts and their colours, into this palette")
-                    .on_disabled_hover_text("Select one or more parts first")
+                    .add_enabled(!self.selection.is_empty(), kit::Button::new("Add the selection"))
+                    .tip("The selected parts and their colours, into this palette")
+                    .disabled_tip("Select one or more parts first")
                     .clicked()
                 {
                     manage.add_selection = true;
                     ui.close();
                 }
-                if ui.button("Rename…").clicked() {
+                if kit::button(ui, "Rename…").clicked() {
                     self.build_draft.palette_rename = names.get(current).cloned();
                     // Typing goes to the name, not to the model's shortcuts —
                     // focused when the box is drawn, next frame: focusing an
@@ -269,16 +269,16 @@ impl LitorApp {
                     self.build_draft.palette_rename_focus = true;
                     ui.close();
                 }
-                if ui.button("Duplicate").clicked() {
+                if kit::button(ui, "Duplicate").clicked() {
                     manage.duplicate = true;
                     ui.close();
                 }
-                if ui.button("Export…").on_hover_text("As a palette file to share").clicked() {
+                if kit::button(ui, "Export…").tip("As a palette file to share").clicked() {
                     manage.export = true;
                     ui.close();
                 }
-                ui.separator();
-                if ui.button("Delete").clicked() {
+                kit::separator(ui);
+                if kit::button(ui, "Delete").clicked() {
                     manage.delete = true;
                     ui.close();
                 }
@@ -460,24 +460,24 @@ impl LitorApp {
         let pinned = self.settings.palettes.is_favourite(designation);
         ui.horizontal(|ui| {
             let r = ui.add(
-                egui::Button::selectable(self.active_part == id && self.tool == Tool::Place, RichText::new(label).size(theme::text::BODY))
+                kit::Button::selectable(self.active_part == id && self.tool == Tool::Place, RichText::new(label).size(theme::text::BODY))
                     .truncate(),
             );
             if r.clicked() {
                 *pick = Some(Pick::Part(id));
             }
             r.context_menu(|ui| {
-                if ui.button(if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
+                if kit::button(ui, if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
                     *pick = Some(Pick::Pin(designation.to_owned()));
                     ui.close();
                 }
                 if let Row::Favourite(i) = row {
                     let n = self.settings.palettes.favourites.len();
-                    if ui.add_enabled(i > 0, egui::Button::new("Move up")).on_disabled_hover_text("Already first").clicked() {
+                    if ui.add_enabled(i > 0, kit::Button::new("Move up")).disabled_tip("Already first").clicked() {
                         *pick = Some(Pick::MoveFavourite(false, i, i - 1));
                         ui.close();
                     }
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("Move down")).on_disabled_hover_text("Already last").clicked() {
+                    if ui.add_enabled(i + 1 < n, kit::Button::new("Move down")).disabled_tip("Already last").clicked() {
                         *pick = Some(Pick::MoveFavourite(false, i, i + 1));
                         ui.close();
                     }
@@ -485,8 +485,8 @@ impl LitorApp {
                 self.palette_menu(ui, row, pick, |p| p.parts.iter().any(|d| d == designation), |at| {
                     Pick::TogglePart(at, designation.to_owned())
                 });
-                ui.separator();
-                if ui.button("Select these in the model").clicked() {
+                kit::separator(ui);
+                if kit::button(ui, "Select these in the model").clicked() {
                     *pick = Some(Pick::SelectPart(id));
                     ui.close();
                 }
@@ -504,7 +504,7 @@ impl LitorApp {
         toggle: impl Fn(usize) -> Pick,
     ) {
         if let Row::Custom(at) = row {
-            if ui.button("Remove from this palette").clicked() {
+            if kit::button(ui, "Remove from this palette").clicked() {
                 *pick = Some(toggle(at));
                 ui.close();
             }
@@ -513,10 +513,10 @@ impl LitorApp {
         if self.settings.palettes.custom.is_empty() {
             return;
         }
-        ui.menu_button("Add to palette", |ui| {
+        kit::menu_button(ui, "Add to palette", |ui| {
             for (at, palette) in self.settings.palettes.custom.iter().enumerate() {
                 let label = if has(palette) { format!("{} (remove)", palette.name) } else { palette.name.clone() };
-                if ui.button(label).clicked() {
+                if kit::button(ui, label).clicked() {
                     *pick = Some(toggle(at));
                     ui.close();
                 }
@@ -533,29 +533,29 @@ impl LitorApp {
             for (i, code) in colors.enumerate() {
                 let c = self.catalog.color(code);
                 let r = swatch(ui, c.rgb, c.alpha, code == self.active_color, 18.0)
-                    .on_hover_text(format!("{} · {code}", self.catalog.color_name(code)));
+                    .tip(format!("{} · {code}", self.catalog.color_name(code)));
                 if r.clicked() {
                     *pick = Some(Pick::Color(code));
                 }
                 r.context_menu(|ui| {
                     let pinned = self.settings.palettes.favourite_colors.contains(&code);
-                    if ui.button(if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
+                    if kit::button(ui, if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
                         *pick = Some(Pick::PinColor(code));
                         ui.close();
                     }
                     if favourites {
-                        if ui.add_enabled(i > 0, egui::Button::new("Move left")).on_disabled_hover_text("Already first").clicked() {
+                        if ui.add_enabled(i > 0, kit::Button::new("Move left")).disabled_tip("Already first").clicked() {
                             *pick = Some(Pick::MoveFavourite(true, i, i - 1));
                             ui.close();
                         }
-                        if ui.add_enabled(i + 1 < n, egui::Button::new("Move right")).on_disabled_hover_text("Already last").clicked() {
+                        if ui.add_enabled(i + 1 < n, kit::Button::new("Move right")).disabled_tip("Already last").clicked() {
                             *pick = Some(Pick::MoveFavourite(true, i, i + 1));
                             ui.close();
                         }
                     }
                     self.palette_menu(ui, row, pick, |p| p.colors.contains(&code), |at| Pick::ToggleColor(at, code));
-                    ui.separator();
-                    if ui.button("Select parts in this colour").clicked() {
+                    kit::separator(ui);
+                    if kit::button(ui, "Select parts in this colour").clicked() {
                         *pick = Some(Pick::SelectColor(code));
                         ui.close();
                     }

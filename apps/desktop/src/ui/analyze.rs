@@ -18,6 +18,7 @@
 use egui::{Align2, Color32, Rect, Response, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{t, tf};
 use crate::settings::{Length, Weight};
 use crate::theme;
 use crate::ui::kit::Tip;
@@ -26,8 +27,8 @@ use crate::ui::kit::Tip;
 pub const PAD: f32 = theme::space::XXL;
 
 /// The caveat every result carries.
-pub const REFERENCE_ONLY: &str = "Reference only. Litor estimates from part data and your pose; \
-     it does not promise the real model stands or holds.";
+pub const REFERENCE_ONLY: &str =
+    "Reference only. Litor estimates from part data and your pose; it does not promise the real model stands or holds.";
 
 /// A weight in the unit the builder asked for.
 pub fn weight(grams: f32, unit: Weight) -> String {
@@ -44,20 +45,24 @@ pub fn format_weight(grams: f32) -> String {
 /// A span in LDU, in the unit chosen: "142 mm", "7.1 studs".
 pub fn length(ldu: f32, unit: Length) -> String {
     let (value, suffix) = unit.from_ldu(ldu);
-    let suffix = if unit == Length::Stud { " studs" } else { suffix };
     let decimals = match unit {
         Length::Millimetre if value.abs() >= 10.0 => 0,
         Length::Millimetre | Length::Stud | Length::Centimetre => 1,
         Length::Inch => 2,
     };
+    if unit == Length::Stud {
+        return tf("{n} studs", &[("n", &format!("{value:.decimals$}"))]);
+    }
     format!("{value:.decimals$}{suffix}")
 }
 
 /// A signed span: "+3.1 mm" inside, "-2.0 mm" outside.
 pub fn signed_length(ldu: f32, unit: Length) -> String {
     let (value, suffix) = unit.from_ldu(ldu);
-    let suffix = if unit == Length::Stud { " studs" } else { suffix };
     let decimals = if unit == Length::Inch { 2 } else { 1 };
+    if unit == Length::Stud {
+        return tf("{n} studs", &[("n", &format!("{value:+.decimals$}"))]);
+    }
     format!("{value:+.decimals$}{suffix}")
 }
 
@@ -96,13 +101,13 @@ impl Kind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connections => "Connections",
-            Self::Collision => "Collision",
-            Self::Weight => "Weight",
-            Self::CentreOfMass => "Centre of mass",
-            Self::GroundContact => "Ground contact",
-            Self::Stability => "Stability",
-            Self::JointLoad => "Joint load",
+            Self::Connections => t("Connections"),
+            Self::Collision => t("Collision"),
+            Self::Weight => t("Weight"),
+            Self::CentreOfMass => t("Centre of mass"),
+            Self::GroundContact => t("Ground contact"),
+            Self::Stability => t("Stability"),
+            Self::JointLoad => t("Joint load"),
         }
     }
 
@@ -316,7 +321,7 @@ pub fn context_box(ui: &mut Ui, context: &Context) -> Option<ContextPick> {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = theme::space::SM;
-            theme::label(ui, "Numbers below belong to");
+            theme::label(ui, t("Numbers below belong to"));
             let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui) -> Option<usize>| {
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(44.0, theme::metric::ROW), Sense::hover());
@@ -331,13 +336,13 @@ pub fn context_box(ui: &mut Ui, context: &Context) -> Option<ContextPick> {
                 })
                 .inner
             };
-            if let Some(i) = row(ui, "Model", &mut |ui| {
-                field_select(ui, "Model", lucide::LAYERS, &context.model, &context.models)
+            if let Some(i) = row(ui, t("Model"), &mut |ui| {
+                field_select(ui, t("Model"), lucide::LAYERS, &context.model, &context.models)
             }) {
                 picked = Some(ContextPick::Model(i));
             }
-            if let Some(i) = row(ui, "Pose", &mut |ui| {
-                field_select(ui, "Pose", lucide::PERSON_STANDING, &context.pose, &context.poses)
+            if let Some(i) = row(ui, t("Pose"), &mut |ui| {
+                field_select(ui, t("Pose"), lucide::PERSON_STANDING, &context.pose, &context.poses)
             }) {
                 picked = Some(ContextPick::Pose(i));
             }
@@ -408,7 +413,7 @@ pub fn navigator(ui: &mut Ui, rows: &[NavRow], selected: Kind) -> Option<Kind> {
 
 /// The caveat at the foot of the left dock.
 pub fn caveat(ui: &mut Ui) {
-    quiet(ui, REFERENCE_ONLY);
+    quiet(ui, t(REFERENCE_ONLY));
 }
 
 // ---------------------------------------------------------------------------
@@ -503,8 +508,8 @@ pub enum Offer {
 impl Offer {
     pub fn label(self) -> &'static str {
         match self {
-            Self::EnterWeights => "Enter weights…",
-            Self::UseEstimates => "Use size estimates",
+            Self::EnterWeights => t("Enter weights…"),
+            Self::UseEstimates => t("Use size estimates"),
         }
     }
 }
@@ -550,10 +555,10 @@ impl Body {
     /// The tag beside the title, for every state but a ready one.
     pub fn tag(&self) -> Option<(&'static str, Tone)> {
         match self {
-            Self::NotAnalyzed { .. } => Some(("Not analyzed", Tone::Neutral)),
-            Self::Analyzing { .. } => Some(("Analyzing", Tone::Neutral)),
-            Self::Insufficient { .. } => Some(("Insufficient data", Tone::Warn)),
-            Self::OutOfDate { .. } => Some(("Out of date", Tone::Neutral)),
+            Self::NotAnalyzed { .. } => Some((t("Not analyzed"), Tone::Neutral)),
+            Self::Analyzing { .. } => Some((t("Analyzing"), Tone::Neutral)),
+            Self::Insufficient { .. } => Some((t("Insufficient data"), Tone::Warn)),
+            Self::OutOfDate { .. } => Some((t("Out of date"), Tone::Neutral)),
             Self::Ready(_) => None,
         }
     }
@@ -579,9 +584,9 @@ pub struct Header {
 
 /// The More menu: the units the numbers are shown in.
 fn units_menu(ui: &mut Ui, units: &mut crate::settings::Analyze) {
-    let more = ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, "Units").size(ultima_egui::Size::Sm));
+    let more = ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, t("Units")).size(ultima_egui::Size::Sm));
     ultima_egui::dropdown_menu(&more, 200.0, |ui| {
-        theme::label(ui, "Length");
+        theme::label(ui, t("Length"));
         for unit in Length::ALL {
             if ui.add(ultima_egui::MenuItem::new(unit.label()).selected(units.length == unit)).clicked() {
                 units.length = unit;
@@ -589,7 +594,7 @@ fn units_menu(ui: &mut Ui, units: &mut crate::settings::Analyze) {
             }
         }
         ultima_egui::menu_separator(ui);
-        theme::label(ui, "Weight");
+        theme::label(ui, t("Weight"));
         for unit in Weight::ALL {
             if ui.add(ultima_egui::MenuItem::new(unit.label()).selected(units.weight == unit)).clicked() {
                 units.weight = unit;
@@ -597,7 +602,7 @@ fn units_menu(ui: &mut Ui, units: &mut crate::settings::Analyze) {
             }
         }
         ultima_egui::menu_separator(ui);
-        quiet(ui, "Changes the display only. Stored values stay in LDU and grams.");
+        quiet(ui, t("Changes the display only. Stored values stay in LDU and grams."));
     });
 }
 
@@ -642,11 +647,11 @@ fn verdict(ui: &mut Ui, ready: &Ready, unit: Length) {
 fn measured(ui: &mut Ui, rows: &[Measure], unit: &mut Length) {
     ui.add_space(theme::space::XL);
     ui.horizontal(|ui| {
-        theme::label(ui, "Measured");
+        theme::label(ui, t("Measured"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.allocate_ui(vec2(96.0, theme::metric::ROW + 6.0), |ui| {
                 theme::segmented(ui, unit, &[Length::Millimetre, Length::Stud], |u| match u {
-                    Length::Stud => "studs",
+                    Length::Stud => t("studs"),
                     _ => "mm",
                 });
             });
@@ -663,7 +668,7 @@ fn based_on(ui: &mut Ui, rows: &[Basis]) {
     if rows.is_empty() {
         return;
     }
-    group_label(ui, "Based on");
+    group_label(ui, t("Based on"));
     for row in rows {
         basis_line(ui, row);
     }
@@ -700,7 +705,7 @@ pub fn state(ui: &mut Ui, body: &Body) -> Option<ResultAction> {
             if *run {
                 ui.add_space(theme::space::MD);
                 if ui
-                    .add(ultima_egui::Button::new("Run analysis").secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::PLAY))
+                    .add(ultima_egui::Button::new(t("Run analysis")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::PLAY))
                     .clicked()
                 {
                     action = Some(ResultAction::Run);
@@ -717,7 +722,7 @@ pub fn state(ui: &mut Ui, body: &Body) -> Option<ResultAction> {
             quiet(ui, step);
             if *cancel {
                 ui.add_space(theme::space::SM);
-                if ui.add(ultima_egui::Button::new("Cancel").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                     action = Some(ResultAction::Cancel);
                 }
             }
@@ -742,12 +747,12 @@ pub fn state(ui: &mut Ui, body: &Body) -> Option<ResultAction> {
             }
         }
         Body::OutOfDate { was, now } => {
-            quiet(ui, &format!("Last computed for {was} · the model is now {now}."));
-            quiet(ui, &format!("The {was} numbers are hidden rather than shown next to {now}."));
+            quiet(ui, &tf("Last computed for {was} · the model is now {now}.", &[("was", was), ("now", now)]));
+            quiet(ui, &tf("The {was} numbers are hidden rather than shown next to {now}.", &[("was", was), ("now", now)]));
             ui.add_space(theme::space::MD);
             if ui
                 .add(
-                    ultima_egui::Button::new(format!("Recompute for {now}"))
+                    ultima_egui::Button::new(tf("Recompute for {now}", &[("now", now)]))
                         .secondary()
                         .size(ultima_egui::Size::Sm)
                         .leading_icon(lucide::REFRESH_CW),
@@ -768,21 +773,21 @@ pub fn result_footer(ui: &mut Ui, shown: bool) -> Option<ResultAction> {
     egui::Sides::new().show(
         ui,
         |ui| {
-            let label = if shown { "Shown in viewport" } else { "Show in viewport" };
+            let label = if shown { t("Shown in viewport") } else { t("Show in viewport") };
             show = ui
                 .add(ultima_egui::Button::new(label).ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::SCAN))
-                .tip("Draw this result over the model and frame it")
+                .tip(t("Draw this result over the model and frame it"))
                 .clicked();
         },
         |ui| {
             recompute = ui
                 .add(
-                    ultima_egui::Button::new("Recompute")
+                    ultima_egui::Button::new(t("Recompute"))
                         .secondary()
                         .size(ultima_egui::Size::Sm)
                         .leading_icon(lucide::REFRESH_CW),
                 )
-                .tip("Work this result out again for the model and pose above")
+                .tip(t("Work this result out again for the model and pose above"))
                 .clicked();
         },
     );
@@ -943,14 +948,14 @@ pub fn pose_table(ui: &mut Ui, lines: &[PoseLine]) {
             .spacing(vec2(theme::space::XXL * 2.0, theme::space::MD))
             .show(ui, |ui| {
                 for heading in ["Pose", "Stability margin", "Centre of mass", "Moved", "Note"] {
-                    theme::label(ui, heading);
+                    theme::label(ui, t(heading));
                 }
                 ui.end_row();
                 for line in lines {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&line.name).size(theme::text::BODY).color(theme::INK));
                         if line.current {
-                            tag(ui, "Current", Tone::Neutral, false);
+                            tag(ui, t("Current"), Tone::Neutral, false);
                         }
                     });
                     ui.label(RichText::new(&line.margin).size(theme::text::LABEL).color(line.tone.colour(theme::INK)));
@@ -985,7 +990,10 @@ pub fn paint_com_label(painter: &egui::Painter, at: egui::Pos2, title: &str, und
 /// The small legend at the bottom right of the viewport.
 pub fn paint_legend(painter: &egui::Painter, corner: egui::Pos2, com: Tone) {
     let font = egui::FontId::proportional(theme::text::LABEL);
-    let items = [(lucide::CROSSHAIR, "Centre of mass", com.colour(theme::INK)), (lucide::SQUARE_DASHED, "Support area", theme::INK)];
+    let items = [
+        (lucide::CROSSHAIR, t("Centre of mass"), com.colour(theme::INK)),
+        (lucide::SQUARE_DASHED, t("Support area"), theme::INK),
+    ];
     let galleys: Vec<_> =
         items.iter().map(|(_, text, _)| painter.layout_no_wrap((*text).to_owned(), font.clone(), theme::INK_MUTED)).collect();
     let icon = theme::metric::ICON_SM;

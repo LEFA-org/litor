@@ -47,6 +47,7 @@ mod steps_panel;
 mod p1diag;
 pub mod shell;
 mod viewport_chrome;
+pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
@@ -361,6 +362,9 @@ pub struct LitorApp {
 
     tab: Tab,
     chrome: Chrome,
+    /// Whose window furniture the top bar draws: the host's, unless a
+    /// screenshot run asks for the other (`window_frame`).
+    window_chrome: window_frame::WindowChrome,
     build_draft: ui::build::Draft,
     pose_draft: ui::pose::Draft,
     scene: litor_photo::Scene,
@@ -703,6 +707,7 @@ impl LitorApp {
             camera: OrbitCamera::default(),
             tab: Tab::Build,
             chrome: Chrome::default(),
+            window_chrome: window_frame::WindowChrome::default(),
             build_draft: ui::build::Draft::default(),
             pose_draft: ui::pose::Draft {
                 show_bodies: settings.pose.show_bodies,
@@ -4365,13 +4370,21 @@ impl eframe::App for LitorApp {
 
         // The title bar sits on the panel grey with a hairline under it; the
         // rail and the docks hang below it, which is why it is declared first.
+        // Where Litor draws the window's frame, the bar runs to the window's
+        // edges so the caption buttons sit in its corner; it draws its own
+        // hairline along the bottom.
+        let bar_frame = if self.window_chrome.draws_its_own_frame() {
+            theme::bare_frame(theme::PANEL)
+        } else {
+            theme::bare_frame(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+        };
         egui::Panel::top("litor.top")
             .exact_size(theme::metric::TOP_BAR)
-            .frame(
-                theme::bare_frame(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE)),
-            )
+            .frame(bar_frame)
             .show(ui, |ui| self.top_bar(ui));
+        // The window's edge and the bands that resize it, where the system
+        // draws neither. Before Home's early return: Home is a window too.
+        window_frame::window_edges(ui.ctx(), self.window_chrome);
 
         // Only when the preference changes, so egui's own Cmd +/- zoom still
         // works between changes.

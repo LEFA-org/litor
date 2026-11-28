@@ -82,6 +82,17 @@ pub const SCRIM: Color32 = Color32::from_black_alpha(115);
 /// The ring around the thing the tour points at.
 pub const SPOTLIGHT: Color32 = Color32::WHITE;
 
+/// The window's Close button under the pointer, where Litor draws the
+/// caption buttons itself (Windows, Linux): the system's own close red, as
+/// Windows 11 paints it. The one button that ends the session looks the way
+/// it does in every other window on the machine; Ultima has no token for it
+/// because it is the platform's colour, not the design's.
+pub const CAPTION_CLOSE: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
+/// Close while it is pressed: the same red, a step darker.
+pub const CAPTION_CLOSE_PRESSED: Color32 = Color32::from_rgb(0xa8, 0x25, 0x18);
+/// The cross on that red.
+pub const CAPTION_CLOSE_INK: Color32 = Color32::WHITE;
+
 /// An instruction page: white paper and dark ink.
 ///
 /// **Content, not chrome.** A page is what gets printed, so it is drawn as

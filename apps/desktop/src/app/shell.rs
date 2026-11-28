@@ -16,6 +16,7 @@ use egui::{Color32, Rect, RichText, Sense, Stroke, Vec2, vec2};
 use ultima_egui::icons as lucide;
 
 use super::command::Command;
+use super::window_frame::WindowChrome;
 use super::{LitorApp, Pending, Tab};
 use crate::i18n::{plural, t, tf};
 use crate::icon::Icon;
@@ -141,6 +142,9 @@ pub struct Shell {
     /// `crate::macos` measured it this frame. `None` where nothing was
     /// measured: not macOS, full screen, a headless run.
     pub(super) lights_end: Option<f32>,
+    /// The last press in the top bar landed on one of its controls, not on
+    /// the bar: a drag from it must not move the window.
+    press_on_control: bool,
 }
 
 impl Default for Shell {
@@ -153,6 +157,7 @@ impl Default for Shell {
             collisions: 0,
             findings: 0,
             lights_end: None,
+            press_on_control: false,
         }
     }
 }
@@ -341,7 +346,10 @@ pub fn document_tab(ui: &mut egui::Ui, label: &str, tip: &str) -> DocumentTab {
         theme::INK,
     );
     let width = (pad + galley.size().x + theme::space::XL + close_box + theme::space::SM).clamp(120.0, 240.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    // Senses a click, though a click on it does nothing: the tab is a
+    // control in the title bar, and a press on it must not move the window
+    // (`window_frame::press_lands_on_control`).
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     ui.painter().rect(rect, theme::radius::CARD, theme::RAISED, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
     name(&response, egui::Role::Tab, label, true);
     let response = response.tip(tip);
@@ -604,7 +612,9 @@ pub fn health_line(ui: &mut egui::Ui, findings: &[Finding]) -> Option<Finding> {
 
 impl LitorApp {
     /// The title bar: the mark, the menus, the open document; then undo and
-    /// redo, whether the work is saved, and Share to LEFA.
+    /// redo, whether the work is saved, and Share to LEFA; and where Litor
+    /// draws the window's frame itself, the caption buttons
+    /// (`window_frame`).
     ///
     /// The menu stays as words beside the mark. The design's bar has none,
     /// but the panel toggles, the view presets and half the checklist live
@@ -612,15 +622,14 @@ impl LitorApp {
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
         // The bar is the window's title bar too: with the system's hidden,
         // dragging the empty part of it is how the window moves.
+        // A press on a button, a menu or the tab that wanders a few points
+        // does not move the window (`window_frame::title_bar`).
         let bar = ui.max_rect();
-        let drag = ui.interact(bar, ui.scope_id().with("litor.titlebar"), Sense::click_and_drag());
-        if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        if let Some(command) = super::window_frame::title_bar(ui, bar, &mut self.shell.press_on_control) {
+            ui.ctx().send_viewport_cmd(command);
         }
-        if drag.double_clicked() {
-            let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        }
+        let maximized = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        let chrome = self.window_chrome;
 
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
@@ -628,10 +637,12 @@ impl LitorApp {
             // integrated titlebar. Keep the mark and menus clear of them.
             // Measured where it can be: the last light's real right edge, so the
             // gap holds whatever size and spacing this macOS gives them.
-            let room = match self.shell.lights_end {
-                Some(end) => end + AFTER_TRAFFIC_LIGHTS,
-                None if cfg!(target_os = "macos") => TRAFFIC_LIGHTS_ROOM,
-                None => theme::space::XL,
+            // Elsewhere the window's buttons are at the right, and the mark
+            // starts at the bar's own inset.
+            let room = match (chrome, self.shell.lights_end) {
+                (WindowChrome::Mac, Some(end)) => end + AFTER_TRAFFIC_LIGHTS,
+                (WindowChrome::Mac, None) => TRAFFIC_LIGHTS_ROOM,
+                (WindowChrome::Windows, _) => theme::space::XL,
             };
             ui.add_space(room);
             self.mark(ui);
@@ -645,6 +656,10 @@ impl LitorApp {
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Flush with the window's corner, as the system's are.
+                if let Some(caption) = super::window_frame::caption_buttons(ui, chrome, maximized) {
+                    ui.ctx().send_viewport_cmd(caption.command(maximized));
+                }
                 ui.add_space(theme::space::XL);
                 self.app_bar_actions(ui);
                 // The implementation-status tint is a developer's tool and
@@ -653,6 +668,12 @@ impl LitorApp {
                 self.chrome.legend(ui);
             });
         });
+        // Where the bar runs to the window's edge, its hairline is only
+        // along the bottom, drawn last so it runs under the caption buttons'
+        // fill too (`LitorApp::ui` leaves the frame's own stroke off).
+        if chrome.draws_its_own_frame() {
+            ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+        }
     }
 
     /// The right end of the title bar, laid out right to left: Share to

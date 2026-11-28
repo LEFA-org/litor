@@ -764,3 +764,101 @@ fn the_logo_is_a_button_that_answers_a_click() {
     harness.run();
     assert_eq!(*harness.state(), 1, "a click on the logo is a click, so the shell can go Home");
 }
+
+// ---------------------------------------------------------------------------
+// the window's own frame: the caption buttons, where Litor draws them
+// ---------------------------------------------------------------------------
+
+use litor_desktop::app::window_frame::{self, Caption, WindowChrome};
+
+/// The right end of the top bar as `LitorApp::top_bar` lays it out: a bar
+/// the window's width and 56 high, filled right to left from the caption
+/// buttons. The state is whether the window is maximised and what the
+/// buttons have asked of it.
+struct Bar {
+    chrome: WindowChrome,
+    maximized: bool,
+    asked: Vec<egui::ViewportCommand>,
+}
+
+const BAR_WIDTH: f32 = 1440.0;
+/// kittest hosts the ui inside an 8 point margin.
+const HARNESS_MARGIN: f32 = 8.0;
+
+fn top_bar(chrome: WindowChrome) -> Harness<'static, Bar> {
+    let mut harness = themed()
+        .with_size(egui::vec2(BAR_WIDTH, litor_desktop::theme::metric::TOP_BAR) + egui::Vec2::splat(2.0 * HARNESS_MARGIN))
+        .build_ui_state(
+            |ui, bar: &mut Bar| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(caption) = window_frame::caption_buttons(ui, bar.chrome, bar.maximized) {
+                        let command = caption.command(bar.maximized);
+                        // What the window would do with it.
+                        if let egui::ViewportCommand::Maximized(m) = command {
+                            bar.maximized = m;
+                        }
+                        bar.asked.push(command);
+                    }
+                    ui.add_space(12.0);
+                    let _ = ui.button("Share to LEFA");
+                });
+            },
+            Bar { chrome, maximized: false, asked: Vec::new() },
+        );
+    harness.run();
+    harness
+}
+
+fn rect_of(harness: &Harness<'_, Bar>, label: &str) -> egui::Rect {
+    let b = harness.get_by_label(label).accesskit_node().bounding_box().expect("a control has a box");
+    egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))
+}
+
+#[test]
+fn the_windows_bar_ends_in_three_caption_buttons_that_ask_the_window() {
+    let mut harness = top_bar(WindowChrome::Windows);
+    for label in ["Minimise", "Maximise", "Close"] {
+        assert_eq!(harness.get_by_label(label).accesskit_node().role(), egui::accesskit::Role::Button, "{label}");
+    }
+    // 46 wide, the bar's full height, side by side with no gaps, and Close
+    // in the window's corner.
+    let (min, max, close) = (rect_of(&harness, "Minimise"), rect_of(&harness, "Maximise"), rect_of(&harness, "Close"));
+    for r in [min, max, close] {
+        assert_eq!(r.width(), window_frame::CAPTION_WIDTH);
+        assert_eq!(r.height(), litor_desktop::theme::metric::TOP_BAR);
+        assert_eq!(r.top(), HARNESS_MARGIN);
+    }
+    assert_eq!(min.right(), max.left());
+    assert_eq!(max.right(), close.left());
+    assert_eq!(close.right(), HARNESS_MARGIN + BAR_WIDTH);
+    // Share to LEFA comes before them, never under them.
+    assert!(rect_of(&harness, "Share to LEFA").right() < min.left());
+
+    harness.get_by_label("Maximise").click();
+    harness.run();
+    assert_eq!(harness.state().asked, vec![egui::ViewportCommand::Maximized(true)]);
+    assert!(harness.query_by_label("Maximise").is_none(), "a maximised window offers Restore");
+    harness.get_by_label("Restore down").click();
+    harness.run();
+    assert_eq!(harness.state().asked.last(), Some(&egui::ViewportCommand::Maximized(false)));
+    assert!(harness.query_by_label("Maximise").is_some());
+
+    harness.get_by_label("Minimise").click();
+    harness.run();
+    assert_eq!(harness.state().asked.last(), Some(&egui::ViewportCommand::Minimized(true)));
+    // Close asks what the system's close asks, so the app's unsaved-work
+    // guard sees it the same way.
+    harness.get_by_label("Close").click();
+    harness.run();
+    assert_eq!(harness.state().asked.last(), Some(&egui::ViewportCommand::Close));
+    assert_eq!(Caption::Close.command(false), egui::ViewportCommand::Close);
+}
+
+#[test]
+fn the_mac_bar_has_no_caption_buttons() {
+    let harness = top_bar(WindowChrome::Mac);
+    for label in ["Minimise", "Maximise", "Restore down", "Close"] {
+        assert!(harness.query_by_label(label).is_none(), "{label} is the traffic lights' job on a Mac");
+    }
+    assert!(harness.query_by_label("Share to LEFA").is_some());
+}

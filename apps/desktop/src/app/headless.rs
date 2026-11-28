@@ -34,6 +34,12 @@ impl LitorApp {
         tips.sharing = true;
     }
 
+    /// Draw the window furniture of `chrome` rather than this machine's, so
+    /// a Mac can capture the Windows title bar.
+    pub fn headless_window_chrome(&mut self, chrome: super::window_frame::WindowChrome) {
+        self.window_chrome = chrome;
+    }
+
     /// Open the sample model, as Home's sample button does.
     pub fn headless_load_sample(&mut self) {
         self.load_demo();

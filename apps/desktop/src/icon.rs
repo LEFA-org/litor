@@ -58,13 +58,19 @@ pub enum Icon {
     More,
     /// The command palette.
     Command,
+    /// Minimise the window: a caption button, where Litor draws them.
+    Minimise,
+    /// Maximise the window.
+    Maximise,
+    /// Restore a maximised window to its size: two squares, one behind.
+    Restore,
     /// The window's own mark, in the title bar. **Not Lucide.**
     Logo,
 }
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 24] = [
         Self::Brick,
         Self::Rig,
         Self::Balance,
@@ -85,6 +91,9 @@ impl Icon {
         Self::PanelRight,
         Self::More,
         Self::Command,
+        Self::Minimise,
+        Self::Maximise,
+        Self::Restore,
         Self::Logo,
     ];
 
@@ -111,6 +120,9 @@ impl Icon {
             Self::PanelRight => lucide::PANEL_RIGHT,
             Self::More => lucide::ELLIPSIS,
             Self::Command => lucide::COMMAND,
+            Self::Minimise => lucide::MINUS,
+            Self::Maximise => lucide::SQUARE,
+            Self::Restore => lucide::COPY,
             Self::Logo => return None,
         })
     }

@@ -49,6 +49,12 @@
 "The last save did not reach the disk · click to try again" = "마지막 저장이 디스크에 기록되지 않았어요 · 클릭해 다시 시도해요"
 "This model is not in a file yet · Cmd+S asks where" = "이 모델은 아직 파일이 없어요 · Cmd+S로 위치를 정해요"
 
+# --- caption buttons, Windows and Linux (app/window_frame.rs) -------------
+# "Close" is the File menu's, below: 닫기 either way.
+"Minimise" = "최소화"
+"Maximise" = "최대화"
+"Restore down" = "이전 크기로"
+
 # --- save state (status.rs) -----------------------------------------------
 "Saved · synced" = "저장됨 · 동기화됨"
 "Saved on this Mac" = "이 Mac에 저장됨"

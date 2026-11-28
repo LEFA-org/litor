@@ -18,7 +18,8 @@
 //! When `LITOR_LDRAW_PATH` is not set, `~/ldraw` is used if it is there.
 //! `LITOR_SCREENS=<part of a file name>` captures only the matching screens.
 //! The screens are in English whatever the machine is set to;
-//! `LITOR_LANG=ko` draws them in Korean.
+//! `LITOR_LANG=ko` draws them in Korean. The window's furniture is this
+//! machine's; `LITOR_CHROME=windows` (or `mac`) draws the other's.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use std::time::{Duration, Instant};
 use eframe::App as _;
 use litor_desktop::app::command::Command;
 use litor_desktop::app::shell::BottomTab;
+use litor_desktop::app::window_frame::WindowChrome;
 use litor_desktop::app::{LitorApp, Tab};
 use litor_desktop::ui::build::LeftTab;
 use litor_desktop::ui::inspector::Tab as DockTab;
@@ -385,7 +387,10 @@ impl Screen {
     fn new(gpu: &Gpu, scale: f32) -> Self {
         let ctx = egui::Context::default();
         litor_desktop::theme::apply(&ctx);
-        let app = LitorApp::with_render_state(&gpu.state);
+        let mut app = LitorApp::with_render_state(&gpu.state);
+        if let Some(chrome) = std::env::var("LITOR_CHROME").ok().as_deref().and_then(WindowChrome::from_name) {
+            app.headless_window_chrome(chrome);
+        }
         let (w, h) = physical(scale);
         let target = gpu.state.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("litor.screens.target"),

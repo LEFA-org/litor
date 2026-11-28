@@ -37,6 +37,7 @@ use litor_model::{Model, PartId, StepId};
 use super::shell::BottomTab;
 use super::steps_panel::StepAction;
 use super::{LitorApp, Tab};
+use crate::i18n::{plural, t, tf};
 use crate::print::{PagePainter, PdfWriter};
 use crate::theme;
 use crate::ui::instructions::{
@@ -207,6 +208,29 @@ fn file_stem(model: &str, doc: &str) -> String {
     format!("{} - {}", clean(model.trim()), clean(doc.trim()))
 }
 
+/// The sentence Review changes shows for a change, in the words of the
+/// interface (`Change::describe` is the English).
+fn describe(change: &Change) -> String {
+    let parts = |n: u32| plural(n as usize, "{n} part", "{n} parts");
+    match change {
+        Change::Added { number, parts: n } => tf("New step {number} · {parts}", &[("number", number), ("parts", &parts(*n))]),
+        Change::Removed { name } => {
+            // A step that had no name of its own is "A step", in English.
+            let name = if name == "A step" { t("A step") } else { name.as_str() };
+            tf("{name} is no longer in the model", &[("name", &name)])
+        }
+        Change::Gained { number, parts: n } => tf("+{parts} in step {number}", &[("number", number), ("parts", &parts(*n))]),
+        Change::Lost { number, parts: n } => tf("Step {number} lost {parts}", &[("number", number), ("parts", &parts(*n))]),
+        Change::Swapped { number } => tf("Step {number} has other parts", &[("number", number)]),
+        Change::Renamed { numbers } => match numbers.as_slice() {
+            [one] => tf("Step {n} renamed", &[("n", one)]),
+            [a, b] => tf("Steps {a} and {b} renamed", &[("a", a), ("b", b)]),
+            many => tf("{n} steps renamed", &[("n", &many.len())]),
+        },
+        Change::Reordered => t("The steps are in another order").into(),
+    }
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -314,14 +338,14 @@ impl LitorApp {
         self.manuals.push(doc);
         self.touched();
         self.manual.open(id, mode);
-        self.status = format!("{title} made from {} steps.", self.workspace.model().steps().len());
+        self.status = tf("{title} made from {n} steps.", &[("title", &title), ("n", &self.workspace.model().steps().len())]);
     }
 
     fn docs_action(&mut self, action: DocsAction) {
         match action {
             DocsAction::Create(template) => {
                 let mut doc = ins::create_from_steps(self.workspace.model(), template);
-                doc.title = self.unused_title("Full build");
+                doc.title = self.unused_title(t("Full build"));
                 if let Some(cover) = doc.pages.first_mut()
                     && let Some(text) = cover.blocks.iter_mut().find_map(|b| match &mut b.kind {
                         BlockKind::Text { text } => Some(text),
@@ -334,7 +358,7 @@ impl LitorApp {
             }
             DocsAction::Blank => {
                 let mut doc = InstructionDocument::blank(self.workspace.model());
-                doc.title = self.unused_title("Untitled instructions");
+                doc.title = self.unused_title(t("Untitled instructions"));
                 self.manual_add(doc, Mode::Pages);
             }
             DocsAction::Open(id) => self.manual.open(id, Mode::Pages),
@@ -343,7 +367,7 @@ impl LitorApp {
                 let Some(doc) = self.manuals.iter().find(|d| d.id == id).cloned() else { return };
                 let mut copy = doc;
                 copy.id = self.next_document_id();
-                copy.title = self.unused_title(&format!("{} copy", copy.title));
+                copy.title = self.unused_title(&tf("{name} copy", &[("name", &copy.title)]));
                 copy.exported = None;
                 self.side_edit("Duplicate instructions", 0);
                 self.manuals.push(copy);
@@ -354,7 +378,7 @@ impl LitorApp {
                 self.side_edit("Delete instructions", 0);
                 let gone = self.manuals.remove(index);
                 self.touched();
-                self.status = format!("Deleted {} · Cmd+Z brings it back.", gone.title);
+                self.status = tf("Deleted {name} · Cmd+Z brings it back.", &[("name", &gone.title)]);
             }
             DocsAction::OpenSteps => {
                 self.tab = Tab::Build;
@@ -696,15 +720,15 @@ impl LitorApp {
     fn page_caption(&self, doc: &InstructionDocument, index: usize) -> String {
         let page = &doc.pages[index];
         let what = match page.layout {
-            PageLayout::Cover => "Cover".to_owned(),
-            PageLayout::PartsList => "Parts list".to_owned(),
+            PageLayout::Cover => t("Cover").to_owned(),
+            PageLayout::PartsList => t("Parts list").to_owned(),
             PageLayout::Steps { .. } | PageLayout::Blank => {
                 let numbers: Vec<usize> = page.steps().filter_map(|s| self.step_number(s)).collect();
                 match (numbers.iter().min(), numbers.iter().max()) {
-                    (Some(a), Some(b)) if a == b => format!("Step {a}"),
-                    (Some(a), Some(b)) => format!("Steps {a}-{b}"),
-                    _ if page.layout.is_steps() => "Steps gone".to_owned(),
-                    _ => "Blank".to_owned(),
+                    (Some(a), Some(b)) if a == b => tf("Step {n}", &[("n", a)]),
+                    (Some(a), Some(b)) => tf("Steps {a}-{b}", &[("a", a), ("b", b)]),
+                    _ if page.layout.is_steps() => t("Steps gone").to_owned(),
+                    _ => t("Blank").to_owned(),
                 }
             }
         };
@@ -739,7 +763,7 @@ impl LitorApp {
         let Some(doc) = self.manual_doc().cloned() else { return };
         let title = format!("{} · {}", self.model_name(), doc.title);
         let meta = view::meta(&doc.language, doc.page_count(), doc.source.revision, Some(!self.is_dirty()));
-        let note = self.pictures_follow_model(&doc).then_some(view::CURRENT_MODEL_NOTE);
+        let note = self.pictures_follow_model(&doc).then_some(t(view::CURRENT_MODEL_NOTE));
         let bar = view::Bar {
             title: &title,
             meta: &meta,
@@ -791,11 +815,11 @@ impl LitorApp {
                 self.manual_edit("Change layout", 0, |doc, model| doc.relayout(model, template));
                 self.manual.page = None;
                 self.manual.block = None;
-                self.status = format!("Step pages cut again · {}.", template.label());
+                self.status = tf("Step pages cut again · {layout}.", &[("layout", &t(template.label()))]);
             }
             BarAction::Preset(preset) => {
                 self.manual_edit("Change page size", 0, |doc, model| doc.set_preset(model, preset));
-                self.status = format!("Pages on {}.", preset.label());
+                self.status = tf("Pages on {paper}.", &[("paper", &view::preset_label(&preset))]);
             }
             BarAction::Export => self.open_manual_export(),
             BarAction::Guides(on) => self.manual.no_guides = !on,
@@ -834,8 +858,8 @@ impl LitorApp {
                     id: doc.id,
                     title: doc.title.clone(),
                     tag: match doc.exported {
-                        Some(at) => format!("PDF exported {}", crate::ui::history::when(now, at, offset)),
-                        None => "Draft".into(),
+                        Some(at) => tf("PDF exported {when}", &[("when", &crate::ui::history::when(now, at, offset))]),
+                        None => t("Draft").into(),
                     },
                     meta: view::meta(&doc.language, doc.page_count(), doc.source.revision, None),
                     stale,
@@ -864,12 +888,12 @@ impl LitorApp {
         let highlight = self.manual_highlights_new();
         let dim = self.manual_doc().is_some_and(|d| d.dim_earlier);
         let mut words = vec![if highlight {
-            format!("+{} highlighted", crate::ui::steps::parts(adds))
+            tf("+{parts} highlighted", &[("parts", &crate::ui::steps::parts(adds))])
         } else {
             format!("+{}", crate::ui::steps::parts(adds))
         }];
         if dim && model.step_index(self.current_step).is_some_and(|i| i > 0) {
-            words.push("earlier steps dimmed".into());
+            words.push(t("earlier steps dimmed").into());
         }
         let text = words.join(" · ");
         egui::Area::new(egui::Id::unique("litor.manual.chip"))
@@ -883,7 +907,7 @@ impl LitorApp {
     /// toolbar over it.
     fn manual_pages_centre(&mut self, ui: &mut egui::Ui, doc: &InstructionDocument) {
         let Some(index) = self.current_page(doc) else {
-            crate::ui::empty_note(ui, "This document has no pages.");
+            crate::ui::empty_note(ui, t("This document has no pages."));
             return;
         };
         let area = ui.available_rect_before_wrap();
@@ -991,7 +1015,7 @@ impl LitorApp {
             if let Some(text) = words {
                 self.manual.editing = Some((id, text));
             }
-            self.status = format!("{} added · Del takes it off.", new.tool.label());
+            self.status = tf("{what} added · Del takes it off.", &[("what", &new.tool.label())]);
         }
     }
 
@@ -1001,7 +1025,7 @@ impl LitorApp {
         self.manual_edit("Delete block", 0, |doc, _| gone = doc.remove_block(id));
         if let Some(block) = gone {
             self.manual.block = None;
-            self.status = format!("{} deleted · Cmd+Z brings it back.", block.kind.label());
+            self.status = tf("{what} deleted · Cmd+Z brings it back.", &[("what", &t(block.kind.label()))]);
         }
     }
 
@@ -1021,7 +1045,7 @@ impl LitorApp {
                     let index = doc.pages.iter().position(|p| p.id == page)?;
                     let side = if Some(index) == left { 0 } else if Some(index) == right { 1 } else { return None };
                     let rect = doc.pages[index].block(block)?.rect;
-                    Some(print_view::EdgeFlag { side, rect, text: "Near the edge" })
+                    Some(print_view::EdgeFlag { side, rect, text: t("Near the edge") })
                 }
                 _ => None,
             })
@@ -1124,11 +1148,11 @@ impl LitorApp {
         let current = self.current_step;
         let index = model.step_index(current);
         let footer = view::OutlineFooter {
-            split: (counts.get(&current).copied().unwrap_or(0) < 2).then_some("A step needs two parts or more to split"),
+            split: (counts.get(&current).copied().unwrap_or(0) < 2).then_some(t("A step needs two parts or more to split")),
             merge: index
                 .is_none_or(|i| i + 1 >= model.steps().len())
-                .then_some("The last step has no step after it to merge"),
-            new_section: doc.sections.iter().any(|s| s.first == current).then_some("A section already starts at this step"),
+                .then_some(t("The last step has no step after it to merge")),
+            new_section: doc.sections.iter().any(|s| s.first == current).then_some(t("A section already starts at this step")),
         };
         let Some(action) = view::outline(ui, &sections, &footer) else { return };
         match action {
@@ -1145,11 +1169,11 @@ impl LitorApp {
                 let number = self.step_number(current).unwrap_or(0);
                 let mut made = false;
                 self.manual_edit("New section", 0, |doc, model| {
-                    let name = format!("Section {}", doc.sections.len() + 1);
+                    let name = tf("Section {n}", &[("n", &(doc.sections.len() + 1))]);
                     made = doc.start_section(model, current, name).is_some();
                 });
                 if made {
-                    self.status = format!("A new section starts at step {number}.");
+                    self.status = tf("A new section starts at step {number}.", &[("number", &number)]);
                 }
             }
         }
@@ -1171,7 +1195,10 @@ impl LitorApp {
         let number = self.step_number(current).unwrap_or(0);
         let name = format!("Step {}", number + 1);
         if let Some(new) = self.workspace.split_step(current, &upper, name) {
-            self.status = format!("Step {number} split · {} went to step {}.", crate::ui::steps::parts(upper.len()), number + 1);
+            self.status = tf(
+                "Step {number} split · {parts} went to step {next}.",
+                &[("number", &number), ("parts", &crate::ui::steps::parts(upper.len())), ("next", &(number + 1))],
+            );
             self.manual_go_to_step(new);
         }
     }
@@ -1183,7 +1210,7 @@ impl LitorApp {
         let Some(index) = model.step_index(self.current_step) else { return };
         let Some(next) = model.steps().get(index + 1).map(|s| s.id) else { return };
         if self.workspace.remove_step(next) {
-            self.status = format!("Step {} merged into step {}.", index + 2, index + 1);
+            self.status = tf("Step {next} merged into step {number}.", &[("next", &(index + 2)), ("number", &(index + 1))]);
             self.step_name_for = None;
             self.step_note_for = None;
         }
@@ -1196,14 +1223,14 @@ impl LitorApp {
         for index in 0..doc.pages.len() {
             let page = &doc.pages[index];
             let heading = match page.layout {
-                PageLayout::Cover | PageLayout::PartsList => Some("Front".to_owned()),
+                PageLayout::Cover | PageLayout::PartsList => Some(t("Front matter").to_owned()),
                 _ => page.steps().next().and_then(|step| {
                     let model = self.workspace.model();
                     let section = doc.section_of(model, step)?;
                     let steps = doc.outline(model).into_iter().find(|(s, _)| s.id == section.id).map(|(_, s)| s)?;
                     let first = steps.first().and_then(|s| self.step_number(*s))?;
                     let last = steps.last().and_then(|s| self.step_number(*s))?;
-                    Some(format!("{} · steps {}", section.name, view::range(first, last)))
+                    Some(tf("{name} · steps {range}", &[("name", &section.name), ("range", &view::range(first, last))]))
                 }),
             };
             let thumb = view::PageThumb {
@@ -1215,7 +1242,7 @@ impl LitorApp {
             match (heading, groups.last_mut()) {
                 (Some(h), Some(last)) if last.title == h => last.pages.push(thumb),
                 (None, Some(last)) => last.pages.push(thumb),
-                (heading, _) => groups.push(view::PageGroup { title: heading.unwrap_or_else(|| "Pages".into()), pages: vec![thumb] }),
+                (heading, _) => groups.push(view::PageGroup { title: heading.unwrap_or_else(|| t("Pages").into()), pages: vec![thumb] }),
             }
         }
         if let Some(id) = view::page_list(ui, doc.page_count(), &groups) {
@@ -1280,7 +1307,7 @@ impl LitorApp {
                 let c = &self.camera;
                 let saved = [c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.distance];
                 if self.workspace.set_step_camera(current, Some(saved)) {
-                    self.status = format!("Step {}'s picture is taken from this view.", index + 1);
+                    self.status = tf("Step {n}'s picture is taken from this view.", &[("n", &(index + 1))]);
                 }
             }
             Some(StepPropsAction::ClearView) => {
@@ -1297,7 +1324,7 @@ impl LitorApp {
             Some(StepPropsAction::Note) => {
                 let note = self.manual.note.clone();
                 if self.workspace.set_step_note(current, &note) {
-                    self.status = "Step note saved.".into();
+                    self.status = t("Step note saved.").into();
                 }
             }
             None => {}
@@ -1311,14 +1338,12 @@ impl LitorApp {
         let Some(block) = self.manual.block.and_then(|b| page.block(b)).cloned() else {
             let caption = self.page_caption(&doc, index);
             let layout = match page.layout {
-                PageLayout::Cover => "The cover".to_owned(),
-                PageLayout::PartsList => "Every part the build uses".to_owned(),
-                PageLayout::Steps { per_page } => {
-                    if per_page == 1 { "1 step per page".to_owned() } else { format!("{per_page} steps per page") }
-                }
-                PageLayout::Blank => "A page of your own".to_owned(),
+                PageLayout::Cover => t("The cover").to_owned(),
+                PageLayout::PartsList => t("Every part the build uses").to_owned(),
+                PageLayout::Steps { per_page } => plural(per_page as usize, "{n} step per page", "{n} steps per page"),
+                PageLayout::Blank => t("A page of your own").to_owned(),
             };
-            if view::page_props(ui, &format!("Page {caption}"), &layout, page.blocks.len()) {
+            if view::page_props(ui, &tf("Page {caption}", &[("caption", &caption)]), &layout, page.blocks.len()) {
                 self.open_page_setup();
             }
             return;
@@ -1326,13 +1351,13 @@ impl LitorApp {
         let (width, _) = doc.preset.dimensions_mm();
         let middle = block.rect.x + block.rect.w / 2.0;
         let place = if block.rect.w > width * 0.6 {
-            "whole page".to_owned()
+            t("whole page").to_owned()
         } else if middle < width / 3.0 {
-            "left".to_owned()
+            t("left").to_owned()
         } else if middle > width * 2.0 / 3.0 {
-            "right".to_owned()
+            t("right").to_owned()
         } else {
-            "middle".to_owned()
+            t("middle").to_owned()
         };
         let model = self.workspace.model();
         let steps: Vec<(StepId, String)> = model
@@ -1348,11 +1373,11 @@ impl LitorApp {
         let step_view = block.kind.step().and_then(|s| model.step(s)).is_some_and(|s| s.camera.is_some());
         let own_view = block.style.camera.is_some();
         let view_words = if own_view {
-            "Own view"
+            t("Own view")
         } else if step_view {
-            "Step view"
+            t("Step view")
         } else {
-            "Framed to fit"
+            t("Framed to fit")
         };
         let place = match &block.kind {
             BlockKind::Arrow { to, .. } => page
@@ -1362,7 +1387,7 @@ impl LitorApp {
                 .find(|b| to[0] >= b.rect.x && to[0] <= b.rect.x + b.rect.w && to[1] >= b.rect.y && to[1] <= b.rect.y + b.rect.h)
                 .and_then(|b| b.kind.step())
                 .and_then(|s| self.step_number(s))
-                .map_or(place, |n| format!("points at step {n}")),
+                .map_or(place, |n| tf("points at step {n}", &[("n", &n)])),
             _ => place,
         };
         if let Some(text) = block.kind.text()
@@ -1385,8 +1410,8 @@ impl LitorApp {
         let action = view::block_props(
             ui,
             view::BlockProps {
-                kind: block.kind.label(),
-                place: format!("Page {} · {place}", index + 1),
+                kind: t(block.kind.label()),
+                place: tf("Page {n} · {place}", &[("n", &(index + 1)), ("place", &place)]),
                 step: if is_step { step.clone() } else { None },
                 steps: &steps,
                 view: view_words,
@@ -1416,7 +1441,7 @@ impl LitorApp {
             Some(BlockAction::AdjustCamera) => self.open_camera(id),
             Some(BlockAction::ResetCamera) => {
                 edit(self, "Picture camera", &|b| b.style.camera = None);
-                self.status = "The picture uses the step's view again.".into();
+                self.status = t("The picture uses the step's view again.").into();
             }
             Some(BlockAction::ShowParts(on)) => edit(self, "Parts box", &|b| b.style.show_parts = on),
             Some(BlockAction::ShowNumber(on)) => edit(self, "Step number", &|b| b.style.show_number = on),
@@ -1502,7 +1527,7 @@ impl LitorApp {
         };
         let subject = match step.and_then(|s| model.step_index(s)) {
             Some(i) => view::step_title(i + 1, &model.steps()[i].name),
-            None => "Finished model".to_owned(),
+            None => t("Finished model").to_owned(),
         };
         let saved = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
         let Some(subject_parts) = self.picture_subject(model, step) else { return };
@@ -1580,8 +1605,8 @@ impl LitorApp {
         let pages = self.export_pages(&doc, &settings);
         if pages.is_empty() {
             self.manual.export = ExportState::Failed {
-                title: "Nothing to export".into(),
-                reason: "No pages are in the range chosen.".into(),
+                title: t("Nothing to export").into(),
+                reason: t("No pages are in the range chosen.").into(),
                 settings,
             };
             return;
@@ -1629,8 +1654,8 @@ impl LitorApp {
             }
             Err(e) => {
                 self.manual.export = ExportState::Failed {
-                    title: "Export could not start".into(),
-                    reason: format!("{} could not be written: {e}", print_view::tilde(&temp.display().to_string())),
+                    title: t("Export could not start").into(),
+                    reason: tf("{path} could not be written: {e}", &[("path", &print_view::tilde(&temp.display().to_string())), ("e", &e)]),
                     settings,
                 };
             }
@@ -1713,8 +1738,8 @@ impl LitorApp {
         if let Err(reason) = written {
             let _ = remove(&job.temp);
             self.manual.export = ExportState::Failed {
-                title: format!("Export stopped at page {}", index + 1),
-                reason: format!("{reason}. Nothing was kept; try again."),
+                title: tf("Export stopped at page {n}", &[("n", &(index + 1))]),
+                reason: tf("{reason}. Nothing was kept; try again.", &[("reason", &reason)]),
                 settings: job.settings,
             };
             return;
@@ -1746,13 +1771,13 @@ impl LitorApp {
                     d.exported = Some(now_secs());
                     self.side_revision += 1;
                 }
-                self.status = format!("Exported {}.", job.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                self.status = tf("Exported {file}.", &[("file", &job.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]);
                 self.manual.export = ExportState::Done { target: job.target, line };
             }
             Err(reason) => {
                 let _ = remove(&job.temp);
                 self.manual.export = ExportState::Failed {
-                    title: "Export could not be finished".into(),
+                    title: t("Export could not be finished").into(),
                     reason,
                     settings: job.settings,
                 };
@@ -1770,7 +1795,7 @@ impl LitorApp {
                 let blocking: Vec<String> = found
                     .iter()
                     .filter(|f| f.severity == ins::Severity::Blocking)
-                    .map(|f| format!("{}. Fix it in Steps, or leave the step out of the document.", f.title))
+                    .map(|f| tf("{problem}. Fix it in Steps, or leave the step out of the document.", &[("problem", &f.title)]))
                     .collect();
                 let sections: Vec<(SectionId, String)> = doc.outline(self.workspace.model()).iter().map(|(s, _)| (s.id, s.name.clone())).collect();
                 let pages = self.export_pages(&doc, &settings).len();
@@ -1780,14 +1805,14 @@ impl LitorApp {
                     ExportFormat::Pdf => f64::from(w * h) * 0.16,
                     ExportFormat::Png => f64::from(w * h) * 0.5,
                 };
-                let size = format!("{} · about {}", view::pages(pages), print_view::bytes((per_page * pages as f64) as u64));
+                let size = tf("{pages} · about {size}", &[("pages", &view::pages(pages)), ("size", &print_view::bytes((per_page * pages as f64) as u64))]);
                 let file = Path::new(settings.path.trim())
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| file_stem(&self.model_name(), &doc.title));
                 let file = match settings.format {
                     ExportFormat::Pdf => file,
-                    ExportFormat::Png => format!("{} (folder of PNG pages)", file.trim_end_matches(".pdf")),
+                    ExportFormat::Png => tf("{file} (folder of PNG pages)", &[("file", &file.trim_end_matches(".pdf"))]),
                 };
                 let under = format!("{} · {} · {}", self.model_name(), doc.title, view::pages(doc.page_count()));
                 let shown = print_view::ExportView { under: &under, pages: doc.page_count(), sections: &sections, blocking: &blocking, file: &file, size: &size };
@@ -1822,8 +1847,8 @@ impl LitorApp {
             }
             ExportState::Running(job) => {
                 let what = match job.settings.format {
-                    ExportFormat::Pdf => "Exporting PDF",
-                    ExportFormat::Png => "Exporting PNG pages",
+                    ExportFormat::Pdf => t("Exporting PDF"),
+                    ExportFormat::Png => t("Exporting PNG pages"),
                 };
                 let total = job.pages.len();
                 let left = if job.done == 0 {
@@ -1831,13 +1856,17 @@ impl LitorApp {
                 } else {
                     let each = job.started.elapsed().as_secs_f32() / job.done as f32;
                     let secs = (each * (total - job.done) as f32).round() as u64;
-                    if secs < 60 { format!(" · about {} seconds left", secs.max(1)) } else { format!(" · about {} minutes left", secs.div_ceil(60)) }
+                    if secs < 60 {
+                        tf(" · about {n} seconds left", &[("n", &secs.max(1))])
+                    } else {
+                        tf(" · about {n} minutes left", &[("n", &secs.div_ceil(60))])
+                    }
                 };
-                let line = format!("Page {} of {total}{left}", (job.done + 1).min(total));
+                let line = format!("{}{left}", tf("Page {n} of {count}", &[("n", &(job.done + 1).min(total)), ("count", &total)]));
                 let cancel = print_view::export_progress(ctx, what, &line, job.done as f32 / total.max(1) as f32);
                 if cancel {
                     let _ = remove(&job.temp);
-                    self.status = "Export cancelled · nothing was kept.".into();
+                    self.status = t("Export cancelled · nothing was kept.").into();
                 } else {
                     self.manual.export = ExportState::Running(job);
                     self.export_step();
@@ -1881,7 +1910,7 @@ impl LitorApp {
                             }
                             doc.set_styles(setup.styles);
                         });
-                        self.status = format!("Pages on {} · styles updated.", setup.preset.label());
+                        self.status = tf("Pages on {paper} · styles updated.", &[("paper", &view::preset_label(&setup.preset))]);
                     }
                 }
                 Some(SetupAction::Cancel) => {}
@@ -1914,7 +1943,7 @@ impl LitorApp {
                             b.style.camera = Some(saved);
                         }
                     });
-                    self.status = "This picture keeps its own view.".into();
+                    self.status = t("This picture keeps its own view.").into();
                 }
                 Some(CameraAction::Reset) => {
                     let id = edit.block;
@@ -1923,7 +1952,7 @@ impl LitorApp {
                             b.style.camera = None;
                         }
                     });
-                    self.status = "The picture uses the step's view again.".into();
+                    self.status = t("The picture uses the step's view again.").into();
                 }
                 Some(CameraAction::Cancel) => {}
                 None => self.manual.camera = Some(edit),
@@ -1939,19 +1968,19 @@ impl LitorApp {
             .review(model)
             .iter()
             .map(|change| {
-                let mut line = change.describe();
+                let mut line = describe(change);
                 if let Some(page) = change
                     .step_number()
                     .and_then(|n| model.steps().get(n - 1))
                     .and_then(|s| doc.page_of_step(s.id))
                 {
-                    line.push_str(&format!(" · page {} needs a new picture", page + 1));
+                    line.push_str(&tf(" · page {n} needs a new picture", &[("n", &(page + 1))]));
                 }
                 line
             })
             .collect();
         if lines.is_empty() {
-            lines.push("The steps are as the document has them.".into());
+            lines.push(t("The steps are as the document has them.").into());
         }
         let shown = view::ReviewView { from: doc.source.revision, now: self.doc_revision_saved, lines: &lines };
         match view::review(ctx, &shown) {
@@ -1962,7 +1991,7 @@ impl LitorApp {
                 self.side_edit("Update instructions", 0);
                 self.manuals[index].relink(self.workspace.model(), revision);
                 self.touched();
-                self.status = format!("{} now follows the model's steps · its pictures are drawn again.", doc.title);
+                self.status = tf("{name} now follows the model's steps · its pictures are drawn again.", &[("name", &doc.title)]);
             }
             Some(ReviewAction::Keep) => self.manual.review = None,
             None => {}
@@ -1990,13 +2019,13 @@ impl LitorApp {
         let Some(doc) = self.manual_doc() else { return String::new() };
         match self.manual.mode {
             Mode::Pages => match self.current_page(doc) {
-                Some(i) => format!("Page {} of {}", i + 1, doc.page_count()),
+                Some(i) => tf("Page {n} of {count}", &[("n", &(i + 1)), ("count", &doc.page_count())]),
                 None => String::new(),
             },
             Mode::Preview => String::new(),
             Mode::Steps => {
                 let model = self.workspace.model();
-                model.step_index(self.current_step).map_or_else(String::new, |i| format!("Step {} of {}", i + 1, model.steps().len()))
+                model.step_index(self.current_step).map_or_else(String::new, |i| tf("Step {n} of {total}", &[("n", &(i + 1)), ("total", &model.steps().len())]))
             }
         }
     }
@@ -2005,10 +2034,7 @@ impl LitorApp {
     pub(super) fn manual_counts(&self) -> Vec<String> {
         match self.manual_doc() {
             Some(doc) => vec![view::pages(doc.page_count()), doc.title.clone()],
-            None => vec![match self.manuals.len() {
-                1 => "1 document".to_owned(),
-                n => format!("{n} documents"),
-            }],
+            None => vec![plural(self.manuals.len(), "{n} document", "{n} documents")],
         }
     }
 

@@ -21,6 +21,7 @@ use litor_build::instructions::{
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme::{self, paper};
 use crate::ui::kit::Tip;
 
@@ -43,22 +44,24 @@ const MM_AT_100: f32 = 96.0 / 25.4;
 
 /// "1 page", "64 pages".
 pub fn pages(n: usize) -> String {
-    if n == 1 { "1 page".into() } else { format!("{} pages", crate::ui::thousands(n as u64)) }
+    plural(n, "{n} page", "{n} pages")
 }
 
 /// Where a document came from: "from rev 16", or "from an unsaved model"
 /// before the model was ever saved.
 pub fn from_rev(revision: u64) -> String {
-    if revision == 0 { "from an unsaved model".into() } else { format!("from rev {revision}") }
+    if revision == 0 { t("from an unsaved model").into() } else { tf("from rev {revision}", &[("revision", &revision)]) }
 }
 
 /// A document's meta line: "English · 64 pages · from rev 16", and
 /// " · saved" or " · unsaved" in the document bar.
 pub fn meta(language: &str, page_count: usize, revision: u64, saved: Option<bool>) -> String {
+    // The language is the document's own, saved in English.
+    let language = if language == "English" { t("English") } else { language };
     let mut out = format!("{language} · {} · {}", pages(page_count), from_rev(revision));
     match saved {
-        Some(true) => out.push_str(" · saved"),
-        Some(false) => out.push_str(" · unsaved"),
+        Some(true) => out.push_str(&tf(" · {state}", &[("state", &t("saved"))])),
+        Some(false) => out.push_str(&tf(" · {state}", &[("state", &t("unsaved"))])),
         None => {}
     }
     out
@@ -66,11 +69,11 @@ pub fn meta(language: &str, page_count: usize, revision: u64, saved: Option<bool
 
 /// The amber line on a card whose model has moved on.
 pub fn stale_line(now: u64, from: u64, changed_parts: usize) -> String {
-    let head = if now > from { format!("The model is now rev {now}") } else { "The steps have changed".into() };
+    let head = if now > from { tf("The model is now rev {now}", &[("now", &now)]) } else { t("The steps have changed").into() };
     if changed_parts == 0 {
         head
     } else {
-        format!("{head} · {} changed", crate::ui::steps::parts(changed_parts))
+        tf("{head} · {parts} changed", &[("head", &head), ("parts", &crate::ui::steps::parts(changed_parts))])
     }
 }
 
@@ -82,6 +85,11 @@ pub fn range(first: usize, last: usize) -> String {
 /// "Step 8 · Upper body", without the name a step was made with.
 pub fn step_title(number: usize, name: &str) -> String {
     crate::ui::steps::step_title(number, name)
+}
+
+/// "A4 landscape", in the words of the interface.
+pub fn preset_label(preset: &PagePreset) -> String {
+    tf("{size} {orientation}", &[("size", &t(preset.size.label())), ("orientation", &t(preset.orientation.label()))])
 }
 
 /// "75%".
@@ -192,16 +200,15 @@ pub const NEEDS_STEPS: &str = "Split the build into steps first · BUILD > Steps
 pub fn documents_bar(ui: &mut Ui, count: usize) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
     let left = rect.left() + theme::space::XL;
-    let t = ui.painter().layout_no_wrap("Instructions".into(), FontId::proportional(theme::text::BODY), theme::INK);
+    let head = ui.painter().layout_no_wrap(t("Instructions").into(), FontId::proportional(theme::text::BODY), theme::INK);
     let under = match count {
-        0 => "No documents for this project yet".to_owned(),
-        1 => "1 document for this project".to_owned(),
-        n => format!("{n} documents for this project"),
+        0 => t("No documents for this project yet").to_owned(),
+        n => plural(n, "{n} document for this project", "{n} documents for this project"),
     };
     let u = ui.painter().layout_no_wrap(under, FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
-    let top = rect.center().y - (t.size().y + u.size().y + theme::space::XXS) / 2.0;
-    let below = top + t.size().y + theme::space::XXS;
-    ui.painter().galley(pos2(left, top), t, theme::INK);
+    let top = rect.center().y - (head.size().y + u.size().y + theme::space::XXS) / 2.0;
+    let below = top + head.size().y + theme::space::XXS;
+    ui.painter().galley(pos2(left, top), head, theme::INK);
     ui.painter().galley(pos2(left, below), u, theme::INK_MUTED);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
 }
@@ -209,7 +216,7 @@ pub fn documents_bar(ui: &mut Ui, count: usize) {
 /// INS-04: the model's documents as cards, and the ways to make one.
 pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
     let mut action = None;
-    let blocked = page.needs_steps.is_some().then_some(NEEDS_STEPS);
+    let blocked = page.needs_steps.is_some().then_some(t(NEEDS_STEPS));
     ui.painter().rect_filled(ui.available_rect_before_wrap(), 0, theme::CANVAS);
     egui::ScrollArea::vertical().id_salt("litor.manual.documents").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE
@@ -222,14 +229,14 @@ pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = theme::space::XS;
                             ui.label(
-                                RichText::new(format!("Instructions for {}", page.model))
+                                RichText::new(tf("Instructions for {model}", &[("model", &page.model)]))
                                     .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
                                     .color(theme::INK),
                             );
                             ui.add(
-                                egui::Label::new(muted(
+                                egui::Label::new(muted(t(
                                     "Each document lays out the build steps as pages. Changing steps in BUILD never rewrites a document by itself.",
-                                ))
+                                )))
                                 .wrap(),
                             );
                         });
@@ -239,27 +246,27 @@ pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
                         let create = ui
                             .add_enabled(
                                 blocked.is_none(),
-                                ultima_egui::Button::new("Create from steps").primary().leading_icon(lucide::PLUS),
+                                ultima_egui::Button::new(t("Create from steps")).primary().leading_icon(lucide::PLUS),
                             )
-                            .tip("A cover, a parts list, then the steps, two to a page")
+                            .tip(t("A cover, a parts list, then the steps, two to a page"))
                             .disabled_tip(blocked.unwrap_or_default());
                         if create.clicked() {
                             action = Some(DocsAction::Create(Template::TwoPerPage));
                         }
                         if ui
-                            .add(ultima_egui::Button::new("New blank").secondary())
-                            .tip("One empty page to lay out by hand")
+                            .add(ultima_egui::Button::new(t("New blank")).secondary())
+                            .tip(t("One empty page to lay out by hand"))
                             .clicked()
                         {
                             action = Some(DocsAction::Blank);
                         }
                         let templates = ui
-                            .add_enabled(blocked.is_none(), ultima_egui::Button::new("Templates").ghost())
-                            .tip("Create from steps with another layout")
+                            .add_enabled(blocked.is_none(), ultima_egui::Button::new(t("Templates")).ghost())
+                            .tip(t("Create from steps with another layout"))
                             .disabled_tip(blocked.unwrap_or_default());
                         ultima_egui::dropdown_menu(&templates, 220.0, |ui| {
                             for template in Template::ALL {
-                                if ui.add(ultima_egui::Button::new(template.label()).ghost().full_width(true)).clicked() {
+                                if ui.add(ultima_egui::Button::new(t(template.label())).ghost().full_width(true)).clicked() {
                                     action = Some(DocsAction::Create(template));
                                     ui.close();
                                 }
@@ -313,20 +320,20 @@ fn needs_steps(ui: &mut Ui, parts: usize) -> Option<DocsAction> {
                 glyph(ui, lucide::BOOK_OPEN, Rect::from_center_size(tile.center(), vec2(16.0, 16.0)), theme::INK);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XS;
-                    ui.label(title("Instructions need steps first"));
+                    ui.label(title(t("Instructions need steps first")));
                     let why = match parts {
-                        0 => "This project has no parts yet. Build it in BUILD, split it into steps, then come back.".to_owned(),
-                        1 => "This project has one step with its only part in it. Split the build in BUILD > Steps, then come back.".to_owned(),
-                        n => format!(
-                            "This project has one step with all {} in it. Split the build in BUILD > Steps, then come back.",
-                            crate::ui::steps::parts(n)
+                        0 => t("This project has no parts yet. Build it in BUILD, split it into steps, then come back.").to_owned(),
+                        1 => t("This project has one step with its only part in it. Split the build in BUILD > Steps, then come back.").to_owned(),
+                        n => tf(
+                            "This project has one step with all {parts} in it. Split the build in BUILD > Steps, then come back.",
+                            &[("parts", &crate::ui::steps::parts(n))],
                         ),
                     };
                     ui.add(egui::Label::new(muted(why)).wrap());
                     ui.add_space(theme::space::MD);
                     if ui
-                        .add(ultima_egui::Button::new("Open Steps").secondary().size(sm()))
-                        .tip("BUILD, with the Steps panel open")
+                        .add(ultima_egui::Button::new(t("Open Steps")).secondary().size(sm()))
+                        .tip(t("BUILD, with the Steps panel open"))
                         .clicked()
                     {
                         action = Some(DocsAction::OpenSteps);
@@ -362,7 +369,7 @@ fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
                 }
             }
             ui.painter().galley(inner.min, name_galley, paper::INK);
-            name(&response, egui::Role::Button, &format!("Open {}", card.title), false);
+            name(&response, egui::Role::Button, &tf("Open {title}", &[("title", &card.title)]), false);
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).double_clicked() {
                 action = Some(DocsAction::Open(card.id));
             }
@@ -393,8 +400,8 @@ fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
                     },
                     |ui| {
                         if ui
-                            .add(ultima_egui::Button::new("Review changes").ghost().size(sm()))
-                            .tip("See what changed in the steps, then keep this revision or update the document")
+                            .add(ultima_egui::Button::new(t("Review changes")).ghost().size(sm()))
+                            .tip(t("See what changed in the steps, then keep this revision or update the document"))
                             .clicked()
                         {
                             action = Some(DocsAction::Review(card.id));
@@ -404,16 +411,16 @@ fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                if ui.add(ultima_egui::Button::new("Open").secondary().size(sm())).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Open")).secondary().size(sm())).clicked() {
                     action = Some(DocsAction::Open(card.id));
                 }
-                let more = ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, "More").size(sm()));
+                let more = ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, t("More")).size(sm()));
                 ultima_egui::dropdown_menu(&more, 180.0, |ui| {
-                    if ui.add(ultima_egui::Button::new("Duplicate").ghost().full_width(true)).clicked() {
+                    if ui.add(ultima_egui::Button::new(t("Duplicate")).ghost().full_width(true)).clicked() {
                         action = Some(DocsAction::Duplicate(card.id));
                         ui.close();
                     }
-                    if ui.add(ultima_egui::Button::new("Delete").ghost().full_width(true)).clicked() {
+                    if ui.add(ultima_egui::Button::new(t("Delete")).ghost().full_width(true)).clicked() {
                         action = Some(DocsAction::Delete(card.id));
                         ui.close();
                     }
@@ -444,9 +451,9 @@ impl Mode {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Steps => "Steps",
-            Self::Pages => "Pages",
-            Self::Preview => "Preview",
+            Self::Steps => t("Steps"),
+            Self::Pages => t("Pages"),
+            Self::Preview => t("Preview"),
         }
     }
 }
@@ -501,8 +508,8 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
     let ui = &mut row;
     ui.spacing_mut().item_spacing.x = theme::space::SM;
     if ui
-        .add(ultima_egui::IconButton::new(lucide::ARROW_LEFT, "All documents").size(sm()))
-        .tip("All documents for this project")
+        .add(ultima_egui::IconButton::new(lucide::ARROW_LEFT, t("All documents")).size(sm()))
+        .tip(t("All documents for this project"))
         .clicked()
     {
         action = Some(BarAction::Back);
@@ -524,22 +531,22 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
     }
     if bar.mode == Mode::Pages {
         ui.add_space(theme::space::XS);
-        let layout = select_button(ui, None, bar.template.label(), "Layout template");
-        let layout = layout.tip("How many steps share a page");
+        let layout = select_button(ui, None, t(bar.template.label()), t("Layout template"));
+        let layout = layout.tip(t("How many steps share a page"));
         ultima_egui::dropdown_menu(&layout, 200.0, |ui| {
             for template in Template::ALL {
-                if ui.add(ultima_egui::Button::new(template.label()).ghost().full_width(true)).clicked() {
+                if ui.add(ultima_egui::Button::new(t(template.label())).ghost().full_width(true)).clicked() {
                     action = Some(BarAction::Template(template));
                     ui.close();
                 }
             }
         });
-        let paper_size = select_button(ui, None, &bar.preset.label(), "Page size");
-        let paper_size = paper_size.tip("The paper the pages are laid out on");
+        let paper_size = select_button(ui, None, &preset_label(&bar.preset), t("Page size"));
+        let paper_size = paper_size.tip(t("The paper the pages are laid out on"));
         ultima_egui::dropdown_menu(&paper_size, 200.0, |ui| {
             for preset in PagePreset::choices() {
                 let preset = PagePreset { margin_mm: bar.preset.margin_mm, ..preset };
-                if ui.add(ultima_egui::Button::new(preset.label()).ghost().full_width(true)).clicked() {
+                if ui.add(ultima_egui::Button::new(preset_label(&preset)).ghost().full_width(true)).clicked() {
                     action = Some(BarAction::Preset(preset));
                     ui.close();
                 }
@@ -552,8 +559,8 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
         if ui
-            .add(ultima_egui::Button::new("Export…").secondary().leading_icon(lucide::DOWNLOAD).size(sm()))
-            .tip("PDF or PNG pages, on this Mac")
+            .add(ultima_egui::Button::new(t("Export…")).secondary().leading_icon(lucide::DOWNLOAD).size(sm()))
+            .tip(t("PDF or PNG pages, on this Mac"))
             .clicked()
         {
             action = Some(BarAction::Export);
@@ -561,8 +568,8 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
         if bar.mode == Mode::Preview {
             let mut guides = bar.guides;
             if ui
-                .add(ultima_egui::Switch::new(&mut guides, "Print guides"))
-                .tip("Show the trim and the safe area as dashed lines")
+                .add(ultima_egui::Switch::new(&mut guides, t("Print guides")))
+                .tip(t("Show the trim and the safe area as dashed lines"))
                 .changed()
             {
                 action = Some(BarAction::Guides(guides));
@@ -570,7 +577,7 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
         }
         if let Some(note) = bar.note {
             let response = ui.label(muted(note));
-            let _ = response.tip("The revision these pages were made from could not be rebuilt, so the pictures are of the model as it is now");
+            let _ = response.tip(t("The revision these pages were made from could not be rebuilt, so the pictures are of the model as it is now"));
             let (r, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, theme::metric::ICON_SM), Sense::hover());
             glyph(ui, lucide::INFO, r, theme::INK_MUTED);
         }
@@ -674,13 +681,13 @@ pub fn dock_title(ui: &mut Ui, text: &str, actions: impl FnOnce(&mut Ui)) {
 /// Merge and New section. A step is dragged by its grip to reorder.
 pub fn outline(ui: &mut Ui, sections: &[OutlineSection], footer: &OutlineFooter) -> Option<OutlineAction> {
     let mut action = None;
-    dock_title(ui, "Step outline", |ui| {
+    dock_title(ui, t("Step outline"), |ui| {
         if ui
             .add_enabled(
                 footer.new_section.is_none(),
-                ultima_egui::IconButton::new(lucide::PLUS, "New section at this step").size(sm()),
+                ultima_egui::IconButton::new(lucide::PLUS, t("New section at this step")).size(sm()),
             )
-            .tip("Start a new section at the current step")
+            .tip(t("Start a new section at the current step"))
             .disabled_tip(footer.new_section.unwrap_or_default())
             .clicked()
         {
@@ -740,9 +747,9 @@ pub fn outline(ui: &mut Ui, sections: &[OutlineSection], footer: &OutlineFooter)
     foot.add_space(theme::space::XL);
     foot.spacing_mut().item_spacing.x = theme::space::XS;
     for (label, blocked, tip, asked) in [
-        ("Split", footer.split, "Move the upper half of this step's parts to a new step after it", OutlineAction::Split),
-        ("Merge", footer.merge, "Bring the next step's parts into this one", OutlineAction::Merge),
-        ("New section", footer.new_section, "Start a new section at this step", OutlineAction::NewSection),
+        (t("Split"), footer.split, t("Move the upper half of this step's parts to a new step after it"), OutlineAction::Split),
+        (t("Merge"), footer.merge, t("Bring the next step's parts into this one"), OutlineAction::Merge),
+        (t("New section"), footer.new_section, t("Start a new section at this step"), OutlineAction::NewSection),
     ] {
         if foot
             .add_enabled(blocked.is_none(), ultima_egui::Button::new(label).ghost().size(sm()))
@@ -776,10 +783,10 @@ fn section_row(ui: &mut Ui, section: &OutlineSection) -> Response {
     let right = ui.painter().layout_no_wrap(steps.clone(), FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
     let right_x = rect.right() - theme::space::SM - right.size().x;
     ui.painter().galley(pos2(right_x, rect.center().y - right.size().y / 2.0), right, theme::INK_MUTED);
-    let label = if section.submodel { format!("{} · submodel", section.name) } else { section.name.clone() };
+    let label = if section.submodel { tf("{name} · submodel", &[("name", &section.name)]) } else { section.name.clone() };
     let galley = theme::fitted(ui, &label, (right_x - theme::space::SM - x).max(0.0), ink);
     ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
-    name(&response, egui::Role::Button, &format!("{label} · steps {steps}"), section.open);
+    name(&response, egui::Role::Button, &tf("{label} · steps {steps}", &[("label", &label), ("steps", &steps)]), section.open);
     response
 }
 
@@ -879,18 +886,18 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
     crate::ui::parts::padded(ui, |ui| {
         ui.spacing_mut().item_spacing.y = theme::space::XS;
         ui.add(egui::Label::new(title(step_title(props.number, props.name))).truncate());
-        ui.label(muted(format!("{} section · +{}", props.section, crate::ui::steps::parts(props.adds))));
+        ui.label(muted(tf("{section} section · +{parts}", &[("section", &props.section), ("parts", &crate::ui::steps::parts(props.adds))])));
 
         group_label(ui, "");
         egui::Sides::new().show(
             ui,
             |ui| {
-                ui.label(muted(format!("New parts · {}", props.adds)));
+                ui.label(muted(tf("New parts · {n}", &[("n", &props.adds)])));
             },
             |ui| {
                 if ui
-                    .add(ultima_egui::Button::new("Edit in BUILD").ghost().size(sm()))
-                    .tip("Change which parts this step adds, in BUILD")
+                    .add(ultima_egui::Button::new(t("Edit in BUILD")).ghost().size(sm()))
+                    .tip(t("Change which parts this step adds, in BUILD"))
                     .clicked()
                 {
                     action = Some(StepPropsAction::EditInBuild);
@@ -898,32 +905,32 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
             },
         );
         if props.parts.is_empty() {
-            crate::ui::empty_note(ui, "This step adds nothing yet.");
+            crate::ui::empty_note(ui, t("This step adds nothing yet."));
         } else {
             part_tiles(ui, &props.parts[..props.parts.len().min(TILES)]);
             if props.parts.len() > TILES {
-                ui.label(muted(format!("and {} more kinds", props.parts.len() - TILES)));
+                ui.label(muted(tf("and {n} more kinds", &[("n", &(props.parts.len() - TILES))])));
             }
         }
 
-        group_label(ui, "View");
-        labelled(ui, "Camera", |ui| {
-            let text = if props.view_saved { "Step view · saved" } else { "Framed to fit" };
-            let camera = select_button(ui, Some(lucide::VIDEO), text, "Camera");
+        group_label(ui, t("View"));
+        labelled(ui, t("Camera"), |ui| {
+            let text = if props.view_saved { t("Step view · saved") } else { t("Framed to fit") };
+            let camera = select_button(ui, Some(lucide::VIDEO), text, t("Camera"));
             ultima_egui::dropdown_menu(&camera, 220.0, |ui| {
-                let label = if props.view_saved { "Save this view again" } else { "Save this view" };
+                let label = if props.view_saved { t("Save this view again") } else { t("Save this view") };
                 if ui
                     .add(ultima_egui::Button::new(label).ghost().full_width(true))
-                    .tip("The step's picture is taken from where the viewport looks now")
+                    .tip(t("The step's picture is taken from where the viewport looks now"))
                     .clicked()
                 {
                     action = Some(StepPropsAction::SaveView);
                     ui.close();
                 }
                 if ui
-                    .add_enabled(props.view_saved, ultima_egui::Button::new("Frame to fit").ghost().full_width(true))
-                    .tip("Forget the saved view; the picture frames the model by itself")
-                    .disabled_tip("Already framed to fit")
+                    .add_enabled(props.view_saved, ultima_egui::Button::new(t("Frame to fit")).ghost().full_width(true))
+                    .tip(t("Forget the saved view; the picture frames the model by itself"))
+                    .disabled_tip(t("Already framed to fit"))
                     .clicked()
                 {
                     action = Some(StepPropsAction::ClearView);
@@ -931,11 +938,11 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
                 }
             });
         });
-        labelled(ui, "Background", |ui| {
-            let text = if props.dim_earlier { "Earlier steps dimmed" } else { "Earlier steps as built" };
-            let background = select_button(ui, None, text, "Background");
+        labelled(ui, t("Background"), |ui| {
+            let text = if props.dim_earlier { t("Earlier steps dimmed") } else { t("Earlier steps as built") };
+            let background = select_button(ui, None, text, t("Background"));
             ultima_egui::dropdown_menu(&background, 220.0, |ui| {
-                for (label, dim) in [("Earlier steps dimmed", true), ("Earlier steps as built", false)] {
+                for (label, dim) in [(t("Earlier steps dimmed"), true), (t("Earlier steps as built"), false)] {
                     if ui.add(ultima_egui::Button::new(label).ghost().full_width(true)).clicked() {
                         action = Some(StepPropsAction::DimEarlier(dim));
                         ui.close();
@@ -944,19 +951,19 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
             });
         });
 
-        group_label(ui, "Show");
+        group_label(ui, t("Show"));
         let mut highlight = props.highlight_new;
         if ui
-            .add(ultima_egui::Switch::new(&mut highlight, "Highlight new parts"))
-            .tip("Mark what this step adds, in the viewport")
+            .add(ultima_egui::Switch::new(&mut highlight, t("Highlight new parts")))
+            .tip(t("Mark what this step adds, in the viewport"))
             .changed()
         {
             action = Some(StepPropsAction::HighlightNew(highlight));
         }
 
-        group_label(ui, "Note");
+        group_label(ui, t("Note"));
         if ui
-            .add(ultima_egui::TextArea::new(props.note).hint("What the builder should know at this step").rows(3))
+            .add(ultima_egui::TextArea::new(props.note).hint(t("What the builder should know at this step")).rows(3))
             .lost_focus()
         {
             action = Some(StepPropsAction::Note);
@@ -1052,14 +1059,14 @@ impl BlockWhat {
     /// What a screen reader and a test call it: "Step 8 block", "Text · Hello".
     pub fn name(&self, index: usize) -> String {
         match self {
-            Self::Step { number, .. } => format!("Step {number} block"),
-            Self::Text { text, .. } => format!("Text · {text}"),
-            Self::Callout { text, .. } => format!("Callout · {text}"),
-            Self::PartsList { .. } => "Parts list".into(),
-            Self::Image { .. } => "Picture".into(),
-            Self::Arrow { .. } => format!("Arrow {}", index + 1),
-            Self::Shape => format!("Box {}", index + 1),
-            Self::Missing => format!("Block {} · step gone", index + 1),
+            Self::Step { number, .. } => tf("Step {number} block", &[("number", number)]),
+            Self::Text { text, .. } => tf("Text · {text}", &[("text", text)]),
+            Self::Callout { text, .. } => tf("Callout · {text}", &[("text", text)]),
+            Self::PartsList { .. } => t("Parts list").into(),
+            Self::Image { .. } => t("Picture").into(),
+            Self::Arrow { .. } => tf("Arrow {n}", &[("n", &(index + 1))]),
+            Self::Shape => tf("Box {n}", &[("n", &(index + 1))]),
+            Self::Missing => tf("Block {n} · step gone", &[("n", &(index + 1))]),
         }
     }
 
@@ -1304,7 +1311,7 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
             BlockWhat::Missing => {
                 painter.rect_stroke(area, 2.0, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
                 if detail {
-                    painter.text(area.center(), Align2::CENTER_CENTER, "This step is no longer in the model", FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
+                    painter.text(area.center(), Align2::CENTER_CENTER, t("This step is no longer in the model"), FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
                 }
             }
         }
@@ -1409,12 +1416,12 @@ impl PageTool {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Select => "Select",
-            Self::Text => "Text",
-            Self::Arrow => "Arrow",
-            Self::Callout => "Callout",
-            Self::Image => "Image",
-            Self::Shape => "Box",
+            Self::Select => t("Select"),
+            Self::Text => t("Text"),
+            Self::Arrow => t("Arrow"),
+            Self::Callout => t("Callout"),
+            Self::Image => t("Image"),
+            Self::Shape => t("Box"),
         }
     }
 
@@ -1431,12 +1438,12 @@ impl PageTool {
 
     fn says(self) -> &'static str {
         match self {
-            Self::Select => "Select · move and resize what is on the page",
-            Self::Text => "Text · click or drag on the page",
-            Self::Arrow => "Arrow · drag from where it starts to where it points",
-            Self::Callout => "Callout · a note in a box",
-            Self::Image => "Image · a picture of the model at this page's step",
-            Self::Shape => "Box · a plain frame",
+            Self::Select => t("Select · move and resize what is on the page"),
+            Self::Text => t("Text · click or drag on the page"),
+            Self::Arrow => t("Arrow · drag from where it starts to where it points"),
+            Self::Callout => t("Callout · a note in a box"),
+            Self::Image => t("Image · a picture of the model at this page's step"),
+            Self::Shape => t("Box · a plain frame"),
         }
     }
 
@@ -1493,14 +1500,14 @@ pub fn object_toolbar(ui: &mut Ui, tool: PageTool, blocked: &[(PageTool, &str)])
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
-                for t in PageTool::ALL {
-                    let why = blocked.iter().find(|(b, _)| *b == t).map(|(_, why)| *why);
+                for each in PageTool::ALL {
+                    let why = blocked.iter().find(|(b, _)| *b == each).map(|(_, why)| *why);
                     let tip = match why {
-                        Some(why) => format!("{} · {why}", t.label()),
-                        None => t.says().to_owned(),
+                        Some(why) => format!("{} · {why}", each.label()),
+                        None => each.says().to_owned(),
                     };
-                    if tool_button(ui, t.glyph(), t.label(), &tip, tool == t, why.is_none()).clicked() {
-                        picked = Some(t);
+                    if tool_button(ui, each.glyph(), each.label(), &tip, tool == each, why.is_none()).clicked() {
+                        picked = Some(each);
                     }
                 }
             });
@@ -1795,7 +1802,7 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
                 .desired_rows(1)
                 .margin(egui::Margin::ZERO),
         );
-        name(&edit, egui::Role::TextInput, "Words on the page", true);
+        name(&edit, egui::Role::TextInput, t("Words on the page"), true);
         let started = canvas_id.with("editing");
         if ui.ctx().data(|d| d.get_temp::<u32>(started)) != Some(id.0) {
             edit.request_focus();
@@ -1846,7 +1853,7 @@ pub struct PageThumb {
     pub selected: bool,
 }
 
-/// Pages under a heading: "Front", "Body · steps 8-12".
+/// Pages under a heading: "Front matter", "Body · steps 8-12".
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageGroup {
     pub title: String,
@@ -1857,7 +1864,7 @@ pub struct PageGroup {
 /// its number. Returns the page clicked.
 pub fn page_list(ui: &mut Ui, total: usize, groups: &[PageGroup]) -> Option<PageId> {
     let mut picked = None;
-    dock_title(ui, &format!("Pages · {total}"), |_| {});
+    dock_title(ui, &tf("Pages · {n}", &[("n", &total)]), |_| {});
     egui::ScrollArea::vertical().id_salt("litor.manual.pages").auto_shrink([false, false]).show(ui, |ui| {
         crate::ui::parts::padded(ui, |ui| {
             for group in groups {
@@ -1903,7 +1910,7 @@ fn page_thumb(ui: &mut Ui, page: &PageThumb, width: f32) -> Response {
         let galley = theme::fitted(ui, &page.caption, width, ink);
         ui.painter().galley(pos2(sheet.left(), sheet.bottom() + theme::space::XS), galley, ink);
     }
-    name(&response, egui::Role::Tab, &format!("Page {}", page.caption), page.selected);
+    name(&response, egui::Role::Tab, &tf("Page {caption}", &[("caption", &page.caption)]), page.selected);
     response
 }
 
@@ -1954,7 +1961,7 @@ impl<'a> BlockProps<'a> {
             place,
             step: None,
             steps,
-            view: "Framed to fit",
+            view: t("Framed to fit"),
             own_view: false,
             show_parts: true,
             show_number: true,
@@ -2006,8 +2013,8 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             },
             |ui| {
                 if ui
-                    .add(ultima_egui::IconButton::new(lucide::TRASH_2, "Delete block").size(sm()))
-                    .tip("Take it off the page · Del")
+                    .add(ultima_egui::IconButton::new(lucide::TRASH_2, t("Delete block")).size(sm()))
+                    .tip(t("Take it off the page · Del"))
                     .clicked()
                 {
                     action = Some(BlockAction::Delete);
@@ -2017,9 +2024,9 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
         ui.label(muted(&props.place));
 
         if let Some((current, current_title)) = &props.step {
-            group_label(ui, "Shows");
-            labelled(ui, "Step", |ui| {
-                let pick = select_button(ui, Some(lucide::LIST_ORDERED), current_title, "Step");
+            group_label(ui, t("Shows"));
+            labelled(ui, t("Step"), |ui| {
+                let pick = select_button(ui, Some(lucide::LIST_ORDERED), current_title, t("Step"));
                 ultima_egui::dropdown_menu(&pick, 240.0, |ui| {
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                         for (id, label) in props.steps {
@@ -2034,21 +2041,21 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             });
         }
         if let Some(subject) = props.image {
-            group_label(ui, "Shows");
+            group_label(ui, t("Shows"));
             let shown = match subject.and_then(|s| props.steps.iter().find(|(id, _)| *id == s)) {
-                Some((_, t)) => t.clone(),
-                None => "Finished model".to_owned(),
+                Some((_, step)) => step.clone(),
+                None => t("Finished model").to_owned(),
             };
-            labelled(ui, "Model", |ui| {
-                let pick = select_button(ui, Some(lucide::IMAGE), &shown, "Picture shows");
+            labelled(ui, t("Model"), |ui| {
+                let pick = select_button(ui, Some(lucide::IMAGE), &shown, t("Picture shows"));
                 ultima_egui::dropdown_menu(&pick, 240.0, |ui| {
                     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                        if ui.add(ultima_egui::Button::new("Finished model").ghost().full_width(true)).clicked() {
+                        if ui.add(ultima_egui::Button::new(t("Finished model")).ghost().full_width(true)).clicked() {
                             action = Some(BlockAction::ImageStep(None));
                             ui.close();
                         }
                         for (id, label) in props.steps {
-                            if ui.add(ultima_egui::Button::new(format!("After {label}")).ghost().full_width(true)).clicked() {
+                            if ui.add(ultima_egui::Button::new(tf("After {step}", &[("step", label)])).ghost().full_width(true)).clicked() {
                                 action = Some(BlockAction::ImageStep(Some(*id)));
                                 ui.close();
                             }
@@ -2058,23 +2065,23 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             });
         }
         if props.step.is_some() || props.image.is_some() {
-            group_label(ui, "Picture");
-            labelled(ui, "Camera", |ui| {
+            group_label(ui, t("Picture"));
+            labelled(ui, t("Camera"), |ui| {
                 ui.label(body(props.view));
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
                 if ui
-                    .add(ultima_egui::Button::new("Adjust camera…").secondary().leading_icon(lucide::ROTATE_3D).size(sm()))
-                    .tip("Turn the model for this picture only")
+                    .add(ultima_egui::Button::new(t("Adjust camera…")).secondary().leading_icon(lucide::ROTATE_3D).size(sm()))
+                    .tip(t("Turn the model for this picture only"))
                     .clicked()
                 {
                     action = Some(BlockAction::AdjustCamera);
                 }
                 if ui
-                    .add_enabled(props.own_view, ultima_egui::Button::new("Reset").ghost().size(sm()))
-                    .tip("Back to the step's own view")
-                    .disabled_tip("The picture already uses the step's view")
+                    .add_enabled(props.own_view, ultima_egui::Button::new(t("Reset")).ghost().size(sm()))
+                    .tip(t("Back to the step's own view"))
+                    .disabled_tip(t("The picture already uses the step's view"))
                     .clicked()
                 {
                     action = Some(BlockAction::ResetCamera);
@@ -2082,36 +2089,36 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             });
         }
         if props.step.is_some() {
-            group_label(ui, "Parts box");
+            group_label(ui, t("Parts box"));
             ui.spacing_mut().item_spacing.y = theme::space::MD;
             let mut parts = props.show_parts;
-            if ui.add(ultima_egui::Switch::new(&mut parts, "Show new parts")).changed() {
+            if ui.add(ultima_egui::Switch::new(&mut parts, t("Show new parts"))).changed() {
                 action = Some(BlockAction::ShowParts(parts));
             }
             let mut number = props.show_number;
-            if ui.add(ultima_egui::Switch::new(&mut number, "Show step number")).changed() {
+            if ui.add(ultima_egui::Switch::new(&mut number, t("Show step number"))).changed() {
                 action = Some(BlockAction::ShowNumber(number));
             }
             ui.spacing_mut().item_spacing.y = theme::space::XS;
-            labelled(ui, "Position", |ui| {
+            labelled(ui, t("Position"), |ui| {
                 let mut at = props.parts_at;
                 ui.set_width(ui.available_width().min(180.0));
-                if theme::segmented(ui, &mut at, &CalloutAt::ALL, CalloutAt::label) {
+                if theme::segmented(ui, &mut at, &CalloutAt::ALL, |c| t(c.label())) {
                     action = Some(BlockAction::PartsAt(at));
                 }
             });
         }
 
         if let Some(text) = props.text {
-            group_label(ui, "Text");
+            group_label(ui, t("Text"));
             if ui
-                .add(ultima_egui::TextArea::new(text).hint("Words on the page").rows(2))
+                .add(ultima_egui::TextArea::new(text).hint(t("Words on the page")).rows(2))
                 .lost_focus()
             {
                 action = Some(BlockAction::Text);
             }
             if let Some(pt) = props.text_pt {
-                labelled(ui, "Text size", |ui| {
+                labelled(ui, t("Text size"), |ui| {
                     let mut pt = pt;
                     if ui.add(crate::ui::kit::DragValue::new(&mut pt).range(6.0..=72.0).suffix(" pt").max_decimals(0)).changed() {
                         action = Some(BlockAction::TextSize(pt));
@@ -2121,25 +2128,25 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
         }
 
         if let Some(arrow) = props.arrow {
-            group_label(ui, "Line");
-            labelled(ui, "Shape", |ui| {
+            group_label(ui, t("Line"));
+            labelled(ui, t("Shape"), |ui| {
                 let mut curve = arrow.curve;
                 ui.set_width(ui.available_width().min(180.0));
-                if theme::segmented(ui, &mut curve, &ArrowCurve::ALL, ArrowCurve::label) {
+                if theme::segmented(ui, &mut curve, &ArrowCurve::ALL, |c| t(c.label())) {
                     action = Some(BlockAction::Curve(curve));
                 }
             });
-            labelled(ui, "Weight", |ui| {
+            labelled(ui, t("Line weight"), |ui| {
                 let mut w = arrow.weight_pt;
                 if ui.add(crate::ui::kit::DragValue::new(&mut w).range(0.25..=8.0).speed(0.05).suffix(" pt").max_decimals(2)).changed() {
                     action = Some(BlockAction::Weight(w));
                 }
             });
-            labelled(ui, "Ends", |ui| {
-                let ends = select_button(ui, None, arrow.ends.label(), "Ends");
+            labelled(ui, t("Ends"), |ui| {
+                let ends = select_button(ui, None, t(arrow.ends.label()), t("Ends"));
                 ultima_egui::dropdown_menu(&ends, 200.0, |ui| {
                     for e in ArrowEnds::ALL {
-                        if ui.add(ultima_egui::Button::new(e.label()).ghost().full_width(true)).clicked() {
+                        if ui.add(ultima_egui::Button::new(t(e.label())).ghost().full_width(true)).clicked() {
                             action = Some(BlockAction::Ends(e));
                             ui.close();
                         }
@@ -2147,7 +2154,7 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
                 });
             });
         } else {
-            group_label(ui, "Size");
+            group_label(ui, t("Size"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
                 let (mut w, mut h) = props.size_mm;
@@ -2168,7 +2175,7 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
         }
         if props.step.is_some() {
             ui.add_space(theme::space::MD);
-            ui.add(egui::Label::new(muted("Moving parts between steps happens in Steps or BUILD, not on the page.")).wrap());
+            ui.add(egui::Label::new(muted(t("Moving parts between steps happens in Steps or BUILD, not on the page."))).wrap());
         }
     });
     action
@@ -2177,16 +2184,16 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
 /// "Document styles": the note that arrows, text and boxes follow them, and
 /// the way to Page setup.
 fn document_styles(ui: &mut Ui) -> Option<BlockAction> {
-    crate::ui::inspector::group_label(ui, "Document styles");
+    crate::ui::inspector::group_label(ui, t("Document styles"));
     ui.add(
-        egui::Label::new(muted(
+        egui::Label::new(muted(t(
             "Arrows, text and boxes use the document styles so every page matches. Change them once in Page setup.",
-        ))
+        )))
         .wrap(),
     );
     ui.add_space(theme::space::XS);
-    ui.add(ultima_egui::Button::new("Page setup…").secondary().size(sm()))
-        .tip("Paper, margins and the document styles")
+    ui.add(ultima_egui::Button::new(t("Page setup…")).secondary().size(sm()))
+        .tip(t("Paper, margins and the document styles"))
         .clicked()
         .then_some(BlockAction::PageSetup)
 }
@@ -2200,14 +2207,13 @@ pub fn page_props(ui: &mut Ui, page: &str, layout: &str, blocks: usize) -> bool 
         ui.spacing_mut().item_spacing.y = theme::space::XS;
         ui.label(title(page));
         ui.label(muted(layout));
-        crate::ui::inspector::group_label(ui, "On this page");
+        crate::ui::inspector::group_label(ui, t("On this page"));
         ui.label(body(match blocks {
-            0 => "Nothing yet".to_owned(),
-            1 => "1 block".to_owned(),
-            n => format!("{n} blocks"),
+            0 => t("Nothing yet").to_owned(),
+            n => plural(n, "{n} block", "{n} blocks"),
         }));
         ui.add_space(theme::space::MD);
-        ui.add(egui::Label::new(muted("Click a block on the page to change what it shows, or pick a tool above the page to add one.")).wrap());
+        ui.add(egui::Label::new(muted(t("Click a block on the page to change what it shows, or pick a tool above the page to add one."))).wrap());
         setup = document_styles(ui).is_some();
     });
     setup
@@ -2241,15 +2247,13 @@ pub fn review(ctx: &egui::Context, view: &ReviewView<'_>) -> Option<ReviewAction
     use crate::ui::dialogs;
     let mut action = None;
     let heading = if view.now > view.from {
-        format!("Review changes from rev {} to rev {}", view.from, view.now)
+        tf("Review changes from rev {from} to rev {now}", &[("from", &view.from), ("now", &view.now)])
     } else {
-        "Review changes to the steps".to_owned()
+        t("Review changes to the steps").to_owned()
     };
-    let under = format!(
-        "The document still shows {}. Nothing updates until you approve it.",
-        if view.from == 0 { "the model as it was".to_owned() } else { format!("rev {}", view.from) }
-    );
-    let keep = if view.from == 0 { "Keep as it is".to_owned() } else { format!("Keep rev {}", view.from) };
+    let shows = if view.from == 0 { t("the model as it was").to_owned() } else { tf("rev {n}", &[("n", &view.from)]) };
+    let under = tf("The document still shows {what}. Nothing updates until you approve it.", &[("what", &shows)]);
+    let keep = if view.from == 0 { t("Keep as it is").to_owned() } else { tf("Keep rev {n}", &[("n", &view.from)]) };
     let shown = dialogs::modal(
         ctx,
         dialogs::Frame {
@@ -2275,7 +2279,7 @@ pub fn review(ctx: &egui::Context, view: &ReviewView<'_>) -> Option<ReviewAction
             });
         },
         |ui| {
-            if ui.add(ultima_egui::Button::new("Update document").primary()).clicked() {
+            if ui.add(ultima_egui::Button::new(t("Update document")).primary()).clicked() {
                 action = Some(ReviewAction::Update);
             }
             if ui.add(ultima_egui::Button::new(keep.as_str()).ghost()).clicked() {
@@ -2305,7 +2309,7 @@ impl Check {
             severity: finding.severity,
             title: finding.title.clone(),
             detail: finding.detail.clone(),
-            link: finding.target.map(|t| t.link()),
+            link: finding.target.map(|target| t(target.link())),
         }
     }
 }
@@ -2324,7 +2328,7 @@ pub fn severity_mark(severity: Severity) -> (char, Color32) {
 /// the one whose link was pressed.
 pub fn checks(ui: &mut Ui, found: &[Check]) -> Option<usize> {
     if found.is_empty() {
-        crate::ui::empty_note(ui, "Nothing to fix: every step has parts and a page.");
+        crate::ui::empty_note(ui, t("Nothing to fix: every step has parts and a page."));
         return None;
     }
     let mut picked = None;

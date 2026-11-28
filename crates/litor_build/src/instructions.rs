@@ -834,6 +834,34 @@ impl InstructionDocument {
         Some(id)
     }
 
+    /// Swap words the document wrote for itself, for the same words in
+    /// another language: the cover title, the parts heading, a default
+    /// section name. Text blocks and section names change only where they
+    /// are exactly `from`, so anything the builder typed is left alone.
+    ///
+    /// Returns how many places changed. `litor_build` knows no languages;
+    /// the app hands it both sides of each pair.
+    pub fn relabel(&mut self, pairs: &[(&str, &str)]) -> usize {
+        let mut changed = 0;
+        let swap = |text: &mut String, changed: &mut usize| {
+            if let Some((_, to)) = pairs.iter().find(|(from, to)| text == from && from != to) {
+                *text = (*to).to_owned();
+                *changed += 1;
+            }
+        };
+        for page in &mut self.pages {
+            for block in &mut page.blocks {
+                if let BlockKind::Text { text } = &mut block.kind {
+                    swap(text, &mut changed);
+                }
+            }
+        }
+        for section in &mut self.sections {
+            swap(&mut section.name, &mut changed);
+        }
+        changed
+    }
+
     /// How many pages.
     pub fn page_count(&self) -> usize {
         self.pages.len()
@@ -1318,6 +1346,36 @@ mod tests {
         let after_first = doc.page_of_step(ids[0]).unwrap();
         assert_eq!(doc.page_of_step(new), Some(after_first + 1), "a new step lands after the step before it");
         assert!(doc.pages.iter().all(|p| !p.layout.is_steps() || !p.blocks.is_empty()));
+    }
+
+    #[test]
+    fn relabel_swaps_only_the_words_the_document_wrote_itself() {
+        let m = model(4, 1);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        // The builder typed a note that happens to start the same way.
+        doc.pages[0].blocks.push(PageBlock {
+            id: BlockId(9_999),
+            kind: BlockKind::Text { text: "Parts of the wing".into() },
+            rect: RectMm::new(10.0, 10.0, 40.0, 10.0),
+            style: BlockStyle::default(),
+        });
+        let n = doc.relabel(&[("Full build", "전체 빌드"), ("Parts", "부품"), ("Build", "조립")]);
+        assert!(n >= 2, "the cover title and the parts heading change");
+        let texts: Vec<&str> = doc
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .filter_map(|b| match &b.kind {
+                BlockKind::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"전체 빌드") && texts.contains(&"부품"));
+        assert!(texts.contains(&"Parts of the wing"), "typed text is left alone");
+        assert!(!texts.contains(&"Parts"));
+        // And back: the swap is its own inverse.
+        doc.relabel(&[("전체 빌드", "Full build"), ("부품", "Parts"), ("조립", "Build")]);
+        assert!(doc.pages[1].blocks.iter().any(|b| matches!(&b.kind, BlockKind::Text { text } if text == "Parts")));
     }
 
     #[test]

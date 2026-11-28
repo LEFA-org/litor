@@ -314,6 +314,8 @@ fn check_card(ui: &mut Ui, check: &Check) -> bool {
 pub struct PageSetup {
     pub preset: PagePreset,
     pub styles: DocStyles,
+    /// The language the pages are printed in.
+    pub lang: crate::i18n::Lang,
 }
 
 /// What Page setup asked for.
@@ -365,6 +367,11 @@ pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAct
             dialogs::section(ui, false, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::MD;
                 ui.label(muted(t("Paper")));
+                row(ui, t("Language"), |ui| {
+                    ui.set_width(200.0);
+                    theme::segmented(ui, &mut setup.lang, &[crate::i18n::Lang::En, crate::i18n::Lang::Ko], |l| l.native_name());
+                });
+                ui.label(muted(t("The words printed on the pages: headings and notes Litor writes")));
                 row(ui, t("Size"), |ui| {
                     ui.set_width(200.0);
                     theme::segmented(ui, &mut setup.preset.size, &PageSize::ALL, size_label);

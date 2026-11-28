@@ -344,7 +344,12 @@ impl LitorApp {
     fn docs_action(&mut self, action: DocsAction) {
         match action {
             DocsAction::Create(template) => {
+                // A manual is printed in the language it is made in; its own
+                // words (the parts heading, a one-section name) follow it.
+                let lang = crate::i18n::current();
                 let mut doc = ins::create_from_steps(self.workspace.model(), template);
+                doc.language = view::manual_language_name(lang).into();
+                doc.relabel(&view::relabel_pairs(crate::i18n::Lang::En, lang));
                 doc.title = self.unused_title(t("Full build"));
                 if let Some(cover) = doc.pages.first_mut()
                     && let Some(text) = cover.blocks.iter_mut().find_map(|b| match &mut b.kind {
@@ -358,6 +363,7 @@ impl LitorApp {
             }
             DocsAction::Blank => {
                 let mut doc = InstructionDocument::blank(self.workspace.model());
+                doc.language = view::manual_language_name(crate::i18n::current()).into();
                 doc.title = self.unused_title(t("Untitled instructions"));
                 self.manual_add(doc, Mode::Pages);
             }
@@ -695,6 +701,7 @@ impl LitorApp {
             blocks,
             safe: doc.safe_area(),
             styles: doc.styles,
+            lang: view::manual_lang(&doc.language),
         }
     }
 
@@ -812,7 +819,11 @@ impl LitorApp {
                 }
             }
             BarAction::Template(template) => {
-                self.manual_edit("Change layout", 0, |doc, model| doc.relayout(model, template));
+                self.manual_edit("Change layout", 0, |doc, model| {
+                    doc.relayout(model, template);
+                    // Laying out again writes its own words in English.
+                    doc.relabel(&view::relabel_pairs(crate::i18n::Lang::En, view::manual_lang(&doc.language)));
+                });
                 self.manual.page = None;
                 self.manual.block = None;
                 self.status = tf("Step pages cut again · {layout}.", &[("layout", &t(template.label()))]);
@@ -1511,7 +1522,8 @@ impl LitorApp {
 
     fn open_page_setup(&mut self) {
         let Some(doc) = self.manual_doc() else { return };
-        self.manual.setup = Some((doc.id, PageSetup { preset: doc.preset, styles: doc.styles }));
+        let lang = view::manual_lang(&doc.language);
+        self.manual.setup = Some((doc.id, PageSetup { preset: doc.preset, styles: doc.styles, lang }));
     }
 
     /// The orbit view over a step block or a picture, from the camera it
@@ -1909,6 +1921,16 @@ impl LitorApp {
                                 doc.set_preset(model, setup.preset);
                             }
                             doc.set_styles(setup.styles);
+                            // The printed words move with the language; what
+                            // the builder typed stays as it is.
+                            let was = view::manual_lang(&doc.language);
+                            if was != setup.lang {
+                                doc.relabel(&view::relabel_pairs(was, setup.lang));
+                                if doc.title == view::made_title(was) {
+                                    doc.title = view::made_title(setup.lang).to_owned();
+                                }
+                                doc.language = view::manual_language_name(setup.lang).into();
+                            }
                         });
                         self.status = tf("Pages on {paper} · styles updated.", &[("paper", &view::preset_label(&setup.preset))]);
                     }

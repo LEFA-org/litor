@@ -796,13 +796,13 @@ fn done_and_failed_say_what_happened() {
 
 #[test]
 fn page_setup_edits_the_paper_and_the_styles() {
-    let setup = print::PageSetup { preset: PagePreset::default(), styles: Default::default() };
+    let setup = print::PageSetup { preset: PagePreset::default(), styles: Default::default(), lang: litor_desktop::i18n::Lang::En };
     let mut h = harness(egui::vec2(900.0, 800.0), (setup, None), |ui, s: &mut (print::PageSetup, Option<print::SetupAction>)| {
         if let Some(a) = print::page_setup(ui.ctx(), &mut s.0) {
             s.1 = Some(a);
         }
     });
-    for label in ["Page setup", "A4", "Letter", "Landscape", "Arrow ends", "Note"] {
+    for label in ["Page setup", "English", "A4", "Letter", "Landscape", "Arrow ends", "Note"] {
         assert!(has(&h, label), "{label} is missing");
     }
     h.get_by_label("Portrait").click();
@@ -811,6 +811,11 @@ fn page_setup_edits_the_paper_and_the_styles() {
     h.get_by_label("Grey").click();
     h.run();
     assert_eq!(h.state().0.styles.note, NoteTint::Grey);
+    // The manual's language is offered by its own name, whatever the
+    // interface is in.
+    h.get_by_label(litor_desktop::i18n::Lang::Ko.native_name()).click();
+    h.run();
+    assert_eq!(h.state().0.lang, litor_desktop::i18n::Lang::Ko);
     h.get_by_label("Apply").click();
     h.run();
     assert_eq!(h.state().1, Some(print::SetupAction::Apply));

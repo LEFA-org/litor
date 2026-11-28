@@ -338,3 +338,9 @@
 "This picture keeps its own view." = "이 그림은 자체 시점을 유지해요."
 "Exported {file}." = "{file}을(를) 내보냈어요."
 "Export cancelled · nothing was kept." = "내보내기를 취소했어요 · 아무것도 남기지 않았어요."
+
+# The manual's own language (Page setup, and the words it prints)
+"Korean" = "한국어"
+"Parts · a manual's parts heading" = "부품"
+"Build · a manual's only section" = "조립"
+"The words printed on the pages: headings and notes Litor writes" = "페이지에 인쇄되는 말이에요: Litor가 쓰는 제목과 안내"

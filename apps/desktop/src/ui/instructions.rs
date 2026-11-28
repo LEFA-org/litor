@@ -21,7 +21,7 @@ use litor_build::instructions::{
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
 
-use crate::i18n::{plural, t, tf};
+use crate::i18n::{Lang, plural, t, t_in, tf};
 use crate::theme::{self, paper};
 use crate::ui::kit::Tip;
 
@@ -56,8 +56,11 @@ pub fn from_rev(revision: u64) -> String {
 /// A document's meta line: "English · 64 pages · from rev 16", and
 /// " · saved" or " · unsaved" in the document bar.
 pub fn meta(language: &str, page_count: usize, revision: u64, saved: Option<bool>) -> String {
-    // The language is the document's own, saved in English.
-    let language = if language == "English" { t("English") } else { language };
+    // The language is the document's own, saved by its English name.
+    let language = match manual_lang(language) {
+        Lang::En => t("English"),
+        Lang::Ko => t("Korean"),
+    };
     let mut out = format!("{language} · {} · {}", pages(page_count), from_rev(revision));
     match saved {
         Some(true) => out.push_str(&tf(" · {state}", &[("state", &t("saved"))])),
@@ -65,6 +68,55 @@ pub fn meta(language: &str, page_count: usize, revision: u64, saved: Option<bool
         None => {}
     }
     out
+}
+
+/// The language a manual is printed in. The field holds the language's
+/// English name, as it always has ("English"); a code or the native name
+/// is read too.
+pub fn manual_lang(language: &str) -> Lang {
+    let language = language.trim();
+    if language == "Korean" || language == Lang::Ko.native_name() || Lang::from_code(language) == Some(Lang::Ko) && language.len() <= 5 {
+        Lang::Ko
+    } else {
+        Lang::En
+    }
+}
+
+/// What the document's language field holds for a language.
+pub fn manual_language_name(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "English",
+        Lang::Ko => "Korean",
+    }
+}
+
+/// A word in a manual's language. Where one English word means something
+/// else in the interface (the BUILD workspace is "Build"), the manual asks
+/// for it under its own key, and English reads the plain word.
+fn manual_word(lang: Lang, key: &'static str, english: &'static str) -> &'static str {
+    let word = t_in(lang, key);
+    if word == key { english } else { word }
+}
+
+/// The words a manual writes for itself, in a language: the title it is
+/// made with, the parts page's heading, the name of a one-section build.
+fn manual_words(lang: Lang) -> [&'static str; 3] {
+    [
+        manual_word(lang, "Full build", "Full build"),
+        manual_word(lang, "Parts · a manual's parts heading", "Parts"),
+        manual_word(lang, "Build · a manual's only section", "Build"),
+    ]
+}
+
+/// The swaps that move a manual's own words from one language to another,
+/// for `InstructionDocument::relabel`.
+pub fn relabel_pairs(from: Lang, to: Lang) -> Vec<(&'static str, &'static str)> {
+    manual_words(from).into_iter().zip(manual_words(to)).collect()
+}
+
+/// The title a manual is made with, in its language.
+pub fn made_title(lang: Lang) -> &'static str {
+    manual_words(lang)[0]
 }
 
 /// The amber line on a card whose model has moved on.
@@ -1094,6 +1146,9 @@ pub struct SheetView {
     pub safe: RectMm,
     /// How text, arrows and boxes are drawn.
     pub styles: DocStyles,
+    /// The language words printed on the page are in: the document's, not
+    /// the interface's.
+    pub lang: Lang,
 }
 
 impl SheetView {
@@ -1106,6 +1161,7 @@ impl SheetView {
             blocks: Vec::new(),
             safe: RectMm::new(m, m, size_mm.0 - 2.0 * m, size_mm.1 - 2.0 * m),
             styles: DocStyles::default(),
+            lang: crate::i18n::current(),
         }
     }
 }
@@ -1311,7 +1367,7 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
             BlockWhat::Missing => {
                 painter.rect_stroke(area, 2.0, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
                 if detail {
-                    painter.text(area.center(), Align2::CENTER_CENTER, t("This step is no longer in the model"), FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
+                    painter.text(area.center(), Align2::CENTER_CENTER, t_in(sheet.lang, "This step is no longer in the model"), FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
                 }
             }
         }
@@ -2354,6 +2410,29 @@ pub fn checks(ui: &mut Ui, found: &[Check]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_manual_reads_its_language_by_english_name_code_or_own_name() {
+        assert_eq!(manual_lang("English"), Lang::En);
+        assert_eq!(manual_lang("Korean"), Lang::Ko);
+        assert_eq!(manual_lang("ko"), Lang::Ko);
+        assert_eq!(manual_lang(Lang::Ko.native_name()), Lang::Ko);
+        assert_eq!(manual_lang("Klingon"), Lang::En, "anything else prints in English");
+        assert_eq!(manual_lang(manual_language_name(Lang::Ko)), Lang::Ko);
+    }
+
+    #[test]
+    fn the_printed_words_follow_the_manual_not_the_interface() {
+        // The interface stays English in tests; a Korean manual still gets
+        // Korean words, and the Build workspace's name is not its section's.
+        let ko = relabel_pairs(Lang::En, Lang::Ko);
+        assert_eq!(ko[1], ("Parts", "\u{bd80}\u{d488}"));
+        assert_ne!(ko[2].1, t_in(Lang::Ko, "Build"), "a manual's section is not the workspace");
+        assert!(relabel_pairs(Lang::En, Lang::En).iter().all(|(a, b)| a == b));
+        let back = relabel_pairs(Lang::Ko, Lang::En);
+        assert_eq!(back[1], ("\u{bd80}\u{d488}", "Parts"));
+    }
+
     use super::*;
 
     #[test]

@@ -1,0 +1,1436 @@
+//! Bringing a model file in, as the app runs it — and the system dialogs
+//! that guard the file a project lives in. The drawing is `ui/dialogs.rs`.
+//!
+//! An import used to replace the document the moment the file was read.
+//! Now it is read into a scratch workspace first and shown back: what came
+//! through, what did not, and where the project will be written. Nothing
+//! happens to the document until Open in BUILD, and the model file itself is
+//! never written.
+//!
+//! What the engine can tell apart about a part it cannot draw as itself, and
+//! so what the missing-parts table offers:
+//!
+//! * **Unknown part** — no library here has the number. Not placed; drawn as
+//!   a marker where it stands ([`LitorApp::missing_parts`]).
+//! * **Substituted preview** — the library says the number moved and points
+//!   at another; that one is placed instead.
+//! * **Missing geometry** — the library has the part but refused its shape;
+//!   a stand-in is drawn.
+//! * **Unsupported colour** — a colour code the colour table does not name;
+//!   drawn grey with the code kept.
+//!
+//! Each row can be kept as it is or removed from this project. Nothing else
+//! is offered because nothing else is safe: a substitute picked by Litor
+//! would be saved under its own number, and the project format has nowhere
+//! to keep the original beside it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use litor_build::Workspace;
+use litor_build::import::{MissingPart, Report};
+use litor_model::{Model, PartId, PartInstanceId, SubmodelId};
+use litor_parts::Catalog;
+use serde::{Deserialize, Serialize};
+
+use super::{LitorApp, Pending};
+use crate::ui::dialogs::{
+    self, DiskChoice, ImportAction, ImportView, MissingAction, MissingRow, MissingView, Note, Outcome, ReadView,
+    ReplaceChoice, ReplaceView, ReportAction, ReportLine, ReportView, SaveChangesView, Tone, Use, Why, plural,
+};
+use crate::ui::kit::{self, Tip};
+
+/// Where an import's record rides inside the project's scene object.
+const SCENE_KEY: &str = "import";
+
+/// Everything the import flow keeps while the app runs.
+#[derive(Default)]
+pub(super) struct ImportFlow {
+    preview: Option<Box<Preview>>,
+    resolve: Option<Resolve>,
+    report: Option<ReportOf>,
+    replace: Option<Replace>,
+    /// The open project's import: its report and what it renamed. Saved
+    /// with the project.
+    record: Option<ImportRecord>,
+    disk: Disk,
+}
+
+/// A file read and waiting to be opened.
+struct Preview {
+    path: PathBuf,
+    /// `gao-icarus.io`
+    file: String,
+    /// `io`
+    kind: String,
+    read: Result<Read, Failure>,
+    /// Where Open in BUILD writes the project.
+    target: PathBuf,
+    /// Picked in the system's save panel, which already asked about a file
+    /// that is there.
+    target_chosen: bool,
+    lines: Vec<ReportLine>,
+}
+
+struct Read {
+    workspace: Workspace,
+    report: Report,
+    /// Part references in the file.
+    parts: usize,
+    renamed: Vec<Renamed>,
+    rows: Vec<Row>,
+    choices: Vec<Use>,
+    notes: Vec<Note>,
+    /// The thumbnail, rendered, until it is handed to egui.
+    pixels: Option<(Vec<u8>, [usize; 2])>,
+    texture: Option<egui::TextureHandle>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Failure {
+    reason: String,
+    detail: String,
+}
+
+/// The missing-parts dialog, open.
+struct Resolve {
+    rows: Vec<Row>,
+    views: Vec<MissingRow>,
+    choices: Vec<Use>,
+    file: String,
+    /// Choosing for the import preview, not yet for the document.
+    for_preview: bool,
+}
+
+enum ReportOf {
+    Preview,
+    Project,
+}
+
+struct Replace {
+    target: PathBuf,
+    alternative: PathBuf,
+}
+
+/// The open document's file, as it was last seen.
+#[derive(Default)]
+struct Disk {
+    /// What the time below was read for: the file, and the save it belongs to.
+    key: Option<(PathBuf, u64, u64)>,
+    modified: Option<SystemTime>,
+    focused: bool,
+    /// A newer time, found when the window came back to the front.
+    changed: Option<SystemTime>,
+}
+
+/// One row of the missing-parts table, and what it acts on.
+#[derive(Debug, Clone, PartialEq)]
+struct Row {
+    view: MissingRow,
+    target: Target,
+    /// The row as a line of the report.
+    log: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Target {
+    /// Markers in [`LitorApp::missing_parts`], by part number.
+    Markers(String),
+    /// Placed parts.
+    Parts(Vec<PartInstanceId>),
+}
+
+/// A part number the library renamed, and the parts placed under the new one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Renamed {
+    from: String,
+    to: String,
+    ids: Vec<u64>,
+}
+
+/// The import a project came from.
+#[derive(Debug, Clone, Default)]
+struct ImportRecord {
+    file: String,
+    lines: Vec<ReportLine>,
+    renamed: Vec<Renamed>,
+}
+
+/// The record as it is written into the project.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Stored {
+    file: String,
+    lines: Vec<ReportLine>,
+    renamed: Vec<Renamed>,
+    /// The markers for parts no library had. Without them a reopened project
+    /// would lose its holes, and a hole nobody can see is the bug they fix.
+    missing: Vec<Marker>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Marker {
+    part: String,
+    at: [f32; 3],
+    color: u16,
+    submodel: u32,
+}
+
+impl From<&MissingPart> for Marker {
+    fn from(m: &MissingPart) -> Self {
+        Self { part: m.designation.clone(), at: m.at.to_array(), color: m.color, submodel: m.submodel.0 }
+    }
+}
+
+impl From<&Marker> for MissingPart {
+    fn from(m: &Marker) -> Self {
+        Self {
+            designation: m.part.clone(),
+            at: glam::Vec3::from(m.at),
+            color: m.color,
+            submodel: SubmodelId(m.submodel),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// time
+// ---------------------------------------------------------------------------
+
+fn now() -> u64 {
+    secs(SystemTime::now())
+}
+
+fn secs(time: SystemTime) -> u64 {
+    time.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// The machine's offset from UTC, in seconds, asked of `date` once.
+///
+/// Nothing in the dependency tree knows the time zone, and a report that
+/// says 09:02 for something that happened at 18:02 is worse than none.
+fn utc_offset() -> i64 {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|out| parse_offset(String::from_utf8_lossy(&out.stdout).trim()))
+            .unwrap_or(0)
+    })
+}
+
+/// `+0900` as seconds.
+fn parse_offset(text: &str) -> Option<i64> {
+    let (sign, digits) = match text.as_bytes().first()? {
+        b'+' => (1, &text[1..]),
+        b'-' => (-1, &text[1..]),
+        _ => return None,
+    };
+    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hours: i64 = digits[..2].parse().ok()?;
+    let minutes: i64 = digits[2..].parse().ok()?;
+    Some(sign * (hours * 3_600 + minutes * 60))
+}
+
+/// A time of day, `18:02:11`, at an offset.
+fn clock_at(at: u64, offset: i64) -> String {
+    let t = (at as i64 + offset).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", t / 3_600, t % 3_600 / 60, t % 60)
+}
+
+fn clock(at: u64) -> String {
+    clock_at(at, utc_offset())
+}
+
+/// `18:02`
+fn clock_hm(at: u64) -> String {
+    clock(at)[..5].to_owned()
+}
+
+fn line(at: u64, tone: Tone, text: impl Into<String>) -> ReportLine {
+    ReportLine { at, tone, text: text.into() }
+}
+
+// ---------------------------------------------------------------------------
+// what was read
+// ---------------------------------------------------------------------------
+
+fn file_name(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+fn home_dir() -> Option<String> {
+    std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned())
+}
+
+fn shown_path(path: &Path) -> String {
+    crate::ui::home::short_path(&path.display().to_string(), home_dir().as_deref())
+}
+
+/// `Gao Icarus 2.litor`, or the first number after that nothing is called.
+fn free_name(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
+    let parent = path.parent().unwrap_or(Path::new(""));
+    for n in 2.. {
+        let name = match &ext {
+            Some(ext) => format!("{stem} {n}.{ext}"),
+            None => format!("{stem} {n}"),
+        };
+        let candidate = parent.join(name);
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    unreachable!()
+}
+
+/// Why a file gave nothing, said so it can be acted on.
+fn failure_of(error: &litor_io::Error) -> Failure {
+    let retry = "Open it in Studio and save it again, or export .ldr from there.";
+    match error {
+        litor_io::Error::Zip(e) => Failure {
+            reason: "The file is not a Studio .io archive".into(),
+            detail: format!("It could not be opened as one ({e}). {retry}"),
+        },
+        litor_io::Error::NoModel => Failure {
+            reason: "The archive has no model in it".into(),
+            detail: format!("Litor looks for model.ldr inside a .io file and found none. {retry}"),
+        },
+        litor_io::Error::Io(e) => Failure { reason: "The file could not be read".into(), detail: e.to_string() },
+    }
+}
+
+/// A file that read without an error and placed nothing is a failure too.
+fn empty_failure(skipped: usize) -> Failure {
+    Failure {
+        reason: "No parts were found in the file".into(),
+        detail: if skipped > 0 {
+            format!("{} could not be understood. Check that it is an LDraw model.", plural(skipped, "line", "lines"))
+        } else {
+            "It has no part lines Litor can read. Check that it is an LDraw model.".into()
+        },
+    }
+}
+
+/// The parts the library renamed, found by asking the catalog the importer's
+/// question again: placed, but not under the number the file used.
+///
+/// Parts are placed in file order, skipping the unknown ones, into a fresh
+/// model whose ids count up from zero — so the k-th part placed is the k-th
+/// smallest id.
+fn renamed_of(catalog: &Catalog, imported: &litor_io::Imported, model: &Model) -> Vec<Renamed> {
+    let mut ids: Vec<PartInstanceId> = model.iter().map(|i| i.id).collect();
+    ids.sort_unstable();
+    let mut lookup: HashMap<&str, Option<(PartId, bool)>> = HashMap::new();
+    let mut found: BTreeMap<(String, String), Vec<u64>> = BTreeMap::new();
+    let mut placed = 0;
+    for part in &imported.parts {
+        let resolved = *lookup.entry(part.designation.as_str()).or_insert_with(|| {
+            let id = catalog.find_redirecting(&part.designation)?;
+            Some((id, catalog.find(&part.designation).is_none()))
+        });
+        let Some((id, moved)) = resolved else { continue };
+        let instance = ids.get(placed).copied();
+        placed += 1;
+        if moved && let Some(instance) = instance {
+            found
+                .entry((part.designation.clone(), catalog.designation(id).to_owned()))
+                .or_default()
+                .push(instance.0);
+        }
+    }
+    if placed != ids.len() {
+        // The importer did something this does not know about; better no
+        // rows than rows naming the wrong parts.
+        return Vec::new();
+    }
+    found.into_iter().map(|((from, to), ids)| Renamed { from, to, ids }).collect()
+}
+
+/// One row per part kind and reason, in the order the table shows them.
+fn rows_of(catalog: &Catalog, model: &Model, missing: &[MissingPart], renamed: &[Renamed]) -> Vec<Row> {
+    let mut rows = Vec::new();
+
+    let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
+    for m in missing {
+        *unknown.entry(m.designation.as_str()).or_default() += 1;
+    }
+    for (part, qty) in unknown {
+        rows.push(Row {
+            view: MissingRow {
+                part: part.to_owned(),
+                name: "Not in any library".into(),
+                qty,
+                why: Why::Unknown,
+                keep: "Keep placeholder".into(),
+            },
+            target: Target::Markers(part.to_owned()),
+            log: format!("{part} × {qty} · not in any library · marked where it stands"),
+        });
+    }
+
+    for r in renamed {
+        let ids: Vec<PartInstanceId> =
+            r.ids.iter().map(|i| PartInstanceId(*i)).filter(|id| model.get(*id).is_some()).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let name = catalog.find(&r.to).map_or_else(String::new, |id| catalog.description(id).to_owned());
+        let qty = ids.len();
+        rows.push(Row {
+            view: MissingRow { part: r.from.clone(), name, qty, why: Why::Substituted, keep: format!("Show as {}", r.to) },
+            target: Target::Parts(ids),
+            log: format!("{} × {qty} · renamed in the library · shown as {}", r.from, r.to),
+        });
+    }
+
+    let mut refused: HashMap<PartId, Option<String>> = HashMap::new();
+    let mut named: HashMap<u16, bool> = HashMap::new();
+    let colours_known = catalog.has_ldraw();
+    let mut no_shape: BTreeMap<String, (PartId, Vec<PartInstanceId>, String)> = BTreeMap::new();
+    let mut odd: BTreeMap<(String, u16), (PartId, Vec<PartInstanceId>)> = BTreeMap::new();
+    for inst in model.iter() {
+        let reason = refused.entry(inst.part).or_insert_with(|| match catalog.source(inst.part) {
+            litor_parts::ldraw_source::Source::Rejected { reason, .. } => Some(reason),
+            _ => None,
+        });
+        if let Some(reason) = reason {
+            no_shape
+                .entry(catalog.designation(inst.part).to_owned())
+                .or_insert_with(|| (inst.part, Vec::new(), reason.clone()))
+                .1
+                .push(inst.id);
+        }
+        let unnamed =
+            colours_known && !*named.entry(inst.color).or_insert_with(|| catalog.color_name(inst.color) != "Unknown");
+        if unnamed {
+            odd.entry((catalog.designation(inst.part).to_owned(), inst.color))
+                .or_insert_with(|| (inst.part, Vec::new()))
+                .1
+                .push(inst.id);
+        }
+    }
+    for (part, (id, ids, reason)) in no_shape {
+        let qty = ids.len();
+        rows.push(Row {
+            view: MissingRow {
+                part: part.clone(),
+                name: catalog.description(id).to_owned(),
+                qty,
+                why: Why::NoGeometry,
+                keep: "Keep placeholder".into(),
+            },
+            target: Target::Parts(ids),
+            log: format!("{part} × {qty} · no usable shape · {reason}"),
+        });
+    }
+    for ((part, code), (id, ids)) in odd {
+        let qty = ids.len();
+        rows.push(Row {
+            view: MissingRow {
+                part: format!("{part} · {code}"),
+                name: format!("{} · colour {code}", catalog.description(id)),
+                qty,
+                why: Why::OddColour,
+                keep: format!("Keep colour {code}"),
+            },
+            target: Target::Parts(ids),
+            log: format!("Colour {code} × {qty} on {part} · not in LDConfig · drawn grey"),
+        });
+    }
+    rows
+}
+
+/// What the notes are made from.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Counts {
+    /// Parts and kinds, for each reason; for colours, parts and codes.
+    unknown: (usize, usize),
+    renamed: (usize, usize),
+    no_shape: (usize, usize),
+    odd_colour: (usize, usize),
+    /// Colours outside every LDraw code, which the reader already replaced.
+    direct_colours: usize,
+    skipped: usize,
+    lifted_ldu: f32,
+    steps: usize,
+    submodels: usize,
+}
+
+fn counts_of(report: &Report, rows: &[MissingRow]) -> Counts {
+    let mut c = Counts {
+        direct_colours: report.unknown_colors.len(),
+        skipped: report.skipped.len(),
+        lifted_ldu: report.lifted_ldu,
+        steps: report.steps,
+        submodels: report.submodels,
+        ..Counts::default()
+    };
+    let mut codes = BTreeSet::new();
+    for row in rows {
+        let slot = match row.why {
+            Why::Unknown => &mut c.unknown,
+            Why::Substituted => &mut c.renamed,
+            Why::NoGeometry => &mut c.no_shape,
+            Why::OddColour => {
+                codes.insert(row.part.rsplit(" · ").next().unwrap_or_default().to_owned());
+                c.odd_colour.0 += row.qty;
+                continue;
+            }
+        };
+        slot.0 += row.qty;
+        slot.1 += 1;
+    }
+    c.odd_colour.1 = codes.len();
+    c
+}
+
+/// "Litor noticed": what needs a look first, then what is worth knowing,
+/// then what went as it should.
+fn notes_for(c: &Counts) -> Vec<Note> {
+    let note = |tone, title: String, detail: &str| Note { tone, title, detail: detail.to_owned() };
+    let kinds = |(parts, kinds): (usize, usize)| {
+        format!("{} ({})", plural(parts, "part", "parts"), plural(kinds, "kind", "kinds"))
+    };
+    let mut notes = Vec::new();
+    if c.unknown.0 > 0 {
+        let verb = if c.unknown.0 == 1 { "is" } else { "are" };
+        notes.push(note(
+            Tone::Warn,
+            format!("{} {verb} not in the library", kinds(c.unknown)),
+            "Marked where they stand with their numbers kept, listed in BUILD > In model",
+        ));
+    }
+    if c.no_shape.0 > 0 {
+        let verb = if c.no_shape.0 == 1 { "has" } else { "have" };
+        notes.push(note(
+            Tone::Warn,
+            format!("{} {verb} no usable shape", kinds(c.no_shape)),
+            "Drawn as stand-ins with their numbers kept",
+        ));
+    }
+    if c.odd_colour.0 > 0 {
+        let verb = if c.odd_colour.0 == 1 { "uses" } else { "use" };
+        notes.push(note(
+            Tone::Warn,
+            format!("{} {verb} a colour LDraw does not define", plural(c.odd_colour.0, "part", "parts")),
+            "Drawn grey, with the colour code kept",
+        ));
+    }
+    if c.direct_colours > 0 {
+        let verb = if c.direct_colours == 1 { "is" } else { "are" };
+        notes.push(note(
+            Tone::Warn,
+            format!("{} {verb} not an LDraw colour code", plural(c.direct_colours, "colour", "colours")),
+            "Those parts take the colour of the part around them",
+        ));
+    }
+    if c.skipped > 0 {
+        notes.push(note(
+            Tone::Warn,
+            format!("{} could not be read", plural(c.skipped, "line", "lines")),
+            "Listed in the report",
+        ));
+    }
+    if c.renamed.0 > 0 {
+        notes.push(note(
+            Tone::Info,
+            format!("{} renamed in the library", kinds(c.renamed)),
+            "Shown under their current numbers",
+        ));
+    }
+    if c.lifted_ldu > 0.0 {
+        notes.push(note(
+            Tone::Info,
+            "The model sat below the ground".into(),
+            &format!("Raised by {} onto the base plate · nothing else moved", lift(c.lifted_ldu)),
+        ));
+    }
+    if c.steps > 1 || c.submodels > 0 {
+        let (title, detail) = match (c.steps > 1, c.submodels > 0) {
+            (true, true) => (
+                "Steps and submodels came through",
+                format!("{} and {}, names and order kept from the file", plural(c.steps, "step", "steps"), plural(c.submodels, "submodel", "submodels")),
+            ),
+            (true, false) => ("Steps came through", format!("{}, in the file's order", plural(c.steps, "step", "steps"))),
+            _ => ("Submodels came through", format!("{}, names kept from the file", plural(c.submodels, "submodel", "submodels"))),
+        };
+        notes.push(note(Tone::Done, title.into(), &detail));
+    }
+    if !notes.iter().any(|n| n.tone.needs_a_look()) {
+        notes.insert(0, note(Tone::Done, "Every part and colour was found".into(), ""));
+    }
+    notes
+}
+
+/// A lift, in studs when it is at least one.
+fn lift(ldu: f32) -> String {
+    if ldu >= 20.0 {
+        let studs = (ldu / 20.0).round() as usize;
+        plural(studs, "stud", "studs")
+    } else {
+        format!("{ldu:.0} LDU")
+    }
+}
+
+/// The parts and markers a set of choices takes out.
+fn removals(rows: &[Row], choices: &[Use]) -> (Vec<PartInstanceId>, BTreeSet<String>) {
+    let mut ids = Vec::new();
+    let mut markers = BTreeSet::new();
+    for (row, choice) in rows.iter().zip(choices) {
+        if *choice != Use::Remove {
+            continue;
+        }
+        match &row.target {
+            Target::Markers(part) => {
+                markers.insert(part.clone());
+            }
+            Target::Parts(parts) => ids.extend(parts.iter().copied()),
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    (ids, markers)
+}
+
+fn removal_lines(at: u64, rows: &[Row], choices: &[Use]) -> Vec<ReportLine> {
+    rows.iter()
+        .zip(choices)
+        .filter(|(_, c)| **c == Use::Remove)
+        .map(|(row, _)| line(at, Tone::Info, format!("{} × {} · removed from this project", row.view.part, row.view.qty)))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// the app
+// ---------------------------------------------------------------------------
+
+impl LitorApp {
+    /// **The hook `import_file` calls.** Read a model file into a scratch
+    /// workspace and show it back; the document is untouched until Open in
+    /// BUILD.
+    pub(super) fn preview_import(&mut self, path: &Path) {
+        let file = file_name(path);
+        let kind = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
+        let at = now();
+        let mut lines = Vec::new();
+        let read = match litor_io::read(path) {
+            Err(e) => Err(failure_of(&e)),
+            Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
+            Ok(imported) => Ok(self.read_import(path, &file, &imported, at, &mut lines)),
+        };
+        if let Err(failure) = &read {
+            lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
+        }
+        self.status = match &read {
+            Ok(_) => format!("Read {file} — check it, then open it in BUILD."),
+            Err(failure) => format!("Could not read {file} — {}", failure.reason),
+        };
+        let target = self.import_target(path);
+        self.import_flow.preview =
+            Some(Box::new(Preview { path: path.to_path_buf(), file, kind, read, target, target_chosen: false, lines }));
+        self.import_flow.resolve = None;
+        self.import_flow.report = None;
+        self.import_flow.replace = None;
+    }
+
+    fn read_import(
+        &self,
+        path: &Path,
+        file: &str,
+        imported: &litor_io::Imported,
+        at: u64,
+        lines: &mut Vec<ReportLine>,
+    ) -> Read {
+        let mut workspace = Workspace::new();
+        let report = litor_build::import::into_workspace(&mut workspace, &self.catalog, imported);
+        let renamed = renamed_of(&self.catalog, imported, workspace.model());
+        let rows = rows_of(&self.catalog, workspace.model(), &report.missing_at, &renamed);
+        let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
+        let notes = notes_for(&counts_of(&report, &views));
+
+        // The report: what was read, then each thing that did not come
+        // through as itself.
+        let mut first = format!("Read {file}");
+        if !imported.source.is_empty() {
+            first.push_str(&format!(" · Studio archive · {}", imported.source));
+        }
+        if let Ok(meta) = std::fs::metadata(path) {
+            first.push_str(&format!(" · {:.1} MB", meta.len() as f64 / 1_048_576.0));
+        }
+        lines.push(line(at, Tone::Info, first));
+        lines.push(line(
+            at,
+            Tone::Done,
+            format!(
+                "{}, {}, {}",
+                plural(imported.parts.len(), "part", "parts"),
+                plural(report.submodels, "submodel", "submodels"),
+                plural(report.steps, "step", "steps")
+            ),
+        ));
+        for row in &rows {
+            let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
+            lines.push(line(at, tone, row.log.clone()));
+        }
+        for code in &report.unknown_colors {
+            lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
+        }
+        const SHOWN: usize = 20;
+        for skipped in report.skipped.iter().take(SHOWN) {
+            lines.push(line(at, Tone::Warn, format!("Line not read · {skipped}")));
+        }
+        if report.skipped.len() > SHOWN {
+            lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
+        }
+        if report.lifted_ldu > 0.0 {
+            lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift(report.lifted_ldu))));
+        }
+
+        let pixels = self.import_thumbnail(workspace.model());
+        Read {
+            parts: imported.parts.len(),
+            choices: vec![Use::Keep; rows.len()],
+            workspace,
+            report,
+            renamed,
+            rows,
+            notes,
+            pixels,
+            texture: None,
+        }
+    }
+
+    /// A picture of the model, through PHOTO's offscreen path. Once per
+    /// import, so its cost is a moment at the end of reading the file.
+    fn import_thumbnail(&self, model: &Model) -> Option<(Vec<u8>, [usize; 2])> {
+        if model.is_empty() {
+            return None;
+        }
+        let mut grouped: HashMap<PartId, Vec<litor_render::Instance>> = HashMap::new();
+        let mut bounds: Option<litor_model::Aabb> = None;
+        for inst in model.iter() {
+            let b = inst.aabb(self.catalog.size(inst.part).extent());
+            bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
+            let colour = self.catalog.color(inst.color);
+            grouped.entry(inst.part).or_default().push(
+                litor_render::Instance::new(inst.transform().to_mat4(), colour.linear(), 0)
+                    .with_material(litor_render::material_of(colour.material)),
+            );
+        }
+        let b = bounds?;
+        let (width, height) = (560u32, 464u32);
+        let scene = litor_photo::Scene::default();
+        let mut camera = crate::camera::OrbitCamera::default();
+        camera.fov_y = scene.lens.vertical_fov();
+        camera.frame(glam::Vec3::from(b.min), glam::Vec3::from(b.max), width as f32 / height as f32);
+        let pixels = crate::ui::photo::render_photo(
+            &self.device,
+            &self.queue,
+            &self.catalog,
+            &(grouped, Some(b)),
+            &scene,
+            &camera,
+            (width, height),
+            None,
+        )
+        .ok()?;
+        Some((pixels, [width as usize, height as usize]))
+    }
+
+    /// `~/Models/<name>.litor`, or the folder Preferences names.
+    fn import_target(&self, path: &Path) -> PathBuf {
+        let folder = if self.settings.general.project_directory.trim().is_empty() {
+            home_dir().map_or_else(|| PathBuf::from("."), |h| PathBuf::from(h).join("Models"))
+        } else {
+            self.settings.general.resolved_directory()
+        };
+        let stem = path.file_stem().map_or_else(|| "model".into(), |s| s.to_string_lossy().into_owned());
+        folder.join(format!("{stem}.litor"))
+    }
+
+    /// Open the previewed model as the document, and write it as a project
+    /// at `target`.
+    fn open_import(&mut self, target: PathBuf) {
+        let Some(preview) = self.import_flow.preview.take() else { return };
+        let Preview { path, file, read, mut lines, .. } = *preview;
+        let Ok(mut read) = read else { return };
+        self.import_flow.resolve = None;
+        self.import_flow.report = None;
+        self.import_flow.replace = None;
+
+        // The choices, made on the copy that is about to become the document.
+        let at = now();
+        let (ids, markers) = removals(&read.rows, &read.choices);
+        lines.extend(removal_lines(at, &read.rows, &read.choices));
+        read.workspace.remove_parts(&self.catalog, &ids);
+        let mut missing = read.report.missing_at.clone();
+        missing.retain(|m| !markers.contains(&m.designation));
+        let model = read.workspace.model();
+        let renamed: Vec<Renamed> = read
+            .renamed
+            .into_iter()
+            .map(|mut r| {
+                r.ids.retain(|i| model.get(PartInstanceId(*i)).is_some());
+                r
+            })
+            .filter(|r| !r.ids.is_empty())
+            .collect();
+
+        // What `import_file` did when it replaced the document at once.
+        //
+        // Imported parts arrive with free transforms — a real Studio model
+        // turns parts by fifteen degrees and places them a third of an LDU
+        // off the lattice — so they are placed exactly as the file says
+        // rather than rounded onto the build grid.
+        self.workspace.load_model(&self.catalog, model.clone());
+        self.missing_parts = missing;
+        self.undo_log.clear(&self.workspace);
+        self.selection.clear();
+        self.hover = None;
+        self.current_step = self.workspace.model().last_step();
+        self.step_name_for = None;
+        self.step_view = super::StepView::Whole;
+        self.active_submodel = None;
+        self.document = None;
+        self.stage = litor_photo::stage::Stage::default();
+        self.references = crate::reference::References::default();
+        self.reload_references();
+        self.poses = litor_build::rig::PoseLibrary::default();
+        self.held_part = None;
+        self.rig_edits = litor_build::rig::RigEdits::default();
+        self.rebuild_rig_quietly();
+        self.frame_model();
+        // An import *is* the document now, and nothing in it is unsaved
+        // work the builder did here.
+        self.mark_saved();
+        self.begin_session();
+        self.loaded(Some(&path), crate::storage::Touch::Imported);
+        for (name, count) in read.report.unknown_parts.iter().take(3) {
+            eprintln!("import: {count} x {name} is not in the catalog");
+        }
+        for skipped in read.report.skipped.iter().take(3) {
+            eprintln!("import: {skipped}");
+        }
+
+        let summary = read.report.summary();
+        lines.push(line(at, Tone::Done, format!("Opened in BUILD as {}", shown_path(&target))));
+        self.import_flow.record = Some(ImportRecord { file, lines, renamed });
+
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        self.save_to(&target);
+        if self.document.as_deref() == Some(target.as_path()) {
+            self.status = format!("{summary} · saved as {}", shown_path(&target));
+        } else if let Some(record) = &mut self.import_flow.record {
+            // `save_to` said why in the status line; the model stays open,
+            // unsaved, and Save asks where.
+            record.lines.push(line(now(), Tone::Warn, format!("Not saved to {}", shown_path(&target))));
+        }
+    }
+
+    // -- the parts it could not draw -----------------------------------------
+
+    /// **The hook BUILD calls** — the "placeholder parts · Review" line, or
+    /// Project, Missing parts: the table, for the open model.
+    pub(super) fn open_missing_parts(&mut self) {
+        let renamed = self.import_flow.record.as_ref().map_or(&[][..], |r| &r.renamed[..]);
+        let rows = rows_of(&self.catalog, self.workspace.model(), &self.missing_parts, renamed);
+        if rows.is_empty() {
+            self.status = "Every part in this model is drawn as itself.".into();
+            return;
+        }
+        let file = match (&self.import_flow.record, &self.document) {
+            (Some(record), _) if !record.file.is_empty() => record.file.clone(),
+            (_, Some(doc)) => file_name(doc),
+            _ => "this model".into(),
+        };
+        self.import_flow.resolve = Some(Resolve {
+            views: rows.iter().map(|r| r.view.clone()).collect(),
+            choices: vec![Use::Keep; rows.len()],
+            rows,
+            file,
+            for_preview: false,
+        });
+    }
+
+    /// Take out of the open project what the builder chose to remove.
+    fn apply_missing(&mut self, rows: &[Row], choices: &[Use]) {
+        let (ids, markers) = removals(rows, choices);
+        if ids.is_empty() && markers.is_empty() {
+            self.status = "Nothing changed: every part is kept as it is.".into();
+            return;
+        }
+        let placed = self.workspace.remove_parts(&self.catalog, &ids);
+        if placed > 0 {
+            self.selection.retain(|id| ids.binary_search(&id).is_err());
+        }
+        let before = self.missing_parts.len();
+        self.missing_parts.retain(|m| !markers.contains(&m.designation));
+        let unplaced = before - self.missing_parts.len();
+        if unplaced > 0 {
+            // Markers are not in the undo history, but they are saved with
+            // the project — so the project has changed.
+            self.touched();
+        }
+        let added = removal_lines(now(), rows, choices);
+        let record = self.import_flow.record.get_or_insert_with(ImportRecord::default);
+        record.lines.extend(added);
+        self.status = format!(
+            "Removed {} from this project. The model file keeps them.",
+            plural(placed + unplaced, "part", "parts")
+        );
+    }
+
+    // -- the report ----------------------------------------------------------
+
+    /// Project, Import report.
+    pub(super) fn open_import_report(&mut self) {
+        if self.import_flow.record.is_some() {
+            self.import_flow.report = Some(ReportOf::Project);
+        }
+    }
+
+    /// The Project menu: the import's report and its missing parts.
+    pub(super) fn project_menu(&mut self, ui: &mut egui::Ui) {
+        kit::menu_button(ui, "Project", |ui| {
+            let has_report = self.import_flow.record.as_ref().is_some_and(|r| !r.lines.is_empty());
+            if ui
+                .add_enabled(has_report, kit::Button::new("Import report"))
+                .disabled_tip("This project was not imported from a model file")
+                .clicked()
+            {
+                self.open_import_report();
+                ui.close();
+            }
+            if kit::button(ui, "Missing parts…")
+                .tip("Parts this model cannot draw as themselves, and what to do with each")
+                .clicked()
+            {
+                self.open_missing_parts();
+                ui.close();
+            }
+        });
+    }
+
+    // -- saved with the project ------------------------------------------------
+
+    /// **The hook `document_json_named` calls:** the import's record, into
+    /// the scene object.
+    pub(super) fn import_into_scene(&self, scene: &mut serde_json::Map<String, serde_json::Value>) {
+        if self.import_flow.record.is_none() && self.missing_parts.is_empty() {
+            return;
+        }
+        let record = self.import_flow.record.clone().unwrap_or_default();
+        let stored = Stored {
+            file: record.file,
+            lines: record.lines,
+            renamed: record.renamed,
+            missing: self.missing_parts.iter().map(Marker::from).collect(),
+        };
+        if let Ok(value) = serde_json::to_value(stored) {
+            scene.insert(SCENE_KEY.into(), value);
+        }
+    }
+
+    /// **The hook `load_json` calls:** the record back out of the scene, and
+    /// the markers with it. A project with none has no missing parts — not
+    /// the last import's.
+    pub(super) fn restore_import(&mut self, scene: Option<&serde_json::Value>) {
+        let stored: Option<Stored> =
+            scene.and_then(|s| s.get(SCENE_KEY)).and_then(|v| serde_json::from_value(v.clone()).ok());
+        let Some(stored) = stored else {
+            self.missing_parts.clear();
+            self.import_flow.record = None;
+            return;
+        };
+        self.missing_parts = stored.missing.iter().map(MissingPart::from).collect();
+        let empty = stored.file.is_empty() && stored.lines.is_empty() && stored.renamed.is_empty();
+        self.import_flow.record =
+            (!empty).then_some(ImportRecord { file: stored.file, lines: stored.lines, renamed: stored.renamed });
+    }
+
+    /// A new model, or the sample: no import behind it.
+    pub(super) fn forget_import(&mut self) {
+        self.import_flow.record = None;
+    }
+
+    // -- unsaved changes -------------------------------------------------------
+
+    /// The words of the unsaved-changes dialog, for `confirm_window`.
+    pub(super) fn save_changes_words(&self, pending: &Pending) -> [String; 4] {
+        let name = self
+            .document
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or_else(|| "Untitled".to_owned(), |n| n.to_string_lossy().into_owned());
+        let n = self.document_revision().wrapping_sub(self.saved_revision);
+        let n = if n == 0 || n > 1_000_000 { 1 } else { n as usize };
+        let changes = plural(n, "change", "changes");
+        let changes = match self.document.as_deref().and_then(modified).map(secs) {
+            Some(at) if now().saturating_sub(at) < 20 * 3_600 => format!("{changes} since {}.", clock_hm(at)),
+            Some(at) => format!("{changes} since {}.", crate::ui::home::ago(now(), at)),
+            None => format!("{changes}, never saved."),
+        };
+        let autosave = if !self.settings.files.autosave {
+            "Autosave is off.".to_owned()
+        } else if self.autosaved_revision != self.saved_revision {
+            let at = SystemTime::now().checked_sub(self.last_autosave.elapsed()).map_or_else(now, secs);
+            format!("An autosave from {} holds them; Don't save deletes it.", clock_hm(at))
+        } else {
+            "Nothing has been autosaved since.".to_owned()
+        };
+        [name, changes, autosave, format!("Then Litor will {}", pending.describe())]
+    }
+
+    /// D02's unsaved-changes dialog, for `confirm_window`.
+    pub(super) fn ask_save_changes(&self, ctx: &egui::Context, pending: &Pending) -> Option<dialogs::SaveChoice> {
+        let [name, changes, autosave, then] = self.save_changes_words(pending);
+        dialogs::save_changes(ctx, &SaveChangesView { name: &name, changes: &changes, autosave: &autosave, then: &then })
+    }
+
+    // -- drawing -------------------------------------------------------------
+
+    /// **The hook `ui()` calls once a frame:** whichever of these dialogs is
+    /// on top, and the check for a file changed on disk.
+    pub(super) fn import_dialogs(&mut self, ctx: &egui::Context) {
+        self.watch_disk(ctx);
+        if self.import_flow.replace.is_some() {
+            self.replace_dialog(ctx);
+        } else if self.import_flow.resolve.is_some() {
+            self.resolve_dialog(ctx);
+        } else if self.import_flow.report.is_some() {
+            self.report_dialog(ctx);
+        } else if self.import_flow.preview.is_some() {
+            self.preview_dialog(ctx);
+        } else if self.confirm.is_none() && self.import_flow.disk.changed.is_some() {
+            self.disk_dialog(ctx);
+        }
+    }
+
+    fn preview_dialog(&mut self, ctx: &egui::Context) {
+        let Some(preview) = self.import_flow.preview.as_mut() else { return };
+        if let Ok(read) = &mut preview.read
+            && let Some((pixels, size)) = read.pixels.take()
+        {
+            let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels);
+            read.texture = Some(ctx.load_texture("litor.import.thumbnail", image, egui::TextureOptions::LINEAR));
+        }
+        let target = shown_path(&preview.target);
+        let exists = !preview.target_chosen && preview.target.exists();
+        let outcome = match &preview.read {
+            Ok(read) => Outcome::Read(ReadView {
+                parts: read.parts,
+                submodels: read.report.submodels,
+                steps: read.report.steps,
+                notes: &read.notes,
+                thumbnail: read.texture.as_ref().map(egui::TextureHandle::id),
+                kind: &preview.kind,
+                target: &target,
+                target_exists: exists,
+                can_resolve: !read.rows.is_empty(),
+            }),
+            Err(failure) => Outcome::Failed { reason: &failure.reason, detail: &failure.detail },
+        };
+        let Some(action) = dialogs::import_preview(ctx, &ImportView { file: &preview.file, outcome }) else { return };
+
+        match action {
+            ImportAction::Cancel => {
+                self.import_flow.preview = None;
+                self.status = "Import cancelled. Nothing was opened or saved.".into();
+            }
+            ImportAction::Open => {
+                let target = preview.target.clone();
+                if exists {
+                    let alternative = free_name(&target, Path::exists);
+                    self.import_flow.replace = Some(Replace { target, alternative });
+                } else {
+                    self.open_import(target);
+                }
+            }
+            ImportAction::ChangeTarget => {
+                let mut dialog = rfd::FileDialog::new()
+                    .add_filter("Litor project", &["litor"])
+                    .set_title("Save the project as");
+                if let Some(folder) = preview.target.parent().filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(folder);
+                }
+                if let Some(name) = preview.target.file_name() {
+                    dialog = dialog.set_file_name(name.to_string_lossy());
+                }
+                if let Some(mut picked) = dialog.save_file() {
+                    if picked.extension().is_none() {
+                        picked.set_extension("litor");
+                    }
+                    preview.target = picked;
+                    preview.target_chosen = true;
+                }
+            }
+            ImportAction::Resolve => {
+                if let Ok(read) = &preview.read {
+                    self.import_flow.resolve = Some(Resolve {
+                        views: read.rows.iter().map(|r| r.view.clone()).collect(),
+                        rows: read.rows.clone(),
+                        choices: read.choices.clone(),
+                        file: preview.file.clone(),
+                        for_preview: true,
+                    });
+                }
+            }
+            ImportAction::SeeReport => self.import_flow.report = Some(ReportOf::Preview),
+            ImportAction::ChooseAnother => {
+                self.import_flow.preview = None;
+                let picked = rfd::FileDialog::new()
+                    .add_filter("Models", &["io", "ldr", "mpd"])
+                    .set_title("Import a model")
+                    .pick_file();
+                if let Some(path) = picked {
+                    self.preview_import(&path);
+                }
+            }
+            ImportAction::CopyDetails => {
+                if let Err(failure) = &preview.read {
+                    ctx.copy_text(format!("Could not read {}\n{}\n{}", preview.path.display(), failure.reason, failure.detail));
+                    self.status = "Copied the details.".into();
+                }
+            }
+        }
+    }
+
+    fn resolve_dialog(&mut self, ctx: &egui::Context) {
+        let Some(resolve) = self.import_flow.resolve.as_mut() else { return };
+        let note = if resolve.for_preview {
+            "Applied when you open the model"
+        } else {
+            "Placed parts removed here come back with Undo"
+        };
+        let view = MissingView { file: &resolve.file, rows: &resolve.views, note };
+        let Some(action) = dialogs::missing_parts(ctx, &view, &mut resolve.choices) else { return };
+        let Some(resolve) = self.import_flow.resolve.take() else { return };
+        if action == MissingAction::Cancel {
+            return;
+        }
+        if resolve.for_preview {
+            if let Some(Ok(read)) = self.import_flow.preview.as_mut().map(|p| &mut p.read) {
+                read.choices = resolve.choices;
+            }
+        } else {
+            self.apply_missing(&resolve.rows, &resolve.choices);
+        }
+    }
+
+    fn report_dialog(&mut self, ctx: &egui::Context) {
+        let (file, lines) = match self.import_flow.report {
+            Some(ReportOf::Preview) => match &self.import_flow.preview {
+                Some(p) => (p.file.as_str(), &p.lines[..]),
+                None => ("", &[][..]),
+            },
+            Some(ReportOf::Project) => match &self.import_flow.record {
+                Some(r) => (r.file.as_str(), &r.lines[..]),
+                None => ("", &[][..]),
+            },
+            None => return,
+        };
+        let file = if file.is_empty() { "this project" } else { file };
+        let action = dialogs::import_report(ctx, &ReportView { file, lines, clock: &clock });
+        match action {
+            Some(ReportAction::Copy) => {
+                ctx.copy_text(dialogs::report_text(file, lines, &clock));
+                self.status = "Copied the import report.".into();
+            }
+            Some(ReportAction::Close) => self.import_flow.report = None,
+            None => {}
+        }
+    }
+
+    fn replace_dialog(&mut self, ctx: &egui::Context) {
+        let Some(replace) = &self.import_flow.replace else { return };
+        let name = file_name(&replace.target);
+        let folder = replace.target.parent().map_or_else(String::new, shown_path);
+        let saved = modified(&replace.target).map(|t| crate::ui::home::ago(now(), secs(t)));
+        let alternative = file_name(&replace.alternative);
+        let view = ReplaceView { name: &name, folder: &folder, saved: saved.as_deref(), alternative: &alternative };
+        let Some(choice) = dialogs::replace_file(ctx, &view) else { return };
+        let Some(replace) = self.import_flow.replace.take() else { return };
+        match choice {
+            ReplaceChoice::Cancel => {}
+            ReplaceChoice::Replace => self.open_import(replace.target),
+            ReplaceChoice::KeepBoth => self.open_import(replace.alternative),
+        }
+    }
+
+    // -- a file changed on disk ----------------------------------------------
+
+    /// Notice when the open project's file was written by something else.
+    ///
+    /// Asked of the disk only when the window comes back to the front —
+    /// which is when another app can have had it — and compared against the
+    /// time read after this app last loaded or saved it.
+    fn watch_disk(&mut self, ctx: &egui::Context) {
+        let disk = &mut self.import_flow.disk;
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let came_back = focused && !disk.focused;
+        disk.focused = focused;
+        let Some(doc) = self.document.clone() else {
+            disk.key = None;
+            disk.changed = None;
+            return;
+        };
+        let key = (doc.clone(), self.saved_revision, self.doc_revision_saved);
+        if disk.key.as_ref() != Some(&key) {
+            disk.key = Some(key);
+            disk.modified = modified(&doc);
+            disk.changed = None;
+            return;
+        }
+        if came_back && disk.changed.is_none() {
+            let now = modified(&doc);
+            if now.is_some() && now != disk.modified {
+                disk.changed = now;
+            }
+        }
+    }
+
+    fn disk_dialog(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.document.clone() else { return };
+        let Some(at) = self.import_flow.disk.changed else { return };
+        let name = file_name(&doc);
+        let when = format!("at {}", clock_hm(secs(at)));
+        let view = dialogs::DiskView { name: &name, when: &when, dirty: self.is_dirty() };
+        let Some(choice) = dialogs::changed_on_disk(ctx, &view) else { return };
+        self.import_flow.disk.changed = None;
+        self.import_flow.disk.modified = Some(at);
+        match choice {
+            DiskChoice::KeepMine => {
+                self.status = format!("Kept your copy. The next save writes it over {name}.");
+            }
+            DiskChoice::LoadFromDisk => self.open_path(&doc),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report() -> Report {
+        Report { placed: 10, steps: 1, ..Report::default() }
+    }
+
+    fn row(part: &str, qty: usize, why: Why) -> MissingRow {
+        MissingRow { part: part.into(), name: String::new(), qty, why, keep: "Keep placeholder".into() }
+    }
+
+    #[test]
+    fn a_clean_import_says_so_and_nothing_else_needs_a_look() {
+        let notes = notes_for(&counts_of(&report(), &[]));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].title, "Every part and colour was found");
+        assert!(!notes.iter().any(|n| n.tone.needs_a_look()));
+    }
+
+    #[test]
+    fn missing_parts_are_counted_by_part_and_by_kind() {
+        let rows = [row("99999", 6, Why::Unknown), row("x1960", 8, Why::Unknown), row("13965", 2, Why::NoGeometry)];
+        let c = counts_of(&report(), &rows);
+        assert_eq!(c.unknown, (14, 2));
+        assert_eq!(c.no_shape, (2, 1));
+        let notes = notes_for(&c);
+        assert_eq!(notes[0].title, "14 parts (2 kinds) are not in the library");
+        assert_eq!(notes[1].title, "2 parts (1 kind) have no usable shape");
+        assert!(notes.iter().all(|n| n.title != "Every part and colour was found"));
+    }
+
+    #[test]
+    fn one_missing_part_is_singular() {
+        let notes = notes_for(&counts_of(&report(), &[row("99999", 1, Why::Unknown)]));
+        assert_eq!(notes[0].title, "1 part (1 kind) is not in the library");
+    }
+
+    #[test]
+    fn colours_are_counted_by_code_not_by_row() {
+        let rows = [row("3069b · 511", 5, Why::OddColour), row("3001 · 511", 2, Why::OddColour)];
+        let c = counts_of(&report(), &rows);
+        assert_eq!(c.odd_colour, (7, 1));
+    }
+
+    #[test]
+    fn a_renamed_part_and_a_lift_are_worth_knowing_not_a_warning() {
+        let mut r = report();
+        r.lifted_ldu = 800.0;
+        r.steps = 19;
+        r.submodels = 40;
+        let notes = notes_for(&counts_of(&r, &[row("3665", 4, Why::Substituted)]));
+        assert!(!notes.iter().any(|n| n.tone.needs_a_look()), "{notes:?}");
+        let lift = notes.iter().find(|n| n.title == "The model sat below the ground").expect("the lift");
+        assert_eq!(lift.detail, "Raised by 40 studs onto the base plate · nothing else moved");
+        let kept = notes.iter().find(|n| n.title == "Steps and submodels came through").expect("structure");
+        assert_eq!(kept.detail, "19 steps and 40 submodels, names and order kept from the file");
+    }
+
+    #[test]
+    fn what_the_reader_could_not_read_is_a_warning() {
+        let mut r = report();
+        r.skipped = vec!["malformed reference: 1 4".into()];
+        r.unknown_colors = vec![0x2FF0000];
+        let notes = notes_for(&counts_of(&r, &[]));
+        assert!(notes.iter().any(|n| n.title == "1 line could not be read" && n.tone == Tone::Warn));
+        assert!(notes.iter().any(|n| n.title == "1 colour is not an LDraw colour code"));
+    }
+
+    #[test]
+    fn a_lift_under_a_stud_is_said_in_ldu() {
+        assert_eq!(lift(8.0), "8 LDU");
+        assert_eq!(lift(20.0), "1 stud");
+        assert_eq!(lift(48.0), "2 studs");
+    }
+
+    #[test]
+    fn keep_both_finds_the_first_free_number() {
+        let taken = ["/m/Gao Icarus 2.litor", "/m/Gao Icarus 3.litor"];
+        let next = free_name(Path::new("/m/Gao Icarus.litor"), |p| taken.iter().any(|t| Path::new(t) == p));
+        assert_eq!(next, Path::new("/m/Gao Icarus 4.litor"));
+    }
+
+    #[test]
+    fn a_time_of_day_reads_in_the_local_zone() {
+        assert_eq!(parse_offset("+0900"), Some(9 * 3_600));
+        assert_eq!(parse_offset("-0530"), Some(-(5 * 3_600 + 30 * 60)));
+        assert_eq!(parse_offset("KST"), None);
+        // 09:02:11 UTC is 18:02:11 in Seoul, and yesterday's 23:00 in Hawaii.
+        let at = 9 * 3_600 + 2 * 60 + 11;
+        assert_eq!(clock_at(at, 9 * 3_600), "18:02:11");
+        assert_eq!(clock_at(at, -10 * 3_600), "23:02:11");
+    }
+
+    #[test]
+    fn removing_a_row_takes_out_exactly_its_parts_once() {
+        let rows = vec![
+            Row {
+                view: row("99999", 2, Why::Unknown),
+                target: Target::Markers("99999".into()),
+                log: String::new(),
+            },
+            Row {
+                view: row("x1960", 2, Why::NoGeometry),
+                target: Target::Parts(vec![PartInstanceId(4), PartInstanceId(2)]),
+                log: String::new(),
+            },
+            Row {
+                view: row("x1960 · 511", 1, Why::OddColour),
+                target: Target::Parts(vec![PartInstanceId(2)]),
+                log: String::new(),
+            },
+        ];
+        let (ids, markers) = removals(&rows, &[Use::Keep, Use::Remove, Use::Remove]);
+        assert_eq!(ids, vec![PartInstanceId(2), PartInstanceId(4)]);
+        assert!(markers.is_empty());
+        let (ids, markers) = removals(&rows, &[Use::Remove, Use::Keep, Use::Keep]);
+        assert!(ids.is_empty());
+        assert!(markers.contains("99999"));
+        assert_eq!(removal_lines(0, &rows, &[Use::Remove, Use::Keep, Use::Keep])[0].text, "99999 × 2 · removed from this project");
+    }
+
+    #[test]
+    fn a_marker_survives_the_project_file() {
+        let m = MissingPart {
+            designation: "99999".into(),
+            at: glam::Vec3::new(1.0, 2.0, 3.0),
+            color: 4,
+            submodel: SubmodelId(2),
+        };
+        let stored = Stored { missing: vec![Marker::from(&m)], ..Stored::default() };
+        let json = serde_json::to_value(&stored).unwrap();
+        let back: Stored = serde_json::from_value(json).unwrap();
+        assert_eq!(MissingPart::from(&back.missing[0]), m);
+    }
+
+    #[test]
+    fn a_failed_read_says_what_to_do() {
+        let f = failure_of(&litor_io::Error::NoModel);
+        assert_eq!(f.reason, "The archive has no model in it");
+        assert!(f.detail.contains("export .ldr"));
+        assert_eq!(empty_failure(3).detail, "3 lines could not be understood. Check that it is an LDraw model.");
+    }
+
+    // -- against the real library ---------------------------------------------
+
+    fn catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
+        c.has_ldraw().then_some(c)
+    }
+
+    fn read(text: &str) -> (Workspace, Report, Vec<Renamed>, Vec<Row>) {
+        let catalog = catalog().expect("checked by the caller");
+        let imported = litor_io::from_ldr(text);
+        let mut w = Workspace::new();
+        let report = litor_build::import::into_workspace(&mut w, catalog, &imported);
+        let renamed = renamed_of(catalog, &imported, w.model());
+        let rows = rows_of(catalog, w.model(), &report.missing_at, &renamed);
+        (w, report, renamed, rows)
+    }
+
+    #[test]
+    fn an_unknown_part_and_an_unnamed_colour_are_two_rows() {
+        let Some(_) = catalog() else { return };
+        let (w, _, _, rows) = read(
+            "1 4 0 0 0 1 0 0 0 1 0 0 0 1 nosuchpart9999.dat\n\
+             1 4 0 0 0 1 0 0 0 1 0 0 0 1 nosuchpart9999.dat\n\
+             1 9999 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat\n\
+             1 4 0 -48 0 1 0 0 0 1 0 0 0 1 3001.dat",
+        );
+        let unknown = rows.iter().find(|r| r.view.why == Why::Unknown).expect("the unknown part");
+        assert_eq!((unknown.view.part.as_str(), unknown.view.qty), ("nosuchpart9999", 2));
+        assert_eq!(unknown.target, Target::Markers("nosuchpart9999".into()));
+        let colour = rows.iter().find(|r| r.view.why == Why::OddColour).expect("the unnamed colour");
+        assert_eq!(colour.view.part, "3001 · 9999");
+        assert_eq!(colour.view.keep, "Keep colour 9999");
+        let Target::Parts(ids) = &colour.target else { panic!("a placed part") };
+        assert_eq!(ids.len(), 1);
+        assert_eq!(w.model().get(ids[0]).map(|i| i.color), Some(9999));
+        assert_eq!(rows.len(), 2, "the red brick is fine: {rows:?}");
+    }
+
+    #[test]
+    fn a_renamed_part_is_found_and_names_the_part_it_became() {
+        let Some(catalog) = catalog() else { return };
+        // `30.dat` is a "~Moved to" file in the official library.
+        if catalog.find("30").is_some() || catalog.find_redirecting("30").is_none() {
+            return;
+        }
+        let (w, _, renamed, rows) = read(
+            "1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n\
+             1 4 0 -24 0 1 0 0 0 1 0 0 0 1 30.dat",
+        );
+        assert_eq!(renamed.len(), 1, "{renamed:?}");
+        assert_eq!(renamed[0].from, "30");
+        let target = catalog.find_redirecting("30").unwrap();
+        assert_eq!(renamed[0].to, catalog.designation(target));
+        // The id named is the second part placed, which is the renamed one.
+        let inst = w.model().get(PartInstanceId(renamed[0].ids[0])).expect("placed");
+        assert_eq!(inst.part, target);
+        let row = rows.iter().find(|r| r.view.why == Why::Substituted).expect("a row");
+        assert_eq!(row.view.keep, format!("Show as {}", catalog.designation(target)));
+    }
+
+    #[test]
+    fn a_clean_file_has_no_rows() {
+        let Some(_) = catalog() else { return };
+        let (_, report, renamed, rows) = read("1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat");
+        assert!(renamed.is_empty());
+        assert!(rows.is_empty(), "{rows:?}");
+        let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
+        assert_eq!(notes_for(&counts_of(&report, &views))[0].title, "Every part and colour was found");
+    }
+}

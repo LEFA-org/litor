@@ -45,6 +45,7 @@ pub mod shell;
 mod viewport_chrome;
 mod left_dock;
 mod home;
+mod import_flow;
 mod inspector;
 mod onboarding;
 
@@ -429,6 +430,9 @@ pub struct LitorApp {
     /// Parts the file asked for that no library here has, and where they
     /// belong. Drawn as markers so a hole in the model is visible as a hole.
     missing_parts: Vec<litor_build::import::MissingPart>,
+    /// An import being previewed, its dialogs, and the open project's
+    /// import record. See `import_flow.rs`.
+    import_flow: import_flow::ImportFlow,
     /// The parts the selected joint moves — lit up in the viewport.
     posing: std::collections::HashSet<PartInstanceId>,
     /// Named poses, saved with the project.
@@ -690,6 +694,7 @@ impl LitorApp {
             held_part: None,
             rig_edits: litor_build::rig::RigEdits::default(),
             missing_parts: Vec::new(),
+            import_flow: import_flow::ImportFlow::default(),
             posed: std::collections::HashMap::new(),
             document: None,
             active_submodel: None,
@@ -783,6 +788,7 @@ impl LitorApp {
         let sample = litor_build::demo::sample(&self.catalog);
         self.workspace = sample.workspace;
         self.missing_parts = sample.missing;
+        self.forget_import();
         self.selection.clear();
         self.hover = None;
         self.uploaded = None;
@@ -1191,6 +1197,7 @@ impl LitorApp {
                 ui.close();
             }
         });
+        self.project_menu(ui);
         self.help_menu(ui);
     }
 
@@ -1359,6 +1366,9 @@ impl LitorApp {
                 if let (Some(object), Some(path)) = (scene.as_object_mut(), &self.env_path) {
                     object.insert("hdri_path".into(), serde_json::Value::String(path.clone()));
                 }
+                if let Some(object) = scene.as_object_mut() {
+                    self.import_into_scene(object);
+                }
                 scene
             }),
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
@@ -1398,48 +1408,20 @@ impl LitorApp {
     /// these buttons.
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.confirm.clone() else { return };
-        let mut answered: Option<bool> = None;
-        let mut cancelled = false;
-        let where_to = match &self.document {
-            Some(path) => format!("'{}'", path.display()),
-            None => "this model".to_owned(),
-        };
         // Escape is Cancel; a stray click outside is not an answer.
-        let mut open = true;
-        ultima_egui::Dialog::new("litor.confirm", "Unsaved changes")
-            .description(format!(
-                "You have changes to {where_to} that are not saved. Save them before you {}?",
-                pending.describe()
-            ))
-            .dismissible(false)
-            .show(ctx, &mut open, |ui| {
-                kit::dialog_body(ui);
-                ultima_egui::dialog_footer(ui, |ui| {
-                    if ui.add(kit::Button::new("Save").primary()).clicked() {
-                        answered = Some(true);
-                    }
-                    if ui.add(kit::Button::new("Discard").danger()).clicked() {
-                        answered = Some(false);
-                    }
-                    if kit::button(ui, "Cancel").clicked() {
-                        cancelled = true;
-                    }
-                });
-            });
-        cancelled |= !open;
-        if cancelled {
-            self.confirm = None;
-            return;
-        }
-        let Some(save_first) = answered else { return };
+        let Some(choice) = self.ask_save_changes(ctx, &pending) else { return };
         self.confirm = None;
-        if save_first {
-            self.save_project();
-            // A save the builder cancelled out of is not a save, and going
-            // ahead would lose exactly what they just refused to lose.
-            if self.is_dirty() {
-                self.status = "Not saved — nothing was discarded.".into();
-                return;
+        match choice {
+            ui::dialogs::SaveChoice::Cancel => return,
+            ui::dialogs::SaveChoice::DontSave => {}
+            ui::dialogs::SaveChoice::Save => {
+                self.save_project();
+                // A save the builder cancelled out of is not a save, and going
+                // ahead would lose exactly what they just refused to lose.
+                if self.is_dirty() {
+                    self.status = "Not saved — nothing was discarded.".into();
+                    return;
+                }
             }
         }
         self.proceed(pending);
@@ -1498,6 +1480,8 @@ impl LitorApp {
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.active_submodel = None;
         self.document = None;
+        self.missing_parts.clear();
+        self.forget_import();
         self.rebuild_rig_quietly();
         self.mark_saved();
         self.begin_session();
@@ -3877,55 +3861,11 @@ impl LitorApp {
         }
     }
 
-    /// Replace the model with one from a file.
-    ///
-    /// Imported parts arrive with free transforms — a real Studio model turns
-    /// parts by fifteen degrees and places them a third of an LDU off the
-    /// lattice — so they are placed exactly as the file says rather than being
-    /// rounded onto the build grid, which would quietly rebuild the model
-    /// slightly wrong.
+    /// Read a model file and show it back before it replaces anything.
+    /// Open in BUILD, in the preview, is what makes it the document. See
+    /// `import_flow.rs`.
     fn import_file(&mut self, path: &std::path::Path) {
-        let model = match litor_io::read(path) {
-            Ok(model) => model,
-            Err(e) => {
-                self.status = format!("Could not read {} — {e}", path.display());
-                return;
-            }
-        };
-        let report = litor_build::import::into_workspace(&mut self.workspace, &self.catalog, &model);
-        self.missing_parts = report.missing_at.clone();
-        self.undo_log.clear(&self.workspace);
-
-        self.selection.clear();
-        self.hover = None;
-        self.current_step = self.workspace.model().last_step();
-        self.step_name_for = None;
-        self.step_view = StepView::Whole;
-        self.active_submodel = None;
-        // An imported model is not a project file yet, so Save has to ask.
-        self.document = None;
-        self.stage = litor_photo::stage::Stage::default();
-        self.references = crate::reference::References::default();
-        self.reload_references();
-        self.poses = litor_build::rig::PoseLibrary::default();
-        self.held_part = None;
-        self.rig_edits = litor_build::rig::RigEdits::default();
-        self.rebuild_rig_quietly();
-        self.frame_model();
-        // An import *is* the document now, and nothing in it is unsaved work
-        // the builder did here.
-        self.mark_saved();
-        self.begin_session();
-        self.status = report.summary();
-        self.loaded(Some(path), crate::storage::Touch::Imported);
-
-        // What could not be read is worth more than a count in a corner.
-        for (name, count) in report.unknown_parts.iter().take(3) {
-            eprintln!("import: {count} x {name} is not in the catalog");
-        }
-        for line in report.skipped.iter().take(3) {
-            eprintln!("import: {line}");
-        }
+        self.preview_import(path);
     }
 
     // -- project i/o ---------------------------------------------------------
@@ -4053,6 +3993,7 @@ impl LitorApp {
                     .and_then(|v| v.get("references").cloned())
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
+                self.restore_import(scene.as_ref());
                 self.reload_references();
                 let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
                 self.set_hdri(hdri);
@@ -4252,6 +4193,7 @@ impl eframe::App for LitorApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.confirm_window(ui.ctx());
+        self.import_dialogs(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
         //
@@ -4807,6 +4749,8 @@ mod tests {
         ("app/home.rs", include_str!("app/home.rs")),
         ("app/onboarding.rs", include_str!("app/onboarding.rs")),
         ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
+        ("app/import_flow.rs", include_str!("app/import_flow.rs")),
+        ("ui/dialogs.rs", include_str!("ui/dialogs.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];

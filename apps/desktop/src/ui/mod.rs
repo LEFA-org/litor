@@ -18,6 +18,7 @@ pub mod analyze;
 pub mod build;
 pub mod help;
 pub mod home;
+pub mod inspector;
 pub mod kit;
 pub mod parts;
 pub mod photo;

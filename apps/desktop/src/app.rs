@@ -44,6 +44,7 @@ pub mod shell;
 mod viewport_chrome;
 mod left_dock;
 mod home;
+mod inspector;
 
 use command::Command;
 
@@ -502,6 +503,8 @@ pub struct LitorApp {
     replace: p1build::ReplaceDialog,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
+    /// BUILD's right dock: its tabs, and what it worked out.
+    inspector: inspector::Inspector,
     /// The saved pose being shown because the pointer is over it.
     pose_preview: Option<usize>,
     /// An inverse-kinematics drag in progress.
@@ -721,6 +724,7 @@ impl LitorApp {
             preview: None,
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
+            inspector: inspector::Inspector::default(),
             pose_preview: None,
             ik_drag: None,
             frame_clock: FrameClock::default(),
@@ -1969,33 +1973,6 @@ impl LitorApp {
         self.status = format!("Deleted {n} part(s).");
     }
 
-    /// A row naming the colour in hand that opens the full picker under it:
-    /// in Parts, the colour new parts get; in the inspector, the selection's.
-    fn colour_fold(&mut self, ui: &mut egui::Ui, id: &str, hint: &str, shown: u16, part: PartId) {
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            egui::Id::unique(id),
-            false,
-        );
-        let open = state.is_open();
-        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-        let label = format!("Colour · {}", self.catalog.color_name(shown));
-        let response = ui
-            .horizontal(|ui| {
-                let c = self.catalog.color(shown);
-                swatch(ui, c.rgb, c.alpha, false, theme::metric::ICON);
-                theme::row(ui, &label, Some(theme::RAISED), None, Some(chevron))
-            })
-            .inner;
-        if response.tip(hint).clicked() {
-            state.toggle(ui);
-        }
-        state.store(ui.ctx());
-        if open {
-            ui.add_space(theme::space::XS);
-            self.colour_picker(ui, shown, part);
-        }
-    }
 
     /// Every colour on offer, filtered the way Preferences, Parts & Colors
     /// says. A click picks it for new parts and paints the selection.
@@ -2418,211 +2395,6 @@ impl LitorApp {
             self.step_totals = Some((key, (parts, weight)));
         }
         self.step_totals.map(|(_, totals)| totals).unwrap_or((0, 0.0))
-    }
-
-    /// Build's inspector, top to bottom as UI_STRUCTURE §3.5 has it: what is
-    /// selected (or about to be placed), its appearance, transform, how parts
-    /// are placed, what it is, and what can be done to it. Returns what the
-    /// transform fields and the select buttons asked for.
-    fn inspector_panel(
-        &mut self,
-        ui: &mut egui::Ui,
-    ) -> (Option<ui::build::TransformAction>, Option<litor_build::select::SelectBy>) {
-        let many = self.selection.len() > 1;
-        if many {
-            self.inspect_many(ui);
-        }
-        let selected = self
-            .selection
-            .primary()
-            .and_then(|id| self.workspace.model().get(id))
-            .cloned()
-            .filter(|_| !many);
-
-        // Who it is, and its colour.
-        match &selected {
-            Some(inst) => {
-                let def = self.catalog.part(inst.part);
-                theme::titled(ui, &def.name, &def.designation, true);
-                ui::section(ui, "appearance");
-                self.colour_fold(ui, "litor.colour.inspector", "Paint this part", inst.color, inst.part);
-            }
-            None if many => {
-                ui::section(ui, "appearance");
-                self.colour_fold(ui, "litor.colour.inspector", "Paint every selected part", self.active_color, self.active_part);
-            }
-            None if self.tool == Tool::Place => {
-                let def = self.catalog.part(self.active_part);
-                theme::titled(ui, &def.name, &def.designation, true);
-                ui::hint(ui, Tool::Place.hint());
-                ui::section(ui, "appearance");
-                self.colour_fold(ui, "litor.colour.inspector", "The colour it is placed in", self.active_color, self.active_part);
-            }
-            None => {
-                ui.label(RichText::new("Nothing selected").color(theme::INK).size(theme::text::BODY));
-                ui.add_space(theme::space::XXS);
-                ui::hint(ui, "Select a part in the viewport to edit it, or pick one in Parts to place it.");
-                ui::section(ui, "model");
-                let a = &self.analysis;
-                kv(ui, "Parts", &thousands(a.part_count as u64));
-                kv(ui, "Total weight", &format_weight(a.total_weight_g));
-                kv(ui, "Balance", a.balance.label());
-                ui::hint(ui, "Analyze (Cmd+3) has the rest.");
-            }
-        }
-
-        // Where it is.
-        let mut moved = None;
-        if !self.selection.is_empty() {
-            // The numeric panel speaks studs and plates, which a part off the
-            // grid is not measured in; it shows the origin anyway, since that
-            // is where the part is.
-            let position = selected.as_ref().map(|i| {
-                let o = i.origin();
-                [o.x / LDU_PER_STUD, o.y / LDU_PER_PLATE, o.z / LDU_PER_STUD]
-            });
-            let rotation = selected
-                .as_ref()
-                .and_then(|i| i.grid().and_then(|(_, orient)| orient.yaw()))
-                .map(|r| r.radians().to_degrees());
-            moved = ui::build::transform(ui, &self.chrome, &mut self.build_draft, position, rotation);
-        }
-
-        self.placement_section(ui);
-
-        // What it is.
-        if let Some(inst) = selected.clone() {
-            ui::section(ui, "info");
-                let def = self.catalog.part(inst.part);
-                // In the units a builder thinks in, with the exact position
-                // under it. A part off the grid — from an imported model —
-                // says so rather than pretending to whole studs.
-                match inst.grid() {
-                    Some((pos, orient)) => {
-                        kv(ui, "Position", &grid_label(pos));
-                        kv_explained(
-                            ui,
-                            "· in LDU",
-                            &format!("{}, {}, {}", pos.x, pos.y, pos.z),
-                            "LDraw units: 20 LDU = 1 stud across, 8 LDU = 1 plate high",
-                        );
-                        kv(ui, "Rotation", &orient.label());
-                    }
-                    None => {
-                        let o = inst.origin();
-                        kv(ui, "Position", &format!("{:.1}, {:.1}, {:.1} LDU", o.x, o.y, o.z));
-                        kv(ui, "Rotation", "free");
-                    }
-                }
-                kv(
-                    ui,
-                    "Weight",
-                    &format!("{:.2} g · {}", def.weight_g, def.weight_grade.label()),
-                );
-                kv_explained(ui, "Top studs", &def.top_stud_count().to_string(), "Studs on top, for other parts to press onto");
-                kv(ui, "Category", self.catalog.category_of(inst.part));
-                let step = self
-                    .workspace
-                    .model()
-                    .step(inst.step)
-                    .map(|s| s.name.clone())
-                    .unwrap_or_else(|| "—".into());
-                kv(ui, "Step", &step);
-                if self.catalog.has_availability() {
-                    let made = match self.catalog.colors_for(inst.part) {
-                        Some((codes, litor_parts::availability::Source::Exact)) => {
-                            format!("{} colours", codes.len())
-                        }
-                        Some((codes, litor_parts::availability::Source::Variant)) => {
-                            format!("{} colours (base part)", codes.len())
-                        }
-                        None => "not in the catalogue".to_owned(),
-                    };
-                    kv(ui, "Made in", &made);
-                }
-                kv(ui, "Geometry", self.catalog.source(inst.part).label());
-                self.inspect_part(ui, inst.id);
-        }
-
-        // What can be done to it.
-        let mut grew = None;
-        if !self.selection.is_empty() {
-            self.actions_section(ui);
-            grew = ui::build::selection_menu(ui, &self.chrome, selected.is_some());
-        }
-        (moved, grew)
-    }
-
-    /// How parts are placed: snapping, what happens on a collision, the grid.
-    /// Settings, not properties of the part — but the ones a builder changes
-    /// while building, so they sit beside the part rather than in Preferences.
-    fn placement_section(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, "placement");
-        self.chrome.live(ui, |ui| {
-            kit::checkbox(ui, &mut self.settings.build.snap, "Snap to connectors")
-                .tip("Seat the part on connectors — studs, pins, axle holes");
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Collision").color(MUTED).size(theme::text::LABEL));
-                // The policy that actually decides is three-state.
-                let policy = &mut self.settings.build.collision;
-                kit::ComboBox::from_id_salt("litor.collision")
-                    .selected_text(policy.label())
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for option in crate::settings::Collision::ALL {
-                            kit::selectable_value(ui, policy, option, option.label());
-                        }
-                    })
-                    .response
-                    .tip("What happens when a part would land inside another");
-            });
-            ui.horizontal(|ui| {
-                kit::checkbox(ui, &mut self.settings.viewport.show_grid, "Grid");
-                // `nudge_step` reads this: how far an arrow key moves a part.
-                ui.add(
-                    kit::DragValue::new(&mut self.settings.build.grid_studs)
-                        .range(0.25..=8.0)
-                        .speed(0.25)
-                        .suffix(" stud"),
-                )
-                .tip("How far an arrow key moves a part");
-            });
-        });
-    }
-
-    /// What can be done to the selection.
-    fn actions_section(&mut self, ui: &mut egui::Ui) {
-        ui::section(ui, "actions");
-        let mut pressed = None;
-        let mut rotate = false;
-        self.chrome.live(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                rotate = kit::button(ui, "Rotate").tip("A quarter turn · R, Shift+R the other way").clicked();
-                for command in [Command::Duplicate, Command::Replace, Command::Hide, Command::Isolate, Command::Delete] {
-                    if self.command_button(ui, command) {
-                        pressed = Some(command);
-                    }
-                }
-                kit::menu_button(ui, "Mirror", |ui| {
-                    for axis in command::Axis::ALL {
-                        for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
-                            if self.command_item(ui, command) {
-                                pressed = Some(command);
-                                ui.close();
-                            }
-                        }
-                    }
-                })
-                .response
-                .tip("Mirror the selection across a plane through its centre");
-            });
-        });
-        if rotate {
-            self.rotate(false);
-        }
-        if let Some(command) = pressed {
-            self.run(command);
-        }
     }
 
     /// A quarter turn: of the selection when there is one, of the part about
@@ -4720,21 +4492,10 @@ impl LitorApp {
         }
     }
 
-    /// Build's inspector: the selection's properties and nothing to browse.
+    /// Build's right dock: the selection, or the model when nothing is
+    /// selected. See `app/inspector.rs`.
     fn right_dock(&mut self, ui: &mut egui::Ui) {
-        self.dock_title(ui, "inspector");
-        let (moved, grew) = Self::dock_section(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("litor.inspector.scroll")
-                .show(ui, |ui| self.inspector_panel(ui))
-                .inner
-        });
-        if let Some(action) = moved {
-            self.apply_transform(action);
-        }
-        if let Some(by) = grew {
-            self.grow_selection(by);
-        }
+        self.inspector_dock(ui);
     }
 }
 
@@ -5300,12 +5061,14 @@ mod tests {
         ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
         ("app/p1steps.rs", include_str!("app/p1steps.rs")),
         ("app/shell.rs", include_str!("app/shell.rs")),
+        ("app/inspector.rs", include_str!("app/inspector.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("app/viewport_chrome.rs", include_str!("app/viewport_chrome.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),
         ("ui/parts.rs", include_str!("ui/parts.rs")),
         ("ui/structure.rs", include_str!("ui/structure.rs")),
+        ("ui/inspector.rs", include_str!("ui/inspector.rs")),
         ("ui/photo.rs", include_str!("ui/photo.rs")),
         ("ui/pose.rs", include_str!("ui/pose.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),

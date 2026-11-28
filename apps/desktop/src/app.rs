@@ -380,6 +380,10 @@ pub struct LitorApp {
     /// What was last written into `scene.camera`, so an edit made in the
     /// panel can be told apart from the orbit camera's own movement.
     camera_written: litor_photo::Camera,
+    /// A model was just loaded and wants framing as F frames it, once the
+    /// viewport has its real size: the frame size it was last framed at,
+    /// `(0, 0)` before the first. Cleared when two frames agree.
+    reframe: Option<(u32, u32)>,
     /// Saved photograph setups, and what the panel is typing about them.
     shots: Vec<litor_photo::Shot>,
     /// What `document_revision` was when the document was last written.
@@ -699,6 +703,7 @@ impl LitorApp {
             last_pointer: None,
             clipboard: Vec::new(),
             camera_written: litor_photo::Camera::default(),
+            reframe: None,
             shots: Vec::new(),
             saved_revision: 0,
             side_revision: 0,
@@ -848,11 +853,19 @@ impl LitorApp {
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.rebuild_rig_quietly();
-        self.frame_model();
+        self.frame_loaded();
         self.mark_saved();
         self.begin_session();
         self.status = sample.status;
         self.loaded(None, crate::storage::Touch::Opened);
+    }
+
+    /// Frame a model that was just loaded, now and again once the viewport
+    /// has laid out: loaded from Home, the viewport has no size yet, and a
+    /// square guess leaves a wide model small in a wide window.
+    pub(super) fn frame_loaded(&mut self) {
+        self.frame_model();
+        self.reframe = Some((0, 0));
     }
 
     fn frame_model(&mut self) {
@@ -869,14 +882,14 @@ impl LitorApp {
             self.camera = OrbitCamera::default();
             return;
         }
-        let mut bounds: Option<litor_model::Aabb> = None;
-        for inst in model.iter() {
-            let b = inst.aabb(self.catalog.size(inst.part).extent());
-            bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
-        }
-        if let Some(b) = bounds {
-            self.camera.frame(Vec3::from(b.min), Vec3::from(b.max), aspect);
-        }
+        let boxes: Vec<(Vec3, Vec3)> = model
+            .iter()
+            .map(|inst| {
+                let b = inst.aabb(self.catalog.size(inst.part).extent());
+                (Vec3::from(b.min), Vec3::from(b.max))
+            })
+            .collect();
+        self.camera.frame_boxes(&boxes, aspect);
     }
 
     /// Move the camera to a PHOTO preset, framed on the current model.
@@ -1599,9 +1612,19 @@ impl LitorApp {
 
     /// The picture as it stands right now, as a shot.
     fn current_shot(&self, name: String) -> litor_photo::Shot {
+        // **Where the viewport stands, not where the scene last heard it
+        // stood.** The scene catches up with the orbit camera once a frame,
+        // so a shot made in the same frame as a load or a framing kept the
+        // camera from before it — and its thumbnail was a close-up of
+        // nothing, almost blank white. A camera typed into the panel and not
+        // yet taken up is still the scene's to give.
+        let mut scene = self.scene;
+        if scene.camera == self.camera_written {
+            scene.camera = self.camera.to_photo_camera();
+        }
         litor_photo::Shot {
             name,
-            scene: self.scene,
+            scene,
             pose: self
                 .pose
                 .turned_joints()
@@ -2243,6 +2266,16 @@ impl LitorApp {
         let (pw, ph) = (((frame.width() * ppp) as u32).max(1), ((frame.height() * ppp) as u32).max(1));
         if self.renderer.resize(&self.device, pw, ph) {
             self.register_viewport_texture();
+        }
+        // A model just loaded is framed at the size the viewport really has,
+        // until the docks around it stop moving. In points, so dynamic
+        // resolution changing the pixels does not keep it going.
+        if let Some(last) = self.reframe {
+            let size = (frame.width().round() as u32, frame.height().round() as u32);
+            if !self.camera_locked() {
+                self.frame_model();
+            }
+            self.reframe = (last != size).then_some(size);
         }
 
         let aspect = pw as f32 / ph.max(1) as f32;
@@ -3331,20 +3364,17 @@ impl LitorApp {
             let (w, h) = self.renderer.size();
             w as f32 / h.max(1) as f32
         };
-        let mut bounds: Option<litor_model::Aabb> = None;
-        let mut parts = 0;
-        for inst in self.workspace.model().iter() {
-            if !self.workspace.model().submodel_contains(id, inst.submodel) {
-                continue;
-            }
-            parts += 1;
-            let b = inst.aabb(self.catalog.size(inst.part).extent());
-            bounds = Some(bounds.map_or(b, |acc: litor_model::Aabb| acc.union(b)));
-        }
-        if let Some(b) = bounds {
-            self.camera.frame(Vec3::from(b.min), Vec3::from(b.max), aspect);
-        }
-        parts
+        let model = self.workspace.model();
+        let boxes: Vec<(Vec3, Vec3)> = model
+            .iter()
+            .filter(|inst| model.submodel_contains(id, inst.submodel))
+            .map(|inst| {
+                let b = inst.aabb(self.catalog.size(inst.part).extent());
+                (Vec3::from(b.min), Vec3::from(b.max))
+            })
+            .collect();
+        self.camera.frame_boxes(&boxes, aspect);
+        boxes.len()
     }
 
     /// The grid step in LDU: across, and up.
@@ -4041,7 +4071,7 @@ impl LitorApp {
                 self.document = path;
                 self.rebuild_rig_quietly();
                 self.poses = poses;
-                self.frame_model();
+                self.frame_loaded();
                 self.mark_saved();
                 self.reload_log();
                 self.last_written = Some(self.workspace.model().clone());
@@ -4338,7 +4368,7 @@ impl eframe::App for LitorApp {
                 // the width its widest row demands, and one `horizontal` with
                 // a sentence in it dragged the dock out to twice the design's
                 // 200 — silently, and only on the tab that had the sentence.
-                .size_range(theme::metric::DOCK..=260.0)
+                .size_range(theme::metric::DOCK..=360.0)
                 .default_size(theme::metric::DOCK)
                 .frame(theme::bare_frame(theme::PANEL))
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {

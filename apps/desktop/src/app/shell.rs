@@ -42,6 +42,8 @@ const ERROR_FOR: Duration = Duration::from_secs(15);
 /// How long the model must sit still before the health line re-runs the
 /// collision test.
 const SETTLE: Duration = Duration::from_millis(750);
+/// The widest the status bar's message gets before it is cut with "…".
+const STATUS_MESSAGE: f32 = 440.0;
 
 /// Why Share to LEFA is greyed out.
 pub const SHARE_BLOCKED: &str = "LEFA is not connected yet · your work stays on this machine";
@@ -226,13 +228,47 @@ impl Finding {
     }
 }
 
+/// How many findings the health line names before it counts the rest.
+const HEALTH_NAMED: usize = 2;
+
 /// The health line's words: "31 to review · 2 collisions", or nothing when
-/// nothing wants a look.
+/// nothing wants a look. Past two it counts the rest: "372 collisions · 25
+/// placeholders · 3 more" — the list a click opens has them all.
 pub fn health_text(findings: &[Finding]) -> Option<String> {
     if findings.is_empty() {
         return None;
     }
-    Some(findings.iter().map(|f| f.short()).collect::<Vec<_>>().join(" · "))
+    let mut words: Vec<String> = findings.iter().take(HEALTH_NAMED).map(|f| f.short()).collect();
+    let rest = findings.len().saturating_sub(HEALTH_NAMED);
+    if rest > 0 {
+        words.push(format!("{rest} more"));
+    }
+    Some(words.join(" · "))
+}
+
+/// A file or model name as a title: the extension off, dashes and
+/// underscores as spaces, each word capitalised. "gao-icarus.io" and
+/// "gao icarus.io" both read "Gao Icarus".
+pub fn readable_name(raw: &str) -> String {
+    const EXTENSIONS: [&str; 7] = [".io", ".ldr", ".mpd", ".dat", ".lxf", ".lxfml", ".litor"];
+    let mut stem = raw.trim();
+    for ext in EXTENSIONS {
+        if stem.len() > ext.len() && stem.to_ascii_lowercase().ends_with(ext) {
+            stem = &stem[..stem.len() - ext.len()];
+            break;
+        }
+    }
+    stem.split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 // ---------------------------------------------------------------------------
@@ -563,7 +599,11 @@ impl LitorApp {
             ui.add_space(theme::space::SM);
             self.menu_bar(ui);
             ui.add_space(theme::space::MD);
-            self.document_chips(ui);
+            // Home with nothing open has no document to name: an "Untitled"
+            // tab there would be a model that does not exist.
+            if !(self.home_open && self.document.is_none() && self.workspace.model().is_empty()) {
+                self.document_chips(ui);
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::XL);
@@ -643,12 +683,7 @@ impl LitorApp {
     /// design's, the count is the truth. Whether it is saved is the save
     /// line's to say, not an asterisk's.
     pub(super) fn document_chips(&mut self, ui: &mut egui::Ui) {
-        let label = match &self.document {
-            Some(p) => p
-                .file_stem()
-                .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()),
-            None => "Untitled".to_owned(),
-        };
+        let label = self.document_name().unwrap_or_else(|| "Untitled".to_owned());
         let tip = match &self.document {
             Some(p) => p.display().to_string(),
             None => "Not saved anywhere yet".to_owned(),
@@ -663,6 +698,31 @@ impl LitorApp {
         } else if new.clicked() {
             self.guard(Pending::New);
         }
+    }
+
+    /// What the open model is called: its file once it has one; before
+    /// that, the file it was imported from or the name the sample carries,
+    /// made readable ("gao-icarus.io" reads "Gao Icarus"). `None` for a new,
+    /// unnamed model.
+    pub(super) fn document_name(&self) -> Option<String> {
+        if let Some(path) = &self.document {
+            return Some(
+                path.file_stem()
+                    .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            );
+        }
+        if let Some(name) = self.home.imported.as_ref().and_then(|p| p.file_name()) {
+            let name = readable_name(&name.to_string_lossy());
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        self.workspace
+            .model()
+            .submodels()
+            .first()
+            .map(|s| readable_name(&s.name))
+            .filter(|n| !n.is_empty() && n != "Model")
     }
 
     /// The workspace rail down the left edge: the four workspaces, and at
@@ -874,15 +934,33 @@ impl LitorApp {
             Kind::Error => theme::BAD,
             Kind::Warn | Kind::Info => theme::INK_MUTED,
         };
-        let response = ui
-            .add(
-                egui::Label::new(RichText::new(&latest.text).size(theme::text::LABEL).color(ink))
-                    .truncate()
-                    .sense(Sense::click()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .tip("Click for the log");
-        if latest.kind == Kind::Error {
+        // Laid out right to left after the health line, in what is left less
+        // a gap before the counts (and the error mark, which goes in front).
+        // Never wider than STATUS_MESSAGE, so a long import report stays a
+        // glance and does not crowd the health line; Logs has all of it.
+        let error = latest.kind == Kind::Error;
+        let mark = if error { theme::metric::ICON_SM + ui.spacing().item_spacing.x } else { 0.0 };
+        let room = (ui.available_width() - theme::space::XXL - mark).min(STATUS_MESSAGE);
+        if room < 48.0 {
+            return false;
+        }
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            latest.text.clone(),
+            egui::FontId::proportional(theme::text::LABEL),
+            ink,
+        );
+        job.wrap = egui::text::TextWrapping {
+            max_width: room,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let galley = ui.painter().layout_job(job);
+        let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x, theme::metric::ROW), Sense::click());
+        ui.painter().galley(egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, ink);
+        name(&response, egui::Role::Button, &latest.text, false);
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip("Click for the log");
+        if error {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), Sense::hover());
             paint_glyph(ui, lucide::CIRCLE_X, rect, theme::BAD);
         }
@@ -951,11 +1029,12 @@ impl LitorApp {
                 let model = self.workspace.model();
                 let steps = model.steps();
                 let Some(index) = model.step_index(self.current_step) else { return String::new() };
-                let name = steps.get(index).map(|s| s.name.trim()).unwrap_or_default();
-                if name.is_empty() {
-                    format!("Step {} of {}", index + 1, steps.len())
-                } else {
-                    format!("Step {} of {} · {name}", index + 1, steps.len())
+                let name = steps.get(index).map(|s| s.name.as_str()).unwrap_or_default();
+                // "Step 19 of 19 · Step 19" says it twice: a step still on the
+                // name it was made with gets none.
+                match crate::ui::steps::own_name(index + 1, name) {
+                    Some(name) => format!("Step {} of {} · {name}", index + 1, steps.len()),
+                    None => format!("Step {} of {}", index + 1, steps.len()),
                 }
             }
             Tab::Pose => self.pose_status(),
@@ -1204,8 +1283,25 @@ mod tests {
             Finding { look: Look::Collisions, count: 2 },
         ]);
         assert_eq!(text.as_deref(), Some("31 to review · 2 collisions"));
+        let many = health_text(&[
+            Finding { look: Look::Collisions, count: 372 },
+            Finding { look: Look::Placeholders, count: 25 },
+            Finding { look: Look::Unsupported, count: 64 },
+            Finding { look: Look::Groups, count: 114 },
+            Finding { look: Look::TipsOver, count: 1 },
+        ]);
+        assert_eq!(many.as_deref(), Some("372 collisions · 25 placeholders · 3 more"));
         assert_eq!(Finding { look: Look::Collisions, count: 1 }.short(), "1 collision");
         assert_eq!(Finding { look: Look::Placeholders, count: 1234 }.short(), "1,234 placeholders");
+    }
+
+    #[test]
+    fn a_file_name_reads_as_a_title() {
+        assert_eq!(readable_name("gao-icarus.io"), "Gao Icarus");
+        assert_eq!(readable_name("gao icarus.io"), "Gao Icarus");
+        assert_eq!(readable_name("clockwork_dragon.mpd"), "Clockwork Dragon");
+        assert_eq!(readable_name("Model"), "Model");
+        assert_eq!(readable_name("  "), "");
     }
 
     #[test]

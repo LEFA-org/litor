@@ -104,7 +104,9 @@ pub fn rows(rig: &Rig) -> Vec<RigRow> {
             let (level, _) = joint.confidence(rig);
             out.push(RigRow {
                 kind: RowKind::Joint,
-                name: super::joint_name(rig, joint),
+                // The body it moves, without " joint": the joint icon says
+                // that, and the kind is the muted word at the right.
+                name: super::body_name(rig, joint.child),
                 depth: (depth * 2).saturating_sub(1),
                 trail: super::kind_label(joint.port),
                 joint: Some(joint.id),

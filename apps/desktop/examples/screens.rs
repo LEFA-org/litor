@@ -9,7 +9,8 @@
 //! runs real egui frames at 1440 × 900 points. The last frame is tessellated,
 //! drawn by `egui_wgpu` into an offscreen texture and written as a PNG.
 //! `scale` is pixels per point: 1 (the default) matches a Figma export at
-//! scale 1, 2 a Retina screen.
+//! scale 1, 2 a Retina screen. `LITOR_SCREENS_ONLY=photo,pose` draws only
+//! the scenarios named.
 //!
 //! `HOME` is pointed at an empty temporary folder for the run, so the
 //! preferences, recents and recovery files the app writes never touch the
@@ -135,7 +136,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gpu = Gpu::new()?;
     eprintln!("adapter: {}", gpu.state.adapter.get_info().name);
 
-    for scenario in SCENARIOS {
+    // `LITOR_SCREENS_ONLY=photo,pose` draws just those.
+    let only: Option<Vec<String>> =
+        std::env::var("LITOR_SCREENS_ONLY").ok().map(|s| s.split(',').map(|n| format!("{}.png", n.trim())).collect());
+    for scenario in SCENARIOS.iter().filter(|s| only.as_ref().is_none_or(|o| o.iter().any(|n| n == s.file))) {
         // A first launch every time: nothing one scenario saved leaks into
         // the next.
         let _ = std::fs::remove_dir_all(&home);

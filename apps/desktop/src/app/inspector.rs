@@ -216,18 +216,9 @@ impl LitorApp {
         }
     }
 
-    /// What the model is called: its file, or the name it was built under.
+    /// What the model is called, as the document tab says it.
     fn model_name(&self) -> String {
-        if let Some(stem) = self.document.as_ref().and_then(|p| p.file_stem()) {
-            return stem.to_string_lossy().into_owned();
-        }
-        self.workspace
-            .model()
-            .submodels()
-            .first()
-            .map(|s| s.name.clone())
-            .filter(|n| !n.is_empty() && n != "Model")
-            .unwrap_or_else(|| "Untitled model".to_owned())
+        self.document_name().unwrap_or_else(|| "Untitled model".to_owned())
     }
 
     /// "2 × Brick 2 x 4 · 1 × Plate 2 x 2", most used first.

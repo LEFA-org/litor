@@ -780,36 +780,61 @@ fn line_key(line: &Line) -> (u8, u64) {
 }
 
 /// The footer: what the tree holds, and the way back from hiding.
+///
+/// Show all is there only while something is hidden, and the words give way
+/// to it: cut with "…" rather than pushing it off the dock's edge.
 pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
     let submodels = model.submodels().len().saturating_sub(1);
     let groups = model.groups().len();
     let hidden = model.iter().filter(|i| i.hidden).count();
     let mut action = None;
-    ui.horizontal(|ui| {
-        ui.set_height(theme::metric::FIELD);
-        theme::label(ui, &footer_text(submodels, groups, hidden));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(hidden > 0, ultima_egui::Button::new("Show all").ghost().size(ultima_egui::Size::Sm))
-                .disabled_tip("Nothing is hidden")
-                .clicked()
+    let text = footer_text(submodels, groups, hidden);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), theme::metric::FIELD),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if hidden > 0
+                && ui
+                    .add(ultima_egui::Button::new("Show all").ghost().size(ultima_egui::Size::Sm))
+                    .tip("Bring back every hidden part")
+                    .clicked()
             {
                 action = Some(StructureAction::ShowAll);
             }
-        });
-    });
+            if !text.is_empty() {
+                let room = (ui.available_width() - theme::space::SM).max(0.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    text.clone(),
+                    egui::FontId::proportional(theme::text::LABEL),
+                    theme::INK_MUTED,
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: room,
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                let galley = ui.painter().layout_job(job);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                    ui.painter().galley(rect.min, galley, theme::INK_MUTED);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                });
+            }
+        },
+    );
     action
 }
 
-/// "40 submodels · 14 groups · 2 hidden".
+/// "40 submodels · 14 groups · 2 hidden", leaving out what there is none of.
 fn footer_text(submodels: usize, groups: usize, hidden: usize) -> String {
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    format!(
-        "{} · {} · {}",
-        plural(submodels, "submodel", "submodels"),
-        plural(groups, "group", "groups"),
-        plural(hidden, "hidden", "hidden")
-    )
+    [(submodels, "submodel", "submodels"), (groups, "group", "groups"), (hidden, "hidden", "hidden")]
+        .into_iter()
+        .filter(|(n, _, _)| *n > 0)
+        .map(|(n, one, many)| plural(n, one, many))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[cfg(test)]
@@ -910,7 +935,9 @@ mod tests {
     #[test]
     fn the_footer_counts_groups() {
         assert_eq!(footer_text(40, 14, 2), "40 submodels · 14 groups · 2 hidden");
-        assert_eq!(footer_text(1, 1, 0), "1 submodel · 1 group · 0 hidden");
+        assert_eq!(footer_text(1, 1, 0), "1 submodel · 1 group");
+        assert_eq!(footer_text(40, 0, 0), "40 submodels");
+        assert_eq!(footer_text(0, 0, 0), "");
     }
 
     #[test]

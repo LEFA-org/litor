@@ -719,9 +719,11 @@ impl LitorApp {
         }
         let mut grouped: HashMap<PartId, Vec<litor_render::Instance>> = HashMap::new();
         let mut bounds: Option<litor_model::Aabb> = None;
+        let mut boxes = Vec::with_capacity(model.len());
         for inst in model.iter() {
             let b = inst.aabb(self.catalog.size(inst.part).extent());
             bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
+            boxes.push((glam::Vec3::from(b.min), glam::Vec3::from(b.max)));
             let colour = self.catalog.color(inst.color);
             grouped.entry(inst.part).or_default().push(
                 litor_render::Instance::new(inst.transform().to_mat4(), colour.linear(), 0)
@@ -733,7 +735,7 @@ impl LitorApp {
         let scene = litor_photo::Scene::default();
         let mut camera = crate::camera::OrbitCamera::default();
         camera.fov_y = scene.lens.vertical_fov();
-        camera.frame(glam::Vec3::from(b.min), glam::Vec3::from(b.max), width as f32 / height as f32);
+        camera.frame_boxes(&boxes, width as f32 / height as f32);
         let pixels = crate::ui::photo::render_photo(
             &self.device,
             &self.queue,
@@ -810,7 +812,7 @@ impl LitorApp {
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.rebuild_rig_quietly();
-        self.frame_model();
+        self.frame_loaded();
         // An import *is* the document now, and nothing in it is unsaved
         // work the builder did here.
         self.mark_saved();

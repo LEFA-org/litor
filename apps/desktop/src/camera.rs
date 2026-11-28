@@ -181,6 +181,21 @@ impl OrbitCamera {
     /// separately and the larger requirement wins. Width is divided by the
     /// aspect ratio because the projection's field of view is vertical.
     pub fn frame(&mut self, min: Vec3, max: Vec3, aspect: f32) {
+        self.frame_boxes(&[(min, max)], aspect);
+    }
+
+    /// Frame a model by its parts' own boxes, centred on the box around
+    /// them all.
+    ///
+    /// Fitting only that outer box's corners leaves a shape that does not
+    /// fill it — a bird with its wings spread — standing small in the middle
+    /// of the viewport, held off by corners nothing is near. Every part's
+    /// corners fit instead, so the model itself reaches the frame's edge.
+    pub fn frame_boxes(&mut self, boxes: &[(Vec3, Vec3)], aspect: f32) {
+        let Some(&(first_min, first_max)) = boxes.first() else { return };
+        let (min, max) = boxes
+            .iter()
+            .fold((first_min, first_max), |(lo, hi), &(a, b)| (lo.min(a), hi.max(b)));
         self.target = (min + max) * 0.5;
         // Fit the box's corners exactly, from where the camera is looking.
         // A size-only estimate ignores perspective: a long lineup seen at an
@@ -194,12 +209,16 @@ impl OrbitCamera {
         let up = back.cross(right);
         let perspective = self.projection == litor_photo::Projection::Perspective;
         let mut need: f32 = 1.0;
-        for i in 0..8 {
-            let corner = Vec3::new(
-                if i & 1 == 0 { min.x } else { max.x },
-                if i & 2 == 0 { min.y } else { max.y },
-                if i & 4 == 0 { min.z } else { max.z },
-            );
+        let corners = boxes.iter().flat_map(|&(min, max)| {
+            (0..8).map(move |i| {
+                Vec3::new(
+                    if i & 1 == 0 { min.x } else { max.x },
+                    if i & 2 == 0 { min.y } else { max.y },
+                    if i & 4 == 0 { min.z } else { max.z },
+                )
+            })
+        });
+        for corner in corners {
             let v = corner - self.target;
             // How far the corner sits toward the eye: it needs that much more.
             let toward = if perspective { v.dot(back) } else { 0.0 };
@@ -301,6 +320,32 @@ mod tests {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_spread_shape_frames_closer_than_its_outer_box() {
+        // Two wings and a body: the outer box's far corners have nothing near
+        // them, so fitting the parts brings the camera in.
+        let parts = [
+            (Vec3::new(-500.0, 400.0, -20.0), Vec3::new(-100.0, 440.0, 20.0)),
+            (Vec3::new(-60.0, 0.0, -60.0), Vec3::new(60.0, 500.0, 60.0)),
+            (Vec3::new(100.0, 400.0, -20.0), Vec3::new(500.0, 440.0, 20.0)),
+        ];
+        let mut by_parts = OrbitCamera::default();
+        by_parts.frame_boxes(&parts, 1.6);
+        let mut by_box = OrbitCamera::default();
+        by_box.frame(Vec3::new(-500.0, 0.0, -60.0), Vec3::new(500.0, 500.0, 60.0), 1.6);
+        assert_eq!(by_parts.target, by_box.target);
+        assert!(by_parts.distance <= by_box.distance);
+        // Every part's corners are still on screen.
+        let vp = by_parts.view_projection(1.6);
+        for (min, max) in parts {
+            for p in [min, max] {
+                let clip = vp * p.extend(1.0);
+                let ndc = clip.truncate() / clip.w;
+                assert!(ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0, "{p} off screen: {ndc}");
             }
         }
     }

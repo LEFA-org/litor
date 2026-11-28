@@ -34,7 +34,7 @@ pub(super) struct Home {
     queued: Option<Action>,
     /// The model file the open project was imported from, until it is saved
     /// as a project — so its row can say where it came from.
-    imported: Option<PathBuf>,
+    pub(super) imported: Option<PathBuf>,
 }
 
 impl Home {

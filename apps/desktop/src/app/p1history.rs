@@ -86,7 +86,7 @@ impl LitorApp {
         self.last_written = None;
         self.current_step = self.workspace.model().last_step();
         self.rebuild_rig_quietly();
-        self.frame_model();
+        self.frame_loaded();
         self.begin_session();
         self.status = format!(
             "{name} as it was at revision {target} — {} parts. A new model: Save asks where.",

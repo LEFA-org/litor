@@ -508,8 +508,15 @@ fn step_header(ui: &mut Ui, group: &StepGroup) -> Response {
         number_colour,
     );
     let name_x = number_x + 26.0;
-    let galley = theme::fitted(ui, &group.name, (inner.right() - name_x).max(0.0), theme::INK);
-    ui.painter().galley(egui::pos2(name_x, inner.center().y - galley.size().y / 2.0), galley, theme::INK);
+    // "19  Step 19" says it twice: a step still on the name it was made with
+    // shows what it holds instead, quietly.
+    let (text, ink) = match crate::ui::steps::own_name(group.number, &group.name) {
+        Some(name) => (name.to_owned(), theme::INK),
+        None if group.total == 0 => ("Empty".to_owned(), theme::INK_MUTED),
+        None => (crate::ui::steps::parts(group.total), theme::INK_MUTED),
+    };
+    let galley = theme::fitted(ui, &text, (inner.right() - name_x).max(0.0), ink);
+    ui.painter().galley(egui::pos2(name_x, inner.center().y - galley.size().y / 2.0), galley, ink);
     response
 }
 

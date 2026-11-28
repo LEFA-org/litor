@@ -148,9 +148,9 @@ pub mod metric {
 
     /// The mode rail down the left edge: Ultima's rail width.
     pub const RAIL: f32 = fd::LAYOUT_RAIL;
-    /// Either dock. Ultima's body text is 14, so the dock is wider than the
-    /// 200 it was at 12.
-    pub const DOCK: f32 = 240.0;
+    /// The left dock: the design's 288, room for three part cards across,
+    /// a rig tree's names with their kinds, and the structure footer.
+    pub const DOCK: f32 = 288.0;
     /// The right dock, which holds the inspector's three tabs: the design's
     /// width.
     pub const RIGHT_DOCK: f32 = 300.0;

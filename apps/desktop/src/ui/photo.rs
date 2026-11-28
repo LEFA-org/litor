@@ -1491,20 +1491,32 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         });
     }
     ui.add_enabled_ui(!locked, |ui| {
-        three(ui, |ui, size| {
+        // Distance takes the wider share: "Dist 1809 mm" did not fit a third
+        // of the dock, and the field grew past the dock's edge, dragging the
+        // Take photo button out of the window with it. The words in front
+        // are muted and small, as the design has them.
+        let gap = theme::space::SM;
+        let room = ui.available_width() - gap * 2.0;
+        let wide = vec2((room * 0.4).floor(), theme::metric::FIELD);
+        let narrow = vec2((room * 0.3).floor(), theme::metric::FIELD);
+        let word = |w: &str| RichText::new(format!("{w} ")).size(theme::text::LABEL).color(theme::INK_MUTED);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            let size = wide;
             let mut mm = camera.distance * MM_PER_LDU;
             let range = crate::camera::OrbitCamera::MIN_DISTANCE * MM_PER_LDU..=crate::camera::OrbitCamera::MAX_DISTANCE * MM_PER_LDU;
             if ui
-                .add_sized(size, kit::DragValue::new(&mut mm).prefix("Dist ").suffix(" mm").range(range).max_decimals(0).speed(2.0))
+                .add_sized(size, kit::DragValue::new(&mut mm).prefix(word("Dist")).suffix("mm").range(range).max_decimals(0).speed(2.0))
                 .tip("How far the camera stands from what it looks at")
                 .disabled_tip(CAMERA_LOCKED)
                 .changed()
             {
                 camera.distance = mm / MM_PER_LDU;
             }
+            let size = narrow;
             let mut yaw = camera.yaw.to_degrees();
             if ui
-                .add_sized(size, kit::DragValue::new(&mut yaw).prefix("Turn ").suffix("°").max_decimals(0).speed(1.0))
+                .add_sized(size, kit::DragValue::new(&mut yaw).prefix(word("Turn")).suffix("°").max_decimals(0).speed(1.0))
                 .tip("Around the model, left and right")
                 .disabled_tip(CAMERA_LOCKED)
                 .changed()
@@ -1513,7 +1525,7 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             }
             let mut pitch = camera.pitch.to_degrees();
             if ui
-                .add_sized(size, kit::DragValue::new(&mut pitch).prefix("Tilt ").suffix("°").max_decimals(0).speed(1.0))
+                .add_sized(size, kit::DragValue::new(&mut pitch).prefix(word("Tilt")).suffix("°").max_decimals(0).speed(1.0))
                 .tip("Looking down on the model, or up at it")
                 .disabled_tip(CAMERA_LOCKED)
                 .changed()

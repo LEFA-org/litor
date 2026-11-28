@@ -494,6 +494,50 @@ pub(super) fn tool_strip(ui: &mut Ui, active: Tool, build: &mut BuildSettings) -
     picked
 }
 
+/// PHOTO's tools, in strip order: the icon, the name, and why it is greyed
+/// out when PHOTO cannot do it yet. Camera is the one there is: a drag in
+/// PHOTO moves the camera.
+pub(super) const PHOTO_TOOLS: [(char, &str, Option<&str>); 4] = [
+    (
+        lucide::MOUSE_POINTER_2,
+        "Select",
+        Some("Photo does not pick parts · with depth of field on, a click sets the focus"),
+    ),
+    (lucide::CAMERA, "Camera", None),
+    (lucide::SUN, "Light", Some("Lights do not move in the viewport yet · set them in Stage, Lights")),
+    (lucide::MOVE_3D, "Arrange", Some("Copies do not drag in the viewport yet · lay them out from Stage, +")),
+];
+
+/// PHOTO's tool strip, BUILD's in shape: the tools, a divider, and the
+/// camera lock. Returns whether the lock was turned.
+pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool) -> bool {
+    let mut changed = false;
+    strip_frame().show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
+        ui.vertical(|ui| {
+            for (glyph, name, blocked) in PHOTO_TOOLS {
+                let tip = match blocked {
+                    Some(why) => format!("{name} · {why}"),
+                    None if *locked => format!("{name} · the camera is locked"),
+                    None => format!("{name} · drag to orbit, middle-drag to pan, wheel to zoom"),
+                };
+                let _ = tool_button(ui, glyph, name, &tip, blocked.is_none(), blocked.is_none());
+            }
+            strip_divider(ui);
+            let (glyph, tip) = if *locked {
+                (lucide::LOCK, "Camera lock · on · the camera stays where it is")
+            } else {
+                (lucide::LOCK_OPEN, "Camera lock · off · the camera moves")
+            };
+            if tool_button(ui, glyph, "Camera lock", tip, *locked, true).clicked() {
+                *locked = !*locked;
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
 /// One choice in the Collision menu: its name, what it means under it, and a
 /// check on the current one.
 fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
@@ -783,11 +827,10 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
     changed
 }
 
-/// Photo's bar: the guides over the frame, and whether the camera may move.
-/// Returns (guides changed, lock changed).
-pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides, locked: &mut bool) -> (bool, bool) {
+/// Photo's bar: the guides over the frame. Whether the camera may move is
+/// the strip's lock. Returns whether the guides changed.
+pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides) -> bool {
     let mut guides_changed = false;
-    let mut lock_changed = false;
     egui::Frame::NONE
         .fill(theme::PANEL)
         .stroke(Stroke::new(1.0, theme::HAIRLINE))
@@ -816,21 +859,9 @@ pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides, locked: &
                     }
                     guides_changed = true;
                 }
-                bar_label(ui, "Camera");
-                let items = [
-                    Segment { label: "Free", on: !*locked, blocked: None },
-                    Segment { label: "Locked", on: *locked, blocked: None },
-                ];
-                if let Some(i) = segment_track(ui, "camera", &items) {
-                    let want = i == 1;
-                    if want != *locked {
-                        *locked = want;
-                        lock_changed = true;
-                    }
-                }
             });
         });
-    (guides_changed, lock_changed)
+    guides_changed
 }
 
 /// The note beside a part being placed: where it will seat, or that it will
@@ -890,14 +921,17 @@ impl LitorApp {
             self.step_chip(ctx, viewport);
         }
         if self.tab.is_photo() {
-            let mut changed = (false, false);
+            let mut lock_changed = false;
+            egui::Area::new(egui::Id::unique("litor.viewport.photo.tools"))
+                .fixed_pos(viewport.left_top() + vec2(inset, inset))
+                .show(ctx, |ui| lock_changed = photo_strip(ui, &mut self.stage.camera_locked));
             egui::Area::new(egui::Id::unique("litor.viewport.photo"))
                 .pivot(egui::Align2::CENTER_TOP)
                 .fixed_pos(viewport.center_top() + vec2(0.0, inset))
                 .show(ctx, |ui| {
-                    changed = photo_bar(ui, &mut self.scene.guides, &mut self.stage.camera_locked);
+                    photo_bar(ui, &mut self.scene.guides);
                 });
-            if changed.1 {
+            if lock_changed {
                 self.stage_changed();
             }
         }
@@ -1428,7 +1462,8 @@ mod tests {
         let mut output = ctx.run_ui(Default::default(), |_| {});
         output.textures_delta.clear();
         let font = ultima_egui::icon_font(16.0);
-        for glyph in TOOLS.iter().map(|t| t.1).chain(GLYPHS) {
+        let photo = PHOTO_TOOLS.iter().map(|t| t.0).chain([lucide::LOCK, lucide::LOCK_OPEN]);
+        for glyph in TOOLS.iter().map(|t| t.1).chain(GLYPHS).chain(photo) {
             assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)), "U+{:04X} is not in the icon font", glyph as u32);
         }
     }
@@ -1520,6 +1555,27 @@ mod tests {
         harness.get_by_label("Snap").click();
         harness.run();
         assert!(!harness.state().snap);
+    }
+
+    #[test]
+    fn photos_strip_has_camera_on_the_rest_greyed_and_a_lock() {
+        let mut harness = themed().build_ui_state(
+            |ui, locked: &mut bool| {
+                photo_strip(ui, locked);
+            },
+            false,
+        );
+        harness.run();
+        for name in ["Select", "Camera", "Light", "Arrange", "Camera lock"] {
+            assert!(harness.query_by_label(name).is_some(), "{name} is missing");
+        }
+        for (_, name, blocked) in PHOTO_TOOLS {
+            let disabled = egui_kittest::kittest::NodeT::accesskit_node(&harness.get_by_label(name)).is_disabled();
+            assert_eq!(disabled, blocked.is_some(), "{name}");
+        }
+        harness.get_by_label("Camera lock").click();
+        harness.run();
+        assert!(harness.state());
     }
 
     #[test]

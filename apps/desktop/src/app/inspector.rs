@@ -1,0 +1,1091 @@
+//! BUILD's right dock — the app side of `ui::inspector`.
+//!
+//! What the dock shows is read here from the model, the catalog and what the
+//! connection engine worked out; what it asks for comes back as plain values
+//! and is acted on here. The drawing is all in `ui/inspector.rs`.
+
+use std::collections::{BTreeMap, HashMap};
+
+use glam::Vec3;
+use litor_build::connect::{RelationState, Seating};
+use litor_build::rig::{LinkKind, LinkVerdict};
+use litor_build::select::SelectBy;
+use litor_model::{LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartInstance, PartInstanceId, Placement, StepId, SubmodelId};
+use ultima_egui::icons as lucide;
+
+use crate::theme;
+use crate::ui::inspector::{self as dock, ConnectionAction, ConnectionRow, ListAction, Relation, Tab, Unit};
+use crate::ui::kit::{self, Tip};
+
+use super::command::{Axis, Command};
+use super::{LitorApp, Tool};
+
+/// What the dock remembers, and what it has worked out and keeps until the
+/// model changes.
+#[derive(Default)]
+pub struct Inspector {
+    pub state: dock::State,
+    /// The selection revision last seen, so a selection made elsewhere can be
+    /// brought into view.
+    seen_selection: u64,
+    /// The last selection came from a click in the list, which is already
+    /// where the part is.
+    picked_in_list: bool,
+    /// A part to scroll the list to, once.
+    reveal: Option<PartInstanceId>,
+    /// Touching, and turned-down joint, links from the rig, by revision.
+    contacts: Option<(u64, Vec<litor_build::rig::Link>)>,
+    /// Parts a small move would connect, by revision.
+    seatings: Option<(u64, Vec<Seating>)>,
+    /// Parts whose shape the library refused, by designation, by revision.
+    placeholders: Option<(u64, Vec<(String, Vec<PartInstanceId>)>)>,
+}
+
+impl LitorApp {
+    /// Build's right dock.
+    pub(super) fn inspector_dock(&mut self, ui: &mut egui::Ui) {
+        self.inspector_follow_selection();
+        let pad = dock::PAD as i8;
+
+        egui::Frame::NONE
+            .inner_margin(egui::Margin { left: pad, right: pad, top: theme::space::XL as i8, bottom: 0 })
+            .show(ui, |ui| {
+                self.inspector_header(ui);
+                ui.add_space(theme::space::SM);
+                let badge = self.selection.single().map(|id| self.connection_rows(id).len());
+                let mut tab = self.inspector.state.tab;
+                dock::tabs(ui, &mut tab, badge);
+                self.inspector.state.tab = tab;
+            });
+
+        let tab = self.inspector.state.tab;
+        let footer = match tab {
+            Tab::Selection if self.selection.is_empty() => 0.0,
+            Tab::Selection => theme::metric::FIELD + theme::space::XL * 2.0,
+            _ => theme::metric::ROW + theme::space::MD * 2.0,
+        };
+        let body = (ui.available_height() - footer).max(0.0);
+        egui::ScrollArea::vertical()
+            .id_salt(("litor.inspector.scroll", tab as u8))
+            .max_height(body)
+            .min_scrolled_height(body)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin { left: pad, right: pad, top: theme::space::MD as i8, bottom: pad })
+                    .show(ui, |ui| match tab {
+                        Tab::InModel => self.in_model_tab(ui),
+                        Tab::Selection => self.selection_tab(ui),
+                        Tab::Connections => self.connections_tab(ui),
+                    });
+            });
+
+        if footer > 0.0 {
+            theme::hairline(ui);
+            let margin = if tab == Tab::Selection { theme::space::XL } else { theme::space::MD };
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(pad, margin as i8))
+                .show(ui, |ui| self.inspector_footer(ui));
+        }
+    }
+
+    /// A part selected somewhere else — the viewport, the structure tree —
+    /// opens its step in the list and scrolls to it.
+    fn inspector_follow_selection(&mut self) {
+        let revision = self.selection.revision();
+        if revision == self.inspector.seen_selection {
+            return;
+        }
+        self.inspector.seen_selection = revision;
+        let from_list = std::mem::take(&mut self.inspector.picked_in_list);
+        let Some(id) = self.selection.single() else { return };
+        if from_list {
+            return;
+        }
+        let model = self.workspace.model();
+        let Some(inst) = model.get(id) else { return };
+        let step = inst.step;
+        let index = model.parts_in_step(step).position(|i| i.id == id).unwrap_or(0);
+        self.inspector.state.open.insert(step, true);
+        if index >= dock::FIRST_ROWS {
+            self.inspector.state.full.insert(step);
+        }
+        self.inspector.reveal = Some(id);
+    }
+
+    // -- header -------------------------------------------------------------
+
+    fn inspector_header(&mut self, ui: &mut egui::Ui) {
+        let model = self.workspace.model();
+        let (title, meta) = match self.selection.len() {
+            0 if self.tool == Tool::Place => {
+                let def = self.catalog.part(self.active_part);
+                (def.name.clone(), format!("{} · placing · Esc to stop", def.designation))
+            }
+            0 => (
+                self.model_name(),
+                format!(
+                    "{} parts · {} steps",
+                    crate::ui::thousands(model.len() as u64),
+                    model.steps().len()
+                ),
+            ),
+            1 => {
+                let id = self.selection.primary().unwrap_or(PartInstanceId(0));
+                match model.get(id) {
+                    Some(inst) => {
+                        let def = self.catalog.part(inst.part);
+                        let mut meta = format!("{} · {}", def.designation, dock::instance_label(id));
+                        if inst.submodel != SubmodelId::ROOT
+                            && let Some(sub) = model.submodel(inst.submodel)
+                        {
+                            meta.push_str(&format!(" · in {}", sub.name));
+                        }
+                        if inst.hidden {
+                            meta.push_str(" · hidden");
+                        }
+                        (def.name.clone(), meta)
+                    }
+                    None => ("Nothing selected".to_owned(), String::new()),
+                }
+            }
+            n => (format!("{n} parts selected"), self.kinds_line()),
+        };
+
+        let mut pressed: Option<Command> = None;
+        let mut show = false;
+        let selected = !self.selection.is_empty();
+        let all_hidden = selected
+            && self.selection.iter().all(|id| model.get(id).is_some_and(|i| i.hidden));
+        dock::header(ui, &title, &meta, |ui| {
+            let more = dock::icon_action(ui, lucide::ELLIPSIS, "More", true);
+            ultima_egui::dropdown_menu(&more, 232.0, |ui| {
+                let mut item = |app: &Self, ui: &mut egui::Ui, command: Command| {
+                    if app.command_item(ui, command) {
+                        pressed = Some(command);
+                        ui.close();
+                    }
+                };
+                if selected {
+                    item(self, ui, Command::Copy);
+                    item(self, ui, Command::Cut);
+                    item(self, ui, Command::Replace);
+                    kit::menu_button(ui, "Mirror", |ui| {
+                        for axis in Axis::ALL {
+                            item(self, ui, Command::MirrorCopy(axis));
+                        }
+                        kit::separator(ui);
+                        for axis in Axis::ALL {
+                            item(self, ui, Command::MirrorInPlace(axis));
+                        }
+                    });
+                    kit::menu_button(ui, "Select", |ui| {
+                        for by in SelectBy::SIMPLE {
+                            item(self, ui, Command::Select(by));
+                        }
+                        item(self, ui, Command::SelectThroughStep);
+                    });
+                    kit::separator(ui);
+                } else {
+                    item(self, ui, Command::SelectAll);
+                }
+                item(self, ui, Command::ShowAll);
+                item(self, ui, Command::FrameModel);
+            });
+            if selected {
+                let isolate = dock::icon_action(ui, lucide::FOCUS, "Isolate", self.blocked(Command::Isolate).is_none());
+                if isolate.clicked() {
+                    pressed = Some(Command::Isolate);
+                }
+                if all_hidden {
+                    show = dock::icon_action(ui, lucide::EYE, "Show", true).clicked();
+                } else if dock::icon_action(ui, lucide::EYE_OFF, "Hide", self.blocked(Command::Hide).is_none()).clicked() {
+                    pressed = Some(Command::Hide);
+                }
+            }
+        });
+        if show {
+            let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+            let n = self.workspace.set_hidden(&ids, false);
+            self.status = format!("Showing {n} part(s).");
+        }
+        if let Some(command) = pressed {
+            self.run(command);
+        }
+    }
+
+    /// What the model is called: its file, or the name it was built under.
+    fn model_name(&self) -> String {
+        if let Some(stem) = self.document.as_ref().and_then(|p| p.file_stem()) {
+            return stem.to_string_lossy().into_owned();
+        }
+        self.workspace
+            .model()
+            .submodels()
+            .first()
+            .map(|s| s.name.clone())
+            .filter(|n| !n.is_empty() && n != "Model")
+            .unwrap_or_else(|| "Untitled model".to_owned())
+    }
+
+    /// "2 × Brick 2 x 4 · 1 × Plate 2 x 2", most used first.
+    fn kinds_line(&self) -> String {
+        let model = self.workspace.model();
+        let mut kinds: HashMap<litor_model::PartId, usize> = HashMap::new();
+        for inst in self.selection.iter().filter_map(|id| model.get(id)) {
+            *kinds.entry(inst.part).or_default() += 1;
+        }
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.0.cmp(&b.0.0)));
+        let mut line: Vec<String> = kinds
+            .iter()
+            .take(2)
+            .map(|(part, n)| format!("{n} × {}", self.catalog.part(*part).name))
+            .collect();
+        if kinds.len() > 2 {
+            line.push(format!("{} more kinds", kinds.len() - 2));
+        }
+        line.join(" · ")
+    }
+
+    // -- footer -------------------------------------------------------------
+
+    fn inspector_footer(&mut self, ui: &mut egui::Ui) {
+        match self.inspector.state.tab {
+            Tab::InModel => dock::quiet(ui, "Drag a part onto another step to move it"),
+            Tab::Selection => {
+                let action = dock::footer(ui, self.blocked(Command::Duplicate), self.blocked(Command::Delete));
+                match action {
+                    Some(dock::FooterAction::Duplicate) => self.run(Command::Duplicate),
+                    Some(dock::FooterAction::Delete) => self.run(Command::Delete),
+                    None => {}
+                }
+            }
+            Tab::Connections => {
+                let review = self.seatings_now().len();
+                let collisions = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
+                dock::quiet(
+                    ui,
+                    &format!("{review} to review · {collisions} collisions in the model"),
+                );
+            }
+        }
+    }
+
+    // -- In model -----------------------------------------------------------
+
+    fn in_model_tab(&mut self, ui: &mut egui::Ui) {
+        // The filter, and the order.
+        let state = &mut self.inspector.state;
+        dock::filter_row(ui, &mut state.filter, &mut state.sort);
+
+        // Parts drawn as stand-ins: one line, not a banner.
+        let placeholders = self.placeholder_parts();
+        let drawn: usize = placeholders.iter().map(|(_, ids)| ids.len()).sum();
+        let total = drawn + self.missing_parts.len();
+        if total > 0 {
+            ui.add_space(theme::space::SM);
+            let text = format!("{} placeholder parts ·", crate::ui::thousands(total as u64));
+            let link = dock::warning_line(ui, &text, "Review");
+            let mut pick: Option<Vec<PartInstanceId>> = None;
+            ultima_egui::dropdown_menu(&link, 240.0, |ui| {
+                for (designation, ids) in &placeholders {
+                    let label = format!("{designation} · {} · no usable shape", ids.len());
+                    if kit::button(ui, label).tip("Select them").clicked() {
+                        pick = Some(ids.clone());
+                        ui.close();
+                    }
+                }
+                if !self.missing_parts.is_empty() {
+                    let mut missing: BTreeMap<&str, usize> = BTreeMap::new();
+                    for m in &self.missing_parts {
+                        *missing.entry(m.designation.as_str()).or_default() += 1;
+                    }
+                    for (designation, n) in missing {
+                        let _ = kit::button(ui, format!("{designation} · {n} · not in the library"))
+                            .tip("Not placed: marked where it stood in the viewport");
+                    }
+                }
+            });
+            if let Some(ids) = pick {
+                self.selection.clear();
+                self.selection.extend(ids);
+            }
+        }
+        ui.add_space(theme::space::SM);
+
+        let reveal = self.inspector.reveal.take();
+        let action = match self.inspector.state.sort {
+            dock::Sort::ByStep => {
+                let groups = self.step_groups();
+                for group in &groups {
+                    for row in &group.parts {
+                        if row.thumb.is_none() {
+                            self.thumbnails.request(row.part);
+                        }
+                    }
+                }
+                dock::step_list(ui, &groups, reveal)
+            }
+            dock::Sort::ByName => {
+                let (rows, more) = self.flat_rows();
+                for row in &rows {
+                    if row.thumb.is_none() {
+                        self.thumbnails.request(row.part);
+                    }
+                }
+                dock::flat_list(ui, &rows, more, reveal)
+            }
+        };
+        if let Some(action) = action {
+            self.list_action(ui, action);
+        }
+    }
+
+    /// The instances the filter lets through, in model order.
+    fn filtered(&self) -> Vec<&PartInstance> {
+        let model = self.workspace.model();
+        let needle = self.inspector.state.filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return model.iter().collect();
+        }
+        let mut matches: HashMap<litor_model::PartId, bool> = HashMap::new();
+        model
+            .iter()
+            .filter(|inst| {
+                *matches.entry(inst.part).or_insert_with(|| {
+                    let def = self.catalog.part(inst.part);
+                    def.name.to_lowercase().contains(&needle)
+                        || def.designation.to_lowercase().contains(&needle)
+                })
+            })
+            .collect()
+    }
+
+    fn list_row(&self, inst: &PartInstance) -> dock::PartRow {
+        dock::PartRow {
+            id: inst.id,
+            part: inst.part,
+            name: self.catalog.part(inst.part).name.clone(),
+            thumb: self.thumbnails.get(inst.part),
+            selected: self.selection.contains(inst.id),
+            hidden: inst.hidden,
+        }
+    }
+
+    fn step_groups(&self) -> Vec<dock::StepGroup> {
+        let model = self.workspace.model();
+        let filtering = !self.inspector.state.filter.trim().is_empty();
+        let mut by_step: HashMap<StepId, Vec<&PartInstance>> = HashMap::new();
+        for inst in self.filtered() {
+            by_step.entry(inst.step).or_default().push(inst);
+        }
+        let state = &self.inspector.state;
+        let mut groups = Vec::new();
+        for (index, step) in model.steps().iter().enumerate() {
+            let parts = by_step.remove(&step.id).unwrap_or_default();
+            if filtering && parts.is_empty() {
+                continue;
+            }
+            let current = step.id == self.current_step;
+            let open = state.is_open(step.id, current || filtering);
+            let take = if state.full.contains(&step.id) { usize::MAX } else { dock::FIRST_ROWS };
+            let rows = if open { parts.iter().take(take).map(|i| self.list_row(i)).collect() } else { Vec::new() };
+            groups.push(dock::StepGroup {
+                id: step.id,
+                number: index + 1,
+                name: step.name.clone(),
+                current,
+                open,
+                parts: rows,
+                total: parts.len(),
+            });
+        }
+        groups
+    }
+
+    fn flat_rows(&self) -> (Vec<dock::PartRow>, usize) {
+        let mut all: Vec<&PartInstance> = self.filtered();
+        let mut names: HashMap<litor_model::PartId, String> = HashMap::new();
+        for inst in &all {
+            names.entry(inst.part).or_insert_with(|| self.catalog.part(inst.part).name.clone());
+        }
+        all.sort_by(|a, b| names[&a.part].cmp(&names[&b.part]).then(a.id.cmp(&b.id)));
+        let more = all.len().saturating_sub(dock::FLAT_ROWS);
+        let rows = all.into_iter().take(dock::FLAT_ROWS).map(|i| self.list_row(i)).collect();
+        (rows, more)
+    }
+
+    fn list_action(&mut self, ui: &egui::Ui, action: ListAction) {
+        match action {
+            ListAction::Toggle(step) => {
+                let current = step == self.current_step;
+                let state = &mut self.inspector.state;
+                let open = state.is_open(step, current);
+                state.open.insert(step, !open);
+            }
+            ListAction::ShowAll(step) => {
+                self.inspector.state.full.insert(step);
+            }
+            ListAction::Select(id) => {
+                self.inspector.picked_in_list = true;
+                let modifiers = ui.input(|i| i.modifiers);
+                if modifiers.command || modifiers.shift {
+                    self.selection.toggle(id);
+                } else {
+                    self.selection.set_one(Some(id));
+                }
+            }
+            ListAction::MoveToStep(id, step) => {
+                // A selected part carries the rest of the selection with it.
+                let ids: Vec<PartInstanceId> =
+                    if self.selection.contains(id) { self.selection.iter().collect() } else { vec![id] };
+                let moved = ids.iter().filter(|p| self.workspace.set_part_step(**p, step)).count();
+                let model = self.workspace.model();
+                let name = model.step(step).map(|s| s.name.clone()).unwrap_or_default();
+                let number = model.step_index(step).map_or(0, |i| i + 1);
+                self.inspector.state.open.insert(step, true);
+                self.status = format!("Moved {moved} part(s) to step {number} · {name}.");
+            }
+        }
+    }
+
+    /// Instances drawn as stand-ins because the library refused their shape,
+    /// grouped by part number. Worked out once per edit.
+    fn placeholder_parts(&mut self) -> Vec<(String, Vec<PartInstanceId>)> {
+        let revision = self.workspace.revision();
+        if let Some((at, found)) = &self.inspector.placeholders
+            && *at == revision
+        {
+            return found.clone();
+        }
+        let mut refused: HashMap<litor_model::PartId, bool> = HashMap::new();
+        let mut found: BTreeMap<String, Vec<PartInstanceId>> = BTreeMap::new();
+        for inst in self.workspace.model().iter() {
+            let bad = *refused.entry(inst.part).or_insert_with(|| {
+                matches!(self.catalog.source(inst.part), litor_parts::ldraw_source::Source::Rejected { .. })
+            });
+            if bad {
+                found.entry(self.catalog.designation(inst.part).to_owned()).or_default().push(inst.id);
+            }
+        }
+        let found: Vec<_> = found.into_iter().collect();
+        self.inspector.placeholders = Some((revision, found.clone()));
+        found
+    }
+
+    // -- Selection ----------------------------------------------------------
+
+    fn selection_tab(&mut self, ui: &mut egui::Ui) {
+        let model = self.workspace.model();
+        let insts: Vec<PartInstance> = self.selection.iter().filter_map(|id| model.get(id)).cloned().collect();
+        if insts.is_empty() {
+            if self.tool == Tool::Place {
+                self.placing_view(ui);
+            } else {
+                self.model_view(ui);
+            }
+            return;
+        }
+        let n = insts.len();
+
+        // Colour.
+        dock::group_label(ui, "Colour");
+        let first = insts[0].color;
+        let same_colour = insts.iter().all(|i| i.color == first);
+        let (colour, text) = if same_colour {
+            let c = self.catalog.color(first);
+            let in_model = model.iter().filter(|i| i.color == first).count();
+            (Some((c.rgb, c.alpha)), format!("{} · {}", self.catalog.color_name(first), crate::ui::thousands(in_model as u64)))
+        } else {
+            (None, format!("Mixed — pick one to paint all {n}"))
+        };
+        let field = dock::colour_field(ui, colour, &text);
+        let field = if same_colour {
+            field.tip("The colour, and how many parts in the model are in it")
+        } else {
+            field
+        };
+        let shown = if same_colour { first } else { self.active_color };
+        self.colour_popup(&field, shown, insts[0].part);
+
+        // Transform.
+        let mut unit = self.inspector.state.unit;
+        dock::transform_heading(ui, &mut unit);
+        self.inspector.state.unit = unit;
+        self.position_fields(ui, &insts);
+        self.rotation_fields(ui, &insts);
+        let can_reset = insts.iter().any(|i| i.grid().is_some_and(|(_, o)| o != Orientation::IDENTITY));
+        match dock::turn_buttons(ui, true, can_reset) {
+            Some(dock::Turn::Back) => self.turn_selection(-1),
+            Some(dock::Turn::Forward) => self.turn_selection(1),
+            Some(dock::Turn::Reset) => self.reset_rotation(),
+            None => {}
+        }
+
+        // Placement.
+        dock::group_label(ui, "Placement");
+        self.parent_select(ui, &insts);
+        ui.add_space(theme::space::XS);
+        self.step_select(ui, &insts);
+
+        // In this model.
+        let same_part = insts.iter().all(|i| i.part == insts[0].part);
+        if n == 1 || same_part {
+            let part = insts[0].part;
+            let model = self.workspace.model();
+            let of_part = model.iter().filter(|i| i.part == part).count();
+            dock::group_label(ui, "In this model");
+            let line = if same_colour {
+                let in_colour = model.iter().filter(|i| i.part == part && i.color == first).count();
+                format!("{of_part} of this part · {in_colour} in {}", self.catalog.color_name(first))
+            } else {
+                format!("{of_part} of this part")
+            };
+            ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::INK));
+            ui.add_space(theme::space::XS);
+            let mut grow = None;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                if kit::button(ui, format!("Select all {of_part}")).tip("Select every one of this part").clicked() {
+                    grow = Some(SelectBy::Type);
+                }
+                if same_colour
+                    && ui
+                        .add(ultima_egui::Button::new("Same colour").ghost().size(ultima_egui::Size::Sm))
+                        .tip("Select every one of this part in this colour")
+                        .clicked()
+                {
+                    grow = Some(SelectBy::TypeAndColour);
+                }
+            });
+            if let Some(by) = grow {
+                self.grow_selection(by);
+            }
+        } else {
+            dock::group_label(ui, "Together");
+            if kit::button(ui, "Make submodel")
+                .tip("Put these parts in a new submodel of their own")
+                .clicked()
+            {
+                self.make_submodel();
+            }
+        }
+
+        // The rest, folded away.
+        ui.add_space(theme::space::XL);
+        kit::collapsing(ui, "litor.inspector.details", "Details", false, |ui| {
+            if n == 1 {
+                self.part_details(ui, &insts[0]);
+            } else {
+                self.many_details(ui, &insts);
+            }
+        });
+    }
+
+    /// The chooser under a colour field, open while the field is.
+    fn colour_popup(&mut self, field: &egui::Response, shown: u16, part: litor_model::PartId) {
+        egui::Popup::from_toggle_button_response(field)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .align(egui::RectAlign::BOTTOM_START)
+            .gap(theme::space::XS)
+            .width(field.rect.width().max(232.0))
+            .frame(ultima_egui::popup_frame(&field.ctx))
+            .show(|ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("litor.inspector.colours")
+                    .max_height(380.0)
+                    .show(ui, |ui| self.colour_picker(ui, shown, part));
+            });
+    }
+
+    /// Position, in the unit chosen. A field the selection disagrees on shows
+    /// a dash and keeps each part where it is on that axis.
+    fn position_fields(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
+        let unit = self.inspector.state.unit;
+        let origins: Vec<Vec3> = insts.iter().map(|i| i.origin()).collect();
+        let scale = match unit {
+            Unit::Studs => [LDU_PER_STUD, LDU_PER_PLATE, LDU_PER_STUD],
+            Unit::Ldu => [1.0; 3],
+        };
+        let common = |axis: usize| {
+            let v = origins[0][axis];
+            origins.iter().all(|o| (o[axis] - v).abs() < 0.01).then_some(v / scale[axis])
+        };
+        let grid = self.settings.build.grid_studs as f64;
+        let field = |name, axis: usize, suffix, speed, tip| dock::Axis {
+            name,
+            value: common(axis),
+            suffix,
+            speed,
+            decimals: 2,
+            editable: true,
+            tip,
+            why_not: "",
+        };
+        let fields = match unit {
+            Unit::Studs => [
+                field("X", 0, " st", grid, "Across, in studs"),
+                field("Y", 1, " pl", 1.0, "Height, in plates (3 plates = 1 brick)"),
+                field("Z", 2, " st", grid, "Across, in studs"),
+            ],
+            Unit::Ldu => [
+                field("X", 0, "", 1.0, "Across, in LDU (20 to a stud)"),
+                field("Y", 1, "", 1.0, "Height, in LDU (8 to a plate)"),
+                field("Z", 2, "", 1.0, "Across, in LDU (20 to a stud)"),
+            ],
+        };
+        let mixed: Vec<bool> = fields.iter().map(|f| f.value.is_none()).collect();
+        if let Some(values) = dock::axes(ui, "Position", fields) {
+            // Back to studs and plates, which is what the move speaks; an
+            // axis the selection disagrees on stays where the first part is.
+            let primary = self.selection.primary().and_then(|id| self.workspace.model().get(id)).map(|i| i.origin());
+            let Some(anchor) = primary else { return };
+            let studs = [0, 1, 2].map(|axis| {
+                let ldu = if mixed[axis] { anchor[axis] } else { values[axis] * scale[axis] };
+                ldu / [LDU_PER_STUD, LDU_PER_PLATE, LDU_PER_STUD][axis]
+            });
+            self.apply_transform(crate::ui::build::TransformAction::SetPosition(studs));
+        }
+    }
+
+    /// Rotation. Only a turn about Y can be typed — the build lattice turns
+    /// about Y — but all three are shown.
+    fn rotation_fields(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
+        let angles: Vec<([f32; 3], bool)> = insts.iter().map(euler).collect();
+        let common = |axis: usize| {
+            let v = angles[0].0[axis];
+            angles.iter().all(|(a, _)| (a[axis] - v).abs() < 0.5).then_some(v)
+        };
+        let yaw_only = angles.iter().all(|(_, yaw)| *yaw);
+        let why = "Only a turn about Y can be typed; the build grid turns about Y";
+        let field = |name, axis: usize, editable| dock::Axis {
+            name,
+            value: common(axis),
+            suffix: "°",
+            speed: 90.0,
+            decimals: 0,
+            editable,
+            tip: "A turn about Y, snapped to a quarter",
+            why_not: why,
+        };
+        let fields = [field("X", 0, false), field("Y", 1, yaw_only), field("Z", 2, false)];
+        let current = fields[1].value;
+        if let Some(values) = dock::axes(ui, "Rotation", fields)
+            && let Some(was) = current
+        {
+            let quarters = ((values[1] - was) / 90.0).round() as i32;
+            if quarters != 0 {
+                self.turn_selection(quarters);
+            }
+        }
+    }
+
+    /// Turn every selected part about its own origin by quarter turns about
+    /// Y, as one gesture.
+    fn turn_selection(&mut self, quarters: i32) {
+        let mut turn = Orientation::IDENTITY;
+        for _ in 0..quarters.rem_euclid(4) {
+            turn = turn.yaw_cw();
+        }
+        let model = self.workspace.model();
+        let moves: Vec<(PartInstanceId, Placement)> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let inst = model.get(id)?;
+                Some((id, match inst.placement {
+                    Placement::Grid { pos, orient } => Placement::Grid { pos, orient: turn.compose(orient) },
+                    Placement::Free(t) => Placement::Free(t.rotated(turn)),
+                }))
+            })
+            .collect();
+        self.active_orient = if quarters < 0 { self.active_orient.yaw_ccw() } else { self.active_orient.yaw_cw() };
+        let r = self.workspace.transform_many(&self.catalog, &moves);
+        self.report(r, if quarters < 0 { "Turned -90°." } else { "Turned +90°." });
+    }
+
+    /// Back to no rotation, for the parts on the grid.
+    fn reset_rotation(&mut self) {
+        let model = self.workspace.model();
+        let moves: Vec<(PartInstanceId, Placement)> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let (pos, _) = model.get(id)?.grid()?;
+                Some((id, Placement::Grid { pos, orient: Orientation::IDENTITY }))
+            })
+            .collect();
+        let r = self.workspace.transform_many(&self.catalog, &moves);
+        self.report(r, "Rotation reset.");
+    }
+
+    fn parent_select(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
+        let model = self.workspace.model();
+        let first = insts[0].submodel;
+        let common = insts.iter().all(|i| i.submodel == first).then_some(first);
+        let name_of = |id: SubmodelId| {
+            model.submodel(id).map_or_else(|| "?".to_owned(), |s| {
+                if id == SubmodelId::ROOT { "Model".to_owned() } else { format!("{} (submodel)", s.name) }
+            })
+        };
+        let selected = common.map_or_else(|| "Mixed".to_owned(), name_of);
+        let tree: Vec<(SubmodelId, String)> = model
+            .submodel_tree()
+            .into_iter()
+            .map(|(id, depth)| {
+                let name = model.submodel(id).map_or("?", |s| s.name.as_str());
+                let name = if id == SubmodelId::ROOT { "Model" } else { name };
+                (id, format!("{}{name}", "  ".repeat(depth)))
+            })
+            .collect();
+        let mut chosen = None;
+        dock::labelled(ui, "Parent", |ui| {
+            kit::ComboBox::from_id_salt("litor.inspector.parent")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (id, label) in &tree {
+                        if kit::selectable_label(ui, common == Some(*id), label.as_str()).clicked() {
+                            chosen = Some(*id);
+                        }
+                    }
+                })
+                .response
+                .tip("The submodel it belongs to");
+        });
+        if let Some(to) = chosen
+            && common != Some(to)
+        {
+            let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+            let moved = self.workspace.set_part_submodel(&ids, to);
+            self.rebuild_rig_quietly();
+            self.status = format!("Moved {moved} part(s) into {}.", name_of_owned(self.workspace.model(), to));
+        }
+    }
+
+    fn step_select(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
+        let model = self.workspace.model();
+        let first = insts[0].step;
+        let common = insts.iter().all(|i| i.step == first).then_some(first);
+        let steps: Vec<(StepId, String)> = model
+            .steps()
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.id, format!("{} · {}", i + 1, s.name)))
+            .collect();
+        let selected = common
+            .and_then(|id| steps.iter().find(|(s, _)| *s == id))
+            .map_or_else(|| "Mixed".to_owned(), |(_, label)| label.clone());
+        let mut chosen = None;
+        dock::labelled(ui, "Step", |ui| {
+            kit::ComboBox::from_id_salt("litor.inspector.step")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    for (id, label) in &steps {
+                        if kit::selectable_label(ui, common == Some(*id), label.as_str()).clicked() {
+                            chosen = Some(*id);
+                        }
+                    }
+                })
+                .response
+                .tip("The step that brings it in");
+        });
+        if let Some(to) = chosen {
+            let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+            let moved = ids.iter().filter(|id| self.workspace.set_part_step(**id, to)).count();
+            if moved > 0 {
+                self.status = format!("Moved {moved} part(s) to another step.");
+            }
+        }
+    }
+
+    /// A new submodel holding the selection, inside the one they share.
+    fn make_submodel(&mut self) {
+        let model = self.workspace.model();
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let first = ids.first().and_then(|id| model.get(*id)).map(|i| i.submodel);
+        let parent = first.filter(|p| ids.iter().all(|id| model.get(*id).is_some_and(|i| i.submodel == *p)));
+        let name = format!("Submodel {}", model.submodels().len());
+        let id = self.workspace.add_submodel(name.clone(), parent);
+        let moved = self.workspace.set_part_submodel(&ids, id);
+        self.rebuild_rig_quietly();
+        self.status = format!("Made '{name}' from {moved} part(s).");
+    }
+
+    fn part_details(&self, ui: &mut egui::Ui, inst: &PartInstance) {
+        let def = self.catalog.part(inst.part);
+        match inst.grid() {
+            Some((pos, orient)) => {
+                super::kv(ui, "Position", &super::grid_label(pos));
+                super::kv_explained(
+                    ui,
+                    "· in LDU",
+                    &format!("{}, {}, {}", pos.x, pos.y, pos.z),
+                    "LDraw units: 20 LDU = 1 stud across, 8 LDU = 1 plate high",
+                );
+                super::kv(ui, "Rotation", &orient.label());
+            }
+            None => {
+                let o = inst.origin();
+                super::kv(ui, "Position", &format!("{:.1}, {:.1}, {:.1} LDU", o.x, o.y, o.z));
+                super::kv(ui, "Rotation", "free");
+            }
+        }
+        super::kv(ui, "Weight", &format!("{:.2} g · {}", def.weight_g, def.weight_grade.label()));
+        super::kv_explained(ui, "Top studs", &def.top_stud_count().to_string(), "Studs on top, for other parts to press onto");
+        super::kv(ui, "Category", self.catalog.category_of(inst.part));
+        if self.catalog.has_availability() {
+            let made = match self.catalog.colors_for(inst.part) {
+                Some((codes, litor_parts::availability::Source::Exact)) => format!("{} colours", codes.len()),
+                Some((codes, litor_parts::availability::Source::Variant)) => {
+                    format!("{} colours (base part)", codes.len())
+                }
+                None => "not in the catalogue".to_owned(),
+            };
+            super::kv(ui, "Made in", &made);
+        }
+        super::kv(ui, "Geometry", self.catalog.source(inst.part).label());
+    }
+
+    fn many_details(&self, ui: &mut egui::Ui, insts: &[PartInstance]) {
+        let model = self.workspace.model();
+        let weight: f32 = insts.iter().map(|i| self.catalog.part(i.part).weight_g).sum();
+        super::kv(ui, "Weight", &super::format_weight(weight));
+        let bounds = insts
+            .iter()
+            .map(|i| i.aabb(self.catalog.size(i.part).extent()))
+            .reduce(|a, b| a.union(b));
+        if let Some(b) = bounds {
+            let size = Vec3::from(b.max) - Vec3::from(b.min);
+            super::kv(
+                ui,
+                "Size",
+                &format!("{:.0} × {:.0} studs, {:.0} plates", size.x / 20.0, size.z / 20.0, size.y / 8.0),
+            );
+        }
+        let steps: Vec<usize> = insts.iter().filter_map(|i| model.part_step_index(i)).collect();
+        if let (Some(a), Some(b)) = (steps.iter().min(), steps.iter().max()) {
+            let value = if a == b { format!("{}", a + 1) } else { format!("{} to {}", a + 1, b + 1) };
+            super::kv(ui, "Steps", &value);
+        }
+    }
+
+    /// Nothing selected: the model as a whole.
+    fn model_view(&self, ui: &mut egui::Ui) {
+        let a = &self.analysis;
+        let model = self.workspace.model();
+        dock::group_label(ui, "Model");
+        super::kv(ui, "Parts", &crate::ui::thousands(a.part_count as u64));
+        super::kv(ui, "Steps", &model.steps().len().to_string());
+        super::kv(ui, "Submodels", &model.submodels().len().saturating_sub(1).to_string());
+        super::kv(ui, "Weight", &super::format_weight(a.total_weight_g));
+        super::kv(ui, "Balance", a.balance.label());
+        ui.add_space(theme::space::XL);
+        dock::quiet(ui, "Select a part to edit it, or pick one in Parts to place it.");
+    }
+
+    /// Nothing selected, a part armed: the colour it goes down in.
+    fn placing_view(&mut self, ui: &mut egui::Ui) {
+        dock::group_label(ui, "Colour");
+        let c = self.catalog.color(self.active_color);
+        let field = dock::colour_field(ui, Some((c.rgb, c.alpha)), self.catalog.color_name(self.active_color))
+            .tip("The colour it is placed in");
+        self.colour_popup(&field, self.active_color, self.active_part);
+        ui.add_space(theme::space::XL);
+        dock::quiet(ui, super::Tool::Place.hint());
+    }
+
+    // -- Connections --------------------------------------------------------
+
+    fn connections_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(id) = self.selection.single() else {
+            dock::quiet(ui, dock::CONNECTIONS_NOTE);
+            ui.add_space(theme::space::XL);
+            let text = if self.selection.is_empty() {
+                "Select a part to see what it is joined to, touching and overlapping."
+            } else {
+                "Select one part to see what it is joined to."
+            };
+            dock::quiet(ui, text);
+            return;
+        };
+        self.refresh_contacts();
+        let rows = self.connection_rows(id);
+        match dock::connections(ui, &rows) {
+            Some(ConnectionAction::Select(other)) => {
+                self.selection.set_one(Some(other));
+            }
+            Some(ConnectionAction::Seat(part, by)) => self.seat(part, Vec3::from(by)),
+            None => {}
+        }
+    }
+
+    /// Work out the rig's contact links, once per edit and only while the
+    /// Connections tab is open: the rig is the one place contact is found.
+    fn refresh_contacts(&mut self) {
+        let revision = self.workspace.revision();
+        if self.inspector.contacts.as_ref().is_some_and(|(at, _)| *at == revision) || self.gizmo_drag.is_some() {
+            return;
+        }
+        let keep = |l: &&litor_build::rig::Link| {
+            l.kind == LinkKind::Contact
+                || matches!(l.verdict, LinkVerdict::Inferred | LinkVerdict::Touching | LinkVerdict::Shallow)
+        };
+        let links: Vec<litor_build::rig::Link> = if self.rig_at == revision {
+            self.rig.links.iter().filter(keep).copied().collect()
+        } else {
+            let started = std::time::Instant::now();
+            let rig = self.workspace.rig_edited(&self.catalog, self.held_part, &self.rig_edits);
+            self.diag.timings.record("contacts", started.elapsed());
+            rig.links.iter().filter(keep).copied().collect()
+        };
+        self.inspector.contacts = Some((revision, links));
+    }
+
+    /// Parts a small move would join, once per edit.
+    fn seatings_now(&mut self) -> Vec<Seating> {
+        let revision = self.workspace.revision();
+        if self.inspector.seatings.as_ref().is_none_or(|(at, _)| *at != revision) && self.gizmo_drag.is_none() {
+            self.inspector.seatings = Some((revision, self.workspace.seatings()));
+        }
+        self.inspector.seatings.as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
+    }
+
+    /// Everything the engine says about one part and its neighbours.
+    fn connection_rows(&mut self, id: PartInstanceId) -> Vec<ConnectionRow> {
+        self.refresh_inspection();
+        let seatings = self.seatings_now();
+        let model = self.workspace.model();
+        let title = |other: PartInstanceId| {
+            model.get(other).map_or_else(
+                || dock::instance_label(other),
+                |i| format!("{}  {}", self.catalog.part(i.part).name, dock::instance_label(other)),
+            )
+        };
+        let mut rows = Vec::new();
+
+        if let Some(s) = seatings.iter().find(|s| s.part == id) {
+            let d = s.by.length();
+            rows.push(ConnectionRow {
+                relation: Relation::ToReview,
+                title: "Not joined yet".to_owned(),
+                meta: format!(
+                    "Its connectors stop {d:.1} LDU short of a mate · {} agree on the move",
+                    s.agreeing
+                ),
+                other: None,
+                action: Some((
+                    "Connect",
+                    format!("Move it {d:.1} LDU so its connectors meet"),
+                    ConnectionAction::Seat(id, s.by.to_array()),
+                )),
+            });
+        }
+
+        let mut joined = std::collections::HashSet::new();
+        if let Some((_, inspection)) = &self.inspection {
+            for r in inspection.relations.iter().filter(|r| r.parts.0 == id || r.parts.1 == id) {
+                let other = if r.parts.0 == id { r.parts.1 } else { r.parts.0 };
+                let relation = match r.state {
+                    RelationState::Confirmed => {
+                        joined.insert(other);
+                        Relation::Connected
+                    }
+                    RelationState::Rejected => Relation::NotConnected,
+                };
+                rows.push(ConnectionRow { relation, title: title(other), meta: r.explain(), other: Some(other), action: None });
+            }
+            for c in inspection.collisions.iter().filter(|c| c.parts.0 == id || c.parts.1 == id) {
+                let other = if c.parts.0 == id { c.parts.1 } else { c.parts.0 };
+                rows.push(ConnectionRow {
+                    relation: Relation::Collision,
+                    title: title(other),
+                    meta: format!("Overlaps by up to {:.1} LDU · the bodies intersect", c.depth),
+                    other: Some(other),
+                    action: None,
+                });
+            }
+        }
+
+        if let Some((at, links)) = &self.inspector.contacts
+            && *at == self.workspace.revision()
+        {
+            for l in links.iter().filter(|l| l.parts.0 == id || l.parts.1 == id) {
+                let other = if l.parts.0 == id { l.parts.1 } else { l.parts.0 };
+                if joined.contains(&other) {
+                    continue;
+                }
+                let (relation, meta) = match l.verdict {
+                    LinkVerdict::Shallow => (
+                        Relation::NotConnected,
+                        "Joint parts meet, but neither goes into the other".to_owned(),
+                    ),
+                    LinkVerdict::Inferred => (
+                        Relation::Contact,
+                        "Touching · no connector between them; nothing else holds it".to_owned(),
+                    ),
+                    _ => (
+                        Relation::Contact,
+                        "Touching · no connector between them; built together in one assembly".to_owned(),
+                    ),
+                };
+                rows.push(ConnectionRow { relation, title: title(other), meta, other: Some(other), action: None });
+            }
+        }
+        rows
+    }
+
+    /// Move a part by a little, so its connectors meet. One undoable edit.
+    fn seat(&mut self, id: PartInstanceId, by: Vec3) {
+        let Some(inst) = self.workspace.model().get(id) else { return };
+        let to = Placement::from_transform(inst.transform().translated(by));
+        let r = self.workspace.transform_many(&self.catalog, &[(id, to)]);
+        self.report(r, "Seated: its connectors meet.");
+    }
+}
+
+/// A submodel's name for the status bar.
+fn name_of_owned(model: &litor_model::Model, id: SubmodelId) -> String {
+    if id == SubmodelId::ROOT {
+        return "the model".to_owned();
+    }
+    model.submodel(id).map_or_else(|| "?".to_owned(), |s| s.name.clone())
+}
+
+/// A part's rotation as three angles, degrees, and whether it is a turn
+/// about Y alone — the one the inspector can type.
+fn euler(inst: &PartInstance) -> ([f32; 3], bool) {
+    if let Some((_, orient)) = inst.grid()
+        && let Some(yaw) = orient.yaw()
+    {
+        return ([0.0, yaw.radians().to_degrees().rem_euclid(360.0).round(), 0.0], true);
+    }
+    let t = inst.transform();
+    let m = glam::Mat3::from_cols(t.cols[0].into(), t.cols[1].into(), t.cols[2].into());
+    let (x, y, z) = glam::Quat::from_mat3(&m).to_euler(glam::EulerRot::XYZ);
+    ([x, y, z].map(|a| a.to_degrees().round()), false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_part_turned_about_y_reads_as_that_turn_alone() {
+        let mut inst = PartInstance::on_grid(
+            PartInstanceId(1),
+            litor_model::PartId(0),
+            4,
+            litor_model::Pos::new(0, 0, 0),
+            Orientation::IDENTITY.yaw_cw(),
+            StepId::FIRST,
+        );
+        let (angles, yaw) = euler(&inst);
+        assert!(yaw);
+        assert_eq!(angles[0], 0.0);
+        assert_eq!(angles[2], 0.0);
+        assert!(angles[1] == 90.0 || angles[1] == 270.0, "{angles:?}");
+        inst.placement = Placement::Grid { pos: litor_model::Pos::new(0, 0, 0), orient: Orientation::IDENTITY };
+        assert_eq!(euler(&inst), ([0.0, 0.0, 0.0], true));
+    }
+}

@@ -1,0 +1,358 @@
+//! Headless screenshots of the real app, for comparing against the design.
+//!
+//! ```text
+//! LITOR_LDRAW_PATH=~/ldraw cargo run --release -p litor-desktop --example screens -- <out_dir> [scale]
+//! ```
+//!
+//! No window is opened. A wgpu device is made without a surface, `LitorApp`
+//! is built over it with [`LitorApp::with_render_state`], and each scenario
+//! runs real egui frames at 1440 × 900 points. The last frame is tessellated,
+//! drawn by `egui_wgpu` into an offscreen texture and written as a PNG.
+//! `scale` is pixels per point: 1 (the default) matches a Figma export at
+//! scale 1, 2 a Retina screen.
+//!
+//! `HOME` is pointed at an empty temporary folder for the run, so the
+//! preferences, recents and recovery files the app writes never touch the
+//! real `~/Library/Application Support/Litor`, and Home is a first launch.
+//! When `LITOR_LDRAW_PATH` is not set, `~/ldraw` is used if it is there.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::App as _;
+use litor_desktop::app::command::Command;
+use litor_desktop::app::shell::BottomTab;
+use litor_desktop::app::{LitorApp, Tab};
+use litor_desktop::ui::build::LeftTab;
+use litor_desktop::ui::inspector::Tab as DockTab;
+
+/// The window, in points.
+const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
+/// The offscreen target. Linear-light storage, as an sRGB swapchain is, so
+/// `egui_wgpu` writes exactly what it would to the window.
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Longest wait for the LDraw library to be read.
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(90);
+/// After a scenario is set up: at least this many frames, over at least this
+/// long, so thumbnails, layout passes and animations settle.
+const SETTLE_FRAMES: usize = 40;
+const SETTLE_TIME: Duration = Duration::from_millis(1500);
+
+/// The sample the Import scenario previews.
+const IMPORT_SAMPLE: &str = "assets/samples/gao-icarus.io";
+
+struct Scenario {
+    file: &'static str,
+    /// Called once the library is in, before the frames that settle.
+    setup: fn(&mut LitorApp),
+}
+
+const SCENARIOS: &[Scenario] = &[
+    Scenario { file: "home.png", setup: |_| {} },
+    Scenario {
+        file: "build.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+        },
+    },
+    Scenario {
+        file: "build_steps.png",
+        setup: |app| {
+            sample(app);
+            app.headless_bottom_tab(BottomTab::Steps);
+        },
+    },
+    Scenario {
+        file: "build_structure.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            app.headless_build_docks(LeftTab::Structure, DockTab::Connections);
+        },
+    },
+    Scenario {
+        file: "pose.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::AutoRig);
+        },
+    },
+    Scenario {
+        file: "analyze.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::Mode(Tab::Analyze));
+        },
+    },
+    Scenario {
+        file: "photo.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::CreateShot);
+        },
+    },
+    Scenario {
+        file: "import.png",
+        setup: |app| app.headless_preview_import(&workspace_root().join(IMPORT_SAMPLE)),
+    },
+];
+
+/// Which part the selection scenarios pick: one well inside the model.
+const SELECTED_PART: usize = 40;
+
+/// The sample model open in BUILD, with the guidance already seen.
+fn sample(app: &mut LitorApp) {
+    app.headless_skip_tips();
+    app.headless_load_sample();
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args().skip(1);
+    let out = PathBuf::from(args.next().unwrap_or_else(|| "screens".into()));
+    let scale: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    std::fs::create_dir_all(&out)?;
+
+    // Before any thread exists: environment changes are only sound then.
+    let home = std::env::temp_dir().join(format!("litor-screens-{}", std::process::id()));
+    if std::env::var_os("LITOR_LDRAW_PATH").is_none()
+        && let Some(real) = std::env::var_os("HOME")
+    {
+        let ldraw = PathBuf::from(real).join("ldraw");
+        if ldraw.join("parts").is_dir() {
+            // SAFETY: single-threaded so far.
+            unsafe { std::env::set_var("LITOR_LDRAW_PATH", &ldraw) };
+        }
+    }
+    // SAFETY: single-threaded so far.
+    unsafe { std::env::set_var("HOME", &home) };
+
+    let gpu = Gpu::new()?;
+    eprintln!("adapter: {}", gpu.state.adapter.get_info().name);
+
+    for scenario in SCENARIOS {
+        // A first launch every time: nothing one scenario saved leaks into
+        // the next.
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home)?;
+
+        let mut screen = Screen::new(&gpu, scale);
+        let start = Instant::now();
+        while !screen.app.headless_catalog_ready() {
+            if start.elapsed() > CATALOG_TIMEOUT {
+                return Err("the part library did not load in time".into());
+            }
+            screen.frame(&gpu, false);
+        }
+        (scenario.setup)(&mut screen.app);
+        let settle = Instant::now();
+        let mut frames = 0;
+        while frames < SETTLE_FRAMES || settle.elapsed() < SETTLE_TIME {
+            screen.frame(&gpu, false);
+            frames += 1;
+        }
+        let pixels = screen.frame(&gpu, true).expect("the last frame is read back");
+        let path = out.join(scenario.file);
+        let (w, h) = screen.physical();
+        image::save_buffer(&path, &pixels, w, h, image::ColorType::Rgba8)?;
+        println!("{}", path.display());
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    Ok(())
+}
+
+/// A device with no surface, and the egui renderer the app registers its
+/// viewport and thumbnail textures with.
+struct Gpu {
+    state: egui_wgpu::RenderState,
+}
+
+impl Gpu {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: None,
+            ..Default::default()
+        }))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        let renderer =
+            egui_wgpu::Renderer::new(&device, FORMAT, egui_wgpu::RendererOptions::default());
+        Ok(Self {
+            state: egui_wgpu::RenderState {
+                available_adapters: vec![adapter.clone()],
+                adapter,
+                instance,
+                device,
+                queue,
+                target_format: FORMAT,
+                renderer: Arc::new(egui::mutex::RwLock::new(renderer)),
+            },
+        })
+    }
+}
+
+/// One app, one egui context and the texture its frames are drawn into.
+struct Screen {
+    ctx: egui::Context,
+    app: LitorApp,
+    frame: eframe::Frame,
+    scale: f32,
+    target: wgpu::Texture,
+    start: Instant,
+}
+
+impl Screen {
+    fn new(gpu: &Gpu, scale: f32) -> Self {
+        let ctx = egui::Context::default();
+        litor_desktop::theme::apply(&ctx);
+        let app = LitorApp::with_render_state(&gpu.state);
+        let (w, h) = physical(scale);
+        let target = gpu.state.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("litor.screens.target"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Self { ctx, app, frame: eframe::Frame::_new_kittest(), scale, target, start: Instant::now() }
+    }
+
+    fn physical(&self) -> (u32, u32) {
+        physical(self.scale)
+    }
+
+    /// Run one frame of the app and draw it; with `read`, return its pixels
+    /// as tightly packed RGBA8.
+    fn frame(&mut self, gpu: &Gpu, read: bool) -> Option<Vec<u8>> {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(rect),
+            time: Some(self.start.elapsed().as_secs_f64()),
+            focused: true,
+            max_texture_side: Some(gpu.state.device.limits().max_texture_dimension_2d as usize),
+            ..Default::default()
+        };
+        let viewport = raw.viewports.entry(egui::ViewportId::ROOT).or_default();
+        viewport.native_pixels_per_point = Some(self.scale);
+        viewport.inner_rect = Some(rect);
+        viewport.focused = Some(true);
+
+        let (app, frame) = (&mut self.app, &mut self.frame);
+        let output = self.ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx(), frame);
+            app.ui(ui, frame);
+        });
+        let ppp = output.pixels_per_point;
+        let jobs = self.ctx.tessellate(output.shapes, ppp);
+        let (w, h) = self.physical();
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: ppp };
+
+        let (device, queue) = (&gpu.state.device, &gpu.state.queue);
+        let mut renderer = gpu.state.renderer.write();
+        for (id, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                renderer.update_texture(device, queue, *id, delta);
+            }
+        }
+        let mut encoder = device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.screens") });
+        let extra = renderer.update_buffers(device, queue, &mut encoder, &jobs, &screen);
+        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+        // What eframe clears the window to before egui draws over it.
+        let [r, g, b, _] = self.app.clear_color(&self.ctx.global_style().visuals);
+        {
+            let mut pass = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("litor.screens.egui"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: r as f64,
+                                g: g as f64,
+                                b: b as f64,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            renderer.render(&mut pass, &jobs, &screen);
+        }
+        queue.submit(extra.into_iter().chain([encoder.finish()]));
+        for id in &output.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        drop(renderer);
+
+        if read { Some(read_back(device, queue, &self.target, w, h)) } else { None }
+    }
+}
+
+fn physical(scale: f32) -> (u32, u32) {
+    ((SIZE.x * scale).round() as u32, (SIZE.y * scale).round() as u32)
+}
+
+/// Copy the texture out, dropping the 256-byte row padding.
+fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture, w: u32, h: u32) -> Vec<u8> {
+    let padded = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("litor.screens.readback"),
+        size: (padded * h) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.screens.readback") });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(h),
+            },
+        },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("the readback completes");
+    rx.recv().expect("map callback").expect("the readback maps");
+    let mapped = staging.slice(..).get_mapped_range().expect("mapped range");
+    let mut pixels = Vec::with_capacity((w * h * 4) as usize);
+    for row in 0..h {
+        let start = (row * padded) as usize;
+        pixels.extend_from_slice(&mapped[start..start + (w * 4) as usize]);
+    }
+    drop(mapped);
+    staging.unmap();
+    pixels
+}

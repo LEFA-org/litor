@@ -49,6 +49,7 @@ mod import_flow;
 mod inspector;
 mod onboarding;
 mod pose_docks;
+mod headless;
 
 use command::Command;
 
@@ -608,7 +609,15 @@ impl LitorApp {
             .wgpu_render_state
             .as_ref()
             .expect("litor requires the wgpu backend");
+        Self::with_render_state(rs)
+    }
 
+    /// The app over a wgpu render state, without eframe's creation context.
+    ///
+    /// The GPU is all [`Self::new`] takes from eframe, so this is the whole
+    /// of it. Headless screenshots (`examples/screens.rs`) build their own
+    /// device and egui renderer and come in here.
+    pub fn with_render_state(rs: &egui_wgpu::RenderState) -> Self {
         // **The part library is read on a thread.** Scanning the 25,816
         // parts of a full LDraw install takes 1.8 seconds, measured, and it
         // used to happen here — before the window was drawn once. The first

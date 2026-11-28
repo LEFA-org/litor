@@ -1,0 +1,23 @@
+[package]
+name = "litor_pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+litor_model.workspace = true
+litor_parts.workspace = true
+litor_build.workspace = true
+litor_io.workspace = true
+litor_ldraw.workspace = true
+# Only for reading saved shots; litor_build must not depend on it (§15),
+# a leaf like this one may.
+litor_photo.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1.2"
+sha2 = "0.10"
+
+[dev-dependencies]
+gltf = "1"

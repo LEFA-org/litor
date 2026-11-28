@@ -10,6 +10,7 @@ members = [
     "crates/litor_render",
     "crates/litor_snap",
     "crates/litor_io",
+    "crates/litor_pack",
 ]
 
 [workspace.package]

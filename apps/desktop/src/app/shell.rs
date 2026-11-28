@@ -302,10 +302,12 @@ fn name(response: &egui::Response, role: egui::Role, label: &str, on: bool) {
     response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), on, label.clone()));
 }
 
-/// The product's mark in a raised tile.
+/// The product's mark in a raised tile. Clicking it goes Home, as a
+/// product mark does; hover lifts the tile a shade so it reads as a button.
 pub fn logo_tile(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(LOGO_TILE), Sense::hover());
-    ui.painter().rect(rect, theme::radius::CARD, theme::RAISED, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(LOGO_TILE), Sense::click());
+    let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
+    ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
     Icon::Logo.paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(LOGO_MARK)), theme::INK, 1.0);
     response
 }
@@ -690,9 +692,13 @@ impl LitorApp {
         }
     }
 
-    /// The logo, in its tile.
+    /// The logo, in its tile. A click goes Home.
     pub(super) fn mark(&mut self, ui: &mut egui::Ui) {
-        logo_tile(ui).tip("Litor");
+        let logo = logo_tile(ui).on_hover_cursor(egui::CursorIcon::PointingHand);
+        name(&logo, egui::Role::Button, "Home", false);
+        if logo.tip("Home").clicked() {
+            self.open_home();
+        }
     }
 
     /// The open document as a tab, and a way to start another.

@@ -746,3 +746,21 @@ fn the_selection_footer_says_why_it_cannot_delete() {
     assert!(!harness.get_by_label("Duplicate").accesskit_node().is_disabled());
     assert!(harness.get_by_label("Delete").accesskit_node().is_disabled());
 }
+
+#[test]
+fn the_logo_is_a_button_that_answers_a_click() {
+    let mut harness = themed().build_ui_state(
+        |ui, clicks: &mut u32| {
+            let logo = shell::logo_tile(ui);
+            logo.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home"));
+            if logo.clicked() {
+                *clicks += 1;
+            }
+        },
+        0,
+    );
+    harness.run();
+    harness.get_by_label("Home").click();
+    harness.run();
+    assert_eq!(*harness.state(), 1, "a click on the logo is a click, so the shell can go Home");
+}

@@ -97,6 +97,10 @@ pub enum Command {
     Select(SelectBy),
     /// Every part from the first step through the one being worked on.
     SelectThroughStep,
+    /// Make a group of the selection.
+    Group,
+    /// Take apart the groups the selection holds.
+    Ungroup,
     Hide,
     Isolate,
     ShowAll,
@@ -154,6 +158,7 @@ impl Command {
         ];
         out.extend(SelectBy::SIMPLE.into_iter().map(Self::Select));
         out.push(Self::SelectThroughStep);
+        out.extend([Self::Group, Self::Ungroup]);
         out.extend([Self::Hide, Self::Isolate, Self::ShowAll, Self::FrameModel]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
@@ -199,6 +204,8 @@ impl Command {
             Self::Deselect => "Deselect".into(),
             Self::Select(by) => format!("Select {}", by.label().to_lowercase()),
             Self::SelectThroughStep => "Select through current step".into(),
+            Self::Group => "Group selection".into(),
+            Self::Ungroup => "Ungroup".into(),
             Self::Hide => "Hide selection".into(),
             Self::Isolate => "Isolate selection".into(),
             Self::ShowAll => "Show all".into(),
@@ -263,6 +270,8 @@ impl Command {
         const HELP: [Shortcut; 1] = [Shortcut::plain(Key::F1)];
         const CONTEXT: [Shortcut; 1] = [Shortcut::cmd(Key::OpenBracket)];
         const INSPECTOR: [Shortcut; 1] = [Shortcut::cmd(Key::CloseBracket)];
+        const GROUP: [Shortcut; 1] = [Shortcut::cmd(Key::G)];
+        const UNGROUP: [Shortcut; 1] = [Shortcut::cmd_shift(Key::G)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -293,6 +302,8 @@ impl Command {
             Self::KeyboardHelp => &HELP,
             Self::ToggleContext => &CONTEXT,
             Self::ToggleInspector => &INSPECTOR,
+            Self::Group => &GROUP,
+            Self::Ungroup => &UNGROUP,
             _ => &[],
         }
     }
@@ -332,6 +343,15 @@ impl LitorApp {
             Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => ok(any, SELECT_FIRST),
             Command::Paste => ok(!self.clipboard.is_empty(), "Copy or cut some parts first"),
             Command::Hide | Command::Isolate | Command::Deselect => ok(any, SELECT_FIRST),
+            Command::Group => ok(any, SELECT_FIRST),
+            Command::Ungroup => {
+                if !any {
+                    Some(SELECT_FIRST)
+                } else {
+                    let ids: Vec<_> = self.selection.iter().collect();
+                    ok(!self.workspace.groups_of_selection(&ids).is_empty(), "The selection is in no group")
+                }
+            }
             Command::Select(by) => ok(!by.needs_seed() || any, "Select a part to start from first"),
             Command::ShowAll => ok(self.workspace.hidden_count() > 0, "Nothing is hidden"),
             Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
@@ -380,6 +400,8 @@ impl LitorApp {
                 let to = self.workspace.model().step_index(self.current_step).unwrap_or(0);
                 self.grow_selection(SelectBy::StepRange { from: 0, to });
             }
+            Command::Group => self.group_selection(),
+            Command::Ungroup => self.ungroup_selection(),
             Command::Hide => self.hide_selection(),
             Command::Isolate => self.isolate_selection(),
             Command::ShowAll => {
@@ -548,6 +570,17 @@ mod tests {
         assert_eq!(Command::FrameModel.shortcut_label(), "F");
         // From a text box too: the search is a text box.
         assert!(Command::FindParts.is_global());
+    }
+
+    #[test]
+    fn cmd_g_groups_and_shift_cmd_g_ungroups_and_plain_g_stays_the_move_tool() {
+        assert_eq!(Command::Group.shortcut_label(), "Cmd+G");
+        assert_eq!(Command::Ungroup.shortcut_label(), "Shift+Cmd+G");
+        let plain = egui::Modifiers::default();
+        assert!(
+            !Command::all().iter().any(|c| c.shortcuts().iter().any(|s| s.matches(egui::Key::G, plain))),
+            "G alone picks up Move"
+        );
     }
 
     #[test]

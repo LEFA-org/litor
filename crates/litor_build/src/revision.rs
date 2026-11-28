@@ -225,6 +225,9 @@ pub fn to_delta(edit: &Edit, designation: &impl Fn(PartId) -> String) -> Vec<Del
             vec![DeltaOp::SubmodelChange { what: "linked".into() }]
         }
         Edit::SetLink { to: None, .. } => vec![DeltaOp::SubmodelChange { what: "released".into() }],
+        // Groups have no op of their own; the marker makes the next revision
+        // a checkpoint, which carries them.
+        Edit::SetGroups { .. } => vec![DeltaOp::SubmodelChange { what: "grouped".into() }],
         _ => Vec::new(),
     }
 }

@@ -312,7 +312,7 @@ fn the_structure_tab_is_a_tree_with_its_actions_and_a_footer() {
     }
     assert!(harness.query_by_label("Chest").is_none(), "a folded submodel hides what is inside it");
     // Nothing hidden is lost: the footer counts it and offers the way back.
-    assert!(harness.query_by_label("2 submodels · 1 hidden").is_some());
+    assert!(harness.query_by_label("2 submodels · 0 groups · 1 hidden").is_some());
 
     harness.get_by_label("Body").click();
     harness.run();

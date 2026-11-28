@@ -148,7 +148,7 @@ impl TurnStep {
 pub(super) enum Pick {
     #[default]
     Part,
-    /// Not offered yet: the model has no groups to pick.
+    /// The innermost group the part is in, or the part when it is in none.
     Group,
     /// The whole assembly the part is in.
     Submodel,
@@ -165,10 +165,15 @@ impl Pick {
         }
     }
 
-    fn blocked(self) -> Option<&'static str> {
+    /// What a click on `hit` selects under this pick.
+    pub fn widen(self, model: &litor_model::Model, hit: PartInstanceId) -> Vec<PartInstanceId> {
         match self {
-            Self::Group => Some("The model has no groups yet · Submodel picks a whole assembly"),
-            _ => None,
+            Self::Part => vec![hit],
+            Self::Group => model.innermost_group_parts(hit),
+            Self::Submodel => {
+                let Some(sub) = model.get(hit).map(|i| i.submodel) else { return vec![hit] };
+                model.iter().filter(|i| model.submodel_contains(sub, i.submodel)).map(|i| i.id).collect()
+            }
         }
     }
 }
@@ -648,7 +653,7 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                     }
                     Bar::Select => {
                         bar_label(ui, "Pick");
-                        changed |= choose(ui, "pick", &mut opts.pick, &Pick::ALL, Pick::label, Pick::blocked);
+                        changed |= choose(ui, "pick", &mut opts.pick, &Pick::ALL, Pick::label, |_| None);
                     }
                     Bar::Move => {
                         changed |= choose(ui, "axis", &mut opts.axis, &MoveAxis::ALL, MoveAxis::label, |_| None);
@@ -955,10 +960,30 @@ impl LitorApp {
         }
     }
 
-    /// Pick: Submodel widens a click to the whole assembly.
-    pub(super) fn widen_pick(&mut self) {
-        if self.tool_options.pick == Pick::Submodel && !self.selection.is_empty() {
-            self.grow_selection(SelectBy::Submodel);
+    /// Pick: Submodel widens a click to the whole assembly; Pick: Group to
+    /// the innermost group the clicked part is in.
+    pub(super) fn widen_pick(&mut self, hit: PartInstanceId) {
+        match self.tool_options.pick {
+            Pick::Submodel if !self.selection.is_empty() => self.grow_selection(SelectBy::Submodel),
+            Pick::Group => {
+                let model = self.workspace.model();
+                let group: Vec<PartInstanceId> = Pick::Group
+                    .widen(model, hit)
+                    .into_iter()
+                    .filter(|id| model.get(*id).is_some_and(|i| !i.hidden))
+                    .collect();
+                // A shift-click that took the part out takes its group out.
+                if self.selection.contains(hit) {
+                    self.selection.extend(group);
+                } else {
+                    let gone: std::collections::HashSet<PartInstanceId> = group.into_iter().collect();
+                    self.selection.retain(|id| !gone.contains(&id));
+                }
+                if self.selection.len() > 1 {
+                    self.status = format!("Group — {} parts selected.", self.selection.len());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1208,6 +1233,47 @@ mod tests {
         harness.get_by_label("2 studs").click();
         harness.run();
         assert_eq!(harness.state().build.grid_studs, 2.0);
+    }
+
+    #[test]
+    fn pick_group_can_be_chosen_and_widens_a_click_to_the_innermost_group() {
+        struct State {
+            opts: ToolOptions,
+            build: BuildSettings,
+        }
+        let mut harness = themed().build_ui_state(
+            |ui, s: &mut State| {
+                option_bar(ui, &Bar::Select, &mut s.opts, &mut s.build);
+            },
+            State { opts: ToolOptions::default(), build: BuildSettings::default() },
+        );
+        harness.run();
+        harness.get_by_label("Group").click();
+        harness.run();
+        assert_eq!(harness.state().opts.pick, Pick::Group);
+
+        let mut model = litor_model::Model::new();
+        let ids: Vec<PartInstanceId> = (0..4)
+            .map(|x| {
+                let id = model.allocate_id();
+                model.insert(litor_model::PartInstance::on_grid(
+                    id,
+                    litor_model::PartId(0),
+                    4,
+                    Pos::new(x * 40, 0, 0),
+                    Orientation::IDENTITY,
+                    litor_model::StepId::FIRST,
+                ));
+                id
+            })
+            .collect();
+        let arm = model.create_group("Arm", &ids[..3]).unwrap();
+        let hand = model.create_group("Hand", &ids[..1]).unwrap();
+        assert_eq!(model.group(hand).unwrap().parent, Some(arm));
+        assert_eq!(Pick::Group.widen(&model, ids[1]), vec![ids[1], ids[2], ids[0]], "the whole arm, hand and all");
+        assert_eq!(Pick::Group.widen(&model, ids[0]), vec![ids[0]], "the hand is the innermost");
+        assert_eq!(Pick::Group.widen(&model, ids[3]), vec![ids[3]], "a part in no group is itself");
+        assert_eq!(Pick::Part.widen(&model, ids[1]), vec![ids[1]]);
     }
 
     #[test]

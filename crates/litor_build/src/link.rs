@@ -32,6 +32,7 @@ impl Workspace {
     /// touches first.
     pub(crate) fn commit(&mut self, catalog: &Catalog, edit: Edit) {
         let edit = self.with_links(edit, false);
+        let edit = self.with_groups(edit);
         self.apply(catalog, edit.clone());
         self.history.record(edit);
     }

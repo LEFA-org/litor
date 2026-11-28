@@ -1,8 +1,9 @@
 //! BUILD's left dock, Structure tab: the model as a tree — the model,
-//! its submodels, and the parts in each.
+//! its submodels, the groups in each, and the parts.
 //!
-//! **No groups.** The design has groups between submodels and parts; the
-//! model does not have them as data yet, so the tree is submodels and parts.
+//! Under a submodel come its own submodels, then its groups, then its parts
+//! that are in no group there. A group lists the groups inside it and then
+//! its own parts.
 //!
 //! Drawn from the model alone, so a test can drive it. What a click asks for
 //! comes back as a [`StructureAction`] for the app to carry out.
@@ -10,7 +11,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{Rect, Ui, Vec2, pos2, vec2};
-use litor_model::{Model, PartId, PartInstanceId, SubmodelId};
+use litor_model::{GroupId, Model, PartId, PartInstanceId, SubmodelId};
 use ultima_egui::icons as lucide;
 
 use super::parts::{glyph, icon_button};
@@ -28,6 +29,10 @@ pub struct TreeState {
     pub renaming: Option<(SubmodelId, String)>,
     /// Put the cursor in the rename box the next time it is drawn.
     pub rename_focus: bool,
+    /// Groups showing what is inside them.
+    pub expanded_groups: BTreeSet<GroupId>,
+    /// A group being renamed, and the name typed so far.
+    pub renaming_group: Option<(GroupId, String)>,
 }
 
 impl Default for TreeState {
@@ -37,6 +42,8 @@ impl Default for TreeState {
             expanded: BTreeSet::from([SubmodelId::ROOT]),
             renaming: None,
             rename_focus: false,
+            expanded_groups: BTreeSet::new(),
+            renaming_group: None,
         }
     }
 }
@@ -67,6 +74,15 @@ pub enum StructureAction {
     DuplicateLinked(SubmodelId),
     Release(SubmodelId),
     SelectInstance(SubmodelId),
+    /// A new group made of the selected parts.
+    GroupSelection,
+    /// Select every part in a group; `add` keeps the rest of the selection.
+    SelectGroup { id: GroupId, add: bool },
+    /// Show this group alone.
+    IsolateGroup(GroupId),
+    RenameGroup(GroupId, String),
+    /// Take a group apart; its parts stay.
+    Ungroup(GroupId),
     /// The reference images, which live behind this tab.
     OpenReference,
 }
@@ -100,6 +116,15 @@ pub enum Line {
         inner: bool,
         open: bool,
     },
+    Group {
+        id: GroupId,
+        depth: usize,
+        name: String,
+        /// Parts in it and in the groups inside it.
+        parts: usize,
+        hidden: usize,
+        open: bool,
+    },
     Part { id: PartInstanceId, depth: usize, name: String, hidden: bool },
 }
 
@@ -108,21 +133,119 @@ pub enum Line {
 pub struct Totals {
     /// Submodels, not counting the model itself.
     pub submodels: usize,
+    pub groups: usize,
     pub hidden: usize,
 }
 
+/// The groups of a model, arranged for drawing.
+struct Groups<'a> {
+    model: &'a Model,
+    /// Every part: what it is, whether it is hidden, its submodel.
+    info: HashMap<PartInstanceId, (PartId, bool, SubmodelId)>,
+    /// The groups at the top of each submodel.
+    top: HashMap<SubmodelId, Vec<GroupId>>,
+    children: HashMap<GroupId, Vec<GroupId>>,
+    /// Parts drawn under their group rather than under their submodel.
+    under_group: std::collections::HashSet<PartInstanceId>,
+}
+
+impl<'a> Groups<'a> {
+    fn new(model: &'a Model) -> Self {
+        let info = model.iter().map(|i| (i.id, (i.part, i.hidden, i.submodel))).collect::<HashMap<_, _>>();
+        let mut top: HashMap<SubmodelId, Vec<GroupId>> = HashMap::new();
+        let mut children: HashMap<GroupId, Vec<GroupId>> = HashMap::new();
+        let mut under_group = std::collections::HashSet::new();
+        for g in model.groups() {
+            match g.parent.filter(|p| *p != g.id && model.group(*p).is_some()) {
+                Some(p) => children.entry(p).or_default().push(g.id),
+                None => top.entry(g.submodel).or_default().push(g.id),
+            }
+            // A part from a submodel deeper down is listed there too.
+            for p in &g.members {
+                if info.get(p).is_some_and(|i: &(PartId, bool, SubmodelId)| i.2 == g.submodel) {
+                    under_group.insert(*p);
+                }
+            }
+        }
+        Self { model, info, top, children, under_group }
+    }
+
+    /// Every part in a group and the groups inside it.
+    fn held(&self, id: GroupId) -> Vec<PartInstanceId> {
+        let mut out = Vec::new();
+        let mut queue = vec![(id, 0usize)];
+        while let Some((g, depth)) = queue.pop() {
+            if let Some(group) = self.model.group(g) {
+                out.extend(group.members.iter().copied().filter(|p| self.info.contains_key(p)));
+            }
+            if depth < 64 {
+                queue.extend(self.children.get(&g).into_iter().flatten().map(|c| (*c, depth + 1)));
+            }
+        }
+        out
+    }
+
+    /// Whether a filter finds anything in a group: its name, or a part's.
+    fn matches(&self, id: GroupId, query: &str, name_of: &mut dyn FnMut(PartId) -> String) -> bool {
+        self.model.group(id).is_some_and(|g| g.name.to_lowercase().contains(query))
+            || self.held(id).iter().any(|p| name_of(self.info[p].0).to_lowercase().contains(query))
+    }
+
+    /// A group's line, and when it is open, its groups and its parts.
+    fn emit(
+        &self,
+        out: &mut Vec<Line>,
+        state: &TreeState,
+        id: GroupId,
+        depth: usize,
+        query: &str,
+        name_of: &mut dyn FnMut(PartId) -> String,
+    ) {
+        let Some(g) = self.model.group(id) else { return };
+        let filtering = !query.is_empty();
+        if filtering && !self.matches(id, query, name_of) {
+            return;
+        }
+        let held = self.held(id);
+        if held.is_empty() {
+            return;
+        }
+        let hidden = held.iter().filter(|p| self.info[*p].1).count();
+        let open = filtering || state.expanded_groups.contains(&id);
+        out.push(Line::Group { id, depth, name: g.name.clone(), parts: held.len(), hidden, open });
+        if !open || depth > 64 {
+            return;
+        }
+        for child in self.children.get(&id).into_iter().flatten() {
+            self.emit(out, state, *child, depth + 1, query, name_of);
+        }
+        // A group found by its own name shows everything in it.
+        let named = filtering && g.name.to_lowercase().contains(query);
+        for p in &g.members {
+            let Some((part, hidden, _)) = self.info.get(p).copied() else { continue };
+            let name = name_of(part);
+            if filtering && !named && !name.to_lowercase().contains(query) {
+                continue;
+            }
+            out.push(Line::Part { id: *p, depth: depth + 1, name, hidden });
+        }
+    }
+}
+
 /// The tree as lines, in drawing order: a submodel's own submodels, then
-/// its parts, each only when it is open. With a filter, everything that
-/// matches is shown, with the submodels on its way.
+/// its groups, then its parts, each only when it is open. With a filter,
+/// everything that matches is shown, with the submodels on its way.
 pub fn lines(input: &TreeInput<'_>, state: &TreeState) -> (Vec<Line>, Totals) {
     let model = input.model;
     let tree = model.submodel_tree();
     let mut direct: HashMap<SubmodelId, Vec<(PartInstanceId, PartId, bool)>> = HashMap::new();
-    let mut totals = Totals { submodels: tree.len().saturating_sub(1), hidden: 0 };
+    let mut totals = Totals { submodels: tree.len().saturating_sub(1), groups: 0, hidden: 0 };
     for inst in model.iter() {
         direct.entry(inst.submodel).or_default().push((inst.id, inst.part, inst.hidden));
         totals.hidden += inst.hidden as usize;
     }
+    let groups = Groups::new(model);
+    totals.groups = model.groups().iter().filter(|g| !groups.held(g.id).is_empty()).count();
 
     // Parts and hidden parts in each subtree, summed from the leaves up.
     let mut parts: HashMap<SubmodelId, (usize, usize)> = HashMap::new();
@@ -149,7 +272,8 @@ pub fn lines(input: &TreeInput<'_>, state: &TreeState) -> (Vec<Line>, Totals) {
             let hit = sub.name.to_lowercase().contains(&query)
                 || direct.get(id).is_some_and(|v| {
                     v.iter().any(|p| name_of(p.1).to_lowercase().contains(&query))
-                });
+                })
+                || groups.top.get(id).is_some_and(|v| v.iter().any(|g| groups.matches(*g, &query, &mut name_of)));
             if hit {
                 // Keep it and every submodel above it.
                 let mut at = Some(*id);
@@ -168,8 +292,14 @@ pub fn lines(input: &TreeInput<'_>, state: &TreeState) -> (Vec<Line>, Totals) {
     let mut folded_below: Option<usize> = None;
     let mut stack: Vec<(SubmodelId, usize)> = Vec::new();
     let flush = |out: &mut Vec<Line>, id: SubmodelId, depth: usize, name_of: &mut dyn FnMut(PartId) -> String| {
+        for g in groups.top.get(&id).into_iter().flatten() {
+            groups.emit(out, state, *g, depth + 1, &query, name_of);
+        }
         if let Some(own) = direct.get(&id) {
             for (pid, part, hidden) in own {
+                if groups.under_group.contains(pid) {
+                    continue;
+                }
                 let name = name_of(*part);
                 if filtering && !name.to_lowercase().contains(&query) {
                     continue;
@@ -201,7 +331,9 @@ pub fn lines(input: &TreeInput<'_>, state: &TreeState) -> (Vec<Line>, Totals) {
         }
         let Some(sub) = model.submodel(*id) else { continue };
         let (count, hidden) = parts.get(id).copied().unwrap_or_default();
-        let inner = model.children_of(*id).next().is_some() || direct.get(id).is_some_and(|v| !v.is_empty());
+        let inner = model.children_of(*id).next().is_some()
+            || direct.get(id).is_some_and(|v| !v.is_empty())
+            || groups.top.contains_key(id);
         let open = filtering || state.expanded.contains(id);
         out.push(Line::Submodel {
             id: *id,
@@ -310,6 +442,11 @@ fn model_menu(ui: &mut Ui, input: &TreeInput<'_>, action: &mut Option<StructureA
     let item = |ui: &mut Ui, label: &str, enabled: bool| {
         ui.add(ultima_egui::MenuItem::new(label).enabled(enabled))
     };
+    if item(ui, "Group selection", input.has_selection).clicked() {
+        *action = Some(StructureAction::GroupSelection);
+        ui.close();
+    }
+    ultima_egui::menu_separator(ui);
     if let Some(id) = focus {
         if item(ui, "Rename…", true).clicked() {
             *action = Some(StructureAction::StartRename(id));
@@ -352,12 +489,44 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         Line::Submodel { id, depth, name, parts, hidden, .. } => {
             (*depth, input.active == Some(*id), *parts > 0 && hidden == parts, name.as_str())
         }
+        Line::Group { id, depth, name, parts, hidden, .. } => {
+            let held = input.model.group_parts(*id);
+            let all = !held.is_empty() && held.iter().all(|p| (input.selected)(*p));
+            (*depth, all, *parts > 0 && hidden == parts, name.as_str())
+        }
         Line::Part { id, depth, name, hidden } => (*depth, (input.selected)(*id), *hidden, name.as_str()),
     };
     let name_for_reader = label.to_owned();
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, name_for_reader.clone())
     });
+
+    if let Line::Group { id, .. } = line
+        && let Some((target, text)) = state.renaming_group.as_mut()
+        && *target == *id
+    {
+        let field = Rect::from_min_max(
+            pos2(rect.left() + theme::space::MD + depth as f32 * INDENT + INDENT, rect.top() + 1.0),
+            pos2(rect.right(), rect.bottom() - 1.0),
+        );
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
+        let edit = child.add(
+            ultima_egui::TextInput::new(text)
+                .size(ultima_egui::Size::Sm)
+                .id_salt(("litor.structure.rename_group", id.0)),
+        );
+        if std::mem::take(&mut state.rename_focus) {
+            edit.request_focus();
+        }
+        let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter && !text.trim().is_empty() {
+            action = Some(StructureAction::RenameGroup(*id, text.trim().to_owned()));
+            state.renaming_group = None;
+        } else if edit.lost_focus() {
+            state.renaming_group = None;
+        }
+        return action;
+    }
 
     // Renaming draws a field in place of the row.
     if let Line::Submodel { id, .. } = line
@@ -426,11 +595,29 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             }
         }
     }
+    // A group always has something in it: an empty one is gone.
+    if let Line::Group { id, open, .. } = line {
+        let chevron = square(x);
+        glyph(
+            painter,
+            chevron.shrink(1.0),
+            if *open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT },
+            theme::INK_MUTED,
+        );
+        let hit = ui.interact(chevron.expand(3.0), ui.scope_id().with(("litor.structure.fold_group", id.0)), egui::Sense::click());
+        if hit.clicked() {
+            chevron_hit = true;
+            if !state.expanded_groups.remove(id) {
+                state.expanded_groups.insert(*id);
+            }
+        }
+    }
     x += INDENT;
     let painter = ui.painter();
     let icon = match line {
         Line::Submodel { id, .. } if *id == SubmodelId::ROOT => lucide::BOXES,
         Line::Submodel { .. } => lucide::COMPONENT,
+        Line::Group { .. } => lucide::GROUP,
         Line::Part { .. } => lucide::BOX,
     };
     glyph(painter, square(x), icon, ink);
@@ -449,6 +636,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
                 .filter(|i| input.model.submodel_contains(*id, i.submodel))
                 .map(|i| i.id)
                 .collect(),
+            Line::Group { id, .. } => input.model.group_parts(*id),
         }
     };
     if hovered {
@@ -468,6 +656,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             action = Some(match line {
                 Line::Part { id, .. } => StructureAction::IsolatePart(*id),
                 Line::Submodel { id, .. } => StructureAction::IsolateSubmodel(*id),
+                Line::Group { id, .. } => StructureAction::IsolateGroup(*id),
             });
         }
         right = isolate.left() - theme::space::SM;
@@ -477,7 +666,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             glyph(ui.painter(), eye, lucide::EYE_OFF, theme::INK_MUTED);
             right = eye.left() - theme::space::SM;
         }
-        if let Line::Submodel { parts, .. } = line {
+        if let Line::Submodel { parts, .. } | Line::Group { parts, .. } = line {
             let count = super::thousands(*parts as u64);
             let galley = ui.painter().layout_no_wrap(
                 count,
@@ -504,6 +693,10 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
     if action.is_none() && !chevron_hit && response.clicked() {
         action = Some(match line {
             Line::Submodel { id, .. } => StructureAction::Focus(*id),
+            Line::Group { id, .. } => {
+                let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+                StructureAction::SelectGroup { id: *id, add }
+            }
             Line::Part { id, .. } => {
                 let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
                 StructureAction::Select { id: *id, add }
@@ -516,6 +709,39 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         && !state.expanded.remove(id)
     {
         state.expanded.insert(*id);
+    }
+    if let Line::Group { id, .. } = line
+        && response.double_clicked()
+        && !chevron_hit
+        && !state.expanded_groups.remove(id)
+    {
+        state.expanded_groups.insert(*id);
+    }
+    if let Line::Group { id, .. } = line {
+        let id = *id;
+        ultima_egui::context_menu(&response, 240.0, |ui| {
+            if ui.add(ultima_egui::MenuItem::new("Rename…")).clicked() {
+                state.renaming_group = Some((id, label.to_owned()));
+                state.rename_focus = true;
+                ui.close();
+            }
+            if ui.add(ultima_egui::MenuItem::new("Select its parts")).clicked() {
+                action = Some(StructureAction::SelectGroup { id, add: false });
+                ui.close();
+            }
+            if ui.add(ultima_egui::MenuItem::new(if hidden { "Show" } else { "Hide" })).clicked() {
+                action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
+                ui.close();
+            }
+            if ui.add(ultima_egui::MenuItem::new("Group selection").enabled(input.has_selection)).clicked() {
+                action = Some(StructureAction::GroupSelection);
+                ui.close();
+            }
+            if ui.add(ultima_egui::MenuItem::new("Ungroup")).clicked() {
+                action = Some(StructureAction::Ungroup(id));
+                ui.close();
+            }
+        });
     }
     if let Line::Submodel { id, .. } = line
         && *id != SubmodelId::ROOT
@@ -549,21 +775,19 @@ fn line_key(line: &Line) -> (u8, u64) {
     match line {
         Line::Submodel { id, .. } => (0, id.0 as u64),
         Line::Part { id, .. } => (1, id.0),
+        Line::Group { id, .. } => (2, id.0 as u64),
     }
 }
 
 /// The footer: what the tree holds, and the way back from hiding.
 pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
     let submodels = model.submodels().len().saturating_sub(1);
+    let groups = model.groups().len();
     let hidden = model.iter().filter(|i| i.hidden).count();
     let mut action = None;
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::FIELD);
-        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-        theme::label(
-            ui,
-            &format!("{} · {}", plural(submodels, "submodel", "submodels"), plural(hidden, "hidden", "hidden")),
-        );
+        theme::label(ui, &footer_text(submodels, groups, hidden));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
                 .add_enabled(hidden > 0, ultima_egui::Button::new("Show all").ghost().size(ultima_egui::Size::Sm))
@@ -575,6 +799,17 @@ pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
         });
     });
     action
+}
+
+/// "40 submodels · 14 groups · 2 hidden".
+fn footer_text(submodels: usize, groups: usize, hidden: usize) -> String {
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "{} · {} · {}",
+        plural(submodels, "submodel", "submodels"),
+        plural(groups, "group", "groups"),
+        plural(hidden, "hidden", "hidden")
+    )
 }
 
 #[cfg(test)]
@@ -624,8 +859,96 @@ mod tests {
             .map(|l| match l {
                 Line::Submodel { name, depth, .. } => format!("{depth}:{name}"),
                 Line::Part { name, depth, .. } => format!("{depth}:{name}"),
+                Line::Group { name, depth, parts, .. } => format!("{depth}:[{name}] {parts}"),
             })
             .collect()
+    }
+
+    /// The sample, with parts 1 and 5 grouped as Hips in the model, and the
+    /// chest's hidden part 3 grouped as Ribs in the chest.
+    fn grouped() -> (Model, GroupId, GroupId) {
+        let mut model = sample();
+        part(&mut model, 5, SubmodelId::ROOT, false);
+        let hips = model.create_group("Hips", &[PartInstanceId(1), PartInstanceId(5)]).unwrap();
+        let ribs = model.create_group("Ribs", &[PartInstanceId(3)]).unwrap();
+        (model, hips, ribs)
+    }
+
+    #[test]
+    fn groups_come_between_submodels_and_parts_and_fold_like_them() {
+        let (model, hips, ribs) = grouped();
+        let (folded, totals) = lines(&input(&model), &TreeState::default());
+        assert_eq!(names(&folded), ["0:Model", "1:Body", "1:Tail", "1:[Hips] 2"]);
+        assert_eq!(totals, Totals { submodels: 3, groups: 2, hidden: 1 });
+
+        let mut state = TreeState::default();
+        let body = model.submodels().iter().find(|s| s.name == "Body").unwrap().id;
+        let chest = model.submodels().iter().find(|s| s.name == "Chest").unwrap().id;
+        state.expanded.extend([body, chest]);
+        state.expanded_groups.extend([hips, ribs]);
+        let (open, _) = lines(&input(&model), &state);
+        assert_eq!(
+            names(&open),
+            [
+                "0:Model", "1:Body", "2:Chest", "3:[Ribs] 1", "4:Part 3", "3:Part 4", "2:Part 2", "1:Tail",
+                "1:[Hips] 2", "2:Part 1", "2:Part 5",
+            ],
+            "a grouped part is listed under its group, not again under its submodel"
+        );
+        let Line::Group { hidden, .. } = &open[3] else { panic!() };
+        assert_eq!(*hidden, 1);
+    }
+
+    #[test]
+    fn a_filter_finds_a_group_by_its_name() {
+        let (model, _, _) = grouped();
+        let state = TreeState { filter: "hips".into(), ..TreeState::default() };
+        let (lines, _) = lines(&input(&model), &state);
+        assert_eq!(names(&lines), ["0:Model", "1:[Hips] 2", "2:Part 1", "2:Part 5"]);
+    }
+
+    #[test]
+    fn the_footer_counts_groups() {
+        assert_eq!(footer_text(40, 14, 2), "40 submodels · 14 groups · 2 hidden");
+        assert_eq!(footer_text(1, 1, 0), "1 submodel · 1 group · 0 hidden");
+    }
+
+    #[test]
+    fn the_tree_shows_a_group_and_a_click_selects_it() {
+        struct State {
+            model: Model,
+            tree: TreeState,
+            got: Option<StructureAction>,
+        }
+        let (model, hips, _) = grouped();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(320.0, 480.0))
+            .with_context_setup(crate::theme::apply)
+            .build_ui_state(
+                |ui, s: &mut State| {
+                    let name = |p: PartId| format!("Part {}", p.0);
+                    let input = TreeInput {
+                        model: &s.model,
+                        name: &name,
+                        selected: &|_| false,
+                        active: None,
+                        isolate: false,
+                        has_selection: false,
+                    };
+                    footer(ui, &s.model);
+                    if let Some(a) = structure(ui, &mut s.tree, &input) {
+                        s.got = Some(a);
+                    }
+                },
+                State { model, tree: TreeState::default(), got: None },
+            );
+        harness.run();
+        use egui_kittest::kittest::Queryable;
+        assert!(harness.query_by_label("Hips").is_some(), "the group has a row");
+        assert!(harness.query_by_label_contains("2 groups").is_some(), "and the footer counts it");
+        harness.get_by_label("Hips").click();
+        harness.run();
+        assert_eq!(harness.state().got, Some(StructureAction::SelectGroup { id: hips, add: false }));
     }
 
     #[test]
@@ -633,7 +956,7 @@ mod tests {
         let model = sample();
         let (lines, totals) = lines(&input(&model), &TreeState::default());
         assert_eq!(names(&lines), ["0:Model", "1:Body", "1:Tail", "1:Part 1"]);
-        assert_eq!(totals, Totals { submodels: 3, hidden: 1 });
+        assert_eq!(totals, Totals { submodels: 3, groups: 0, hidden: 1 });
         // The model counts every part, the body the ones inside the chest.
         let Line::Submodel { parts, .. } = &lines[0] else { panic!() };
         assert_eq!(*parts, 4);

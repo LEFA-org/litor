@@ -22,8 +22,9 @@
 
 use egui::{Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{Vec3, Vec4};
+use litor_build::pivot::{PivotConnector, PivotKind, TurnRule};
 use litor_build::select::SelectBy;
-use litor_model::{PartInstanceId, Placement, Transform};
+use litor_model::{PartInstanceId, Placement};
 use ultima_egui::icons as lucide;
 
 use super::{LitorApp, Tab, Tool};
@@ -62,9 +63,9 @@ impl MoveAxis {
 /// What Rotate turns about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Pivot {
-    /// A connector of the part. Not offered yet: nothing in the engine hands
-    /// the viewport a connector to turn about, so it stays greyed with the
-    /// reason rather than quietly doing what Part centre does.
+    /// A connector of the part in hand, picked in the viewport: a stud
+    /// upright, a hinge about its pin. With none picked, the part centre.
+    /// Needs a part selected, since the connectors are that part's.
     Connector,
     /// The centre of the part picked last.
     PartCentre,
@@ -84,10 +85,11 @@ impl Pivot {
         }
     }
 
-    /// Why it cannot be chosen, when it cannot.
-    fn blocked(self) -> Option<&'static str> {
+    /// Why it cannot be chosen, when it cannot. `part` is whether a part is
+    /// selected.
+    fn blocked(self, part: bool) -> Option<&'static str> {
         match self {
-            Self::Connector => Some("Turning about a connector is not wired up yet · use Part centre"),
+            Self::Connector if !part => Some("Select a part first · it turns about one of its connectors"),
             _ => None,
         }
     }
@@ -231,17 +233,107 @@ pub(super) fn handles_for(tool: Tool, axis: MoveAxis) -> Handles {
 /// exact the way the gizmo always was. A finer step leaves the grid and the
 /// part carries a free transform, as an imported part at 15° does.
 pub(super) fn turned(was: Placement, pivot: Vec3, angle: f32) -> Placement {
-    // Which way yaw_cw goes, asked of the lattice rather than assumed.
-    let cw = litor_model::Orientation::IDENTITY.yaw_cw().apply_f32(Vec3::X);
-    let sign = if cw.z < 0.0 { 1.0 } else { -1.0 };
-    let r = glam::Mat3::from_rotation_y(sign * angle);
-    let t = was.transform();
-    let mut out = Transform::IDENTITY;
-    for k in 0..3 {
-        out.cols[k] = (r * Vec3::from(t.cols[k])).to_array();
+    litor_build::pivot::turned_about(was, pivot, Vec3::Y, angle)
+}
+
+/// Two unit vectors square to `axis` and to each other, `v = axis × u`, so an
+/// angle measured from `u` towards `v` grows with a right-handed turn about
+/// `axis`. About +Y, `u` is +Z and `v` is +X — the ring's old reading.
+pub(super) fn ring_basis(axis: Vec3) -> (Vec3, Vec3) {
+    let axis = axis.normalize_or(Vec3::Y);
+    let reference = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+    let u = (reference - axis * axis.dot(reference)).normalize_or(Vec3::Z);
+    (u, axis.cross(u))
+}
+
+// ---------------------------------------------------------------------------
+// turning about a connector
+// ---------------------------------------------------------------------------
+
+/// A turn about a connector, as a drag freezes it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct ConnectorTurn {
+    pub at: Vec3,
+    pub axis: Vec3,
+    pub kind: PivotKind,
+}
+
+impl ConnectorTurn {
+    /// The finest step a drag about this connector is counted in, radians.
+    pub fn unit(self) -> f32 {
+        self.kind.drag_radians(false)
     }
-    out.cols[3] = (pivot + r * (t.translation() - pivot)).to_array();
-    Placement::from_transform(out)
+
+    /// A drag `delta` radians round the ring, snapped to the kind's step —
+    /// or with Shift, for a free kind, to 15° — in [`Self::unit`]s.
+    pub fn units(self, delta: f32, shift: bool) -> i32 {
+        let snap = self.kind.drag_radians(shift);
+        let per = (snap / self.unit()).round().max(1.0) as i32;
+        (delta / snap).round() as i32 * per
+    }
+}
+
+/// Rotate's connector pivot, as the viewport has it.
+#[derive(Debug, Default)]
+pub(super) struct ConnectorPivot {
+    /// The part `list` belongs to, and the revision it was read at.
+    list_for: Option<(PartInstanceId, u64)>,
+    /// That part's connectors, in the world.
+    list: Vec<PivotConnector>,
+    /// Which of `list` is under the cursor.
+    hover: Option<usize>,
+    /// The connector turned about.
+    picked: Option<Picked>,
+    /// The cursor, over the part in hand with no connector under it.
+    bare: Option<egui::Pos2>,
+    /// Shift, this frame: a free connector snaps to 15° while it is held.
+    pub shift: bool,
+    /// What the last turn ran into, said beside the pivot until the next.
+    blocked: Option<String>,
+}
+
+/// The connector picked as the pivot, as it was when last read.
+///
+/// Kept as read rather than looked up every frame: a turn about a line
+/// leaves that line where it was, but a hinge's line is *measured* from the
+/// two parts' boxes, and measuring it again after every click would let it
+/// creep. It is read again, by kind and number, only when the model changed
+/// some other way — a move, an undo.
+#[derive(Debug, Clone, Copy)]
+struct Picked {
+    part: PartInstanceId,
+    connector: PivotConnector,
+    /// The workspace revision `connector` is right for.
+    revision: u64,
+}
+
+/// A turn in degrees, as a chip says it: "90°", "22.5°".
+fn degrees(radians: f32) -> String {
+    let d = radians.to_degrees();
+    let d = (d * 10.0).round() / 10.0;
+    if d.fract() == 0.0 { format!("{d:.0}°") } else { format!("{d}°") }
+}
+
+/// What the axis is called: a world axis when it is one.
+fn axis_word(axis: Vec3) -> &'static str {
+    let a = axis.abs();
+    if a.y > 0.999 {
+        "Y"
+    } else if a.x > 0.999 {
+        "X"
+    } else if a.z > 0.999 {
+        "Z"
+    } else {
+        "its axis"
+    }
+}
+
+/// How far one step of a connector goes, for the chip.
+fn step_words(kind: PivotKind) -> String {
+    match kind.rule() {
+        TurnRule::Step(d) => degrees(d.to_radians()),
+        TurnRule::Free => "Free · Shift for 15°".into(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -604,7 +696,8 @@ pub(super) enum Bar<'a> {
     Placing { name: &'a str },
     Select,
     Move,
-    Rotate,
+    /// `part`: whether a part is selected, which Pivot = Connector needs.
+    Rotate { part: bool },
     /// The colour a click paints with.
     Colour { swatch: Color32, name: &'a str },
     Delete,
@@ -616,7 +709,7 @@ impl Bar<'_> {
         let (text, control) = (theme::space::XL, theme::space::XS);
         match self {
             Self::Placing { .. } | Self::Colour { .. } | Self::Delete => (text, text),
-            Self::Select | Self::Rotate => (text, control),
+            Self::Select | Self::Rotate { .. } => (text, control),
             Self::Move => (control, control),
         }
     }
@@ -655,9 +748,11 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                         bar_label(ui, "Step");
                         changed |= grid_select(ui, build);
                     }
-                    Bar::Rotate => {
+                    Bar::Rotate { part } => {
                         bar_label(ui, "Pivot");
-                        changed |= choose(ui, "pivot", &mut opts.pivot, &Pivot::ALL, Pivot::label, Pivot::blocked);
+                        let part = *part;
+                        changed |=
+                            choose(ui, "pivot", &mut opts.pivot, &Pivot::ALL, Pivot::label, |p| p.blocked(part));
                         bar_label(ui, "Step");
                         changed |= choose(ui, "step", &mut opts.step, &TurnStep::ALL, TurnStep::label, |_| None);
                     }
@@ -822,7 +917,7 @@ impl LitorApp {
             }
             Tool::Select => Bar::Select,
             Tool::Move => Bar::Move,
-            Tool::Rotate => Bar::Rotate,
+            Tool::Rotate => Bar::Rotate { part: self.selection.primary().is_some() },
             Tool::Paint => {
                 let c = self.catalog.color(self.active_color);
                 colour_name = self.catalog.color_name(self.active_color).to_owned();
@@ -850,6 +945,8 @@ impl LitorApp {
         }
         // A drag in flight belongs to the tool it started under.
         self.gizmo_hover = None;
+        self.connector_pivot.hover = None;
+        self.connector_pivot.blocked = None;
     }
 
     /// V, G and C: the strip's keys that are not already something else.
@@ -882,6 +979,21 @@ impl LitorApp {
 
     /// Turn the selection one step about the pivot, as one undoable edit.
     fn turn_selection(&mut self, back: bool) {
+        if let Some(turn) = self.connector_turn() {
+            let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+            let step = turn.kind.key_radians();
+            let angle = if back { -step } else { step };
+            let r = self.workspace.turn_about(&self.catalog, &ids, turn.at, turn.axis, angle, 1);
+            if r.steps == 0 {
+                self.connector_blocked(&r.blocked_by, None);
+            } else {
+                let way = if back { "back " } else { "" };
+                let name = self.picked_connector().map(|c| c.name().to_lowercase()).unwrap_or_default();
+                self.status = format!("Turned {} part(s) {way}by {} about {name}.", ids.len(), degrees(step));
+                self.connector_turned();
+            }
+            return;
+        }
         let Some(pivot) = self.turn_pivot() else {
             self.status = "Select the parts to turn first.".into();
             return;
@@ -907,15 +1019,256 @@ impl LitorApp {
     /// selected.
     pub(super) fn turn_pivot(&self) -> Option<Vec3> {
         let centre = |aabb: litor_model::Aabb| (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5;
+        if let Some(turn) = self.connector_turn() {
+            return Some(turn.at);
+        }
         match self.tool_options.pivot {
             Pivot::Selection => self.selection_bounds().map(centre),
-            // Connector is greyed in the bar; a stored one turns about the
-            // part, the nearest honest thing.
+            // No connector picked, or the click missed them all: the part
+            // centre, and the chip says so.
             Pivot::PartCentre | Pivot::Connector => {
                 let model = self.workspace.model();
                 let inst = self.selection.primary().and_then(|id| model.get(id))?;
                 Some(centre(inst.aabb(self.catalog.size(inst.part).extent())))
             }
+        }
+    }
+
+    /// The line Rotate's ring turns about: the picked connector's, or +Y.
+    pub(super) fn turn_axis(&self) -> Vec3 {
+        self.connector_turn().map_or(Vec3::Y, |t| t.axis)
+    }
+
+    /// Whether the viewport is offering the part's connectors as pivots:
+    /// Rotate in BUILD, Pivot = Connector, a part in hand.
+    fn connector_mode(&self) -> bool {
+        self.tab == Tab::Build
+            && self.tool == Tool::Rotate
+            && self.tool_options.pivot == Pivot::Connector
+            && self.selection.primary().is_some()
+            && self.playback.is_none()
+    }
+
+    /// The connector picked for the part in hand, as it is now.
+    fn picked_connector(&self) -> Option<PivotConnector> {
+        let picked = self.connector_pivot.picked?;
+        (self.selection.primary() == Some(picked.part)).then_some(picked.connector)
+    }
+
+    /// The part turned about its own connector: the line has not moved, so
+    /// the picked connector is still right as read.
+    fn connector_turned(&mut self) {
+        let revision = self.workspace.revision();
+        if let Some(picked) = self.connector_pivot.picked.as_mut() {
+            picked.revision = revision;
+        }
+        self.connector_pivot.blocked = None;
+    }
+
+    /// The turn Rotate makes about the picked connector, when it makes one.
+    pub(super) fn connector_turn(&self) -> Option<ConnectorTurn> {
+        if !self.connector_mode() {
+            return None;
+        }
+        self.picked_connector().map(|c| ConnectorTurn { at: c.pos, axis: c.axis, kind: c.kind })
+    }
+
+    /// Read the part in hand's connectors again when the part or the model
+    /// has changed since.
+    fn refresh_connectors(&mut self) {
+        let Some(part) = self.selection.primary() else { return };
+        let key = (part, self.workspace.revision());
+        if self.connector_pivot.list_for == Some(key) {
+            return;
+        }
+        self.connector_pivot.list = self.workspace.pivot_connectors(&self.catalog, part);
+        self.connector_pivot.list_for = Some(key);
+        self.connector_pivot.hover = None;
+        // Changed some other way than by turning about it — or mid-drag,
+        // when the drag holds its own copy and this one must wait.
+        if self.gizmo_drag.is_some() {
+            return;
+        }
+        if let Some(picked) = self.connector_pivot.picked
+            && picked.part == part
+            && picked.revision != key.1
+        {
+            let was = picked.connector;
+            self.connector_pivot.picked = self
+                .connector_pivot
+                .list
+                .iter()
+                .find(|c| c.kind == was.kind && c.number == was.number)
+                .map(|c| Picked { part, connector: *c, revision: key.1 });
+        }
+    }
+
+    /// The cursor over the part in hand, in connector mode: which connector
+    /// it is on, and a click that picks one. Returns whether the click was
+    /// taken, so it does not also pick a part.
+    pub(super) fn connector_input(
+        &mut self,
+        response: &egui::Response,
+        rect: Rect,
+        aspect: f32,
+        shift: bool,
+    ) -> bool {
+        self.connector_pivot.shift = shift;
+        self.connector_pivot.hover = None;
+        self.connector_pivot.bare = None;
+        if !self.connector_mode() {
+            return false;
+        }
+        // Kept fresh through a drag too: the ring reads the picked one.
+        self.refresh_connectors();
+        if self.gizmo_drag.is_some() {
+            return false;
+        }
+        let Some(pointer) = response.hover_pos().or_else(|| response.interact_pointer_pos()) else {
+            return false;
+        };
+        let ray = self.ray_at(pointer, rect, self.camera.view_projection(aspect));
+        // Ten pixels, whatever the zoom: see `gizmo_hit`.
+        let tolerance = 10.0 / self.camera.pixels_per_ldu(rect.height()).max(1e-6);
+        let hit = litor_build::pivot::nearest_to_ray(&self.connector_pivot.list, &ray, tolerance);
+        self.connector_pivot.hover = hit;
+        let primary = self.selection.primary();
+        let on_part = hit.is_none() && self.hover.is_some() && self.hover == primary;
+        // The fallback is said while it is the fallback: with a connector
+        // picked, the turn is about that one wherever the cursor is.
+        if on_part && self.picked_connector().is_none() {
+            self.connector_pivot.bare = Some(pointer);
+        }
+        if !response.clicked() {
+            return false;
+        }
+        match hit {
+            Some(i) => {
+                let c = self.connector_pivot.list[i];
+                let revision = self.workspace.revision();
+                self.connector_pivot.picked = primary.map(|part| Picked { part, connector: c, revision });
+                self.connector_pivot.blocked = None;
+                self.status = format!("Rotate around {}", c.name().to_lowercase());
+                true
+            }
+            None if on_part => {
+                self.connector_pivot.picked = None;
+                self.connector_pivot.blocked = None;
+                self.status = "No connector here · turning around the part centre".into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A turn about a connector ran into something: say what, and where it
+    /// stopped — `at`, radians, for a drag; `None` for a press of R, which
+    /// does not turn at all.
+    pub(super) fn connector_blocked(&mut self, ids: &[PartInstanceId], at: Option<f32>) {
+        let model = self.workspace.model();
+        let what = ids
+            .first()
+            .and_then(|id| model.get(*id))
+            .map(|inst| self.catalog.part(inst.part).name.clone())
+            .unwrap_or_else(|| "a part".into());
+        let more = if ids.len() > 1 { format!(" and {} more", ids.len() - 1) } else { String::new() };
+        let text = match at {
+            Some(at) => format!("Would overlap {what}{more} · stops at {}", degrees(at)),
+            None => format!("Would overlap {what}{more} · not turned"),
+        };
+        self.status = text.clone();
+        self.connector_pivot.blocked = Some(text);
+    }
+
+    /// The status after a drag about a connector: `applied` of its units.
+    pub(super) fn connector_turned_line(&mut self, parts: usize, applied: i32) -> String {
+        self.connector_turned();
+        match self.connector_turn() {
+            Some(turn) => {
+                let name = self.picked_connector().map(|c| c.name().to_lowercase()).unwrap_or_default();
+                format!("Turned {parts} part(s) by {} about {name}.", degrees(applied as f32 * turn.unit()))
+            }
+            None => format!("Turned {parts} part(s)."),
+        }
+    }
+
+    /// What the inspector says Rotate turns about, while Rotate is in hand.
+    pub(super) fn pivot_line(&self) -> Option<String> {
+        if self.tab != Tab::Build || self.tool != Tool::Rotate {
+            return None;
+        }
+        Some(match self.tool_options.pivot {
+            Pivot::Connector => match self.picked_connector() {
+                Some(c) => format!("Connector · {}", c.name().to_lowercase()),
+                None => "Connector · none picked · part centre".into(),
+            },
+            other => other.label().into(),
+        })
+    }
+
+    /// The part's connectors as small white dots, the one under the cursor
+    /// larger, the picked one ringed in the accent; and the one note that
+    /// goes with them.
+    pub(super) fn connector_overlay(&self, painter: &egui::Painter, frame: Rect, view_proj: glam::Mat4) {
+        if !self.connector_mode() {
+            return;
+        }
+        let to_screen = |p: Vec3| {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w <= 1e-4 {
+                return None;
+            }
+            let ndc = clip.truncate() / clip.w;
+            let at = pos2(
+                frame.left() + (ndc.x + 1.0) * 0.5 * frame.width(),
+                frame.top() + (1.0 - ndc.y) * 0.5 * frame.height(),
+            );
+            frame.contains(at).then_some(at)
+        };
+        let cp = &self.connector_pivot;
+        let picked = self.picked_connector();
+        let dot = theme::SPOTLIGHT.gamma_multiply(0.9);
+        let edge = Stroke::new(1.0, theme::CANVAS.gamma_multiply(0.8));
+        let mut hover_at = None;
+        for (i, c) in cp.list.iter().enumerate() {
+            let Some(at) = to_screen(c.pos) else { continue };
+            let hot = cp.hover == Some(i);
+            painter.circle(at, if hot { 5.0 } else { 3.0 }, dot, edge);
+            if hot {
+                hover_at = Some((at, *c));
+            }
+        }
+        // The pivot itself: where the turn is about, which is the one the
+        // ring is drawn around.
+        let picked_at = picked.and_then(|c| to_screen(c.pos).map(|at| (at, c)));
+        if let Some((at, _)) = picked_at {
+            painter.circle_stroke(at, 8.0, Stroke::new(2.0, theme::ACCENT));
+        }
+
+        let ctx = painter.ctx();
+        let chip = |at: egui::Pos2, glyph: char, warn: bool, text: String| {
+            egui::Area::new(egui::Id::unique("litor.viewport.pivot_chip"))
+                .pivot(egui::Align2::LEFT_BOTTOM)
+                .fixed_pos(at + vec2(theme::space::MD, -theme::space::MD))
+                .interactable(false)
+                .show(ctx, |ui| snap_chip_body(ui, glyph, warn, &text));
+        };
+        let count = |kind: PivotKind| cp.list.iter().filter(|c| c.kind == kind).count();
+        if let Some((at, c)) = hover_at {
+            chip(at, lucide::ROTATE_3D, false, format!("{} · click to turn around it", c.name()));
+        } else if let (Some((at, _)), Some(blocked)) = (picked_at, &cp.blocked) {
+            chip(at, lucide::SHIELD_ALERT, true, blocked.clone());
+        } else if let Some(at) = cp.bare {
+            chip(at, lucide::ROTATE_3D, false, "No connector here · turning around the part centre".into());
+        } else if let Some((at, c)) = picked_at {
+            let text = format!(
+                "{} of {} · turns around {}\n{} · drag the ring or press R",
+                c.name(),
+                count(c.kind),
+                axis_word(c.axis),
+                step_words(c.kind),
+            );
+            chip(at, lucide::ROTATE_3D, false, text);
         }
     }
 
@@ -1120,7 +1473,7 @@ mod tests {
         let (text, control) = (theme::space::XL, theme::space::XS);
         assert_eq!(Bar::Placing { name: "Brick 2 x 4" }.margins(), (text, text));
         assert_eq!(Bar::Select.margins(), (text, control));
-        assert_eq!(Bar::Rotate.margins(), (text, control));
+        assert_eq!(Bar::Rotate { part: true }.margins(), (text, control));
         assert_eq!(Bar::Move.margins(), (control, control));
         assert_eq!(Bar::Delete.margins(), (text, text));
     }
@@ -1171,7 +1524,7 @@ mod tests {
         }
         for (bar, tool, wants) in [
             (Bar::Move, "Move", &["Free", "X", "Y", "Z", "Step", "1 stud"][..]),
-            (Bar::Rotate, "Rotate", &["Pivot", "Connector", "Part centre", "Selection", "Step", "90°", "22.5°"][..]),
+            (Bar::Rotate { part: true }, "Rotate", &["Pivot", "Connector", "Part centre", "Selection", "Step", "90°", "22.5°"][..]),
             (Bar::Select, "Select", &["Pick", "Part", "Group", "Submodel"][..]),
         ] {
             let harness = themed().build_ui_state(
@@ -1216,19 +1569,75 @@ mod tests {
             opts: ToolOptions,
             build: BuildSettings,
         }
+        // Nothing selected: Connector has no part to read connectors from.
         let mut harness = themed().build_ui_state(
             |ui, s: &mut State| {
-                option_bar(ui, &Bar::Rotate, &mut s.opts, &mut s.build);
+                option_bar(ui, &Bar::Rotate { part: false }, &mut s.opts, &mut s.build);
             },
             State { opts: ToolOptions::default(), build: BuildSettings::default() },
         );
         harness.run();
         harness.get_by_label("Connector").click();
         harness.run();
-        assert_eq!(harness.state().opts.pivot, Pivot::Selection, "Connector is not wired up");
+        assert_eq!(harness.state().opts.pivot, Pivot::Selection, "no part, no connectors");
         harness.get_by_label("Part centre").click();
         harness.run();
         assert_eq!(harness.state().opts.pivot, Pivot::PartCentre);
+    }
+
+    #[test]
+    fn with_a_part_selected_connector_can_be_chosen() {
+        struct State {
+            opts: ToolOptions,
+            build: BuildSettings,
+        }
+        let mut harness = themed().build_ui_state(
+            |ui, s: &mut State| {
+                option_bar(ui, &Bar::Rotate { part: true }, &mut s.opts, &mut s.build);
+            },
+            State { opts: ToolOptions::default(), build: BuildSettings::default() },
+        );
+        harness.run();
+        harness.get_by_label("Connector").click();
+        harness.run();
+        assert_eq!(harness.state().opts.pivot, Pivot::Connector);
+        assert_eq!(Pivot::Connector.blocked(true), None);
+        assert!(Pivot::Connector.blocked(false).is_some());
+    }
+
+    #[test]
+    fn the_ring_basis_is_the_old_reading_about_y_and_right_handed_about_any_axis() {
+        let (u, v) = ring_basis(Vec3::Y);
+        assert!(u.abs_diff_eq(Vec3::Z, 1e-6) && v.abs_diff_eq(Vec3::X, 1e-6), "{u:?} {v:?}");
+        for axis in [Vec3::X, Vec3::Z, Vec3::new(1.0, 1.0, 0.0).normalize(), Vec3::NEG_Y] {
+            let (u, v) = ring_basis(axis);
+            assert!(u.dot(axis).abs() < 1e-5 && v.dot(axis).abs() < 1e-5 && u.dot(v).abs() < 1e-5);
+            assert!(u.cross(v).abs_diff_eq(axis, 1e-5), "{axis:?}");
+        }
+    }
+
+    #[test]
+    fn a_free_connector_follows_the_cursor_and_snaps_with_shift() {
+        let pin = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::Pin };
+        let deg = |d: f32| d.to_radians();
+        assert_eq!(pin.units(deg(7.2), false), 7, "a degree at a time");
+        assert_eq!(pin.units(deg(22.0), true), 15, "Shift: one 15° step, in degrees");
+        let click = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::ClickHinge };
+        assert_eq!(click.units(deg(50.0), false), 2, "two clicks");
+        assert_eq!(click.units(deg(50.0), true), 2, "Shift does not unclick a click hinge");
+        assert_eq!(degrees(click.unit() * 2.0), "45°");
+        assert_eq!(degrees(click.unit()), "22.5°");
+    }
+
+    #[test]
+    fn the_connector_chips_keep_to_the_glyph_set() {
+        let allowed = |s: &str| s.chars().all(|c| c.is_ascii() || "·×°—…".contains(c));
+        for kind in PivotKind::ALL {
+            assert!(allowed(&step_words(kind)), "{kind:?}");
+            assert!(allowed(kind.label()), "{kind:?}");
+        }
+        assert!(allowed("No connector here · turning around the part centre"));
+        assert!(allowed(Pivot::Connector.blocked(false).unwrap()));
     }
 
     #[test]

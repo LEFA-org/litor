@@ -197,6 +197,9 @@ struct Gizmo {
     centre: Vec3,
     reach: f32,
     radius: f32,
+    /// The line the ring turns about: +Y, or the connector Rotate turns
+    /// about.
+    axis: Vec3,
 }
 
 /// A handle of the gizmo. `Axis(0)` is X, `1` is Y, `2` is Z.
@@ -229,6 +232,10 @@ struct GizmoDrag {
     from: Vec<(PartInstanceId, litor_model::Placement)>,
     /// How many grid steps, or quarter turns, are currently applied.
     applied: i32,
+    /// Turning about a connector rather than about Y through `pivot`: its
+    /// exact point, line and kind. `applied` then counts the kind's
+    /// smallest step.
+    about: Option<viewport_chrome::ConnectorTurn>,
 }
 
 /// Shortest distance from a ray to a segment.
@@ -261,6 +268,14 @@ fn plane_hit(ray: &pick::Ray, point: Vec3, normal: Vec3) -> Option<Vec3> {
     }
     let t = (point - ray.origin).dot(normal) / denom;
     (t > 0.0).then(|| ray.origin + ray.dir * t)
+}
+
+/// An angle brought into (-π, π], so a drag across the ring's seam does
+/// not read as a whole turn the other way.
+fn wrap_angle(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    let w = (a + PI).rem_euclid(TAU) - PI;
+    if w <= -PI { w + TAU } else { w }
 }
 
 /// How many whole steps of `step` a distance is.
@@ -396,6 +411,9 @@ pub struct LitorApp {
     photo_draft: ui::photo::Draft,
     gizmo_hover: Option<Handle>,
     gizmo_drag: Option<GizmoDrag>,
+    /// Rotate's connector pivot: the connectors of the part in hand, the one
+    /// under the cursor and the one picked.
+    connector_pivot: viewport_chrome::ConnectorPivot,
     /// Alt: move by single LDU instead of by the grid step.
     fine_drag: bool,
     hover: Option<PartInstanceId>,
@@ -682,6 +700,7 @@ impl LitorApp {
             photo_draft: ui::photo::Draft::default(),
             gizmo_hover: None,
             gizmo_drag: None,
+            connector_pivot: viewport_chrome::ConnectorPivot::default(),
             fine_drag: false,
             hover: None,
             search: String::new(),
@@ -1654,7 +1673,7 @@ impl LitorApp {
     /// Take hold of a gizmo handle.
     fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray) {
         let Some(g) = self.gizmo() else { return };
-        let Some(grab) = self.gizmo_reading(handle, ray, g.centre) else { return };
+        let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis) else { return };
         let model = self.workspace.model();
         let from: Vec<_> = self
             .selection
@@ -1674,12 +1693,13 @@ impl LitorApp {
             ),
             from,
             applied: 0,
+            about: if handle == Handle::Ring { self.connector_turn() } else { None },
         });
     }
 
     /// Where the cursor is along the handle: LDU for an axis, radians for the
     /// ring.
-    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3) -> Option<f32> {
+    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3, ring_axis: Vec3) -> Option<f32> {
         match handle {
             Handle::Axis(index) => {
                 let axis = [Vec3::X, Vec3::Y, Vec3::Z][index];
@@ -1696,8 +1716,12 @@ impl LitorApp {
                 Some((hit - centre).dot(axis))
             }
             Handle::Ring => {
-                let hit = plane_hit(ray, centre, Vec3::Y)?;
-                Some((hit.x - centre.x).atan2(hit.z - centre.z))
+                // Around the ring's own axis: about +Y this is the angle of
+                // the cursor from +Z towards +X, as it always was.
+                let (u, v) = viewport_chrome::ring_basis(ring_axis);
+                let hit = plane_hit(ray, centre, ring_axis)?;
+                let d = hit - centre;
+                Some(d.dot(v).atan2(d.dot(u)))
             }
         }
     }
@@ -1707,7 +1731,11 @@ impl LitorApp {
         let Some(drag) = self.gizmo_drag.clone() else { return };
         let Some(g) = self.gizmo() else { return };
         let pivot = Vec3::new(drag.pivot.x as f32, drag.pivot.y as f32, drag.pivot.z as f32);
-        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot) else { return };
+        let (pivot, ring_axis) = match drag.about {
+            Some(about) => (about.at, about.axis),
+            None => (pivot, Vec3::Y),
+        };
+        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot, ring_axis) else { return };
 
         let steps = match drag.handle {
             Handle::Axis(index) => {
@@ -1718,7 +1746,12 @@ impl LitorApp {
                 let fine = self.fine_drag;
                 quantise(now - drag.grab, if fine { 1.0 } else { step })
             }
-            Handle::Ring => quantise(now - drag.grab, self.tool_options.step.drag_radians()),
+            Handle::Ring => match drag.about {
+                // A connector turns by its own kind's step; a free one
+                // follows the cursor until Shift snaps it.
+                Some(about) => about.units(wrap_angle(now - drag.grab), self.connector_pivot.shift),
+                None => quantise(now - drag.grab, self.tool_options.step.drag_radians()),
+            },
         };
         let _ = g;
         if steps == drag.applied {
@@ -1734,7 +1767,13 @@ impl LitorApp {
             }
             // Never fight the cursor: the parts stay where they last fitted
             // and the status bar says why they stopped.
-            Err(e) => self.status = format!("Blocked — {e}"),
+            Err(e) => match (drag.about, &e) {
+                (Some(about), BuildError::Collision(ids)) => {
+                    let at = drag.applied as f32 * about.unit();
+                    self.connector_blocked(ids, Some(at));
+                }
+                _ => self.status = format!("Blocked — {e}"),
+            },
         }
     }
 
@@ -1767,6 +1806,14 @@ impl LitorApp {
                                 t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)),
                             ),
                         }
+                    }
+                    Handle::Ring if drag.about.is_some() => {
+                        // About the connector, exactly where it is: a hinge's
+                        // pin is not at whole LDU, and rounding it would
+                        // walk the part off its own hinge.
+                        let about = drag.about.expect("guarded");
+                        let angle = steps as f32 * about.unit();
+                        litor_build::pivot::turned_about(*was, about.at, about.axis, angle)
                     }
                     Handle::Ring => {
                         // Steps of the option bar's angle about the frozen
@@ -1801,6 +1848,7 @@ impl LitorApp {
         }
         self.workspace.record_transform(&drag.from);
         self.status = match drag.handle {
+            Handle::Ring if drag.about.is_some() => self.connector_turned_line(drag.from.len(), drag.applied),
             Handle::Ring => format!("Turned {} part(s).", drag.from.len()),
             Handle::Axis(_) => format!("Moved {} part(s).", drag.from.len()),
         };
@@ -2243,6 +2291,7 @@ impl LitorApp {
             ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
+        self.connector_overlay(ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
         // The box being dragged around parts. Painted over the viewport
@@ -2522,6 +2571,9 @@ impl LitorApp {
         // then the camera. Everything below only runs if nothing above it
         // claimed the gesture.
         let ray_at = |app: &Self, pos: egui::Pos2| app.ray_at(pos, rect, app.camera.view_projection(aspect));
+        // Rotate about a connector: a click on one of the part's connectors
+        // picks it as the pivot instead of picking a part.
+        let connector_click = self.connector_input(response, rect, aspect, shift);
         if self.tab == Tab::Build && !self.selection.is_empty() {
             let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
             if self.gizmo_drag.is_none() {
@@ -2613,7 +2665,7 @@ impl LitorApp {
             && let Some(pos) = response.interact_pointer_pos()
         {
             let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
-            if !self.reference_click(&ray) {
+            if !connector_click && !self.reference_click(&ray) {
                 self.act_at(pos, rect, aspect, mode);
             }
         }
@@ -3718,7 +3770,8 @@ impl LitorApp {
             _ => (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5,
         };
         let reach = (Vec3::from(aabb.max) - Vec3::from(aabb.min)).max_element() * 0.5 + 26.0;
-        Some(Gizmo { centre, reach, radius: reach * 0.72 })
+        let axis = if self.tool == Tool::Rotate { self.turn_axis() } else { Vec3::Y };
+        Some(Gizmo { centre, reach, radius: reach * 0.72, axis })
     }
 
     /// Which handle a ray is close enough to grab, if any.
@@ -3741,13 +3794,15 @@ impl LitorApp {
             }
         }
 
-        // The ring lies in the plane y = centre.y. Looking almost along that
-        // plane, the intersection runs off to the horizon and the ring would
-        // "grab" halfway across the model, so refuse rather than misbehave.
+        // The ring lies in the plane through the centre square to its axis
+        // — y = centre.y for the usual ring. Looking almost along that plane,
+        // the intersection runs off to the horizon and the ring would "grab"
+        // halfway across the model, so refuse rather than misbehave.
         let to_eye = (self.camera.eye() - g.centre).normalize_or(Vec3::Y);
-        if shows.ring && to_eye.y.abs() > 0.17 {
-            let hit = plane_hit(ray, g.centre, Vec3::Y)?;
-            let flat = Vec3::new(hit.x - g.centre.x, 0.0, hit.z - g.centre.z);
+        if shows.ring && to_eye.dot(g.axis).abs() > 0.17 {
+            let hit = plane_hit(ray, g.centre, g.axis)?;
+            let d = hit - g.centre;
+            let flat = d - g.axis * d.dot(g.axis);
             if (flat.length() - g.radius).abs() < tolerance {
                 return Some(Handle::Ring);
             }
@@ -3756,7 +3811,7 @@ impl LitorApp {
     }
 
     fn gizmo_lines(&self) -> Vec<LineVertex> {
-        let Some(Gizmo { centre, reach, radius }) = self.gizmo() else {
+        let Some(Gizmo { centre, reach, radius, axis: ring_axis }) = self.gizmo() else {
             return Vec::new();
         };
         // The handle under the cursor, or the one being dragged, brightens.
@@ -3792,17 +3847,19 @@ impl LitorApp {
             }
         }
 
-        // The rotation ring, about Y, turning by the option bar's step.
+        // The rotation ring, about Y — or about the connector Rotate turns
+        // about — turning by the option bar's step or the connector's.
         if !shows.ring {
             return lines;
         }
         let ring = bright(lit == Some(Handle::Ring), [0.85, 0.80, 0.45, 0.55]);
+        let (u, v) = viewport_chrome::ring_basis(ring_axis);
         const SEGMENTS: usize = 48;
         for i in 0..SEGMENTS {
             let angle = |k: usize| k as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
             let point = |k: usize| {
                 let (sin, cos) = angle(k).sin_cos();
-                centre + Vec3::new(cos * radius, 0.0, -sin * radius)
+                centre + (u * cos + v * sin) * radius
             };
             lines.push(LineVertex::new(point(i), ring));
             lines.push(LineVertex::new(point(i + 1), ring));

@@ -529,6 +529,10 @@ impl LitorApp {
             Some(dock::Turn::Reset) => self.reset_rotation(),
             None => {}
         }
+        // What Rotate turns about, while it is in hand.
+        if let Some(pivot) = self.pivot_line() {
+            super::kv(ui, "Pivot", &pivot);
+        }
 
         // Placement.
         dock::group_label(ui, "Placement");

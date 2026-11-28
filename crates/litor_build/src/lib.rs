@@ -15,6 +15,7 @@ pub mod ik;
 pub mod import;
 mod link;
 pub mod occupancy;
+pub mod pivot;
 pub mod pick;
 pub mod posed;
 pub mod project;

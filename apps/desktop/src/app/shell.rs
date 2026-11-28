@@ -897,8 +897,15 @@ impl LitorApp {
         panel.frame(theme::bare_frame(theme::PANEL)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let chosen = self.shell.chosen(tab);
-            let summary = self.bottom_summary();
+            // POSE's Poses tab puts its own words and buttons at the row's
+            // right end; every other tab shows the summary there.
+            let pose_bar = self.poses_bar_shown(chosen);
+            let summary = if pose_bar { String::new() } else { self.bottom_summary() };
+            let row_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TAB_ROW));
             let row = tab_row(ui, tabs_for(tab), chosen, open, &summary);
+            if pose_bar {
+                self.poses_bar(ui, row_rect);
+            }
             if let Some(picked) = row.picked {
                 self.shell.show(tab, picked);
             }
@@ -933,11 +940,7 @@ impl LitorApp {
                     format!("Step {} of {} · {name}", index + 1, steps.len())
                 }
             }
-            Tab::Pose => match self.pose_draft.selected_pose.and_then(|i| self.poses.poses.get(i)) {
-                Some(pose) => format!("{} · {}", pose.name, plural(self.poses.poses.len(), "pose", "poses")),
-                None if self.poses.poses.is_empty() => "No poses saved".into(),
-                None => plural(self.poses.poses.len(), "pose", "poses"),
-            },
+            Tab::Pose => self.pose_status(),
             Tab::Analyze if self.shell.findings == 0 => "Nothing to look at".into(),
             Tab::Analyze => plural(self.shell.findings, "finding", "findings"),
             Tab::Photo => match self.batch_progress() {
@@ -1113,39 +1116,10 @@ impl LitorApp {
         }
     }
 
-    /// POSE's saved poses, side by side. Clicking one applies it.
+    /// POSE's saved poses, as cards: the rest pose first, then each saved
+    /// one. See `app/pose_docks.rs`.
     fn poses_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            self.shell_button(ui, Command::SavePose, Some(lucide::CHECK));
-        });
-        if self.poses.poses.is_empty() {
-            crate::ui::empty_note(ui, "Turn a joint, then Save pose: saved poses wait here, one click away.");
-            return;
-        }
-        self.refresh_pose_thumbnail(ui.ctx());
-        let thumbs = self.pose_thumb_ids();
-        let cards: Vec<(String, String)> = self
-            .poses
-            .poses
-            .iter()
-            .map(|p| (p.name.clone(), plural(p.angles.len(), "joint", "joints")))
-            .collect();
-        let selected = self.pose_draft.selected_pose;
-        let mut picked = None;
-        egui::ScrollArea::horizontal().id_salt("litor.bottom.poses").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (index, (name, under)) in cards.iter().enumerate() {
-                    let thumb = thumbs.get(name).copied();
-                    if card(ui, name, under, thumb, selected == Some(index)).clicked() {
-                        picked = Some(index);
-                    }
-                }
-            });
-        });
-        if let Some(index) = picked {
-            self.pose_draft.selected_pose = Some(index);
-            self.pose_action(crate::ui::pose::PoseAction::LoadPose(index));
-        }
+        self.poses_tab_body(ui);
     }
 
     /// PHOTO's shots, side by side. Clicking one puts it back.

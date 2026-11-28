@@ -1,22 +1,39 @@
 //! POSE workspace: where a model bends, and bending it.
 //!
 //! The rig is read off the model rather than authored — see
-//! [`litor_build::rig`]. This panel shows what that found and lets you turn it.
+//! [`litor_build::rig`]. Three places show it, after the design's POSE frame:
+//!
+//! * **The left dock, "Rig"** — what auto rig found: the bodies and the
+//!   joints between them, as a tree. See [`rig`].
+//! * **The right dock, "Joint"** — one joint, and the joints auto rig is not
+//!   sure about. See [`joint`].
+//! * **The bottom panel's Poses tab** — the saved poses, as cards. See
+//!   [`library`].
+//!
+//! Those three draw from plain values, so a test can drive them without a
+//! rig. What is left in this file is the rig's workings — the check, why a
+//! part is where it is, reaching with a hand or a foot, and editing a joint's
+//! limits — which read the rig itself and wait behind a fold or a popover.
 
 use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 use glam::Vec3;
-use litor_build::rig::{JointId, Limits, LinkKind, LinkVerdict, PoseLibrary, Rig, RigEdits};
+use litor_build::rig::{Joint, JointId, Limits, LinkKind, LinkVerdict, Rig, RigEdits};
 use litor_parts::joints::Port;
 
-use super::{Chrome, section};
+pub mod joint;
+pub mod library;
+pub mod rig;
+
+pub use joint::JointTab;
+pub use rig::RigFilter;
 
 // What the greyed-out controls say on hover.
-const SELECT_PART: &str = "Select a part in the viewport first";
-const MARK_THEN_SELECT: &str = "Mark one part, then select another";
-const NO_POSE: &str = "Move a joint first: the pose is still the rest pose";
+pub const SELECT_PART: &str = "Select a part in the viewport first";
+pub const MARK_THEN_SELECT: &str = "Mark one part, then select another";
+pub const NO_POSE: &str = "Move a joint first: the pose is still the rest pose";
 
-/// What the panel wants done.
+/// What the docks want done.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PoseAction {
     Rebuild,
@@ -69,6 +86,8 @@ pub enum PoseAction {
     SetPoseNote(usize),
     /// Turn the current pose over, left for right.
     MirrorPose,
+    /// Give one joint's angles, mirrored, to the joint at its mirror image.
+    MirrorJoint(JointId),
     /// Hold a joint at its built angle, or let it go.
     SetLocked(JointId, bool),
     /// Hold one control of a joint at zero.
@@ -95,6 +114,17 @@ pub enum PoseAction {
 /// What an effector can be called. The last is for anything else.
 pub const EFFECTOR_LABELS: [&str; 6] = ["Hand L", "Hand R", "Foot L", "Foot R", "Head", "Target"];
 
+/// When the rig in hand was built, for the Rig dock's meta line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Built {
+    /// The workspace revision it was built from.
+    pub rig_at: u64,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+    /// The saved revision of the document, when the model was the saved one.
+    pub from_revision: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Draft {
     pub selected: Option<JointId>,
@@ -116,7 +146,8 @@ pub struct Draft {
     pub show_candidates: bool,
     /// The kind of joint the next hand-made cut will be.
     pub cut_port: Option<Port>,
-    /// Open the rig review list at the top of the rig panel.
+    /// Asked for from elsewhere (the status bar's health line): open the
+    /// Joint dock on its Review tab.
     pub show_review: bool,
     /// The saved pose under the pointer, shown in the viewport while it is.
     pub hovered_pose: Option<usize>,
@@ -134,1090 +165,365 @@ pub struct Draft {
     /// How far Move by takes the armed effector, in studs: right, up, toward
     /// the front.
     pub ik_nudge: [f32; 3],
-}
-
-/// Everything the panel reads and does not change.
-pub struct Scene<'a> {
-    pub rig: &'a Rig,
-    pub pose: &'a litor_build::rig::Pose,
-    pub library: &'a PoseLibrary,
-    pub edits: &'a RigEdits,
-    /// What is selected in the viewport, if anything.
-    pub selection: Option<litor_model::PartInstanceId>,
-    /// A part's name, for saying what it is held by.
-    pub name_of: &'a dyn Fn(litor_model::PartInstanceId) -> String,
-    /// Parts joined to nothing that a small move would join.
-    pub seatable: usize,
-    /// Parts no library here has. See [`litor_build::import::MissingPart`].
-    pub missing: &'a [litor_build::import::MissingPart],
-    /// A small picture of each saved pose, by name.
-    pub thumbs: &'a std::collections::HashMap<String, egui::TextureId>,
+    /// Which joints the Rig tree lists.
+    pub rig_filter: RigFilter,
+    /// Which tab the Joint dock shows.
+    pub joint_tab: JointTab,
+    /// When the rig in hand was built.
+    pub built: Option<Built>,
+    /// Pick on model: the joint whose pivot the next part clicked sets, and
+    /// the selection revision when it was armed.
+    pub picking: Option<(JointId, u64)>,
+    /// The name typed into Save as new….
+    pub save_as: String,
+    /// The name typed into a pose card's menu to rename it.
+    pub rename: String,
+    /// The Rig tree's rows, and what they were read from: working them out
+    /// asks every joint how sure auto rig is of it, which is not a per-frame
+    /// cost.
+    pub rows: Option<(u64, Vec<rig::RigRow>)>,
 }
 
 /// Which dock is being drawn.
-///
-/// POSE fills both: the rig on the left, the joint on the right. One function
-/// draws both because the two halves read the same [`Scene`] and write the
-/// same [`Draft`] — splitting it into two would mean threading the selected
-/// joint between them by hand, which is the state that is already here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Side {
     Left,
     Right,
 }
 
-pub fn panel(
-    ui: &mut Ui,
-    chrome: &Chrome,
-    draft: &mut Draft,
-    scene: Scene<'_>,
-    side: Side,
-) -> Option<PoseAction> {
-    let Scene { rig, pose, library, edits, selection, name_of, seatable, missing, thumbs } = scene;
-    let mut action = None;
+/// A joint's kind as the docks write it: "Ball", "Hinge", "Click hinge".
+pub fn kind_label(port: Port) -> String {
+    if port.is_ball() {
+        return "Ball".into();
+    }
+    let label = port.label();
+    let mut chars = label.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
 
-    egui::ScrollArea::vertical().id_salt(("litor.pose", side)).show(ui, |ui| {
-        // **The rail puts the rig on one side and the joint on the other.**
-        // Everything up to here is about the model as a whole — what was
-        // found, what is doubtful, what turns. Everything after it is about
-        // one joint. They were one column, which meant scrolling past the
-        // whole rig to reach the angle you came to change.
-        if side == Side::Left {
-            section(ui, "rig");
-            chrome.live(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if kit::button(ui, "Auto-rig")
-                        .tip("Find the joints in the model again")
-                        .clicked()
-                    {
-                        action = Some(PoseAction::Rebuild);
-                    }
-                    if kit::button(ui, "Reset pose").clicked() {
-                        action = Some(PoseAction::ResetAll);
-                    }
-                });
-                ui.label(
-                    RichText::new(format!(
-                        "{} joints · {} segments · {} turned",
-                        rig.joints.len(),
-                        rig.segments.len(),
-                        pose.turned()
-                    ))
-                    .color(super::MUTED)
-                    .size(crate::theme::text::LABEL),
-                );
-
-                // Which piece the whole model hangs from. Every rule for working
-                // that out is a guess, and on a model built an unusual way each of
-                // them can pick wrong — so pointing at the piece settles it.
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(selection.is_some(), kit::Button::new("Hold this part still"))
-                        .tip("Select a part in the viewport, then anchor the model on it")
-                        .disabled_tip(SELECT_PART)
-                        .clicked()
-                    {
-                        action = Some(PoseAction::HoldSelected);
-                    }
-                    if rig.held.is_some() && kit::button(ui, "Release").clicked() {
-                        action = Some(PoseAction::ReleaseHold);
-                    }
-                });
-                let root = rig.roots.first().and_then(|r| rig.segment(*r));
-                let root_parts = root.map_or(0, |s| s.parts.len());
-                let root_name = root
-                    .map(|s| s.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "the biggest piece".into());
-                ui.label(
-                    RichText::new(if rig.held.is_some() {
-                        format!("Held on the part you chose — {root_parts} parts stay put")
-                    } else {
-                        format!("Held on {root_name} — {root_parts} parts stay put")
-                    })
-                    .color(super::MUTED)
-                    .size(crate::theme::text::LABEL),
-                );
-            });
-
-            if rig.joints.is_empty() {
-                super::empty_note(
-                    ui,
-                    "Nothing in this model turns — or nothing this can see turns. \
-                     Joints are found from ball-and-socket, clip-and-bar, hinge, \
-                     click and turntable parts that meet each other.",
-                );
-            }
-
-            section(ui, "joints");
-            chrome.live(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("litor.pose.joints")
-                    .max_height(220.0)
-                    // Its full height even near the bottom of the panel. A
-                    // nested list sized by what is left of the view shrank to
-                    // two rows there, and the panel had nothing more to
-                    // scroll, so the rest of the joints could not be reached.
-                    .min_scrolled_height(220.0)
-                    .show(ui, |ui| {
-                        // In tree order and indented, because a joint's place in
-                        // the chain is what tells you what it will carry: turning
-                        // one turns everything listed under it.
-                        for (id, depth) in rig.joint_tree() {
-                            let Some(joint) = rig.joint(id) else { continue };
-                            let turned = pose.get(id).iter().any(|a| *a != 0.0);
-                            let moves = rig.moved_by(id).len();
-                            // The piece the joint carries, by the name its author
-                            // gave it. "wing · 414 parts" is a thing to look for;
-                            // "ball · 414 parts" is a row in a list.
-                            let carries = rig
-                                .segment(joint.child)
-                                .map(|s| s.name.as_str())
-                                .filter(|n| !n.is_empty())
-                                .unwrap_or(joint.port.label());
-                            let text = format!(
-                                "{carries}{}  ·  {moves} parts{}",
-                                if turned { " *" } else { "" },
-                                if joint.anchored_by_size { "  ?" } else { "" }
-                            );
-                            let label = RichText::new(text)
-                                .size(crate::theme::text::BODY)
-                                .color(if turned { super::ACCENT } else { crate::theme::INK_MUTED });
-                            ui.horizontal(|ui| {
-                                ui.add_space(depth as f32 * 12.0);
-                                if kit::list_item(ui, draft.selected == Some(id), label).clicked() {
-                                    draft.selected = Some(id);
-                                    action = Some(PoseAction::Select(id));
-                                }
-                            });
-                        }
-                    });
-            });
-
-            section(ui, "poses");
-            chrome.live(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(
-                        kit::TextEdit::singleline(&mut draft.pose_name)
-                            .hint_text("Name this pose")
-                            .desired_width(140.0),
-                    );
-                    let can_save = !draft.pose_name.trim().is_empty() && !pose.is_empty();
-                    // A greyed button says why, instead of doing nothing silently.
-                    let why = if pose.is_empty() {
-                        "Turn a joint first: there is nothing to save"
-                    } else {
-                        "Give the pose a name first"
-                    };
-                    if ui
-                        .add_enabled(can_save, kit::Button::new("Save"))
-                        .tip("Stores the angles, not the parts")
-                        .disabled_tip(why)
-                        .clicked()
-                    {
-                        action = Some(PoseAction::SavePose);
-                    }
-                });
-                if pose.is_empty() {
-                    ui.label(RichText::new("Turn a joint to have a pose to save").size(crate::theme::text::LABEL).color(super::MUTED));
-                }
-
-                ui.add_space(2.0);
-                draft.hovered_pose = None;
-                for (index, saved) in library.poses.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        if let Some(texture) = thumbs.get(&saved.name) {
-                            ui.add(egui::Image::new((*texture, egui::vec2(48.0, 27.0))).corner_radius(2.0));
-                        }
-                        let label = format!("{}  ·  {} joints", saved.name, saved.angles.len());
-                        let row = kit::list_item(ui, draft.selected_pose == Some(index), label)
-                            .tip(if saved.note.is_empty() { "Hover to preview, click to apply" } else { &saved.note });
-                        // Pointing at a pose shows it; moving off puts the
-                        // current pose back. Clicking is what keeps it.
-                        if row.hovered() {
-                            draft.hovered_pose = Some(index);
-                        }
-                        if row.clicked() {
-                            draft.selected_pose = Some(index);
-                            action = Some(PoseAction::LoadPose(index));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            kit::menu_button(ui, "···", |ui| {
-                                if ui
-                                    .add_enabled(!draft.pose_name.trim().is_empty(), kit::Button::new("Rename to the typed name"))
-                                    .disabled_tip("Type the new name in the box above first")
-                                    .clicked()
-                                {
-                                    action = Some(PoseAction::RenamePose(index));
-                                    ui.close();
-                                }
-                                if kit::button(ui, "Duplicate").clicked() {
-                                    action = Some(PoseAction::DuplicatePose(index));
-                                    ui.close();
-                                }
-                                if kit::button(ui, "Delete").clicked() {
-                                    action = Some(PoseAction::DeletePose(index));
-                                    ui.close();
-                                }
-                            });
-                        });
-                    });
-                }
-                if let Some(index) = draft.selected_pose
-                    && let Some(saved) = library.poses.get(index)
-                {
-                    if draft.pose_note_for != Some(index) {
-                        draft.pose_note = saved.note.clone();
-                        draft.pose_note_for = Some(index);
-                    }
-                    let note = ui.add(
-                        kit::TextEdit::multiline(&mut draft.pose_note)
-                            .hint_text("A note about this pose")
-                            .desired_rows(2)
-                            .desired_width(f32::INFINITY),
-                    );
-                    if note.lost_focus() && draft.pose_note != saved.note {
-                        action = Some(PoseAction::SetPoseNote(index));
-                    }
-                }
-            });
-            if library.is_empty() {
-                super::empty_note(
-                    ui,
-                    "Turn some joints, give it a name and save. Poses are stored \
-                     with the project and are keyed by the parts a joint is made \
-                     of, so re-rigging the model does not lose them.",
-                );
-            }
-
-            // Review, check, cutting and welding, and why a part is where it
-            // is: the rig's workings, folded away until wanted (UI_STRUCTURE
-            // §4.1 — status and help, not places to go).
-            kit::collapsing(ui, "litor.pose.details", "rig details", false, |ui| {
-                // PRD §18: what came out, in words — how many joints, how many
-                // to trust, how many to look at — and the ones to look at, first.
-                if !rig.joints.is_empty() {
-                    section(ui, "review");
-                    chrome.live(ui, |ui| {
-                        let review = rig.review();
-                        ui.label(
-                            RichText::new(format!(
-                                "{} joints · {} high · {} medium · {} review",
-                                review.joints, review.high, review.medium, review.review
-                            ))
-                            .size(crate::theme::text::LABEL)
-                            .color(if review.review > 0 { super::WARN } else { super::MUTED }),
-                        );
-                        let doubtful: Vec<_> = rig
-                            .joint_tree()
-                            .into_iter()
-                            .filter_map(|(id, _)| rig.joint(id))
-                            .map(|j| (j, j.confidence(rig)))
-                            .filter(|(_, (c, _))| *c != litor_build::rig::Confidence::High)
-                            .collect();
-                        if !doubtful.is_empty() {
-                            let label = if draft.show_review { "Hide the doubtful ones" } else { "Show the doubtful ones" };
-                            if kit::small_button(ui, label).clicked() {
-                                draft.show_review = !draft.show_review;
-                            }
-                        }
-                        if draft.show_review {
-                            // Review first, then medium: the order to look at them in.
-                            let mut doubtful = doubtful;
-                            doubtful.sort_by_key(|(_, (c, _))| std::cmp::Reverse(*c));
-                            for (joint, (level, why)) in doubtful.iter().take(40) {
-                                let carries = rig
-                                    .segment(joint.child)
-                                    .map(|s| s.name.as_str())
-                                    .filter(|n| !n.is_empty())
-                                    .unwrap_or(joint.port.label());
-                                let text = RichText::new(format!("{} · {carries} — {why}", level.label()))
-                                    .size(crate::theme::text::LABEL)
-                                    .color(if *level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED });
-                                if kit::list_item(ui, draft.selected == Some(joint.id), text).clicked() {
-                                    draft.selected = Some(joint.id);
-                                    action = Some(PoseAction::Select(joint.id));
-                                }
-                            }
-                        }
-                    });
-                }
-
-                // What auto-rigging is not sure about. A rig always comes out of a
-                // model; these are the ways it can be worth arguing with, and hiding
-                // them would leave a builder wondering why a piece will not bend.
-                let check = rig.check;
-                if !check.is_clean() || check.doubled > 0 || check.rejected > 0 || check.inferred > 0 || seatable > 0 || check.rehung > 0 || check.unseated > 0 || !missing.is_empty() {
-                    section(ui, "check");
-                    chrome.live(ui, |ui| {
-                        // A part no library has is a hole in the model, and a hole
-                        // among dark parts looks exactly like a part that rendered
-                        // badly. Say it plainly, and mark it in the viewport.
-                        if !missing.is_empty() {
-                            let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
-                            for m in missing {
-                                *kinds.entry(m.designation.as_str()).or_default() += 1;
-                            }
-                            let list: Vec<String> =
-                                kinds.iter().map(|(d, n)| format!("{d} ×{n}")).collect();
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} parts are in no library on this machine — {}. Red boxes in the \
-                                     viewport are where they belong; the rig cannot see them at all.",
-                                    missing.len(),
-                                    list.join(", ")
-                                ))
-                                .color(super::WARN)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        // Parts dropped next to a connection without making it. The
-                        // rig can only guess what holds them; moving them is the
-                        // answer that is not a guess.
-                        if seatable > 0 {
-                            // The button goes under the sentence, not beside it.
-                            // A `horizontal` never wraps, so a complaint and a
-                            // button on one row set the dock's width to the length
-                            // of the complaint — and the dock is 200 by design.
-                            ui.label(
-                                RichText::new(format!(
-                                    "{seatable} parts sit just short of a connection and are \
-                                     held by nothing"
-                                ))
-                                .color(super::WARN)
-                                .size(crate::theme::text::LABEL),
-                            );
-                            if kit::small_button(ui, "Seat them")
-                                .tip(
-                                    "Move each onto the connection its connectors point at, \
-                                     then re-rig",
-                                )
-                                .clicked()
-                            {
-                                action = Some(PoseAction::SeatLoose);
-                            }
-                        }
-                        if check.rehung > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} struts are jointed at both ends and follow the far end — a closed \
-                                     loop like that is not solved, not even by Reach, which pulls one chain",
-                                    check.rehung
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.roots > 1 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} separate pieces — nothing joins them, so each holds still on \
-                                     its own",
-                                    check.roots
-                                ))
-                                .color(super::WARN)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.islands > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} of those have no joint at all: {} parts move with nothing",
-                                    check.islands, check.island_parts
-                                ))
-                                .color(super::WARN)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.welded_shut > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} joints are held shut — both halves are fixed to the same \
-                                     piece, so they cannot turn",
-                                    check.welded_shut
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.loops > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} joints close a loop through three pieces or more. A model is a \
-                                     graph, not a tree — posing walks a tree, so these cannot be offered",
-                                    check.loops
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.locked > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} joints are also held rigidly — studs across a ball, say — so \
-                                     they do not move",
-                                    check.locked
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.rejected > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} joint parts meet a mate without going into it — a socket beside \
-                                     a ball is not a ball in a socket",
-                                    check.rejected
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.unseated > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} balls sit beside their socket rather than in it and are taken \
-                                     as joints anyway — each is the only free ball its socket has",
-                                    check.unseated
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.inferred > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} parts are held by nothing this can confirm and ride on what \
-                                     they touch ({} attachments). The library draws curved slopes and \
-                                     many tiles without connectors",
-                                    check.inferred_parts, check.inferred
-                                ))
-                                .color(super::WARN)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        if check.doubled > 0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} joints join two pieces that are already joined — a hinge line \
-                                     found twice, offered once. Nothing is lost",
-                                    check.doubled
-                                ))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                            );
-                        }
-                    });
-                }
-
-                // Cutting and welding by hand.
-                //
-                // **A joint is an edge, not a part** — so cutting one splits whatever
-                // piece runs through it, and welding one lets two pieces become one.
-                // "Split this body" and "merge those bodies" need no machinery of
-                // their own; they are these two, read from the other end.
-                section(ui, "edit rig");
-                chrome.live(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(selection.is_some(), kit::Button::new("Mark this part"))
-                            .tip("One end of a joint you want to make by hand")
-                            .disabled_tip(SELECT_PART)
-                            .clicked()
-                        {
-                            action = Some(PoseAction::MarkPart);
-                        }
-                        if draft.marked.is_some() && kit::small_button(ui, "Clear").clicked() {
-                            action = Some(PoseAction::ClearMark);
-                        }
-                    });
-
-                    let ready = draft.marked.is_some()
-                        && selection.is_some()
-                        && draft.marked != selection;
-                    let port = draft.cut_port.unwrap_or(Port::Hinge);
-                    kit::ComboBox::from_id_salt("litor.pose.cutport")
-                        .width(ui.available_width())
-                        .selected_text(port.label())
-                        .show_ui(ui, |ui| {
-                            for kind in Port::ALL {
-                                if kit::selectable_label(ui, kind == port, kind.label()).clicked() {
-                                    draft.cut_port = Some(kind);
-                                }
-                            }
-                        });
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(ready, kit::Button::new("Cut here"))
-                            .tip(
-                                "Make a joint between the marked part and the selected one. \
-                                 Whatever piece runs through them falls in two.",
-                            )
-                            .disabled_tip(MARK_THEN_SELECT)
-                            .clicked()
-                        {
-                            action = Some(PoseAction::Cut(port));
-                        }
-                        if ui
-                            .add_enabled(ready, kit::Button::new("Hold together"))
-                            .tip(
-                                "Keep these two in one piece, where nothing this can see joins them",
-                            )
-                            .disabled_tip(MARK_THEN_SELECT)
-                            .clicked()
-                        {
-                            action = Some(PoseAction::Bond);
-                        }
-                    });
-
-                    let corrections =
-                        edits.cuts.len() + edits.welds.len() + edits.bonds.len() + edits.tuning.len();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if draft.marked.is_some() {
-                                "Marked — now select the other part".to_owned()
-                            } else {
-                                format!("{corrections} corrections")
-                            })
-                            .color(super::MUTED)
-                            .size(crate::theme::text::LABEL),
-                        );
-                        if corrections > 0
-                            && kit::small_button(ui, "Forget all")
-                                .tip("Go back to what auto-rigging found")
-                                .clicked()
-                        {
-                            action = Some(PoseAction::ForgetAll);
-                        }
-                    });
-                });
-                super::empty_note(
-                    ui,
-                    "Corrections are kept against the parts, not the joint numbers, \
-                     so re-rigging and saving both keep them.",
-                );
-
-                // Why a part is where it is. A wrong grouping is a relation that
-                // should not have been accepted, or one that was turned down and
-                // should not have been, and the list says which with its numbers.
-                if let Some(part) = selection {
-                    section(ui, "why");
-                    chrome.live(ui, |ui| {
-                        let links = rig.links_of(part);
-                        ui.label(
-                            RichText::new(format!("{} — {} relations", name_of(part), links.len()))
-                                .color(super::MUTED)
-                                .size(crate::theme::text::LABEL),
-                        );
-
-                        // What moves this part. A builder who says "this one is
-                        // fixed to the body" is looking at a part, not at a joint,
-                        // and the joint that carries it is often several parts away
-                        // — the clip at the other end of the flap it sits on.
-                        if let Some(joint) = rig.joint_of_part(part).and_then(|j| rig.joint(j)) {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "moved by a {} joint · {} parts go with it",
-                                        joint.port.label(),
-                                        rig.moved_by(joint.id).len()
-                                    ))
-                                    .color(super::ACCENT)
-                                    .size(crate::theme::text::LABEL),
-                                );
-                                if kit::small_button(ui, "fix")
-                                    .tip("This does not move: weld that joint and re-rig")
-                                    .clicked()
-                                {
-                                    action = Some(PoseAction::WeldPair(litor_build::rig::pair(
-                                        joint.parts.0,
-                                        joint.parts.1,
-                                    )));
-                                }
-                            });
-                        }
-                        if links.is_empty() {
-                            ui.label(
-                                RichText::new("Held by nothing, touching nothing: it moves with nothing")
-                                    .color(super::WARN)
-                                    .size(crate::theme::text::LABEL),
-                            );
-                        }
-                        egui::ScrollArea::vertical()
-                            .id_salt("litor.pose.why")
-                            .max_height(160.0)
-                            .min_scrolled_height(160.0)
-                            .show(ui, |ui| {
-                                for link in links {
-                                    let other = if link.parts.0 == part { link.parts.1 } else { link.parts.0 };
-                                    let color = link_color(link.verdict);
-                                    let depth = link
-                                        .depth
-                                        .map(|d| format!(" · {d:.1} LDU in"))
-                                        .unwrap_or_default();
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} · {} · {}{depth}",
-                                                name_of(other),
-                                                link.kind.label(),
-                                                link.verdict.label()
-                                            ))
-                                            .color(egui::Color32::from_rgb(color[0], color[1], color[2]))
-                                            .size(crate::theme::text::LABEL),
-                                        );
-                                        // What the rig decided, decided differently —
-                                        // from the part a builder is looking at,
-                                        // rather than from a list of seventy joints.
-                                        match link.verdict {
-                                            LinkVerdict::Joint => {
-                                                if kit::small_button(ui, "fix")
-                                                    .tip("These two do not move against each other")
-                                                    .clicked()
-                                                {
-                                                    action = Some(PoseAction::WeldPair(link.parts));
-                                                }
-                                            }
-                                            LinkVerdict::Shallow => {
-                                                if let LinkKind::Port(port) = link.kind
-                                                    && kit::small_button(ui, "turn")
-                                                        .tip("These two do move: make it a joint")
-                                                        .clicked()
-                                                {
-                                                    action = Some(PoseAction::CutPair(link.parts, port));
-                                                }
-                                            }
-                                            _ => {}
-                                        }
-                                    });
-                                }
-                            });
-                    });
-                }
-
-                // Seeing the rig, rather than inferring it from what moves when a
-                // slider is dragged. A wrong grouping is obvious the moment the two
-                // pieces are different colours and impossible to find otherwise.
-                chrome.live(ui, |ui| {
-                    // One to a line. The dock is 200 wide, and a `horizontal`
-                    // that does not fit answers by widening the dock.
-                    kit::checkbox(ui, &mut draft.show_bodies, "Colour the pieces");
-                    kit::checkbox(ui, &mut draft.show_joints, "Show every joint");
-                    kit::checkbox(ui, &mut draft.show_connectors, "Show connectors")
-                        .tip(
-                            "Every stud, tube, pin, axle and hole the library declares, \
-                             where it is and which way it faces",
-                        );
-                    kit::checkbox(ui, &mut draft.show_candidates, "and near misses")
-                        .tip("Pairs that are close but not confirmed");
-                    kit::checkbox(ui, &mut draft.show_links, "Show connections")
-                        .tip(
-                            "Green rigid · dull green touching in one assembly · orange joint · \
-                             yellow locked · red rejected · magenta held by contact alone",
-                        );
-                });
-
-                super::empty_note(ui, "Click a part in the viewport to pick the joint nearest it.");
-            });
-
-            return;
+/// A body's name: what the model's author called it, or its place in the
+/// rig when they did not say.
+pub fn body_name(rig: &Rig, id: litor_build::rig::SegmentId) -> String {
+    let named = rig.segment(id).map(|s| s.name.trim()).filter(|n| !n.is_empty());
+    match named {
+        Some(name) => name.to_owned(),
+        None => {
+            let index = rig.segments.iter().position(|s| s.id == id).unwrap_or(0);
+            format!("Body {}", index + 1)
         }
+    }
+}
 
-        // The right dock opens with what it is about, which is the design's
-        // rule for it: no title strip, just the name of the thing in hand.
-        // The joint's own controls when one is picked; the pose, reach and
-        // library below are about the whole model and are always there.
-        if let Some(selected) = draft.selected.and_then(|id| rig.joint(id)) {
-            let carries = rig
-                .segment(selected.child)
-                .map(|s| s.name.as_str())
-                .filter(|n| !n.is_empty())
-                .unwrap_or(selected.port.label())
-                .to_owned();
-            crate::theme::titled(
-                ui,
-                &carries,
-                &format!("{} parts", rig.moved_by(selected.id).len()),
-                true,
-            );
-            section(ui, "joint");
-            chrome.live(ui, |ui| {
-                let p = selected.pivot;
-                ui.label(
-                    RichText::new(format!(
-                        "{} · pivot {:.0}, {:.0}, {:.0}",
-                        selected.port.label(),
-                        p.x,
-                        p.y,
-                        p.z
-                    ))
-                    .color(super::MUTED)
-                    .size(crate::theme::text::LABEL),
-                );
-                // Normally the socket holds still and the ball swings. When both
-                // halves of a joint share a name and neither says which it is,
-                // the larger side is anchored instead — a guess, and the one most
-                // likely to hold the wrong end of the model.
-                if selected.anchored_by_size {
-                    ui.label(
-                        RichText::new("Neither half says which is the socket — the larger side is held")
-                            .color(super::WARN)
-                            .size(crate::theme::text::LABEL),
-                    );
-                }
-                let (level, why) = selected.confidence(rig);
-                ui.label(
-                    RichText::new(format!("Confidence {} — {why}", level.label()))
-                        .color(if level == litor_build::rig::Confidence::Review { super::WARN } else { super::MUTED })
-                        .size(crate::theme::text::LABEL),
-                );
-                let mut checked = selected.checked;
-                if kit::checkbox(ui, &mut checked, "Looks right")
-                    .tip("Mark this joint as checked; it stops being listed for review")
-                    .changed()
-                {
-                    action = Some(PoseAction::MarkChecked(selected.id, checked));
-                }
+/// A joint's name. The engine names bodies, not joints, so a joint is called
+/// by the body it moves.
+pub fn joint_name(rig: &Rig, joint: &Joint) -> String {
+    format!("{} joint", body_name(rig, joint.child))
+}
 
-                let mut angles = pose.get(selected.id).map(f32::to_degrees);
-                let mut changed = false;
-                // A ball turns three ways; everything else turns about its own
-                // axis, and offering three sliders for one degree of freedom would
-                // be offering two controls that do nothing.
-                // Named for the joint's own frame, because that is what they
-                // turn about: two swings across the stalk and a twist along it.
-                let labels: &[&str] =
-                    if selected.is_ball() { &["Tilt", "Swing", "Twist"] } else { &["Angle"] };
-                if selected.is_ball() {
-                    ui.label(
-                        RichText::new(
-                            "Measured on the part it is bolted to, and drawn on the joint: \
-                             red tilt, green swing, blue twist",
-                        )
-                        .color(super::MUTED)
-                        .size(crate::theme::text::LABEL),
-                    );
-                }
-                for (index, label) in labels.iter().enumerate() {
-                    // A ball's twist is not held to the cone its swing is — see
-                    // [`litor_build::rig::Joint::limits_of`] — so each control
-                    // asks for its own.
-                    let limits = selected.limits_of(index);
-                    let (lo, hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-                    let mut slider = kit::Slider::new(&mut angles[index], lo..=hi)
-                        .suffix("°")
-                        .text(*label);
-                    // A ratcheted joint holds only where it clicks, so the slider
-                    // moves the same way rather than letting go of a value the
-                    // joint will not keep.
-                    if let Some(step) = limits.step {
-                        slider = slider.step_by(step.to_degrees() as f64);
-                    }
-                    changed |= ui.add(slider).changed();
-                }
-                if changed {
-                    action = Some(PoseAction::Turn(selected.id, angles.map(f32::to_radians)));
-                }
-                ui.horizontal(|ui| {
-                    if kit::button(ui, "Straighten").clicked() {
-                        action = Some(PoseAction::ResetJoint(selected.id));
-                    }
-                    let carries = rig
-                        .segment(selected.child)
-                        .map(|s| s.name.clone())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_default();
-                    ui.label(
-                        RichText::new(format!(
-                            "moves {}{} parts",
-                            if carries.is_empty() { String::new() } else { format!("{carries}, ") },
-                            rig.moved_by(selected.id).len()
-                        ))
-                        .color(super::MUTED)
-                        .size(crate::theme::text::LABEL),
-                    );
-                });
-            });
+// ---------------------------------------------------------------------------
+// the rig check
+// ---------------------------------------------------------------------------
 
-            // Where it turns and about what. Auto-rigging derives both from the
-            // parts' geometry, and on an unusual fit it can be wrong in a way
-            // that is obvious in the viewport and impossible to argue with from
-            // a slider — so both are editable, and both are kept.
-            section(ui, "where it turns");
-            chrome.live(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Kind").color(super::MUTED).size(crate::theme::text::LABEL));
-                    kit::ComboBox::from_id_salt("litor.pose.port")
-                        .width(110.0)
-                        .selected_text(selected.port.label())
-                        .show_ui(ui, |ui| {
-                            for kind in Port::ALL {
-                                if kit::selectable_label(ui, kind == selected.port, kind.label())
-                                    .clicked()
-                                {
-                                    action = Some(PoseAction::SetPort(selected.id, kind));
-                                }
-                            }
-                        });
-                });
+/// One line of what auto rig is not sure about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckLine {
+    /// Amber, with an icon: it wants a look. Otherwise a quiet note.
+    pub warn: bool,
+    pub text: String,
+    /// A way to act on it, when there is one.
+    pub action: Option<(&'static str, &'static str, PoseAction)>,
+}
 
-                let mut pivot = selected.pivot;
-                let mut moved = false;
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pivot").color(super::MUTED).size(crate::theme::text::LABEL));
-                    for k in 0..3 {
-                        moved |= ui
-                            .add(kit::DragValue::new(&mut pivot[k]).speed(0.5).suffix(" "))
-                            .changed();
-                    }
-                });
-                if moved {
-                    action = Some(PoseAction::SetPivot(selected.id, pivot));
-                }
-
-                // A ball turns in three axes, so there is no one line to set.
-                if !selected.is_ball() {
-                    let mut axis = selected.axis;
-                    let mut turned = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Axis").color(super::MUTED).size(crate::theme::text::LABEL));
-                        for k in 0..3 {
-                            turned |= ui
-                                .add(
-                                    kit::DragValue::new(&mut axis[k])
-                                        .speed(0.02)
-                                        .range(-1.0..=1.0),
-                                )
-                                .changed();
-                        }
-                    });
-                    if turned && axis.length_squared() > 1e-6 {
-                        action = Some(PoseAction::SetAxis(selected.id, axis.normalize()));
-                    }
-                }
-
-                ui.horizontal(|ui| {
-                    if kit::button(ui, "Does not move")
-                        .tip("Weld this joint shut — the two pieces become one")
-                        .clicked()
-                    {
-                        action = Some(PoseAction::Weld(selected.id));
-                    }
-                    let key = litor_build::rig::pair(selected.parts.0, selected.parts.1);
-                    let tuned = edits.tuning.contains_key(&key)
-                        || edits.cuts.iter().any(|(k, _)| *k == key);
-                    if tuned && kit::button(ui, "Forget my changes").clicked() {
-                        action = Some(PoseAction::Forget(selected.id));
-                    }
-                });
-            });
-
-            section(ui, "limits");
-            chrome.live(ui, |ui| {
-                if selected.is_ball() {
-                    ui.label(
-                        RichText::new("The cone a ball swings in. Its twist is free whatever this says")
-                            .color(super::MUTED)
-                            .size(crate::theme::text::LABEL),
-                    );
-                }
-                let mut limits = selected.limits;
-                let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-                let mut edited = ui
-                    .add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least"))
-                    .changed();
-                edited |= ui
-                    .add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most"))
-                    .changed();
-
-                let mut ratchets = limits.step.is_some();
-                let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
-                ui.horizontal(|ui| {
-                    edited |= kit::checkbox(ui, &mut ratchets, "Clicks every")
-                        .tip("A click hinge holds sixteen positions in a turn")
-                        .changed();
-                    edited |= ui
-                        .add_enabled(
-                            ratchets,
-                            kit::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"),
-                        )
-                        .disabled_tip("Tick Clicks every first")
-                        .changed();
-                });
-                if edited {
-                    limits.min = lo.to_radians();
-                    limits.max = hi.to_radians();
-                    limits.step = ratchets.then(|| step.to_radians());
-                    action = Some(PoseAction::SetLimits(selected.id, limits));
-                }
-                ui.horizontal(|ui| {
-                    if kit::button(ui, format!("Usual for a {}", selected.port.label()))
-                        .clicked()
-                    {
-                        action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
-                    }
-                    if kit::button(ui, "Free").tip("Turns any amount either way").clicked() {
-                        action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
-                    }
-                });
-
-                let mut locked = selected.locked;
-                if kit::checkbox(ui, &mut locked, "Locked")
-                    .tip("Held at its built angle; still a joint, so unlocking gives it back")
-                    .changed()
-                {
-                    action = Some(PoseAction::SetLocked(selected.id, locked));
-                }
-                if selected.is_ball() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Hold").color(super::MUTED).size(crate::theme::text::LABEL));
-                        for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
-                            let mut held = selected.axis_locked[k];
-                            if kit::checkbox(ui, &mut held, name).changed() {
-                                action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
-                            }
-                        }
-                    });
-                    let mut limited = selected.twist.is_some();
-                    let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
-                    let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
-                    let mut edited = kit::checkbox(ui, &mut limited, "Limit the twist").changed();
-                    if limited {
-                        edited |= ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
-                        edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
-                    }
-                    if edited {
-                        let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
-                        action = Some(PoseAction::SetTwist(selected.id, limits));
-                    }
-                }
-            });
-            super::empty_note(
-                ui,
-                "Defaults are conventions, not measurements: the library records \
-                 nothing about how far a joint swings. A click hinge's 22.5° is \
-                 the exception — that is what a click is.",
-            );
-
-        } else {
-            crate::theme::titled(ui, "No joint", "pick one on the left, or click a part", true);
+/// What auto rig is not sure about, as lines. A rig always comes out of a
+/// model; these are the ways it can be worth arguing with, and hiding them
+/// would leave a builder wondering why a piece will not bend.
+pub fn check_lines(rig: &Rig, seatable: usize, missing: &[litor_build::import::MissingPart]) -> Vec<CheckLine> {
+    let check = rig.check;
+    let mut out = Vec::new();
+    let mut line = |warn: bool, text: String| out.push(CheckLine { warn, text, action: None });
+    // A part no library has is a hole in the model, and a hole among dark
+    // parts looks exactly like a part that rendered badly.
+    if !missing.is_empty() {
+        let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+        for m in missing {
+            *kinds.entry(m.designation.as_str()).or_default() += 1;
         }
-
-        // PRD §22: pull a hand or a foot, and let the joints above it work
-        // out the rest.
-        section(ui, "reach");
-        super::hint(ui, "Pull a hand or a foot and the joints above it follow. Name the part first.");
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                kit::ComboBox::from_id_salt("litor.pose.ik.label")
-                    .width(80.0)
-                    .selected_text(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)])
-                    .show_ui(ui, |ui| {
-                        for (i, label) in EFFECTOR_LABELS.iter().enumerate() {
-                            kit::selectable_value(ui, &mut draft.ik_label, i, *label);
-                        }
-                    });
-                if ui
-                    .add_enabled(selection.is_some(), kit::Button::new("Pull by selected"))
-                    .tip("Name the selected part as a hand, a foot or a target to drag")
-                    .disabled_tip(SELECT_PART)
-                    .clicked()
-                {
-                    action = Some(PoseAction::AddEffector(draft.ik_label));
-                }
-            });
-            for (index, effector) in edits.effectors.iter().enumerate() {
-                // Wrapped: name, chain and four buttons do not fit a dock.
-                ui.horizontal_wrapped(|ui| {
-                    let armed = draft.ik_armed == Some(index);
-                    if kit::selectable_label(ui, armed, &effector.label)
-                        .tip("Armed: drag it in the viewport")
-                        .clicked()
-                    {
-                        action = Some(PoseAction::ArmIk(if armed { None } else { Some(index) }));
-                    }
-                    let mut chain = effector.chain;
-                    if ui
-                        .add(kit::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
-                        .tip("How many joints above it may turn")
-                        .changed()
-                    {
-                        action = Some(PoseAction::SetChain(index, chain));
-                    }
-                    if kit::selectable_label(ui, effector.pinned, "pin")
-                        .tip("Held where it is while another is dragged")
-                        .clicked()
-                    {
-                        action = Some(PoseAction::TogglePin(index));
-                    }
-                    if kit::small_button(ui, "Plant").tip("Down (or up) until it stands on the ground").clicked() {
-                        action = Some(PoseAction::Plant(index));
-                    }
-                    if kit::small_button(ui, "Remove").clicked() {
-                        action = Some(PoseAction::RemoveEffector(index));
-                    }
-                });
-            }
-            if let Some(index) = draft.ik_armed.filter(|i| *i < edits.effectors.len()) {
-                ui.horizontal(|ui| {
-                    for (axis, label) in ["X ", "Y ", "Z "].iter().enumerate() {
-                        ui.add(kit::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
-                    }
-                    if kit::small_button(ui, "Move by")
-                        .tip("Move the armed effector this many studs: right, up, toward the front")
-                        .clicked()
-                    {
-                        action = Some(PoseAction::Nudge(index));
-                    }
-                });
-                ui.label(
-                    RichText::new("Drag the armed one; Shift-click a surface to reach for it")
-                        .size(crate::theme::text::LABEL)
-                        .color(super::MUTED),
-                );
-            }
-            if !draft.ik_status.is_empty() {
-                ui.label(RichText::new(&draft.ik_status).size(crate::theme::text::LABEL).color(super::MUTED));
-            }
-        });
-        if edits.effectors.is_empty() {
-            super::empty_note(
-                ui,
-                "Select a hand or a foot in the viewport, name it here, then \
-                 arm it and drag: the joints above it follow, within their limits.",
-            );
-        }
-
-        section(ui, "actions");
-        chrome.live(ui, |ui| {
-            if ui
-                .add_enabled(!pose.is_empty(), kit::Button::new("Mirror left and right"))
-                .tip("Each joint takes the angles of the one at its mirror image")
-                .disabled_tip(NO_POSE)
-                .clicked()
-            {
-                action = Some(PoseAction::MirrorPose);
-            }
-            if ui
-                .add_enabled(!pose.is_empty(), kit::Button::new("Apply to the model"))
-                .tip("Writes the pose into the parts, so it can be saved and exported")
-                .disabled_tip(NO_POSE)
-                .clicked()
-            {
-                action = Some(PoseAction::Bake);
-            }
-        });
-        super::empty_note(
-            ui,
-            "A pose is a way of looking at the build, not a change to it — \
-             until you apply it.",
+        let list: Vec<String> = kinds.iter().map(|(d, n)| format!("{d} ×{n}")).collect();
+        line(
+            true,
+            format!(
+                "{} parts are in no library on this machine — {}. The rig cannot see them.",
+                missing.len(),
+                list.join(", ")
+            ),
         );
-    });
+    }
+    if check.roots > 1 {
+        line(true, format!("{} separate pieces — nothing joins them, so each holds still on its own", check.roots));
+    }
+    if check.islands > 0 {
+        line(true, format!("{} of those have no joint at all: {} parts move with nothing", check.islands, check.island_parts));
+    }
+    if check.inferred > 0 {
+        line(
+            true,
+            format!(
+                "{} parts are held by nothing this can confirm and ride on what they touch ({} attachments)",
+                check.inferred_parts, check.inferred
+            ),
+        );
+    }
+    if check.rehung > 0 {
+        line(false, format!("{} struts are jointed at both ends and follow the far end — a closed loop is not solved", check.rehung));
+    }
+    if check.welded_shut > 0 {
+        line(false, format!("{} joints are held shut — both halves are fixed to the same piece", check.welded_shut));
+    }
+    if check.loops > 0 {
+        line(false, format!("{} joints close a loop through three pieces or more and cannot be offered", check.loops));
+    }
+    if check.locked > 0 {
+        line(false, format!("{} joints are also held rigidly — studs across a ball, say — so they do not move", check.locked));
+    }
+    if check.rejected > 0 {
+        line(false, format!("{} joint parts meet a mate without going into it", check.rejected));
+    }
+    if check.unseated > 0 {
+        line(false, format!("{} balls sit beside their socket and are taken as joints anyway", check.unseated));
+    }
+    if check.doubled > 0 {
+        line(false, format!("{} joints join two pieces that are already joined — offered once", check.doubled));
+    }
+    // Parts dropped next to a connection without making it. The rig can only
+    // guess what holds them; moving them is the answer that is not a guess.
+    if seatable > 0 {
+        out.push(CheckLine {
+            warn: true,
+            text: format!("{seatable} parts sit just short of a connection and are held by nothing"),
+            action: Some(("Seat them", "Move each onto the connection it points at, then run auto rig", PoseAction::SeatLoose)),
+        });
+    }
+    out
+}
 
+// ---------------------------------------------------------------------------
+// why a part is where it is
+// ---------------------------------------------------------------------------
+
+/// What the rig decided about one part, and the way to decide it otherwise.
+///
+/// A wrong grouping is a relation that should not have been accepted, or one
+/// that was turned down and should not have been, and the list says which.
+pub fn why(
+    ui: &mut Ui,
+    rig: &Rig,
+    part: litor_model::PartInstanceId,
+    name_of: &dyn Fn(litor_model::PartInstanceId) -> String,
+) -> Option<PoseAction> {
+    let mut action = None;
+    let links = rig.links_of(part);
+    joint::quiet(ui, &format!("{} · {} relations", name_of(part), links.len()));
+    // What moves this part. A builder who says "this one is fixed to the
+    // body" is looking at a part, not at a joint.
+    if let Some(joint) = rig.joint_of_part(part).and_then(|j| rig.joint(j)) {
+        ui.horizontal_wrapped(|ui| {
+            joint::quiet(
+                ui,
+                &format!("Moved by {} · {} parts go with it", joint_name(rig, joint), rig.moved_by(joint.id).len()),
+            );
+            if kit::small_button(ui, "Fix")
+                .tip("This does not move: weld that joint and run auto rig")
+                .clicked()
+            {
+                action = Some(PoseAction::WeldPair(litor_build::rig::pair(joint.parts.0, joint.parts.1)));
+            }
+        });
+    }
+    if links.is_empty() {
+        joint::quiet(ui, "Held by nothing, touching nothing: it moves with nothing");
+    }
+    egui::ScrollArea::vertical().id_salt("litor.pose.why").max_height(160.0).show(ui, |ui| {
+        for link in links {
+            let other = if link.parts.0 == part { link.parts.1 } else { link.parts.0 };
+            let depth = link.depth.map(|d| format!(" · {d:.1} LDU in")).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("{} · {} · {}{depth}", name_of(other), link.kind.label(), link.verdict.label()))
+                        .color(crate::theme::INK_MUTED)
+                        .size(crate::theme::text::LABEL),
+                );
+                match link.verdict {
+                    LinkVerdict::Joint => {
+                        if kit::small_button(ui, "Fix").tip("These two do not move against each other").clicked() {
+                            action = Some(PoseAction::WeldPair(link.parts));
+                        }
+                    }
+                    LinkVerdict::Shallow => {
+                        if let LinkKind::Port(port) = link.kind
+                            && kit::small_button(ui, "Turn").tip("These two do move: make it a joint").clicked()
+                        {
+                            action = Some(PoseAction::CutPair(link.parts, port));
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        }
+    });
     action
 }
 
-/// The colour a verdict is drawn in, here and in the viewport.
+// ---------------------------------------------------------------------------
+// reach
+// ---------------------------------------------------------------------------
+
+/// PRD §22: pull a hand or a foot, and let the joints above it work out the
+/// rest.
+pub fn reach(ui: &mut Ui, draft: &mut Draft, edits: &RigEdits, has_selection: bool) -> Option<PoseAction> {
+    let mut action = None;
+    joint::quiet(ui, "Pull a hand or a foot and the joints above it follow. Name the part first.");
+    ui.horizontal(|ui| {
+        kit::ComboBox::from_id_salt("litor.pose.ik.label")
+            .width(80.0)
+            .selected_text(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)])
+            .show_ui(ui, |ui| {
+                for (i, label) in EFFECTOR_LABELS.iter().enumerate() {
+                    kit::selectable_value(ui, &mut draft.ik_label, i, *label);
+                }
+            });
+        if ui
+            .add_enabled(has_selection, kit::Button::new("Pull by selected"))
+            .tip("Name the selected part as a hand, a foot or a target to drag")
+            .disabled_tip(SELECT_PART)
+            .clicked()
+        {
+            action = Some(PoseAction::AddEffector(draft.ik_label));
+        }
+    });
+    for (index, effector) in edits.effectors.iter().enumerate() {
+        // Wrapped: name, chain and four buttons do not fit a dock.
+        ui.horizontal_wrapped(|ui| {
+            let armed = draft.ik_armed == Some(index);
+            if kit::selectable_label(ui, armed, &effector.label).tip("Armed: drag it in the viewport").clicked() {
+                action = Some(PoseAction::ArmIk(if armed { None } else { Some(index) }));
+            }
+            let mut chain = effector.chain;
+            if ui
+                .add(kit::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
+                .tip("How many joints above it may turn")
+                .changed()
+            {
+                action = Some(PoseAction::SetChain(index, chain));
+            }
+            if kit::selectable_label(ui, effector.pinned, "Pin").tip("Held where it is while another is dragged").clicked() {
+                action = Some(PoseAction::TogglePin(index));
+            }
+            if kit::small_button(ui, "Plant").tip("Down (or up) until it stands on the ground").clicked() {
+                action = Some(PoseAction::Plant(index));
+            }
+            if kit::small_button(ui, "Remove").clicked() {
+                action = Some(PoseAction::RemoveEffector(index));
+            }
+        });
+    }
+    if let Some(index) = draft.ik_armed.filter(|i| *i < edits.effectors.len()) {
+        ui.horizontal(|ui| {
+            for (axis, label) in ["X ", "Y ", "Z "].iter().enumerate() {
+                ui.add(kit::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
+            }
+            if kit::small_button(ui, "Move by")
+                .tip("Move the armed effector this many studs: right, up, toward the front")
+                .clicked()
+            {
+                action = Some(PoseAction::Nudge(index));
+            }
+        });
+        joint::quiet(ui, "Drag the armed one; Shift-click a surface to reach for it");
+    }
+    if !draft.ik_status.is_empty() {
+        joint::quiet(ui, &draft.ik_status);
+    }
+    action
+}
+
+// ---------------------------------------------------------------------------
+// limits
+// ---------------------------------------------------------------------------
+
+/// How far a joint may turn, edited: the popover behind "Edit limits".
+///
+/// Defaults are conventions, not measurements: the library records nothing
+/// about how far a joint swings. A click hinge's 22.5° is the exception —
+/// that is what a click is.
+pub fn limits_editor(ui: &mut Ui, selected: &Joint) -> Option<PoseAction> {
+    let mut action = None;
+    if selected.is_ball() {
+        joint::quiet(ui, "The cone a ball swings in, for Tilt and Swing.");
+    }
+    let mut limits = selected.limits;
+    let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
+    let mut edited = ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least")).changed();
+    edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most")).changed();
+
+    let mut ratchets = limits.step.is_some();
+    let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
+    ui.horizontal(|ui| {
+        edited |= kit::checkbox(ui, &mut ratchets, "Clicks every")
+            .tip("A click hinge holds sixteen positions in a turn")
+            .changed();
+        edited |= ui
+            .add_enabled(ratchets, kit::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"))
+            .disabled_tip("Tick Clicks every first")
+            .changed();
+    });
+    if edited {
+        limits.min = lo.to_radians();
+        limits.max = hi.to_radians();
+        limits.step = ratchets.then(|| step.to_radians());
+        action = Some(PoseAction::SetLimits(selected.id, limits));
+    }
+    ui.horizontal_wrapped(|ui| {
+        if kit::small_button(ui, format!("Usual for a {}", selected.port.label())).clicked() {
+            action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
+        }
+        if kit::small_button(ui, "Free").tip("Turns any amount either way").clicked() {
+            action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
+        }
+    });
+    if selected.is_ball() {
+        ui.horizontal_wrapped(|ui| {
+            theme_label(ui, "Hold");
+            for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
+                let mut held = selected.axis_locked[k];
+                if kit::checkbox(ui, &mut held, name).changed() {
+                    action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
+                }
+            }
+        });
+        let mut limited = selected.twist.is_some();
+        let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
+        let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
+        let mut edited = kit::checkbox(ui, &mut limited, "Limit the twist").changed();
+        if limited {
+            edited |= ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
+            edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+        }
+        if edited {
+            let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });
+            action = Some(PoseAction::SetTwist(selected.id, limits));
+        }
+    }
+    action
+}
+
+fn theme_label(ui: &mut Ui, text: &str) {
+    crate::theme::label(ui, text);
+}
+
+/// The colour a verdict is drawn in, in the viewport.
 pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> [u8; 3] {
     use litor_build::rig::LinkVerdict;
     match verdict {
@@ -1227,5 +533,18 @@ pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> [u8; 3] {
         LinkVerdict::Shallow => [230, 80, 70],
         LinkVerdict::Inferred => [210, 90, 210],
         LinkVerdict::Touching => [120, 170, 120],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kind_reads_as_a_word_with_a_capital() {
+        assert_eq!(kind_label(Port::Ball), "Ball");
+        assert_eq!(kind_label(Port::Socket), "Ball", "a socket's joint is a ball joint");
+        assert_eq!(kind_label(Port::Click), "Click hinge");
+        assert_eq!(kind_label(Port::Hinge), "Hinge");
     }
 }

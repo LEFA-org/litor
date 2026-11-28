@@ -933,6 +933,11 @@ impl LitorApp {
     /// holds.
     fn bottom_summary(&self) -> String {
         match self.tab {
+            // Open on Steps, the row holds that tab's buttons, and the
+            // strip under it already says where you are.
+            Tab::Build if self.shell.is_open(Tab::Build) && self.shell.chosen(Tab::Build) == BottomTab::Steps => {
+                String::new()
+            }
             Tab::Build => {
                 let model = self.workspace.model();
                 let steps = model.steps();
@@ -960,12 +965,7 @@ impl LitorApp {
 
     fn bottom_tab(&mut self, ui: &mut egui::Ui, which: BottomTab) {
         match which {
-            BottomTab::Steps => {
-                egui::ScrollArea::vertical().id_salt("litor.bottom.steps").show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(480.0));
-                    self.steps_panel(ui);
-                });
-            }
+            BottomTab::Steps => self.steps_tab(ui),
             BottomTab::Revisions => self.revisions_tab(ui),
             BottomTab::Logs => self.logs_tab(ui),
             BottomTab::Poses => self.poses_tab(ui),

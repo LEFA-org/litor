@@ -765,6 +765,11 @@ fn snap_chip_body(ui: &mut Ui, glyph: char, warn: bool, text: &str) {
 impl LitorApp {
     /// Everything over the viewport, for the workspace that is showing.
     pub(super) fn viewport_chrome(&mut self, ctx: &egui::Context, viewport: Rect) {
+        // Playback has its own bar and nothing else (app/steps_panel.rs).
+        if self.playback.is_some() {
+            self.playback_chrome(ctx, viewport);
+            return;
+        }
         let inset = theme::space::XL;
         self.onboarding.anchors.viewport = Some(viewport);
         if self.tab == Tab::Build {
@@ -782,6 +787,7 @@ impl LitorApp {
             if self.preview.is_none() {
                 self.build_option_bar(ctx, viewport);
             }
+            self.step_chip(ctx, viewport);
         }
         if self.tab.is_photo() {
             let mut changed = (false, false);

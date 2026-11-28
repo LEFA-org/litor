@@ -477,6 +477,11 @@ impl LitorApp {
     // -- Selection ----------------------------------------------------------
 
     fn selection_tab(&mut self, ui: &mut egui::Ui) {
+        // The Steps tab open and nothing selected: the step is what to edit.
+        if self.step_inspector_shown() {
+            self.step_inspector(ui);
+            return;
+        }
         let model = self.workspace.model();
         let insts: Vec<PartInstance> = self.selection.iter().filter_map(|id| model.get(id)).cloned().collect();
         if insts.is_empty() {

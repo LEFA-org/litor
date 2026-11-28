@@ -39,6 +39,7 @@ mod p1palette;
 mod p1reference;
 mod p1analyze;
 mod p1steps;
+mod steps_panel;
 mod p1diag;
 pub mod shell;
 mod viewport_chrome;
@@ -279,15 +280,6 @@ enum Shown {
     Solid,
     Ghost,
     Gone,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum StepAction {
-    Add,
-    Remove,
-    MoveUp,
-    MoveDown,
-    Rename(String),
 }
 
 /// What a click in the viewport does.
@@ -553,8 +545,6 @@ pub struct LitorApp {
     /// The note box's text, and which step it belongs to.
     step_note: String,
     step_note_for: Option<StepId>,
-    /// Steps to select between, one-based.
-    step_range: (usize, usize),
     /// A picture of each step reviewed, and the revision it was drawn at.
     step_thumbs: HashMap<StepId, (u64, egui::TextureHandle)>,
     /// Two clicks being taken on a reference image, to calibrate it.
@@ -751,7 +741,6 @@ impl LitorApp {
             playback: None,
             step_note: String::new(),
             step_note_for: None,
-            step_range: (1, 1),
             step_thumbs: HashMap::new(),
             reference_measure: None,
             onboarding: onboarding::Onboarding::default(),
@@ -2156,240 +2145,6 @@ impl LitorApp {
             });
         });
         ui.add_space(2.0);
-    }
-
-    /// The build's steps — checklist §18, and the data every later feature
-    /// reads: instructions, build animation, per-step weight, exploded views.
-    ///
-    /// A step is "which parts have appeared by now", so the panel is a list of
-    /// steps with what each one adds, plus how the model is drawn around the
-    /// one being reviewed.
-    fn steps_panel(&mut self, ui: &mut egui::Ui) {
-        self.panel_header(ui, "steps", ui::settings::Section::Steps);
-
-        self.chrome.live(ui, |ui| {
-            kit::ComboBox::from_id_salt("step_view")
-                .selected_text(RichText::new(self.step_view.label()).size(crate::theme::text::LABEL))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    for view in StepView::ALL {
-                        kit::selectable_value(ui, &mut self.step_view, view, view.label());
-                    }
-                });
-        });
-        ui.add_space(4.0);
-
-        // Read everything the list needs before touching `self` mutably.
-        let steps: Vec<(litor_model::StepId, String, usize)> = self
-            .workspace
-            .model()
-            .steps()
-            .iter()
-            .map(|s| {
-                let count = self.workspace.model().parts_in_step(s.id).count();
-                (s.id, s.name.clone(), count)
-            })
-            .collect();
-        let current = self.current_step;
-
-        // **The open step shows what is in it.** The design draws the step
-        // being worked on as a tinted group with its parts listed inside, and
-        // the rest as plain rows. That is not decoration: a step is "which
-        // parts have appeared by now", and a list of step names never once
-        // said which parts those were.
-        let inside: Vec<String> = self
-            .workspace
-            .model()
-            .parts_in_step(current)
-            .map(|inst| self.catalog.part(inst.part).name.clone())
-            .collect();
-
-        let mut select = None;
-        let show_counts = self.settings.steps.show_part_count;
-        self.chrome.live(ui, |ui| {
-            egui::ScrollArea::vertical().max_height(260.0).min_scrolled_height(260.0).id_salt("steps").show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = theme::space::XS;
-                for (index, (id, name, count)) in steps.iter().enumerate() {
-                    let open = *id == current;
-                    let label = if show_counts {
-                        format!("{}.  {name}  ·  {count}", index + 1)
-                    } else {
-                        format!("{}.  {name}", index + 1)
-                    };
-                    if !open {
-                        if theme::row(ui, &label, None, Some(Icon::ChevronRight), None)
-                            .clicked()
-                        {
-                            select = Some(*id);
-                        }
-                        continue;
-                    }
-                    egui::Frame::NONE
-                        .fill(theme::GROUP)
-                        .corner_radius(theme::radius::CARD)
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = theme::space::SM;
-                            theme::row(
-                                ui,
-                                &label,
-                                Some(theme::SELECTED),
-                                Some(Icon::ChevronDown),
-                                None,
-                            );
-                            for part in &inside {
-                                theme::row(ui, part, None, Some(Icon::Piece), None);
-                            }
-                            if inside.is_empty() {
-                                theme::row(ui, "nothing in this step yet", None, None, None);
-                            }
-                        });
-                }
-            });
-        });
-        if let Some(id) = select {
-            self.go_to_step(id);
-        }
-
-        ui.add_space(4.0);
-        let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
-        let last = steps.len().saturating_sub(1);
-        let mut action: Option<StepAction> = None;
-        self.chrome.live(ui, |ui| {
-            if theme::outlined_button(ui, ultima_egui::icons::PLUS, "add step")
-                .tip("Add a step at the end")
-                .clicked()
-            {
-                action = Some(StepAction::Add);
-            }
-            ui.add_space(theme::space::XS);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(steps.len() > 1, kit::Button::new("Remove"))
-                    .tip("Remove this step — its parts move to the one beside it")
-                    .disabled_tip("A model keeps at least one step")
-                    .clicked()
-                {
-                    action = Some(StepAction::Remove);
-                }
-                if ui
-                    .add_enabled(index > 0, kit::Button::new("Up"))
-                    .tip("Move this step one earlier")
-                    .disabled_tip("Already the first step")
-                    .clicked()
-                {
-                    action = Some(StepAction::MoveUp);
-                }
-                if ui
-                    .add_enabled(index < last, kit::Button::new("Down"))
-                    .tip("Move this step one later")
-                    .disabled_tip("Already the last step")
-                    .clicked()
-                {
-                    action = Some(StepAction::MoveDown);
-                }
-            });
-        });
-
-        ui.add_space(4.0);
-        // The box edits its own copy and hands it over as it goes. Rebuilding
-        // it from the model every frame instead made typing fight the widget.
-        let name_of = |id| {
-            steps
-                .iter()
-                .find(|(step, _, _)| *step == id)
-                .map(|(_, name, _)| name.clone())
-                .unwrap_or_default()
-        };
-        if self.step_name_for != Some(self.current_step) {
-            self.step_name_for = Some(self.current_step);
-            self.step_name = name_of(self.current_step);
-        }
-        self.chrome.live(ui, |ui| {
-            if ui
-                .add(
-                    kit::TextEdit::singleline(&mut self.step_name)
-                        .hint_text("Step name")
-                        .desired_width(f32::INFINITY),
-                )
-                .changed()
-            {
-                action = Some(StepAction::Rename(self.step_name.clone()));
-            }
-        });
-
-        if let Some(action) = action {
-            self.apply_step_action(action);
-        }
-
-        if self.settings.steps.show_cumulative {
-            ui.add_space(6.0);
-            let (parts, weight) = self.totals_through(self.current_step);
-            ui::kv(ui, "Parts so far", &ui::thousands(parts as u64));
-            ui::kv(
-                ui,
-                "Weight so far",
-                &ui::analyze::weight(weight, self.settings.analyze.weight),
-            );
-        }
-
-        if let Some(selected) = self.selection.primary() {
-            ui.add_space(4.0);
-            self.chrome.live(ui, |ui| {
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 22.0],
-                        kit::Button::new("Move selection to this step"),
-                    )
-                    .clicked()
-                {
-                    let step = self.current_step;
-                    if self.workspace.set_part_step(selected, step) {
-                        self.status = "Moved to this step.".into();
-                    }
-                }
-            });
-        }
-
-        self.steps_extra(ui);
-
-        ui::empty_note(
-            ui,
-            "A step records which parts have appeared by then. Instruction \
-             pages are built from this later; the data comes first.",
-        );
-    }
-
-    fn apply_step_action(&mut self, action: StepAction) {
-        let model_steps = self.workspace.model().steps().len();
-        match action {
-            StepAction::Add => {
-                let id = self.workspace.add_step(format!("Step {}", model_steps + 1));
-                self.current_step = id;
-                self.step_name_for = None;
-                self.status = "Step added.".into();
-            }
-            StepAction::Remove => {
-                let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
-                if self.workspace.remove_step(self.current_step) {
-                    let steps = self.workspace.model().steps();
-                    let next = index.min(steps.len() - 1);
-                    self.current_step = steps[next].id;
-                    self.step_name_for = None;
-                    self.status = "Step removed — its parts moved across.".into();
-                }
-            }
-            StepAction::MoveUp | StepAction::MoveDown => {
-                let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
-                let to = match action {
-                    StepAction::MoveUp => index.saturating_sub(1),
-                    _ => index + 1,
-                };
-                if self.workspace.move_step(self.current_step, to) {
-                    self.status = "Step reordered.".into();
-                }
-            }
-            StepAction::Rename(name) => self.workspace.rename_step(self.current_step, name),
-        }
     }
 
     /// Parts and grams up to the end of a step, cached between frames.
@@ -4676,7 +4431,9 @@ impl eframe::App for LitorApp {
         // keep the rig, so the right dock can be about one joint.
         // Left finds, right edits; Analyze has nothing to find, so no left.
         // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
-        if matches!(self.tab, Tab::Build | Tab::Pose | Tab::Photo) && self.settings.viewport.show_context {
+        // Playback shows the model and its bar, and nothing else.
+        let playing = self.playback.is_some();
+        if !playing && matches!(self.tab, Tab::Build | Tab::Pose | Tab::Photo) && self.settings.viewport.show_context {
             let shown = egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -4694,7 +4451,7 @@ impl eframe::App for LitorApp {
             self.onboarding.anchors.left_dock = Some(shown.response.rect);
         }
 
-        if self.settings.viewport.show_inspector {
+        if !playing && self.settings.viewport.show_inspector {
             let shown = egui::Panel::right("litor.right")
                 .resizable(true)
                 .size_range(theme::metric::RIGHT_DOCK..=360.0)
@@ -4710,7 +4467,9 @@ impl eframe::App for LitorApp {
         }
 
         // Under the viewport and between the docks: the workspace's tabs.
-        self.bottom_panel(ui);
+        if !playing {
+            self.bottom_panel(ui);
+        }
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
 
@@ -5079,6 +4838,7 @@ mod tests {
         ("app/left_dock.rs", include_str!("app/left_dock.rs")),
         ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
         ("app/p1steps.rs", include_str!("app/p1steps.rs")),
+        ("app/steps_panel.rs", include_str!("app/steps_panel.rs")),
         ("app/shell.rs", include_str!("app/shell.rs")),
         ("app/inspector.rs", include_str!("app/inspector.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
@@ -5090,6 +4850,7 @@ mod tests {
         ("ui/inspector.rs", include_str!("ui/inspector.rs")),
         ("ui/photo.rs", include_str!("ui/photo.rs")),
         ("ui/pose.rs", include_str!("ui/pose.rs")),
+        ("ui/steps.rs", include_str!("ui/steps.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
         ("ui/help.rs", include_str!("ui/help.rs")),

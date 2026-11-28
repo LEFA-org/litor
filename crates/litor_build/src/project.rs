@@ -43,6 +43,12 @@ pub struct ProjectFile {
     /// What the builder corrected about the rig. Version 7 on.
     #[serde(default, skip_serializing_if = "SavedRigEdits::is_empty")]
     pub rig: SavedRigEdits,
+    /// What the builder decided about connections: candidates rejected and
+    /// connections locked, by part id. Optional and absent when unused, so a
+    /// file from before it loads with no decisions and one without any writes
+    /// the same bytes it did.
+    #[serde(default, skip_serializing_if = "SavedDecisions::is_empty")]
+    pub connections: SavedDecisions,
     /// This document's own identity, for telling two lineages apart. Version 8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc_id: Option<String>,
@@ -114,6 +120,25 @@ impl SavedRigEdits {
             && self.tuning.is_empty()
             && self.root.is_none()
             && self.effectors.is_empty()
+    }
+}
+
+/// The builder's connection decisions, by part id. See
+/// [`crate::decisions`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SavedDecisions {
+    /// `[part a, part b, when]` — a candidate the builder rejected, and the
+    /// Unix second it was rejected at.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected: Vec<(u64, u64, u64)>,
+    /// `[part a, part b]` — a connection the builder locked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<(u64, u64)>,
+}
+
+impl SavedDecisions {
+    pub fn is_empty(&self) -> bool {
+        self.rejected.is_empty() && self.locked.is_empty()
     }
 }
 
@@ -394,6 +419,11 @@ pub fn to_json_full(
                 effectors: edits.effectors.iter().map(|e| (e.part.0, e.label.clone(), e.chain)).collect(),
                 pinned: edits.effectors.iter().filter(|e| e.pinned).map(|e| e.part.0).collect(),
             }
+        },
+        // Sorted already: the decisions are kept in ordered sets.
+        connections: SavedDecisions {
+            rejected: edits.connections.rejected.iter().map(|(&(a, b), &at)| (a.0, b.0, at)).collect(),
+            locked: edits.connections.locked.iter().map(|&(a, b)| (a.0, b.0)).collect(),
         },
         doc_id: None,
         scene,
@@ -680,6 +710,15 @@ pub fn from_json_full(
                 })
             })
             .collect(),
+        connections: crate::decisions::Decisions {
+            rejected: file
+                .connections
+                .rejected
+                .iter()
+                .filter_map(|(a, b, when)| Some((at(a, b)?, *when)))
+                .collect(),
+            locked: file.connections.locked.iter().filter_map(|(a, b)| at(a, b)).collect(),
+        },
     };
     Ok(Loaded {
         model,
@@ -775,6 +814,43 @@ mod tests {
         assert_eq!(loaded.poses[0].angles[0].1, [0.25, 0.0, -0.5]);
 
         let _ = Pose::default();
+    }
+
+    #[test]
+    fn connection_decisions_survive_a_round_trip_and_an_old_file_has_none() {
+        use litor_ldraw::ConnectorKind;
+        let m = model();
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        let mut edits = RigEdits::default();
+        edits.connections.reject(ids[1], ids[0], 1_795_000_000);
+        edits.connections.set_locked(ids[0], ids[1], true);
+
+        let json = to_json_with(&m, "decided", |_| "3001".into(), &PoseLibrary::default(), &edits);
+        assert!(json.contains("\"connections\""), "{json}");
+        let (back, _, _, loaded) = from_json_with(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let back_ids: Vec<_> = back.iter().map(|i| i.id).collect();
+        assert_eq!(loaded.connections.rejected_at(back_ids[0], back_ids[1]), Some(1_795_000_000));
+        assert!(loaded.connections.is_locked(back_ids[1], back_ids[0]), "lock round-trips");
+        assert_eq!(loaded.connections, edits.connections);
+
+        // The loaded rejection still suppresses the candidate: two loose
+        // parts whose stud and tube stop 3 LDU short of each other.
+        let mut index = litor_snap::Index::new();
+        let at = glam::Vec3::new(0.0, 24.0, 0.0);
+        index.insert(litor_snap::Socket::new(back_ids[0], ConnectorKind::Stud, at, glam::Vec3::Y));
+        index.insert(litor_snap::Socket::new(back_ids[1], ConnectorKind::StudTube, at + glam::Vec3::X * 3.0, glam::Vec3::NEG_Y));
+        assert!(!crate::connect::seatings(&index).is_empty(), "offered while nobody has said no");
+        assert!(crate::connect::seatings_except(&index, &loaded.connections).is_empty(), "rejected: not offered");
+        let mut restored = loaded.connections.clone();
+        assert!(restored.restore(back_ids[0], back_ids[1]));
+        assert_eq!(crate::connect::seatings_except(&index, &restored).len(), 2, "restored: offered again");
+
+        // A file from before decisions existed loads with none, and a file
+        // with none writes no `connections` at all.
+        let plain = to_json_with(&m, "plain", |_| "3001".into(), &PoseLibrary::default(), &RigEdits::default());
+        assert!(!plain.contains("connections"));
+        let (_, _, _, old) = from_json_with(&plain, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert!(old.connections.is_empty());
     }
 
     #[test]

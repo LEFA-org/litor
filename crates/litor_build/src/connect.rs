@@ -346,6 +346,12 @@ impl Relation {
         self.confirmed.iter().map(|(_, n)| n).sum()
     }
 
+    /// Joined by studs and nothing else: what can be pulled straight apart.
+    /// See [`crate::Workspace::disconnect_move`].
+    pub fn studs_only(&self) -> bool {
+        !self.confirmed.is_empty() && self.confirmed.iter().all(|(kind, _)| *kind == ConnectorKind::Stud)
+    }
+
     /// One line on why the two parts are, or are not, connected.
     pub fn explain(&self) -> String {
         let mut parts: Vec<String> = self
@@ -482,13 +488,15 @@ pub fn turning_pairs_of(mates: &[Mate]) -> Vec<TurningPair> {
 
 /// A part that is not connected to anything, with the move that would seat
 /// it: the offset from one of its connectors to the mate it stopped short of.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Seating {
     pub part: PartInstanceId,
     /// World LDU to move the part by.
     pub by: glam::Vec3,
     /// How many of its connectors agree on that move.
     pub agreeing: usize,
+    /// The parts whose connectors it would meet, sorted.
+    pub with: Vec<PartInstanceId>,
 }
 
 /// How far off a part may sit and still be seated by moving it.
@@ -505,6 +513,12 @@ pub const SEAT_REACH: f32 = 4.0;
 /// and only where every near mate it has agrees on the same move within a
 /// quarter LDU, so a part between two different answers is left alone.
 pub fn seatings(index: &Index) -> Vec<Seating> {
+    seatings_except(index, &crate::decisions::Decisions::default())
+}
+
+/// The same, leaving out every pair the builder rejected: a part is not
+/// offered a move towards a part it was told does not go with it.
+pub fn seatings_except(index: &Index, decisions: &crate::decisions::Decisions) -> Vec<Seating> {
     use litor_snap::mating::mating;
     use std::collections::HashMap;
 
@@ -514,13 +528,16 @@ pub fn seatings(index: &Index) -> Vec<Seating> {
         .flat_map(|m| [m.male.0, m.female.0])
         .collect();
 
-    let mut moves: HashMap<PartInstanceId, Vec<glam::Vec3>> = HashMap::new();
+    let mut moves: HashMap<PartInstanceId, Vec<(glam::Vec3, PartInstanceId)>> = HashMap::new();
     for (_, socket) in index.iter() {
         if confirmed.contains(&socket.owner) {
             continue;
         }
         for (_, other) in index.near(socket.pos, SEAT_REACH) {
             if other.owner == socket.owner || mating(socket.kind, other.kind).is_none() {
+                continue;
+            }
+            if decisions.is_rejected(socket.owner, other.owner) {
                 continue;
             }
             let alignment = if socket.kind.axis_is_directional() && other.kind.axis_is_directional() {
@@ -535,16 +552,19 @@ pub fn seatings(index: &Index) -> Vec<Seating> {
             if by.length() <= TOLERANCE_LDU {
                 continue; // already close enough to count as mated
             }
-            moves.entry(socket.owner).or_default().push(by);
+            moves.entry(socket.owner).or_default().push((by, other.owner));
         }
     }
 
     let mut out: Vec<Seating> = moves
         .into_iter()
         .filter_map(|(part, list)| {
-            let first = list[0];
-            if list.iter().all(|m| m.distance(first) <= 0.25) {
-                Some(Seating { part, by: first, agreeing: list.len() })
+            let first = list[0].0;
+            if list.iter().all(|(m, _)| m.distance(first) <= 0.25) {
+                let mut with: Vec<PartInstanceId> = list.iter().map(|(_, o)| *o).collect();
+                with.sort_unstable();
+                with.dedup();
+                Some(Seating { part, by: first, agreeing: list.len(), with })
             } else {
                 None
             }
@@ -897,6 +917,24 @@ mod tests {
         let found = mates(&index);
         assert_eq!(found[0].verdict, Verdict::Confirmed);
         assert_eq!(turning_pairs(&index).len(), 1);
+    }
+
+    #[test]
+    fn a_rejected_pair_is_not_offered_as_a_seating() {
+        // A stud 3 LDU short of a tube: near enough to offer, not near
+        // enough to be a connection.
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Stud, Vec3::new(0.0, 24.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::StudTube, Vec3::new(3.0, 24.0, 0.0), Vec3::NEG_Y));
+        let offered = seatings(&index);
+        assert_eq!(offered.len(), 2, "each loose part could move to the other");
+        assert_eq!(offered[0].with, vec![PartInstanceId(2)]);
+
+        let mut decisions = crate::decisions::Decisions::default();
+        decisions.reject(PartInstanceId(2), PartInstanceId(1), 0);
+        assert!(seatings_except(&index, &decisions).is_empty());
+        decisions.restore(PartInstanceId(1), PartInstanceId(2));
+        assert_eq!(seatings_except(&index, &decisions), offered);
     }
 
     #[test]

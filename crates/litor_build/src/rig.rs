@@ -510,6 +510,10 @@ pub struct RigEdits {
     /// Parts named as places to pull the model by — a hand, a foot — for
     /// inverse kinematics. See [`crate::ik`].
     pub effectors: Vec<Effector>,
+    /// What the builder decided about connections: candidates rejected and
+    /// connections locked. Not read by the rig; kept here because these are
+    /// the builder's corrections too, saved and undone with the rest.
+    pub connections: crate::decisions::Decisions,
 }
 
 /// A part named as something to pull the model by.
@@ -532,6 +536,7 @@ impl RigEdits {
             && self.tuning.values().all(JointTuning::is_empty)
             && self.root.is_none()
             && self.effectors.is_empty()
+            && self.connections.is_empty()
     }
 
     /// Cut here: an articulated edge between two parts. Splits whatever body
@@ -583,6 +588,7 @@ impl RigEdits {
             self.root = None;
         }
         self.effectors.retain(|e| present.contains(&e.part));
+        self.connections.retain_parts(present);
     }
 }
 

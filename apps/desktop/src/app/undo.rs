@@ -112,10 +112,19 @@ impl LitorApp {
 
     /// Put the side of the document back to a snapshot.
     fn restore_side(&mut self, state: SideState) {
-        if state.rig_edits != self.rig_edits || state.held != self.held_part {
+        // Connection decisions ride in the rig edits but the rig does not
+        // read them: taking one back must not rebuild the rig.
+        let rig_changed = {
+            let mut theirs = state.rig_edits.clone();
+            theirs.connections = self.rig_edits.connections.clone();
+            theirs != self.rig_edits
+        };
+        if rig_changed || state.held != self.held_part {
             self.rig_edits = state.rig_edits;
             self.held_part = state.held;
             self.rebuild_rig_keeping_selection();
+        } else {
+            self.rig_edits.connections = state.rig_edits.connections;
         }
         self.poses = state.library;
         let (pose, _) = state.pose.apply(&self.rig);

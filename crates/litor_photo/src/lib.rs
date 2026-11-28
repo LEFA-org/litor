@@ -23,7 +23,7 @@ pub mod real;
 
 pub use backdrop::Backdrop;
 pub use camera::{Camera, Projection};
-pub use shot::Shot;
+pub use shot::{Shot, Taken};
 pub use lens::{AspectRatio, ExportSize, ImageFormat, Lens};
 pub use lighting::{Light, LightKind, Lighting, LightingPreset, Role, StudioLight, kelvin_to_linear_rgb};
 

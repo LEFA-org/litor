@@ -6,6 +6,7 @@
 
 pub mod analyze;
 pub mod connect;
+pub mod decisions;
 pub mod demo;
 pub mod rig;
 pub mod edit;
@@ -368,9 +369,16 @@ impl Workspace {
         connect::seatings(&self.sockets)
     }
 
-    /// Move those parts into their connections. Returns how many moved.
-    pub fn seat_loose(&mut self, catalog: &Catalog) -> usize {
-        let moves = self.seatings();
+    /// The same, honouring the builder's decisions: a rejected pair is not
+    /// offered. See [`connect::seatings_except`].
+    pub fn seatings_with(&self, decisions: &decisions::Decisions) -> Vec<connect::Seating> {
+        connect::seatings_except(&self.sockets, decisions)
+    }
+
+    /// Move those parts into their connections, leaving rejected pairs
+    /// alone. Returns how many moved.
+    pub fn seat_loose(&mut self, catalog: &Catalog, decisions: &decisions::Decisions) -> usize {
+        let moves = self.seatings_with(decisions);
         let mut posed = std::collections::HashMap::new();
         for s in &moves {
             if let Some(inst) = self.model.get(s.part) {
@@ -384,6 +392,83 @@ impl Workspace {
         let n = posed.len();
         self.apply_pose(catalog, &posed);
         n
+    }
+
+    /// Move apart: the smallest move, in whole lattice steps along one axis,
+    /// that takes `id` out of `other`. World LDU, or `None` when no move
+    /// within reach does it.
+    ///
+    /// Six directions — a stud at a time across, a plate at a time up and
+    /// down — each walked out until the two boxes no longer overlap. A move
+    /// that leaves the part clear of everything wins over a shorter one that
+    /// runs it into a third part; between equals, up comes first, because
+    /// lifting a part off is what a builder's hand does.
+    pub fn apart_move(&self, catalog: &Catalog, id: PartInstanceId, other: PartInstanceId) -> Option<glam::Vec3> {
+        use litor_model::{LDU_PER_PLATE, LDU_PER_STUD};
+        const REACH: i32 = 24;
+        let inst = self.model.get(id)?;
+        self.model.get(other)?;
+        let extent = catalog.size(inst.part).extent();
+        // Y is up.
+        let steps = [
+            glam::Vec3::new(0.0, LDU_PER_PLATE, 0.0),
+            glam::Vec3::new(0.0, -LDU_PER_PLATE, 0.0),
+            glam::Vec3::new(LDU_PER_STUD, 0.0, 0.0),
+            glam::Vec3::new(-LDU_PER_STUD, 0.0, 0.0),
+            glam::Vec3::new(0.0, 0.0, LDU_PER_STUD),
+            glam::Vec3::new(0.0, 0.0, -LDU_PER_STUD),
+        ];
+        // (blocked by a third part, distance, move)
+        let mut best: Option<(bool, f32, glam::Vec3)> = None;
+        for step in steps {
+            for k in 1..=REACH {
+                let by = step * k as f32;
+                let moved = PartInstance {
+                    placement: litor_model::Placement::from_transform(inst.transform().translated(by)),
+                    ..inst.clone()
+                };
+                let blockers = self.occ.blockers(&moved, extent);
+                if blockers.contains(&other) {
+                    continue;
+                }
+                let candidate = (!blockers.is_empty(), by.length(), by);
+                let better = best.is_none_or(|(b, d, _)| (candidate.0, candidate.1) < (b, d));
+                if better {
+                    best = Some(candidate);
+                }
+                break;
+            }
+        }
+        best.map(|(_, _, by)| by)
+    }
+
+    /// Disconnect: the move that takes `id` off `other` along the studs that
+    /// join them, one lattice step clear. World LDU.
+    ///
+    /// Only for studs. A pin or an axle is joined along its whole length and
+    /// has to be slid out by hand, so for those — and for two parts that are
+    /// not joined, or joined along axes that disagree — this is `None`.
+    pub fn disconnect_move(&self, id: PartInstanceId, other: PartInstanceId) -> Option<glam::Vec3> {
+        use litor_model::{LDU_PER_PLATE, LDU_PER_STUD};
+        use litor_ldraw::ConnectorKind;
+        let joined: Vec<connect::Mate> = connect::mates(&self.sockets)
+            .into_iter()
+            .filter(|m| m.verdict == connect::Verdict::Confirmed)
+            .filter(|m| (m.male.0 == id && m.female.0 == other) || (m.male.0 == other && m.female.0 == id))
+            .collect();
+        if joined.is_empty() || joined.iter().any(|m| m.male.1 != ConnectorKind::Stud) {
+            return None;
+        }
+        // A stud points out of its part: the stud's part backs away against
+        // it, the receiving part away along it.
+        let out = |m: &connect::Mate| if m.male.0 == id { -m.axis } else { m.axis };
+        let first = out(&joined[0]).normalize_or_zero();
+        if first == glam::Vec3::ZERO || joined.iter().any(|m| out(m).normalize_or_zero().dot(first) < connect::MIN_ALIGNMENT) {
+            return None;
+        }
+        // A plate along the height, a stud across.
+        let step = if first.y.abs() >= connect::MIN_ALIGNMENT { LDU_PER_PLATE } else { LDU_PER_STUD };
+        Some(first * step)
     }
 
     /// Work out where this model bends. See [`crate::rig`].
@@ -1264,6 +1349,35 @@ mod tests {
     }
 
     #[test]
+    fn move_apart_ends_without_overlap_in_whole_lattice_steps() {
+        let (mut w, c, brick) = setup();
+        let a = w.add_part(&c, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        w.set_allow_overlap(true);
+        let b = w.add_part(&c, brick, 4, Pos::new(10, 8, 20), Orientation::IDENTITY, first()).unwrap();
+        w.set_allow_overlap(false);
+        assert!(!w.collisions(&c, &Default::default()).is_empty(), "they start overlapping");
+        let depth = w.history().depth();
+
+        let by = w.apart_move(&c, b, a).expect("a move within reach");
+        assert_eq!(by.x % 20.0, 0.0, "{by}");
+        assert_eq!(by.z % 20.0, 0.0, "{by}");
+        assert_eq!(by.y % 8.0, 0.0, "{by}");
+        assert_eq!([by.x != 0.0, by.y != 0.0, by.z != 0.0].iter().filter(|m| **m).count(), 1, "one axis: {by}");
+        // The shortest way out: two plates up clears a brick that went in two
+        // plates from its top, where across would take a whole stud or more.
+        assert_eq!(by, glam::Vec3::new(0.0, 16.0, 0.0));
+
+        let inst = w.model().get(b).unwrap();
+        let to = litor_model::Placement::from_transform(inst.transform().translated(by));
+        w.transform_many(&c, &[(b, to)]).expect("clear of everything");
+        assert_eq!(w.history().depth(), depth + 1, "one undo step");
+        assert!(w.collisions(&c, &Default::default()).is_empty());
+        assert!(w.blockers(&c, brick, w.model().get(b).unwrap().grid().unwrap().0, Orientation::IDENTITY).iter().all(|id| *id == b));
+        assert!(w.undo(&c));
+        assert_eq!(w.model().get(b).unwrap().origin(), glam::Vec3::new(10.0, 8.0, 20.0));
+    }
+
+    #[test]
     fn a_stack_moves_as_one_without_blocking_itself() {
         // Moving them one at a time finds the upper brick blocked by the lower
         // one, which has not moved yet. Every mover comes out of the grid
@@ -1699,6 +1813,30 @@ mod snap_tests {
         w.remove_part(&catalog, id).unwrap();
         w.undo(&catalog);
         assert_eq!(w.sockets().len(), before, "a resurrected part can be built on again");
+    }
+
+    #[test]
+    fn disconnect_lifts_a_brick_off_the_studs_it_sits_on() {
+        let Some(catalog) = library_catalog() else { return };
+        let brick = catalog.find("3001").expect("Brick 2 x 4");
+        let mut w = Workspace::new();
+        let low = w.add_part(&catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        let high = w.add_part(&catalog, brick, 4, Pos::new(0, 24, 0), Orientation::IDENTITY, first()).unwrap();
+        assert!(w.relations().iter().any(|r| r.state == connect::RelationState::Confirmed));
+
+        let up = w.disconnect_move(high, low).expect("studs can be pulled apart");
+        assert_eq!(up, glam::Vec3::new(0.0, 8.0, 0.0), "one plate, upward");
+        assert_eq!(w.disconnect_move(low, high), Some(glam::Vec3::new(0.0, -8.0, 0.0)), "the lower one backs off down");
+
+        let inst = w.model().get(high).unwrap();
+        let to = litor_model::Placement::from_transform(inst.transform().translated(up));
+        w.transform_many(&catalog, &[(high, to)]).expect("nothing above it");
+        assert!(
+            !w.relations().iter().any(|r| r.state == connect::RelationState::Confirmed),
+            "no longer connected"
+        );
+        assert!(w.seatings().iter().all(|s| s.part != high), "and too far off to be offered back");
+        assert_eq!(w.disconnect_move(high, low), None, "nothing joins them now");
     }
 
     #[test]

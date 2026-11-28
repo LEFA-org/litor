@@ -480,6 +480,11 @@ impl LitorApp {
     /// colour and place. Hiding a part is not in it — a shot keeps its own
     /// list of what it hides — so applying a shot does not make the others
     /// look outdated.
+    ///
+    /// Saved with each shot's [`litor_photo::Taken`], so it has to come out
+    /// the same in the next session: parts in id order, named by designation
+    /// rather than catalog index, hashed with FNV-1a rather than the standard
+    /// library's hasher, which promises nothing across builds.
     fn model_digest(&mut self) -> u64 {
         let revision = self.workspace.revision();
         if let Some((at, digest)) = self.photo.digest
@@ -487,60 +492,49 @@ impl LitorApp {
         {
             return digest;
         }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for part in self.workspace.model().iter() {
-            part.id.hash(&mut hasher);
-            part.part.hash(&mut hasher);
-            part.color.hash(&mut hasher);
+        let mut parts: Vec<&litor_model::PartInstance> = self.workspace.model().iter().collect();
+        parts.sort_unstable_by_key(|p| p.id);
+        let mut hash = Fnv::default();
+        for part in parts {
+            hash.write(&part.id.0.to_le_bytes());
+            hash.write(self.catalog.designation(part.part).as_bytes());
+            hash.write(&[0]);
+            hash.write(&part.color.to_le_bytes());
             for col in part.transform().cols {
                 for v in col {
-                    v.to_bits().hash(&mut hasher);
+                    hash.write(&v.to_bits().to_le_bytes());
                 }
             }
         }
-        let digest = hasher.finish();
+        let digest = hash.0;
         self.photo.digest = Some((revision, digest));
         digest
     }
 
-    /// Which shot a record belongs to: its name and everything it holds.
-    fn shot_key(shot: &litor_photo::Shot) -> u64 {
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        format!("{shot:?}").hash(&mut hasher);
-        hasher.finish()
-    }
-
-    /// The record of when shot `index`'s image was made, if it is still
-    /// that shot's: a record outlives nothing it was not made for, so a
-    /// project opened over the list cannot inherit the last one's.
-    fn taken(&self, index: usize) -> Option<Taken> {
-        let shot = self.shots.get(index)?;
-        self.photo.taken.get(index).copied().flatten().filter(|t| t.shot == Self::shot_key(shot))
+    /// The record of when shot `index`'s image was made. It lives in the
+    /// shot, so it is saved with it and follows it wherever it is moved.
+    fn taken(&self, index: usize) -> Option<litor_photo::Taken> {
+        self.shots.get(index)?.taken
     }
 
     /// Shot `index`'s image was made just now, from the model as it is.
     pub(super) fn mark_taken(&mut self, index: usize) {
-        let Some(shot) = self.shots.get(index) else { return };
-        let shot = Self::shot_key(shot);
-        let model = self.model_digest();
-        if self.photo.taken.len() <= index {
-            self.photo.taken.resize(index + 1, None);
+        if index >= self.shots.len() {
+            return;
         }
-        self.photo.taken[index] =
-            Some(Taken { shot, model, revision: self.doc_revision_saved, kept: false });
+        let model = self.model_digest();
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.shots[index].taken = Some(litor_photo::Taken::new(model, self.doc_revision_saved, at));
+        // The record is saved with the shot.
+        self.touched();
     }
 
     /// Whether shot `index`'s saved image is of an older model.
     fn is_outdated(&mut self, index: usize) -> bool {
         let digest = self.model_digest();
-        self.taken(index).is_some_and(|t| t.model != digest)
-    }
-
-    /// Keep a record with its shot after the shot itself was edited.
-    fn rekey(&mut self, index: usize) {
-        if let (Some(shot), Some(Some(taken))) = (self.shots.get(index), self.photo.taken.get_mut(index)) {
-            taken.shot = Self::shot_key(shot);
-        }
+        self.shots.get(index).is_some_and(|s| s.is_outdated(digest))
     }
 
     /// Before the docks draw: line the records up with the shots, follow a
@@ -553,7 +547,6 @@ impl LitorApp {
             self.photo_draft.current = Some(n - 1);
         }
         self.photo.seen_shots = n;
-        self.photo.taken.resize(n, None);
         self.photo_draft.current = self.photo_draft.current.filter(|i| *i < n);
         if self.photo_draft.renaming.is_some_and(|i| i >= n) {
             self.photo_draft.renaming = None;
@@ -611,10 +604,8 @@ impl LitorApp {
     /// Keep the shot-side records in step with a shot action about to run.
     pub(super) fn before_shot_action(&mut self, action: ShotAction) {
         let len = self.shots.len();
-        self.photo.taken.resize(len, None);
         match action {
             ShotAction::Duplicate(i) | ShotAction::Variant(i) if i < len => {
-                self.photo.taken.insert(i + 1, None);
                 self.photo.seen_shots += 1;
                 if let Some(c) = self.photo_draft.current
                     && c > i
@@ -623,7 +614,6 @@ impl LitorApp {
                 }
             }
             ShotAction::Delete(i) if i < len => {
-                self.photo.taken.remove(i);
                 self.photo.seen_shots = self.photo.seen_shots.saturating_sub(1);
                 self.photo_draft.current = match self.photo_draft.current {
                     Some(c) if c == i => None,
@@ -644,7 +634,6 @@ impl LitorApp {
                 self.photo_draft.current = self.shots.len().checked_sub(1);
                 self.photo.seen_shots = self.shots.len();
             }
-            ShotAction::Rename(i) => self.rekey(i),
             _ => {}
         }
     }
@@ -655,12 +644,9 @@ impl LitorApp {
         if from >= len || to > len {
             return;
         }
-        self.photo.taken.resize(len, None);
         let dest = crate::ui::photo::moved_to(from, to);
         let shot = self.shots.remove(from);
         self.shots.insert(dest, shot);
-        let taken = self.photo.taken.remove(from);
-        self.photo.taken.insert(dest, taken);
         // The current shot follows itself, wherever it now is.
         self.photo_draft.current = self.photo_draft.current.map(|c| {
             if c == from {
@@ -681,8 +667,10 @@ impl LitorApp {
     pub(super) fn update_shot(&mut self) {
         let Some(index) = self.photo_draft.current.filter(|i| *i < self.shots.len()) else { return };
         let name = self.shots[index].name.clone();
+        // The image on disk is still the one it was: its record stays.
+        let taken = self.shots[index].taken;
         self.shots[index] = self.current_shot(name.clone());
-        self.rekey(index);
+        self.shots[index].taken = taken;
         self.touched();
         self.status = format!("Updated {name}.");
     }
@@ -758,8 +746,9 @@ impl LitorApp {
     fn outdated_action(&mut self, index: usize, action: OutdatedAction) {
         match action {
             OutdatedAction::Keep => {
-                if let Some(Some(taken)) = self.photo.taken.get_mut(index) {
+                if let Some(taken) = self.shots.get_mut(index).and_then(|s| s.taken.as_mut()) {
                     taken.kept = true;
+                    self.touched();
                 }
             }
             OutdatedAction::Rerender => {
@@ -806,8 +795,28 @@ impl LitorApp {
 fn thumb_key(model: u64, shot: &litor_photo::Shot) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     model.hash(&mut hasher);
-    format!("{shot:?}").hash(&mut hasher);
+    // Not when it was rendered: that changes nothing in the picture.
+    format!("{:?}", litor_photo::Shot { taken: None, ..shot.clone() }).hash(&mut hasher);
     hasher.finish()
+}
+
+/// FNV-1a, 64 bits: a hash that is the same on every build, for numbers
+/// that are saved.
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Fnv {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= u64::from(*b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
 }
 
 /// How many finished renders the queue keeps showing.
@@ -843,25 +852,10 @@ enum RowRef {
     Finished(usize),
 }
 
-/// When a shot's image was made, and of what.
-#[derive(Debug, Clone, Copy)]
-struct Taken {
-    /// The shot it was made for. See [`LitorApp::taken`].
-    shot: u64,
-    /// The model's digest then.
-    model: u64,
-    /// The saved revision then; 0 before the first save.
-    revision: u64,
-    /// Keep old image: the builder has seen it is outdated and keeps it.
-    kept: bool,
-}
-
 /// What PHOTO keeps beside the shots, in the app rather than the document:
 /// it is about images on this Mac, not about the model.
 #[derive(Default)]
 pub struct PhotoState {
-    /// Per shot, in step with `shots`: when its image was made.
-    taken: Vec<Option<Taken>>,
     /// How many shots there were last frame, to notice one being kept.
     seen_shots: usize,
     /// Shot thumbnails, by [`thumb_key`].
@@ -892,6 +886,20 @@ fn today() -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_saved_model_hash_is_fnv_and_the_same_every_build() {
+        // The published FNV-1a test vectors: a digest saved today must read
+        // the same in a build next year.
+        let of = |bytes: &[u8]| {
+            let mut h = super::Fnv::default();
+            h.write(bytes);
+            h.0
+        };
+        assert_eq!(of(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(of(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(of(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
     #[test]
     fn today_is_eight_digits() {
         let t = super::today();

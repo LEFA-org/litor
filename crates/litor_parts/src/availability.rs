@@ -105,7 +105,7 @@ impl CrossReference {
     pub fn default_path() -> Option<std::path::PathBuf> {
         let path = match std::env::var("LITOR_STUDIO_COLORS") {
             Ok(explicit) => std::path::PathBuf::from(explicit),
-            Err(_) => std::path::PathBuf::from(super::STUDIO_COLOR_TABLE),
+            Err(_) => super::studio_color_table(cfg!(windows), &super::host_env),
         };
         path.is_file().then_some(path)
     }

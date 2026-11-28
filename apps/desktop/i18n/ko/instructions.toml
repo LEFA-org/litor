@@ -344,3 +344,5 @@
 "Parts · a manual's parts heading" = "부품"
 "Build · a manual's only section" = "조립"
 "The words printed on the pages: headings and notes Litor writes" = "페이지에 인쇄되는 말이에요: Litor가 쓰는 제목과 안내"
+"Could not show the file — {e}" = "파일을 보여 주지 못했어요 — {e}"
+"Could not open the file — {e}" = "파일을 열지 못했어요 — {e}"

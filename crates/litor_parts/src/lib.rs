@@ -984,12 +984,72 @@ pub fn default_rebrickable_path() -> Option<std::path::PathBuf> {
     find_upward("assets/rebrickable", "elements.csv")
 }
 
+/// The LDraw library to open: `LITOR_LDRAW_PATH`, or `assets/ldraw` from
+/// the working directory upward (see the note above).
+///
+/// Without either, an installed library is looked for where people put one
+/// ([`ldraw_candidates`]) — on Windows only, for now: on the Mac a library
+/// has always been named, by `LITOR_LDRAW_PATH` or Preferences.
 pub fn default_ldraw_path() -> Option<std::path::PathBuf> {
     if let Ok(explicit) = std::env::var("LITOR_LDRAW_PATH") {
         let path = std::path::PathBuf::from(explicit);
         return path.join("parts").is_dir().then_some(path);
     }
-    find_upward("assets/ldraw", "parts")
+    find_upward("assets/ldraw", "parts").or_else(|| {
+        ldraw_candidates(cfg!(windows), &host_env).into_iter().find(|p| p.join("parts").is_dir())
+    })
+}
+
+/// Where an installed LDraw library usually is, most likely first.
+///
+/// On Windows: `%USERPROFILE%\ldraw` (where LDraw's own guides put it),
+/// `C:\LDraw` (the all-in-one installer's), then BrickLink Studio's copy
+/// under Program Files, which is a complete library. Elsewhere nothing: on
+/// macOS a library is named by `LITOR_LDRAW_PATH`, Preferences or
+/// `assets/ldraw`, as it always was. `env` reads the environment, so a test
+/// can hand one in.
+pub fn ldraw_candidates(windows: bool, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Vec<std::path::PathBuf> {
+    use std::path::PathBuf;
+    if !windows {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(profile) = env("USERPROFILE") {
+        out.push(PathBuf::from(profile).join("ldraw"));
+    }
+    out.push(PathBuf::from(r"C:\LDraw"));
+    out.push(studio_dir(windows, env).join("ldraw"));
+    out
+}
+
+/// Where BrickLink Studio is installed: `/Applications/Studio 2.0` on the
+/// Mac, `%ProgramFiles%\Studio 2.0` on Windows (`C:\Program Files` when the
+/// variable is missing).
+pub fn studio_dir(windows: bool, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    use std::path::PathBuf;
+    if windows {
+        let programs = env("ProgramFiles").map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+        programs.join("Studio 2.0")
+    } else {
+        PathBuf::from("/Applications/Studio 2.0")
+    }
+}
+
+/// [`STUDIO_UNOFFICIAL`] on either platform: the same folder under
+/// [`studio_dir`].
+pub fn studio_unofficial(windows: bool, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    studio_dir(windows, env).join("ldraw").join("UnOfficial")
+}
+
+/// [`STUDIO_COLOR_TABLE`] on either platform.
+pub fn studio_color_table(windows: bool, env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> std::path::PathBuf {
+    studio_dir(windows, env).join("data").join("StudioColorDefinition.txt")
+}
+
+/// The process environment, as the functions above read it; an empty
+/// variable is a missing one.
+pub(crate) fn host_env(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key).filter(|v| !v.is_empty())
 }
 
 /// Where Studio keeps the parts LDraw has not certified yet.
@@ -1012,18 +1072,19 @@ pub const STUDIO_COLOR_TABLE: &str = "/Applications/Studio 2.0/data/StudioColorD
 
 /// Extra part libraries to fall back on, in order.
 ///
-/// `LITOR_LDRAW_EXTRA` is a `:`-separated list and replaces the search
+/// `LITOR_LDRAW_EXTRA` is a list written like `PATH` (`:` between folders,
+/// `;` on Windows, where `:` is part of `C:\`) and replaces the search
 /// entirely — including with an empty value, which is how to turn this off.
+/// Otherwise it is Studio's unofficial parts when Studio is installed
+/// ([`studio_unofficial`]).
 pub fn extra_ldraw_paths() -> Vec<std::path::PathBuf> {
-    if let Ok(explicit) = std::env::var("LITOR_LDRAW_EXTRA") {
-        return explicit
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(std::path::PathBuf::from)
+    if let Some(explicit) = std::env::var_os("LITOR_LDRAW_EXTRA") {
+        return std::env::split_paths(&explicit)
+            .filter(|p| !p.as_os_str().is_empty())
             .filter(|p| p.join("parts").is_dir())
             .collect();
     }
-    let studio = std::path::PathBuf::from(STUDIO_UNOFFICIAL);
+    let studio = studio_unofficial(cfg!(windows), &host_env);
     if studio.join("parts").is_dir() { vec![studio] } else { Vec::new() }
 }
 
@@ -1050,6 +1111,44 @@ pub fn find_upward(relative: &str, probe: &str) -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_looks_for_a_library_where_people_install_one() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        let env = |key: &str| match key {
+            "USERPROFILE" => Some(OsString::from(r"C:\Users\a")),
+            "ProgramFiles" => Some(OsString::from(r"D:\Programs")),
+            _ => None,
+        };
+        assert_eq!(
+            ldraw_candidates(true, &env),
+            vec![
+                PathBuf::from(r"C:\Users\a").join("ldraw"),
+                PathBuf::from(r"C:\LDraw"),
+                PathBuf::from(r"D:\Programs").join("Studio 2.0").join("ldraw"),
+            ]
+        );
+        assert_eq!(
+            studio_unofficial(true, &env),
+            PathBuf::from(r"D:\Programs").join("Studio 2.0").join("ldraw").join("UnOfficial")
+        );
+        assert_eq!(
+            studio_color_table(true, &env),
+            PathBuf::from(r"D:\Programs").join("Studio 2.0").join("data").join("StudioColorDefinition.txt")
+        );
+        // No profile, no ProgramFiles: the usual places.
+        let bare = |_: &str| None;
+        assert_eq!(
+            ldraw_candidates(true, &bare),
+            vec![PathBuf::from(r"C:\LDraw"), PathBuf::from(r"C:\Program Files").join("Studio 2.0").join("ldraw")]
+        );
+        // The Mac keeps what it had: Studio's own paths, no guessing at a
+        // primary library.
+        assert!(ldraw_candidates(false, &env).is_empty());
+        assert_eq!(studio_unofficial(false, &env), PathBuf::from(STUDIO_UNOFFICIAL));
+        assert_eq!(studio_color_table(false, &env), PathBuf::from(STUDIO_COLOR_TABLE));
+    }
 
     /// The real library, scanned once for the whole binary.
     ///

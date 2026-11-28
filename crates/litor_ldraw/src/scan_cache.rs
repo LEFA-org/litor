@@ -113,6 +113,9 @@ fn cache_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Caches"))
+    } else if cfg!(windows) {
+        // `%LOCALAPPDATA%`: the machine's own, not the roaming profile's.
+        std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(PathBuf::from)
     } else if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
         Some(PathBuf::from(xdg))
     } else {

@@ -57,6 +57,7 @@ pub enum MenuEntry<T> {
 
 /// Ultima's search field, with the hint for the shortcut at its right end.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, keys: &str) -> egui::Response {
+    let keys = &*crate::i18n::native(keys);
     let response = ui.add(
         ultima_egui::TextInput::new(text)
             .leading_icon(lucide::SEARCH)

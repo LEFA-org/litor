@@ -9,6 +9,8 @@ use litor_desktop::ui::history::{
 };
 
 fn harness<State>(state: State, draw: impl FnMut(&mut egui::Ui, &mut State) + 'static) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .with_context_setup(litor_desktop::theme::apply)

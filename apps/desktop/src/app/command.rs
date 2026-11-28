@@ -33,8 +33,19 @@ impl Shortcut {
         Self { key, command: false, shift: false }
     }
 
-    /// How a menu prints it.
+    /// How a menu prints it, on this platform: "Shift+Cmd+Z" on the Mac,
+    /// "Ctrl+Shift+Z" on Windows.
     pub fn label(self) -> String {
+        self.label_on(crate::i18n::platform())
+    }
+
+    /// How a menu prints it on `platform`.
+    pub fn label_on(self, platform: crate::i18n::Platform) -> String {
+        crate::i18n::native_in(platform, crate::i18n::Lang::En, &self.mac_label()).into_owned()
+    }
+
+    /// The Mac's way of writing it, which the rest are rewritten from.
+    fn mac_label(self) -> String {
         let mut out = String::new();
         if self.shift {
             out.push_str("Shift+");
@@ -324,8 +335,13 @@ impl Command {
         }
     }
 
+    /// The first key, as this platform writes it.
     pub fn shortcut_label(self) -> String {
-        self.shortcuts().first().map(|s| s.label()).unwrap_or_default()
+        self.shortcut_label_on(crate::i18n::platform())
+    }
+
+    pub fn shortcut_label_on(self, platform: crate::i18n::Platform) -> String {
+        self.shortcuts().first().map(|s| s.label_on(platform)).unwrap_or_default()
     }
 
     /// The workspace its key is live in, for the shortcut table's conflict
@@ -594,6 +610,7 @@ impl LitorApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Platform;
 
     #[test]
     fn no_two_commands_share_a_shortcut() {
@@ -614,28 +631,48 @@ mod tests {
         let mods = |command, shift| egui::Modifiers { command, shift, mac_cmd: command, ..Default::default() };
         assert!(redo.matches(egui::Key::Z, mods(true, true)));
         assert!(!redo.matches(egui::Key::Z, mods(true, false)), "Cmd+Z is undo, not redo");
-        assert_eq!(redo.label(), "Shift+Cmd+Z");
+        assert_eq!(redo.label_on(Platform::Mac), "Shift+Cmd+Z");
+        assert_eq!(redo.label_on(Platform::Windows), "Ctrl+Shift+Z");
     }
 
     #[test]
     fn cmd_k_is_the_palette_and_cmd_f_finds_a_part() {
-        assert_eq!(Command::Palette.shortcut_label(), "Cmd+K");
-        assert_eq!(Command::FindParts.shortcut_label(), "Cmd+F");
+        assert_eq!(Command::Palette.shortcut_label_on(Platform::Mac), "Cmd+K");
+        assert_eq!(Command::FindParts.shortcut_label_on(Platform::Mac), "Cmd+F");
         // Plain F frames the model; only Cmd+F goes to the search.
-        assert_eq!(Command::FrameModel.shortcut_label(), "F");
+        assert_eq!(Command::FrameModel.shortcut_label_on(Platform::Mac), "F");
         // From a text box too: the search is a text box.
         assert!(Command::FindParts.is_global());
     }
 
     #[test]
     fn cmd_g_groups_and_shift_cmd_g_ungroups_and_plain_g_stays_the_move_tool() {
-        assert_eq!(Command::Group.shortcut_label(), "Cmd+G");
-        assert_eq!(Command::Ungroup.shortcut_label(), "Shift+Cmd+G");
+        assert_eq!(Command::Group.shortcut_label_on(Platform::Mac), "Cmd+G");
+        assert_eq!(Command::Ungroup.shortcut_label_on(Platform::Mac), "Shift+Cmd+G");
         let plain = egui::Modifiers::default();
         assert!(
             !Command::all().iter().any(|c| c.shortcuts().iter().any(|s| s.matches(egui::Key::G, plain))),
             "G alone picks up Move"
         );
+    }
+
+    #[test]
+    fn windows_and_linux_write_every_key_with_ctrl() {
+        assert_eq!(Command::Palette.shortcut_label_on(Platform::Windows), "Ctrl+K");
+        assert_eq!(Command::Ungroup.shortcut_label_on(Platform::Windows), "Ctrl+Shift+G");
+        assert_eq!(Command::Preferences.shortcut_label_on(Platform::Windows), "Ctrl+,");
+        assert_eq!(Command::FrameModel.shortcut_label_on(Platform::Windows), "F");
+        for platform in [Platform::Windows, Platform::Linux] {
+            for command in Command::all().into_iter().chain([Command::Palette]) {
+                for s in command.shortcuts() {
+                    let label = s.label_on(platform);
+                    assert!(!label.contains("Cmd") && !label.contains("Opt"), "{command:?} is {label} on {platform:?}");
+                    if s.command {
+                        assert!(label.starts_with("Ctrl+"), "{command:?} is {label} on {platform:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

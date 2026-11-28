@@ -13,24 +13,76 @@
 //! on Linux, so the target is either the old file or the new one and never
 //! half of either.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+
+use crate::i18n::Platform;
 
 /// Litor's own folder — preferences, recovery, anything not the user's.
 ///
 /// Lifted out of `settings.rs`, which had the only copy, so that the recovery
 /// files land beside the preferences rather than somewhere else a person has
 /// to be told about.
+///
+/// - macOS: `~/Library/Application Support/Litor`
+/// - Windows: `%APPDATA%\Litor`, or `%USERPROFILE%\AppData\Roaming\Litor`
+///   when `APPDATA` is not set
+/// - Linux and the rest: `$XDG_CONFIG_HOME/litor`, or `~/.config/litor`
 pub fn support_dir() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/Litor")
-    } else {
-        match std::env::var_os("XDG_CONFIG_HOME") {
-            Some(config) => PathBuf::from(config).join("litor"),
-            None => home.join(".config/litor"),
-        }
-    })
+    support_dir_in(Platform::host(), &env)
+}
+
+/// What the process environment says, as [`support_dir_in`] and
+/// [`home_dir_in`] ask for it.
+fn env(key: &str) -> Option<OsString> {
+    std::env::var_os(key).filter(|v| !v.is_empty())
+}
+
+/// [`support_dir`] on `os`, reading the environment through `env`, so a test
+/// can hand in a Windows one on any machine.
+pub fn support_dir_in(os: Platform, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match os {
+        Platform::Mac => Some(home_dir_in(os, env)?.join("Library/Application Support/Litor")),
+        Platform::Windows => match env("APPDATA") {
+            Some(roaming) => Some(PathBuf::from(roaming).join("Litor")),
+            None => Some(home_dir_in(os, env)?.join("AppData").join("Roaming").join("Litor")),
+        },
+        Platform::Linux => match env("XDG_CONFIG_HOME") {
+            Some(config) => Some(PathBuf::from(config).join("litor")),
+            None => Some(home_dir_in(os, env)?.join(".config/litor")),
+        },
+    }
+}
+
+/// The person's home folder: `HOME`, or on Windows — which seldom sets
+/// `HOME` — `USERPROFILE`, then `HOMEDRIVE` with `HOMEPATH`.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_in(Platform::host(), &env)
+}
+
+pub fn home_dir_in(os: Platform, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if os != Platform::Windows {
+        return env("HOME").map(PathBuf::from);
+    }
+    // USERPROFILE first: a `HOME` on Windows is usually a Unix shell's
+    // (`/c/Users/someone`), which no Windows program can open.
+    if let Some(profile) = env("USERPROFILE") {
+        return Some(PathBuf::from(profile));
+    }
+    if let (Some(drive), Some(path)) = (env("HOMEDRIVE"), env("HOMEPATH")) {
+        let mut joined = drive;
+        joined.push(path);
+        return Some(PathBuf::from(joined));
+    }
+    env("HOME").map(PathBuf::from)
+}
+
+/// A path as a person reads it, with the home folder written `~`:
+/// `~/Models/x.litor`, `~\Models\x.litor` on Windows.
+pub fn tilde(path: &str) -> String {
+    let home = home_dir().map(|h| h.to_string_lossy().into_owned());
+    crate::ui::home::short_path(path, home.as_deref())
 }
 
 /// Where an unsaved session is parked while it is still open.
@@ -445,7 +497,15 @@ pub fn reach(path: &Path) -> Reach {
                 (Some(std::path::Component::RootDir), Some(v), Some(_)) if v.as_os_str() == "Volumes"
             );
             let drive: PathBuf = path.components().take(3).collect();
-            if on_volume && !drive.exists() { Reach::DriveMissing } else { Reach::Missing }
+            // Windows: `E:\…` with no `E:\` — a USB stick that is out. (A
+            // prefix only ever parses on Windows.)
+            let letter: PathBuf = path.components().take(2).collect();
+            let on_letter = matches!(path.components().next(), Some(std::path::Component::Prefix(_)));
+            if (on_volume && !drive.exists()) || (on_letter && !letter.exists()) {
+                Reach::DriveMissing
+            } else {
+                Reach::Missing
+            }
         }
     }
 }
@@ -633,6 +693,61 @@ mod tests {
         assert!(list.remove("/nowhere/other.litor"));
         assert!(!list.remove("/nowhere/other.litor"), "already gone");
         assert_eq!(list.files.len(), 1);
+    }
+
+    /// An environment of exactly these variables.
+    fn fake(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<OsString> {
+        move |key| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn preferences_live_where_each_platform_keeps_them() {
+        let mac = fake(&[("HOME", "/Users/a")]);
+        assert_eq!(
+            support_dir_in(Platform::Mac, &mac),
+            Some(PathBuf::from("/Users/a").join("Library/Application Support/Litor"))
+        );
+        let linux = fake(&[("HOME", "/home/a")]);
+        assert_eq!(support_dir_in(Platform::Linux, &linux), Some(PathBuf::from("/home/a/.config/litor")));
+        let xdg = fake(&[("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/cfg")]);
+        assert_eq!(support_dir_in(Platform::Linux, &xdg), Some(PathBuf::from("/cfg/litor")));
+
+        // Windows: APPDATA, with no HOME in sight.
+        let windows = fake(&[("APPDATA", r"C:\Users\a\AppData\Roaming"), ("USERPROFILE", r"C:\Users\a")]);
+        assert_eq!(
+            support_dir_in(Platform::Windows, &windows),
+            Some(PathBuf::from(r"C:\Users\a\AppData\Roaming").join("Litor"))
+        );
+        // No APPDATA: the roaming folder under the profile.
+        let profile = fake(&[("USERPROFILE", r"C:\Users\a")]);
+        assert_eq!(
+            support_dir_in(Platform::Windows, &profile),
+            Some(PathBuf::from(r"C:\Users\a").join("AppData").join("Roaming").join("Litor"))
+        );
+        // Nothing to go on: nowhere, rather than the working directory.
+        assert_eq!(support_dir_in(Platform::Windows, &fake(&[])), None);
+        assert_eq!(support_dir_in(Platform::Mac, &fake(&[])), None);
+    }
+
+    #[test]
+    fn the_home_folder_on_windows_is_the_profile_not_a_shells_home() {
+        let both = fake(&[("HOME", "/c/Users/a"), ("USERPROFILE", r"C:\Users\a")]);
+        assert_eq!(home_dir_in(Platform::Windows, &both), Some(PathBuf::from(r"C:\Users\a")));
+        assert_eq!(home_dir_in(Platform::Mac, &both), Some(PathBuf::from("/c/Users/a")));
+        let split = fake(&[("HOMEDRIVE", "D:"), ("HOMEPATH", r"\Users\a")]);
+        assert_eq!(home_dir_in(Platform::Windows, &split), Some(PathBuf::from(r"D:\Users\a")));
+        assert_eq!(home_dir_in(Platform::Windows, &fake(&[("HOME", "/c/Users/a")])), Some(PathBuf::from("/c/Users/a")));
+    }
+
+    #[test]
+    fn a_windows_path_reads_with_a_tilde_too() {
+        use crate::ui::home::short_path;
+        assert_eq!(short_path(r"C:\Users\a\Models\x.litor", Some(r"C:\Users\a")), r"~\Models\x.litor");
+        assert_eq!(short_path(r"C:\Users\a\Models\x.litor", Some(r"C:\Users\a\")), r"~\Models\x.litor");
+        assert_eq!(short_path(r"C:\Users\ab\x.litor", Some(r"C:\Users\a")), r"C:\Users\ab\x.litor");
+        assert_eq!(short_path("/Users/a/Models/x.litor", Some("/Users/a")), "~/Models/x.litor");
+        assert_eq!(short_path("/Users/a/x.litor", None), "/Users/a/x.litor");
+        assert_eq!(short_path("/Us", Some("/Users/a")), "/Us");
     }
 
     #[test]

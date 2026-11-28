@@ -10,12 +10,20 @@ use litor_desktop::ui::settings::{self, Action, Cell, Diagnostics, Section, View
 use litor_desktop::ui::shortcuts::{self, Scope, ShortcutRow};
 
 fn harness<State>(state: State, draw: impl FnMut(&mut egui::Ui, &mut State) + 'static) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(egui::vec2(1440.0, 900.0))
         .with_context_setup(litor_desktop::theme::apply)
         .build_ui_state(draw, state);
     harness.run();
     harness
+}
+
+/// The app's table, written the Mac way, as the labels below are.
+fn mac_rows() -> Vec<ShortcutRow> {
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
+    shortcuts::rows()
 }
 
 fn has(harness: &Harness<'_, impl Sized>, label: &str) -> bool {
@@ -70,7 +78,7 @@ fn prefs(section: Section, rows: Vec<ShortcutRow>) -> Harness<'static, Prefs> {
 
 #[test]
 fn preferences_list_every_section_and_open_on_the_one_asked_for() {
-    let mut harness = prefs(Section::General, shortcuts::rows());
+    let mut harness = prefs(Section::General, mac_rows());
     assert!(has(&harness, "Preferences"));
     for section in Section::ALL {
         assert!(
@@ -88,12 +96,12 @@ fn preferences_list_every_section_and_open_on_the_one_asked_for() {
 
 #[test]
 fn escape_and_the_close_mark_put_preferences_away() {
-    let mut harness = prefs(Section::Build, shortcuts::rows());
+    let mut harness = prefs(Section::Build, mac_rows());
     harness.key_press(Key::Escape);
     harness.run();
     assert!(!harness.state().window.open);
 
-    let mut harness = prefs(Section::Build, shortcuts::rows());
+    let mut harness = prefs(Section::Build, mac_rows());
     harness.get_by_label("Close").click();
     harness.run();
     assert!(!harness.state().window.open);
@@ -102,14 +110,14 @@ fn escape_and_the_close_mark_put_preferences_away() {
 #[test]
 fn every_page_draws() {
     for section in Section::ALL {
-        let harness = prefs(section, shortcuts::rows());
+        let harness = prefs(section, mac_rows());
         assert!(harness.query_all_by_label(section.label()).count() >= 2, "{} has no title", section.label());
     }
 }
 
 #[test]
 fn input_lists_every_command_key_read_only() {
-    let harness = prefs(Section::Input, shortcuts::rows());
+    let harness = prefs(Section::Input, mac_rows());
     for label in ["Command palette", "Cmd+K", "Save", "Cmd+S", "Undo", "Cmd+Z", "Global"] {
         assert!(has(&harness, label), "{label} is missing");
     }
@@ -136,7 +144,7 @@ fn a_shared_key_in_overlapping_scopes_is_a_conflict() {
 
 #[test]
 fn input_filters_by_words_and_by_workspace() {
-    let mut harness = prefs(Section::Input, shortcuts::rows());
+    let mut harness = prefs(Section::Input, mac_rows());
     harness.state_mut().window.query = "palette".into();
     harness.run();
     assert!(has(&harness, "Command palette"));
@@ -151,7 +159,7 @@ fn input_filters_by_words_and_by_workspace() {
 
 #[test]
 fn advanced_has_the_switch_the_card_and_the_privacy_rows() {
-    let mut harness = prefs(Section::Advanced, shortcuts::rows());
+    let mut harness = prefs(Section::Advanced, mac_rows());
     for label in [
         "Diagnostics · Gao Icarus",
         "361 draw calls · 874,562 triangles",
@@ -178,7 +186,7 @@ fn advanced_has_the_switch_the_card_and_the_privacy_rows() {
 
 #[test]
 fn files_sets_autosave_and_asks_for_the_rest() {
-    let mut harness = prefs(Section::Files, shortcuts::rows());
+    let mut harness = prefs(Section::Files, mac_rows());
     for label in ["Projects folder", "Autosave", "Keep revisions for", "Scene and thumbnail cache", "1.2 GB · rebuilt when needed", "LDraw library"] {
         assert!(has(&harness, label), "{label} is missing");
     }
@@ -199,7 +207,7 @@ fn files_sets_autosave_and_asks_for_the_rest() {
 
 #[test]
 fn integrations_say_lefa_is_not_connected_yet() {
-    let harness = prefs(Section::Integrations, shortcuts::rows());
+    let harness = prefs(Section::Integrations, mac_rows());
     assert!(has(&harness, "LEFA · Not connected"));
     assert!(harness.get_by_label("Connect").accesskit_node().is_disabled());
 }

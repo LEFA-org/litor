@@ -198,7 +198,7 @@ impl LitorApp {
         let recovery = self.recovery_card();
         let first_launch = !self.settings.general.seen_welcome;
         let sample_blocked = self.loading.is_some().then(|| t("Reading the part library…"));
-        let home_dir = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+        let home_dir = crate::storage::home_dir().map(|h| h.to_string_lossy().into_owned());
         let view = page::View {
             first_launch,
             recent: self.home.recent.files.iter().zip(self.home.reach.iter().copied()).collect(),
@@ -335,13 +335,7 @@ impl LitorApp {
     }
 
     fn show_in_finder(&mut self, path: &str) {
-        let shown = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg("-R").arg(path).spawn()
-        } else {
-            let folder = Path::new(path).parent().unwrap_or(Path::new("/"));
-            std::process::Command::new("xdg-open").arg(folder).spawn()
-        };
-        if let Err(e) = shown {
+        if let Err(e) = crate::reveal::reveal(Path::new(path)) {
             self.status = tf("Could not show the file — {e}", &[("e", &e)]);
         }
     }

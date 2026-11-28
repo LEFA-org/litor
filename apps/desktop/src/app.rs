@@ -110,15 +110,6 @@ impl Tab {
         }
     }
 
-    /// The panel title, which the design sets in lower case.
-    fn title(self) -> &'static str {
-        match self {
-            Self::Build => "build",
-            Self::Pose => "pose",
-            Self::Analyze => "analyze",
-            Self::Photo => "photo",
-        }
-    }
 }
 
 /// How the model is drawn while a step is open.
@@ -932,34 +923,6 @@ impl LitorApp {
     //
     // The title bar, the rail, the status bar and the bottom panel are the
     // shell's: see `app/shell.rs`.
-
-    /// A dock's title strip: the name of the mode, and a hairline under it.
-    ///
-    /// Only the left dock carries it. Two titles down the two edges would be
-    /// the same word twice, and the right dock's first line already names
-    /// what it is about — the selected part, or the group being posed.
-    fn dock_title(&mut self, ui: &mut egui::Ui, title: &str) {
-        ui.horizontal(|ui| {
-            ui.set_height(theme::metric::PANEL_HEADER - 1.0);
-            ui.add_space(theme::space::MD);
-            ui.label(
-                RichText::new(title).size(theme::text::TITLE).color(theme::INK_BRIGHT),
-            );
-        });
-        theme::hairline(ui);
-    }
-
-    /// The 8 px inset every section of a dock sits inside.
-    ///
-    /// The panel frame itself has no margin, because a hairline has to run
-    /// the full width of the dock — an inset frame would stop it short of
-    /// both edges and it would read as an underline rather than a division.
-    fn dock_section<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        egui::Frame::NONE
-            .inner_margin(egui::Margin::same(theme::space::MD as i8))
-            .show(ui, add)
-            .inner
-    }
 
     /// File / Edit / View.
     ///
@@ -2116,28 +2079,6 @@ impl LitorApp {
         if let Some(code) = pick_color {
             self.choose_color(code);
         }
-    }
-
-    /// A panel heading with a way into the preferences that shape it.
-    ///
-    /// The settings a panel obeys are not on the panel: `litor_settings_ui_
-    /// refactor.md` §33. This is the door between them, so nobody has to go
-    /// hunting through nine sections for the one that changes what they are
-    /// looking at.
-    fn panel_header(&mut self, ui: &mut egui::Ui, title: &str, section: ui::settings::Section) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(title).color(MUTED).size(theme::text::LABEL));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if kit::small_button(ui, "Settings")
-                    .tip("Preferences for this panel")
-                    .clicked()
-                {
-                    self.settings_window.open = true;
-                    self.settings_window.section = section;
-                }
-            });
-        });
-        ui.add_space(2.0);
     }
 
     /// Parts and grams up to the end of a step, cached between frames.

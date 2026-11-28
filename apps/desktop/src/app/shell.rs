@@ -1143,41 +1143,6 @@ impl LitorApp {
     }
 }
 
-/// A card in a strip: a picture if there is one, a name, a line under it.
-/// The chosen one has the orange edge.
-fn card(ui: &mut egui::Ui, title: &str, under: &str, thumb: Option<egui::TextureId>, on: bool) -> egui::Response {
-    let size = vec2(184.0, 64.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-    let edge = if on { theme::ACCENT } else { theme::HAIRLINE };
-    ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-    let inner = rect.shrink(theme::space::MD);
-    let mut left = inner.left();
-    if let Some(texture) = thumb {
-        let picture = Rect::from_min_size(inner.min, vec2(inner.height() * 16.0 / 9.0, inner.height()));
-        egui::Image::new((texture, picture.size()))
-            .corner_radius(theme::radius::SWATCH)
-            .paint_at(ui, picture);
-        left = picture.right() + theme::space::MD;
-    }
-    let width = (inner.right() - left).max(0.0);
-    let title_g = theme::fitted(ui, title, width, theme::INK);
-    let under_g = ui.painter().layout_no_wrap(under.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
-    let top = inner.center().y - (title_g.size().y + under_g.size().y + theme::space::XXS) / 2.0;
-    let title_h = title_g.size().y;
-    ui.painter().galley(egui::pos2(left, top), title_g, theme::INK);
-    ui.painter().with_clip_rect(Rect::from_min_max(egui::pos2(left, inner.top()), inner.max)).galley(
-        egui::pos2(left, top + title_h + theme::space::XXS),
-        under_g,
-        theme::INK_MUTED,
-    );
-    if response.has_focus() {
-        ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
-    }
-    name(&response, egui::Role::Button, title, on);
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

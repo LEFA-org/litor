@@ -598,28 +598,65 @@ fn connections_are_grouped_and_never_merged() {
             title: "Plate 2 x 2  #P-0150".into(),
             meta: "Overlaps by up to 1.6 LDU".into(),
             other: Some(PartInstanceId(150)),
-            action: None,
+            actions: vec![dock::RowButton::new(
+                "Move apart",
+                "Nudge it out",
+                dock::ConnectionAction::MoveApart(PartInstanceId(142), PartInstanceId(150)),
+            )],
+            locked: false,
         },
         dock::ConnectionRow {
             relation: dock::Relation::Connected,
             title: "Brick 2 x 4  #P-0131".into(),
             meta: "4 stud".into(),
             other: Some(PartInstanceId(131)),
-            action: None,
+            actions: vec![
+                dock::RowButton::new(
+                    "Unlock",
+                    "Unlock it",
+                    dock::ConnectionAction::Lock(PartInstanceId(142), PartInstanceId(131), false),
+                ),
+                dock::RowButton::unavailable(
+                    "Disconnect",
+                    "Locked — unlock it first",
+                    dock::ConnectionAction::Disconnect(PartInstanceId(142), PartInstanceId(131)),
+                ),
+            ],
+            locked: true,
         },
         dock::ConnectionRow {
             relation: dock::Relation::ToReview,
-            title: "Not joined yet".into(),
-            meta: "Its connectors stop 0.8 LDU short of a mate".into(),
-            other: None,
-            action: Some((
-                "Connect",
-                "Move it".into(),
-                dock::ConnectionAction::Seat(PartInstanceId(142), [0.0, 0.8, 0.0]),
-            )),
+            title: "Plate 2 x 2  #P-0151".into(),
+            meta: "Candidate · connectors stop 0.8 LDU short".into(),
+            other: Some(PartInstanceId(151)),
+            actions: vec![
+                dock::RowButton::new(
+                    "Connect",
+                    "Move it",
+                    dock::ConnectionAction::Seat(PartInstanceId(142), [0.0, 0.8, 0.0]),
+                ),
+                dock::RowButton::new(
+                    "Reject",
+                    "Stop suggesting it",
+                    dock::ConnectionAction::Reject(PartInstanceId(142), PartInstanceId(151)),
+                ),
+            ],
+            locked: false,
+        },
+        dock::ConnectionRow {
+            relation: dock::Relation::Rejected,
+            title: "Tile 1 x 2  #P-0160".into(),
+            meta: dock::rejected_on(1_795_867_200),
+            other: Some(PartInstanceId(160)),
+            actions: vec![dock::RowButton::new(
+                "Restore",
+                "Suggest it again",
+                dock::ConnectionAction::Restore(PartInstanceId(142), PartInstanceId(160)),
+            )],
+            locked: false,
         },
     ];
-    let mut harness = themed().build_ui_state(
+    let mut harness = themed().with_size(egui::vec2(400.0, 1100.0)).build_ui_state(
         move |ui, out: &mut Vec<dock::ConnectionAction>| {
             ui.set_max_width(DOCK_CONTENT);
             if let Some(a) = dock::connections(ui, &rows) {
@@ -629,17 +666,48 @@ fn connections_are_grouped_and_never_merged() {
         Vec::new(),
     );
     harness.run();
-    for heading in ["To review", "Connected", "Collision"] {
+    for heading in ["To review", "Connected", "Collision", "Rejected"] {
         assert!(harness.query_by_label(heading).is_some(), "no {heading} group");
     }
     for absent in ["Contact only", "Near, not connected"] {
         assert!(harness.query_by_label(absent).is_none(), "an empty group, {absent}, is drawn");
     }
     assert!(harness.query_by_label_contains("neither holds parts together").is_some());
+    assert!(harness.query_by_label("You rejected this on 28 Nov 2026").is_some());
 
     harness.get_by_label("Connect").click();
     harness.run();
     assert!(matches!(harness.state().last(), Some(dock::ConnectionAction::Seat(PartInstanceId(142), _))));
+    harness.get_by_label("Reject").click();
+    harness.run();
+    assert_eq!(
+        harness.state().last(),
+        Some(&dock::ConnectionAction::Reject(PartInstanceId(142), PartInstanceId(151)))
+    );
+    harness.get_by_label("Restore").click();
+    harness.run();
+    assert_eq!(
+        harness.state().last(),
+        Some(&dock::ConnectionAction::Restore(PartInstanceId(142), PartInstanceId(160)))
+    );
+    harness.get_by_label("Unlock").click();
+    harness.run();
+    assert_eq!(
+        harness.state().last(),
+        Some(&dock::ConnectionAction::Lock(PartInstanceId(142), PartInstanceId(131), false))
+    );
+    // A locked connection cannot be taken apart: the button is there, and
+    // says why it does nothing.
+    let clicks = harness.state().len();
+    harness.get_by_label("Disconnect").click();
+    harness.run();
+    assert_eq!(harness.state().len(), clicks, "a locked connection was disconnected");
+    harness.get_by_label("Move apart").click();
+    harness.run();
+    assert_eq!(
+        harness.state().last(),
+        Some(&dock::ConnectionAction::MoveApart(PartInstanceId(142), PartInstanceId(150)))
+    );
     harness.get_by_label("Select Brick 2 x 4  #P-0131").click();
     harness.run();
     assert_eq!(harness.state().last(), Some(&dock::ConnectionAction::Select(PartInstanceId(131))));

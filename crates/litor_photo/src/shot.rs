@@ -35,11 +35,49 @@ pub struct Shot {
     /// The stage it was taken on: every instance, its pose and its colours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stage: Option<crate::stage::Stage>,
+    /// When its image was last made, and of what model. Absent until the
+    /// shot is first rendered or photographed, and in files from before it
+    /// was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Taken>,
+}
+
+/// When a shot's image was made, and of what.
+///
+/// The model is named by a hash of its content, handed in by the caller as a
+/// plain number: this crate cannot see the build (§15) and does not need to.
+/// A shot whose record names a different hash than the model has now was
+/// taken of an older model, which is all "outdated" means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    /// The model's content hash then.
+    pub model: u64,
+    /// The document's saved revision then; 0 before its first save.
+    #[serde(default)]
+    pub revision: u64,
+    /// When, in Unix seconds.
+    #[serde(default)]
+    pub at: u64,
+    /// The builder saw it was outdated and kept the old image.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+}
+
+impl Taken {
+    pub fn new(model: u64, revision: u64, at: u64) -> Self {
+        Self { model, revision, at, kept: false }
+    }
 }
 
 impl Shot {
     pub fn new(name: impl Into<String>, scene: Scene) -> Self {
-        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new(), stage: None }
+        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new(), stage: None, taken: None }
+    }
+
+    /// Whether its image is of a model other than the one hashing to `model`
+    /// now. A shot never rendered is not outdated: it has no image.
+    pub fn is_outdated(&self, model: u64) -> bool {
+        self.taken.is_some_and(|t| t.model != model)
     }
 
     /// Sorted, so two saves of one shot write the same bytes.
@@ -62,16 +100,48 @@ mod tests {
             pose: vec![((PartInstanceId(3), PartInstanceId(1)), [0.1, 0.2, 0.3])],
             hidden: vec![PartInstanceId(7)],
             stage: None,
+            taken: None,
         };
         let json = serde_json::to_string(&shot).expect("writes");
+        assert!(!json.contains("taken"), "never rendered: nothing written");
         let back: Shot = serde_json::from_str(&json).expect("reads");
         assert_eq!(back, shot);
     }
 
     #[test]
+    fn when_a_shot_was_taken_survives_serialisation() {
+        let mut shot = Shot::new("hero", Scene::default());
+        shot.taken = Some(Taken::new(0xdead_beef_cafe_f00d, 14, 1_795_000_000));
+        let json = serde_json::to_string(&shot).expect("writes");
+        let back: Shot = serde_json::from_str(&json).expect("reads");
+        assert_eq!(back, shot);
+        assert!(!back.is_outdated(0xdead_beef_cafe_f00d));
+        assert!(back.is_outdated(1), "the model changed since");
+
+        let mut kept = shot.clone();
+        kept.taken.as_mut().unwrap().kept = true;
+        let back: Shot = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        assert!(back.taken.unwrap().kept);
+    }
+
+    #[test]
+    fn a_shot_from_before_the_record_loads_without_one() {
+        let mut old = serde_json::to_value(Shot::new("old", Scene::default())).expect("writes");
+        old.as_object_mut().unwrap().remove("taken");
+        let back: Shot = serde_json::from_value(old).expect("an old shot still reads");
+        assert_eq!(back.taken, None);
+        assert!(!back.is_outdated(42), "no image, nothing outdated");
+        // A record written with only the hash, as a minimal writer would.
+        let mut partial = serde_json::to_value(Shot::new("p", Scene::default())).unwrap();
+        partial.as_object_mut().unwrap().insert("taken".into(), serde_json::json!({ "model": 7 }));
+        let back: Shot = serde_json::from_value(partial).unwrap();
+        assert_eq!(back.taken, Some(Taken::new(7, 0, 0)));
+    }
+
+    #[test]
     fn sorting_a_shot_is_stable() {
         let make = |pose: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>| {
-            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![], stage: None }.sorted()
+            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![], stage: None, taken: None }.sorted()
         };
         let a = make(vec![
             ((PartInstanceId(5), PartInstanceId(2)), [0.0; 3]),

@@ -7,7 +7,8 @@
 //! * **Selection** — what the selection is and where it sits.
 //! * **Connections** — how the selected part relates to the parts around it,
 //!   in the engine's own terms: joined through connectors, only touching, or
-//!   overlapping. Those three are never merged.
+//!   overlapping. Those three are never merged. Beside them, what the builder
+//!   decided: candidates rejected, connections locked.
 //!
 //! This file draws; `app/inspector.rs` decides what is in it and acts on what
 //! comes back. Nothing here reads the model, so every piece can be driven
@@ -863,8 +864,9 @@ pub fn footer(ui: &mut Ui, duplicate: Option<&str>, delete: Option<&str>) -> Opt
 // Connections
 // ---------------------------------------------------------------------------
 
-/// The relations a part can have, as `litor_build` works them out. Never
-/// merged: only [`Relation::Connected`] holds parts together.
+/// The relations a part can have: four as `litor_build` works them out, and
+/// one the builder decided. Never merged: only [`Relation::Connected`] holds
+/// parts together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Relation {
     /// Joined to nothing, with connectors stopping just short of a mate: a
@@ -872,17 +874,19 @@ pub enum Relation {
     ToReview,
     /// Joined through connectors (`connect::RelationState::Confirmed`).
     Connected,
-    /// Touching, with no connector between them (the rig's contact links).
+    /// Touching, with no connector holding them: the rig's contact links, and
+    /// connectors close together that the engine turned down — lying side by
+    /// side, or already taken (`connect::RelationState::Rejected`).
     Contact,
     /// Overlapping (`Workspace::collisions`).
     Collision,
-    /// Connectors close together that the engine turned down: lying side by
-    /// side, or already taken (`connect::RelationState::Rejected`).
-    NotConnected,
+    /// A candidate the builder said no to (`decisions::Decisions`). Kept so
+    /// it is not suggested again.
+    Rejected,
 }
 
 impl Relation {
-    pub const ALL: [Self; 5] = [Self::ToReview, Self::Connected, Self::Contact, Self::Collision, Self::NotConnected];
+    pub const ALL: [Self; 5] = [Self::ToReview, Self::Connected, Self::Contact, Self::Collision, Self::Rejected];
 
     pub fn heading(self) -> &'static str {
         match self {
@@ -890,7 +894,7 @@ impl Relation {
             Self::Connected => "Connected",
             Self::Contact => "Contact only",
             Self::Collision => "Collision",
-            Self::NotConnected => "Near, not connected",
+            Self::Rejected => "Rejected",
         }
     }
 
@@ -900,7 +904,7 @@ impl Relation {
             Self::Connected => lucide::LINK,
             Self::Contact => lucide::CIRCLE_DOT,
             Self::Collision => lucide::SHIELD_ALERT,
-            Self::NotConnected => lucide::CIRCLE_OFF,
+            Self::Rejected => lucide::BAN,
         }
     }
 
@@ -922,6 +926,37 @@ pub enum ConnectionAction {
     Select(PartInstanceId),
     /// Move a part by this much, world LDU, so its connectors meet.
     Seat(PartInstanceId, [f32; 3]),
+    /// No: these two do not go together. Stop suggesting it.
+    Reject(PartInstanceId, PartInstanceId),
+    /// Take a rejection back.
+    Restore(PartInstanceId, PartInstanceId),
+    /// Lock, or unlock, the connection between two parts.
+    Lock(PartInstanceId, PartInstanceId, bool),
+    /// Pull the first part off the second, along the studs that join them.
+    Disconnect(PartInstanceId, PartInstanceId),
+    /// Nudge the first part out of the second, in whole lattice steps.
+    MoveApart(PartInstanceId, PartInstanceId),
+}
+
+/// A button under a connection row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowButton {
+    pub label: &'static str,
+    /// What it will do, or, when it cannot, why not.
+    pub tip: String,
+    pub action: ConnectionAction,
+    pub enabled: bool,
+}
+
+impl RowButton {
+    pub fn new(label: &'static str, tip: impl Into<String>, action: ConnectionAction) -> Self {
+        Self { label, tip: tip.into(), action, enabled: true }
+    }
+
+    /// Shown, but not available, and the tip says why.
+    pub fn unavailable(label: &'static str, why: impl Into<String>, action: ConnectionAction) -> Self {
+        Self { label, tip: why.into(), action, enabled: false }
+    }
 }
 
 /// One relation of the selected part.
@@ -934,8 +969,11 @@ pub struct ConnectionRow {
     pub meta: String,
     /// Clicking the row selects this part.
     pub other: Option<PartInstanceId>,
-    /// A button under the row, with its label and tooltip.
-    pub action: Option<(&'static str, String, ConnectionAction)>,
+    /// Buttons under the row. The first is the row's answer and stands out;
+    /// the rest are quiet.
+    pub actions: Vec<RowButton>,
+    /// The builder locked this connection.
+    pub locked: bool,
 }
 
 /// The line at the top of the tab.
@@ -987,25 +1025,44 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::SM;
             glyph(ui, row.relation.glyph(), row.relation.colour());
-            ui.add(
-                egui::Label::new(egui::RichText::new(&row.title).size(theme::text::BODY).color(theme::INK))
-                    .truncate(),
-            );
+            if row.locked {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    glyph(ui, lucide::LOCK, theme::INK_MUTED).tip("Locked");
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        title_label(ui, &row.title);
+                    });
+                });
+            } else {
+                title_label(ui, &row.title);
+            }
         });
         quiet(ui, &row.meta);
-        if let Some((label, tip, act)) = &row.action {
+        let head = ui.min_rect().bottom();
+        if !row.actions.is_empty() {
             ui.add_space(theme::space::XS);
-            if ui
-                .add(ultima_egui::Button::new(*label).secondary().size(ultima_egui::Size::Sm))
-                .tip(tip.as_str())
-                .clicked()
-            {
-                action = Some(*act);
-            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::XS;
+                for (index, button) in row.actions.iter().enumerate() {
+                    let widget =
+                        ultima_egui::Button::new(button.label).size(ultima_egui::Size::Sm).enabled(button.enabled);
+                    let widget = if index == 0 { widget.secondary() } else { widget.ghost() };
+                    let response = ui.add(widget).tip(button.tip.as_str()).disabled_tip(button.tip.as_str());
+                    if response.clicked() && button.enabled {
+                        action = Some(button.action);
+                    }
+                }
+            });
         }
+        head
     });
     if let Some(other) = row.other {
-        let response = ui.interact(shown.response.rect, ui.scope_id().with(("litor.connection", other.0, row.relation as u8)), Sense::click());
+        // The row selects its part from its title and its line, not from
+        // its buttons: a click there is the button's.
+        let mut target = shown.response.rect;
+        if !row.actions.is_empty() {
+            target.max.y = shown.inner;
+        }
+        let response = ui.interact(target, ui.scope_id().with(("litor.connection", other.0, row.relation as u8)), Sense::click());
         let name = format!("Select {}", row.title);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if response.hovered() {
@@ -1016,6 +1073,26 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
         }
     }
     action
+}
+
+fn title_label(ui: &mut Ui, title: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(title).size(theme::text::BODY).color(theme::INK)).truncate());
+}
+
+/// "You rejected this on 28 Nov 2026", from Unix seconds, in UTC.
+pub fn rejected_on(secs: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    // Civil from days (Howard Hinnant's algorithm).
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("You rejected this on {d} {} {y}", MONTHS[(m - 1) as usize])
 }
 
 /// How an instance is named where two of the same part must be told apart.
@@ -1047,6 +1124,7 @@ mod tests {
             lucide::ROTATE_CW,
             lucide::COPY,
             lucide::TRASH_2,
+            lucide::LOCK,
         ]);
         for glyph in glyphs {
             assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)), "U+{:04X} is not in the icon font", glyph as u32);
@@ -1068,6 +1146,14 @@ mod tests {
             let coloured = relation.colour() != theme::INK_MUTED;
             assert_eq!(coloured, matches!(relation, Relation::ToReview | Relation::Collision), "{relation:?}");
         }
+    }
+
+    #[test]
+    fn a_rejection_says_the_day_it_was_made() {
+        assert_eq!(rejected_on(0), "You rejected this on 1 Jan 1970");
+        // 2026-11-28 12:00 UTC.
+        assert_eq!(rejected_on(1_795_867_200), "You rejected this on 28 Nov 2026");
+        assert_eq!(rejected_on(951_782_400), "You rejected this on 29 Feb 2000");
     }
 
     #[test]

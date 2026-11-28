@@ -159,7 +159,7 @@ impl LitorApp {
         let menu = RigMenu {
             can_hold: self.selection.single().is_some(),
             held: self.rig.held.is_some(),
-            seatable: self.workspace.seatings().len(),
+            seatable: self.workspace.seatings_with(&self.rig_edits.connections).len(),
             corrections: edits.cuts.len() + edits.welds.len() + edits.bonds.len() + edits.tuning.len(),
         };
         if let Some(action) = pose::rig::rig_dock(ui, &mut self.pose_draft, &summary, &menu) {
@@ -195,7 +195,7 @@ impl LitorApp {
 
         let view = self.pose_draft.selected.and_then(|id| self.joint_view(id));
         let (review, confident) = self.review_items();
-        let check = pose::check_lines(&self.rig, self.workspace.seatings().len(), &self.missing_parts);
+        let check = pose::check_lines(&self.rig, self.workspace.seatings_with(&self.rig_edits.connections).len(), &self.missing_parts);
         let part_name = |id: PartInstanceId| {
             self.workspace.model().get(id).map_or_else(
                 || "?".to_owned(),
@@ -326,7 +326,7 @@ impl LitorApp {
     /// is sure of, as id, name and kind.
     fn review_items(&self) -> (Vec<ReviewItem>, Vec<(JointId, String, String)>) {
         let rig = &self.rig;
-        let seatable = self.workspace.seatings().len();
+        let seatable = self.workspace.seatings_with(&self.rig_edits.connections).len();
         let mut review = Vec::new();
         let mut confident = Vec::new();
         for (id, _) in rig.joint_tree() {

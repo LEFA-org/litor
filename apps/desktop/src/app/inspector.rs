@@ -8,13 +8,14 @@ use std::collections::{BTreeMap, HashMap};
 
 use glam::Vec3;
 use litor_build::connect::{RelationState, Seating};
+use litor_build::decisions::Decisions;
 use litor_build::rig::{LinkKind, LinkVerdict};
 use litor_build::select::SelectBy;
 use litor_model::{LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartInstance, PartInstanceId, Placement, StepId, SubmodelId};
 use ultima_egui::icons as lucide;
 
 use crate::theme;
-use crate::ui::inspector::{self as dock, ConnectionAction, ConnectionRow, ListAction, Relation, Tab, Unit};
+use crate::ui::inspector::{self as dock, ConnectionAction, ConnectionRow, ListAction, Relation, RowButton, Tab, Unit};
 use crate::ui::kit::{self, Tip};
 
 use super::command::{Axis, Command};
@@ -35,8 +36,9 @@ pub struct Inspector {
     reveal: Option<PartInstanceId>,
     /// Touching, and turned-down joint, links from the rig, by revision.
     contacts: Option<(u64, Vec<litor_build::rig::Link>)>,
-    /// Parts a small move would connect, by revision.
-    seatings: Option<(u64, Vec<Seating>)>,
+    /// Parts a small move would connect, by revision and under the
+    /// decisions they were worked out with.
+    seatings: Option<(u64, Decisions, Vec<Seating>)>,
     /// Parts whose shape the library refused, by designation, by revision.
     placeholders: Option<(u64, Vec<(String, Vec<PartInstanceId>)>)>,
 }
@@ -916,12 +918,74 @@ impl LitorApp {
         };
         self.refresh_contacts();
         let rows = self.connection_rows(id);
-        match dock::connections(ui, &rows) {
-            Some(ConnectionAction::Select(other)) => {
-                self.selection.set_one(Some(other));
+        if let Some(action) = dock::connections(ui, &rows) {
+            self.connection_action(action);
+        }
+    }
+
+    /// Act on a connection row's button. Every decision is one undo step.
+    fn connection_action(&mut self, action: ConnectionAction) {
+        let name = |app: &Self, id: PartInstanceId| {
+            app.workspace.model().get(id).map_or_else(
+                || dock::instance_label(id),
+                |i| format!("{} {}", app.catalog.part(i.part).name, dock::instance_label(id)),
+            )
+        };
+        match action {
+            ConnectionAction::Select(other) => self.selection.set_one(Some(other)),
+            ConnectionAction::Seat(part, by) => self.seat(part, Vec3::from(by)),
+            ConnectionAction::Reject(a, b) => {
+                self.side_edit("reject", 0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                self.rig_edits.connections.reject(a, b, now);
+                self.touched();
+                self.status = format!("Rejected — {} will not be suggested with this part again.", name(self, b));
             }
-            Some(ConnectionAction::Seat(part, by)) => self.seat(part, Vec3::from(by)),
-            None => {}
+            ConnectionAction::Restore(a, b) => {
+                self.side_edit("restore", 0);
+                self.rig_edits.connections.restore(a, b);
+                self.touched();
+                self.status = format!("Restored — {} can be suggested again.", name(self, b));
+            }
+            ConnectionAction::Lock(a, b, locked) => {
+                self.side_edit(if locked { "lock" } else { "unlock" }, 0);
+                self.rig_edits.connections.set_locked(a, b, locked);
+                self.touched();
+                self.status = if locked { "Connection locked." } else { "Connection unlocked." }.to_owned();
+            }
+            ConnectionAction::Disconnect(a, b) => {
+                if self.rig_edits.connections.is_locked(a, b) {
+                    self.status = "That connection is locked — unlock it first.".to_owned();
+                    return;
+                }
+                // Lifting the part takes it off everything it sits on, so a
+                // lock it has with a third part counts too.
+                if self.rig_edits.connections.locked.iter().any(|&(x, y)| x == a || y == a) {
+                    self.status = "This part has a locked connection — unlock it first.".to_owned();
+                    return;
+                }
+                match self.workspace.disconnect_move(a, b) {
+                    Some(by) => {
+                        let Some(inst) = self.workspace.model().get(a) else { return };
+                        let to = Placement::from_transform(inst.transform().translated(by));
+                        let r = self.workspace.transform_many(&self.catalog, &[(a, to)]);
+                        self.report(r, "Disconnected: lifted clear of its studs.");
+                    }
+                    None => self.status = "Only a stud joint can be pulled apart here.".to_owned(),
+                }
+            }
+            ConnectionAction::MoveApart(a, b) => match self.workspace.apart_move(&self.catalog, a, b) {
+                Some(by) => {
+                    let Some(inst) = self.workspace.model().get(a) else { return };
+                    let to = Placement::from_transform(inst.transform().translated(by));
+                    let r = self.workspace.transform_many(&self.catalog, &[(a, to)]);
+                    let ok = format!("Moved apart: {} LDU, clear of {}.", by.length().round(), name(self, b));
+                    self.report(r, &ok);
+                }
+                None => self.status = "No move of a few steps takes it clear. Move it by hand.".to_owned(),
+            },
         }
     }
 
@@ -947,13 +1011,16 @@ impl LitorApp {
         self.inspector.contacts = Some((revision, links));
     }
 
-    /// Parts a small move would join, once per edit.
+    /// Parts a small move would join, once per edit or decision. Pairs the
+    /// builder rejected are not among them.
     fn seatings_now(&mut self) -> Vec<Seating> {
         let revision = self.workspace.revision();
-        if self.inspector.seatings.as_ref().is_none_or(|(at, _)| *at != revision) && self.gizmo_drag.is_none() {
-            self.inspector.seatings = Some((revision, self.workspace.seatings()));
+        let decisions = &self.rig_edits.connections;
+        let stale = self.inspector.seatings.as_ref().is_none_or(|(at, d, _)| *at != revision || d != decisions);
+        if stale && self.gizmo_drag.is_none() {
+            self.inspector.seatings = Some((revision, decisions.clone(), self.workspace.seatings_with(decisions)));
         }
-        self.inspector.seatings.as_ref().map(|(_, s)| s.clone()).unwrap_or_default()
+        self.inspector.seatings.as_ref().map(|(_, _, s)| s.clone()).unwrap_or_default()
     }
 
     /// Everything the engine says about one part and its neighbours.
@@ -967,48 +1034,91 @@ impl LitorApp {
                 |i| format!("{}  {}", self.catalog.part(i.part).name, dock::instance_label(other)),
             )
         };
+        let decisions = &self.rig_edits.connections;
         let mut rows = Vec::new();
+        let row = |relation, other: PartInstanceId, meta: String, actions: Vec<RowButton>| ConnectionRow {
+            relation,
+            title: title(other),
+            meta,
+            other: Some(other),
+            actions,
+            locked: false,
+        };
 
-        if let Some(s) = seatings.iter().find(|s| s.part == id) {
+        // Candidates: this part's own seating, one row per part it would
+        // meet, and any loose part that would be seated onto this one.
+        for s in seatings.iter().filter(|s| s.part == id || s.with.contains(&id)) {
             let d = s.by.length();
-            rows.push(ConnectionRow {
-                relation: Relation::ToReview,
-                title: "Not joined yet".to_owned(),
-                meta: format!(
-                    "Its connectors stop {d:.1} LDU short of a mate · {} agree on the move",
-                    s.agreeing
-                ),
-                other: None,
-                action: Some((
-                    "Connect",
-                    format!("Move it {d:.1} LDU so its connectors meet"),
-                    ConnectionAction::Seat(id, s.by.to_array()),
-                )),
-            });
+            let others: Vec<PartInstanceId> = if s.part == id { s.with.clone() } else { vec![s.part] };
+            for other in others {
+                let mover = if s.part == id { "it" } else { "that part" };
+                rows.push(row(
+                    Relation::ToReview,
+                    other,
+                    format!("Candidate · connectors stop {d:.1} LDU short · {} agree on the move", s.agreeing),
+                    vec![
+                        RowButton::new(
+                            "Connect",
+                            format!("Move {mover} {d:.1} LDU so the connectors meet"),
+                            ConnectionAction::Seat(s.part, s.by.to_array()),
+                        ),
+                        RowButton::new(
+                            "Reject",
+                            "These two do not go together: stop suggesting it",
+                            ConnectionAction::Reject(id, other),
+                        ),
+                    ],
+                ));
+            }
         }
 
         let mut joined = std::collections::HashSet::new();
+        let mut touching = std::collections::HashSet::new();
         if let Some((_, inspection)) = &self.inspection {
             for r in inspection.relations.iter().filter(|r| r.parts.0 == id || r.parts.1 == id) {
                 let other = if r.parts.0 == id { r.parts.1 } else { r.parts.0 };
-                let relation = match r.state {
+                match r.state {
                     RelationState::Confirmed => {
                         joined.insert(other);
-                        Relation::Connected
+                        let locked = decisions.is_locked(id, other);
+                        let lock = if locked {
+                            RowButton::new("Unlock", "Let this connection be taken apart again", ConnectionAction::Lock(id, other, false))
+                        } else {
+                            RowButton::new("Lock", "Keep this connection: Disconnect will not take it apart", ConnectionAction::Lock(id, other, true))
+                        };
+                        let disconnect = if locked {
+                            RowButton::unavailable("Disconnect", "Locked — unlock it first", ConnectionAction::Disconnect(id, other))
+                        } else if r.studs_only() {
+                            RowButton::new("Disconnect", "Lift this part clear of the studs that join them", ConnectionAction::Disconnect(id, other))
+                        } else {
+                            RowButton::unavailable(
+                                "Disconnect",
+                                "Only a stud joint can be pulled apart here — slide a pin or axle out by hand",
+                                ConnectionAction::Disconnect(id, other),
+                            )
+                        };
+                        rows.push(ConnectionRow { locked, ..row(Relation::Connected, other, r.explain(), vec![lock, disconnect]) });
                     }
-                    RelationState::Rejected => Relation::NotConnected,
-                };
-                rows.push(ConnectionRow { relation, title: title(other), meta: r.explain(), other: Some(other), action: None });
+                    // Connectors near each other that the engine turned
+                    // down hold nothing: contact, with the reason.
+                    RelationState::Rejected => {
+                        touching.insert(other);
+                        rows.push(row(Relation::Contact, other, near_but_not_seated(r), Vec::new()));
+                    }
+                }
             }
             for c in inspection.collisions.iter().filter(|c| c.parts.0 == id || c.parts.1 == id) {
                 let other = if c.parts.0 == id { c.parts.1 } else { c.parts.0 };
-                rows.push(ConnectionRow {
-                    relation: Relation::Collision,
-                    title: title(other),
-                    meta: format!("Overlaps by up to {:.1} LDU · the bodies intersect", c.depth),
-                    other: Some(other),
-                    action: None,
-                });
+                rows.push(row(
+                    Relation::Collision,
+                    other,
+                    format!("Overlaps by up to {:.1} LDU · the bodies intersect", c.depth),
+                    vec![RowButton::new(
+                        "Move apart",
+                        "Nudge this part out of it, a stud or a plate at a time, the shortest way",
+                        ConnectionAction::MoveApart(id, other),
+                    )],
+                ));
             }
         }
 
@@ -1017,25 +1127,26 @@ impl LitorApp {
         {
             for l in links.iter().filter(|l| l.parts.0 == id || l.parts.1 == id) {
                 let other = if l.parts.0 == id { l.parts.1 } else { l.parts.0 };
-                if joined.contains(&other) {
+                if joined.contains(&other) || !touching.insert(other) {
                     continue;
                 }
-                let (relation, meta) = match l.verdict {
-                    LinkVerdict::Shallow => (
-                        Relation::NotConnected,
-                        "Joint parts meet, but neither goes into the other".to_owned(),
-                    ),
-                    LinkVerdict::Inferred => (
-                        Relation::Contact,
-                        "Touching · no connector between them; nothing else holds it".to_owned(),
-                    ),
-                    _ => (
-                        Relation::Contact,
-                        "Touching · no connector between them; built together in one assembly".to_owned(),
-                    ),
+                let meta = match l.verdict {
+                    LinkVerdict::Shallow => "Joint parts meet, but neither goes into the other",
+                    LinkVerdict::Inferred => "Touching · no connector between them; nothing else holds it",
+                    _ => "Touching · no connector between them; built together in one assembly",
                 };
-                rows.push(ConnectionRow { relation, title: title(other), meta, other: Some(other), action: None });
+                rows.push(row(Relation::Contact, other, meta.to_owned(), Vec::new()));
             }
+        }
+
+        // What the builder said no to.
+        for (other, when) in decisions.rejected_with(id) {
+            rows.push(row(
+                Relation::Rejected,
+                other,
+                dock::rejected_on(when),
+                vec![RowButton::new("Restore", "Let these two be suggested together again", ConnectionAction::Restore(id, other))],
+            ));
         }
         rows
     }
@@ -1047,6 +1158,18 @@ impl LitorApp {
         let r = self.workspace.transform_many(&self.catalog, &[(id, to)]);
         self.report(r, "Seated: its connectors meet.");
     }
+}
+
+/// Why connectors close together hold nothing, for a contact row.
+fn near_but_not_seated(r: &litor_build::connect::Relation) -> String {
+    let mut out = "Connectors near, none seated".to_owned();
+    if r.misaligned > 0 {
+        out.push_str(&format!(" · {} misaligned", r.misaligned));
+    }
+    if r.occupied > 0 {
+        out.push_str(&format!(" · {} already taken", r.occupied));
+    }
+    out
 }
 
 /// A submodel's name for the status bar.

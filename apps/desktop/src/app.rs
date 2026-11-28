@@ -1497,6 +1497,8 @@ impl LitorApp {
                 if let Some(shot) = self.shots.get(index) {
                     let mut copy = shot.clone();
                     copy.name = format!("{} copy", shot.name);
+                    // A copy has no image of its own yet.
+                    copy.taken = None;
                     self.shots.insert(index + 1, copy);
                     self.touched();
                 }
@@ -1507,6 +1509,7 @@ impl LitorApp {
                 if let Some(shot) = self.shots.get(index) {
                     let mut copy = shot.clone();
                     copy.name = format!("{} variant", shot.name);
+                    copy.taken = None;
                     let mut stage = copy.stage.take().unwrap_or_else(|| self.stage.clone());
                     stage.camera_locked = true;
                     copy.stage = Some(stage);
@@ -1576,6 +1579,7 @@ impl LitorApp {
                 .collect(),
             hidden: self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect(),
             stage: (!self.stage.is_plain() || self.stage.camera_locked).then(|| self.stage.clone()),
+            taken: None,
         }
         .sorted()
     }
@@ -3070,7 +3074,7 @@ impl LitorApp {
                 self.status = format!("Cut a {} joint — {}.", port.label(), self.rig_summary());
             }
             PoseAction::SeatLoose => {
-                let moved = self.workspace.seat_loose(&self.catalog);
+                let moved = self.workspace.seat_loose(&self.catalog, &self.rig_edits.connections);
                 self.rebuild_rig();
                 self.status = format!("Seated {moved} parts — {}.", self.rig_summary());
             }

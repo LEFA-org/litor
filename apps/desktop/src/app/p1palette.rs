@@ -1,16 +1,13 @@
-//! The Palette tab: the project's own parts and colours, favourites, recent
-//! parts and named palettes — the app side of `crate::palettes`.
+//! Favourites, recent parts and named palettes — the app side of
+//! `crate::palettes`. Drawn as sources in the Parts tab (`left_dock.rs`).
 
-use crate::ui::kit::{self, Tip};
-use egui::RichText;
 use litor_model::{PartId, PartInstanceId};
 
-use super::{LitorApp, Tool, swatch};
+use super::{LitorApp, Tool};
 use crate::palettes::{self, CustomPalette};
-use crate::theme;
 
-/// Something the palette asked for, collected while it is drawn.
-enum Pick {
+/// Something the parts browser asked for, collected while it is drawn.
+pub(super) enum Pick {
     Part(PartId),
     Color(u16),
     Pin(String),
@@ -25,30 +22,16 @@ enum Pick {
     SelectColor(u16),
 }
 
-/// The palette name box, by id, so Rename… can put the cursor in it.
-const RENAME_FIELD: &str = "litor.palette.rename";
-
-/// Which list a row is drawn in, for what its menu offers.
-#[derive(Clone, Copy, PartialEq)]
-enum Row {
-    Model,
-    /// The favourite at this index.
-    Favourite(usize),
-    Recent,
-    /// In the custom palette at this index.
-    Custom(usize),
-}
-
 /// What the palette management row asked for.
 #[derive(Default)]
-struct Manage {
-    from_selection: bool,
-    from_file: bool,
-    add_selection: bool,
-    delete: bool,
-    duplicate: bool,
-    export: bool,
-    rename: Option<String>,
+pub(super) struct Manage {
+    pub(super) from_selection: bool,
+    pub(super) from_file: bool,
+    pub(super) add_selection: bool,
+    pub(super) delete: bool,
+    pub(super) duplicate: bool,
+    pub(super) export: bool,
+    pub(super) rename: Option<String>,
 }
 
 impl LitorApp {
@@ -107,201 +90,7 @@ impl LitorApp {
         }
     }
 
-    /// Favorites (what was pinned, and the named palettes) or Recent (what
-    /// was picked up lately, and what this model already uses).
-    pub(super) fn palette_panel(&mut self, ui: &mut egui::Ui, view: crate::ui::build::LeftTab) {
-        let recent = view == crate::ui::build::LeftTab::Recent;
-        let chrome = self.chrome;
-        let mut pick: Option<Pick> = None;
-        let mut manage = Manage::default();
-        let designation = |p: PartId| self.catalog.designation(p).to_owned();
-        let (parts, colors) = palettes::of_model(self.workspace.model(), &designation);
-        let filter = self.build_draft.palette_filter.clone();
-        let filtering = !filter.trim().is_empty();
-
-        chrome.live(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(
-                    kit::TextEdit::singleline(&mut self.build_draft.palette_filter)
-                        .hint_text("Filter by number or name")
-                        .desired_width(ui.available_width() - 28.0),
-                );
-                if filtering && kit::small_button(ui, "x").tip("Clear the filter").clicked() {
-                    self.build_draft.palette_filter.clear();
-                }
-            });
-        });
-
-        egui::ScrollArea::vertical().id_salt(("litor.palette", recent)).show(ui, |ui| {
-            if recent {
-                crate::ui::section(ui, "recently used");
-                chrome.live(ui, |ui| {
-                    for d in self.settings.palettes.recent.clone() {
-                        if self.shows(&filter, &d) {
-                            self.part_row(ui, &d, None, Row::Recent, &mut pick);
-                        }
-                    }
-                });
-                if self.settings.palettes.recent.is_empty() {
-                    crate::ui::empty_note(ui, "Parts you pick up appear here.");
-                }
-
-                crate::ui::section(ui, "this model");
-                chrome.live(ui, |ui| {
-                    if !filtering {
-                        self.color_row(ui, colors.iter().map(|(c, _)| *c), Row::Model, &mut pick);
-                    }
-                    for (d, n) in parts.iter().filter(|(d, _)| self.shows(&filter, d)).take(30) {
-                        self.part_row(ui, d, Some(*n), Row::Model, &mut pick);
-                    }
-                });
-                if parts.is_empty() {
-                    crate::ui::empty_note(ui, "The parts and colours this model uses gather here.");
-                }
-            } else {
-                crate::ui::section(ui, "favourites");
-                chrome.live(ui, |ui| {
-                    let favourite_colors = self.settings.palettes.favourite_colors.clone();
-                    if !filtering {
-                        self.color_row(ui, favourite_colors.into_iter(), Row::Favourite(0), &mut pick);
-                    }
-                    for (i, d) in self.settings.palettes.favourites.clone().iter().enumerate() {
-                        if self.shows(&filter, d) {
-                            self.part_row(ui, d, None, Row::Favourite(i), &mut pick);
-                        }
-                    }
-                    ui.horizontal(|ui| {
-                        if kit::small_button(ui, "Pin part").tip("The part being placed, or the one selected").clicked() {
-                            let part = self
-                                .selection
-                                .primary()
-                                .and_then(|id| self.workspace.model().get(id))
-                                .map_or(self.active_part, |i| i.part);
-                            pick = Some(Pick::Pin(self.catalog.designation(part).to_owned()));
-                        }
-                        if kit::small_button(ui, "Pin colour").tip("The colour picked in Parts").clicked() {
-                            pick = Some(Pick::PinColor(self.active_color));
-                        }
-                    });
-                });
-
-                crate::ui::section(ui, "palettes");
-                chrome.live(ui, |ui| self.custom_palettes(ui, &filter, &mut pick, &mut manage));
-            }
-        });
-
-        self.apply_pick(pick);
-        self.apply_manage(manage);
-    }
-
-    /// Whether a part passes the filter.
-    fn shows(&self, filter: &str, designation: &str) -> bool {
-        if filter.trim().is_empty() {
-            return true;
-        }
-        let description = self.catalog.find(designation).map(|id| self.catalog.description(id).to_owned()).unwrap_or_default();
-        palettes::matches(filter, designation, &description)
-    }
-
-    /// The named palettes: choose one, manage it, and its contents.
-    fn custom_palettes(&mut self, ui: &mut egui::Ui, filter: &str, pick: &mut Option<Pick>, manage: &mut Manage) {
-        let names: Vec<String> = self.settings.palettes.custom.iter().map(|p| p.name.clone()).collect();
-        let current = self.build_draft.palette.min(names.len().saturating_sub(1));
-        match self.build_draft.palette_rename.as_mut() {
-            Some(name) => {
-                // The name on a line of its own and the buttons under it: on
-                // one line the last button ran past the dock's edge.
-                let r = ui.add(
-                    kit::TextEdit::singleline(name).id(egui::Id::unique(RENAME_FIELD)).desired_width(ui.available_width()),
-                );
-                if std::mem::take(&mut self.build_draft.palette_rename_focus) {
-                    r.request_focus();
-                }
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    if kit::small_button(ui, "Rename").clicked() || enter {
-                        manage.rename = Some(name.clone());
-                    }
-                    if kit::small_button(ui, "Cancel").clicked() {
-                        manage.rename = Some(String::new());
-                    }
-                });
-            }
-            None => {
-                kit::ComboBox::from_id_salt("litor.palette.custom")
-                    .width(ui.available_width() - 8.0)
-                    .selected_text(names.get(current).cloned().unwrap_or_else(|| "None yet".into()))
-                    .show_ui(ui, |ui| {
-                        for (i, name) in names.iter().enumerate() {
-                            kit::selectable_value(ui, &mut self.build_draft.palette, i, name);
-                        }
-                    });
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            if kit::small_button(ui, "From selection").tip("A new palette of the selected parts and their colours").clicked() {
-                manage.from_selection = true;
-            }
-            if kit::small_button(ui, "From a file…")
-                .tip("Every part and colour in a model file — an official set, say — or a palette file")
-                .clicked()
-            {
-                manage.from_file = true;
-            }
-            if names.is_empty() {
-                return;
-            }
-            kit::menu_button(ui, "More", |ui| {
-                if ui
-                    .add_enabled(!self.selection.is_empty(), kit::Button::new("Add the selection"))
-                    .tip("The selected parts and their colours, into this palette")
-                    .disabled_tip("Select one or more parts first")
-                    .clicked()
-                {
-                    manage.add_selection = true;
-                    ui.close();
-                }
-                if kit::button(ui, "Rename…").clicked() {
-                    self.build_draft.palette_rename = names.get(current).cloned();
-                    // Typing goes to the name, not to the model's shortcuts —
-                    // focused when the box is drawn, next frame: focusing an
-                    // id nothing has drawn yet is a focus on nothing.
-                    self.build_draft.palette_rename_focus = true;
-                    ui.close();
-                }
-                if kit::button(ui, "Duplicate").clicked() {
-                    manage.duplicate = true;
-                    ui.close();
-                }
-                if kit::button(ui, "Export…").tip("As a palette file to share").clicked() {
-                    manage.export = true;
-                    ui.close();
-                }
-                kit::separator(ui);
-                if kit::button(ui, "Delete").clicked() {
-                    manage.delete = true;
-                    ui.close();
-                }
-            });
-        });
-        if let Some(palette) = self.settings.palettes.custom.get(current).cloned() {
-            if filter.trim().is_empty() {
-                self.color_row(ui, palette.colors.iter().copied(), Row::Custom(current), pick);
-            }
-            let shown: Vec<&String> = palette.parts.iter().filter(|d| self.shows(filter, d)).collect();
-            for d in shown.iter().take(60) {
-                self.part_row(ui, d, None, Row::Custom(current), pick);
-            }
-            if shown.len() > 60 {
-                crate::ui::hint(ui, &format!("and {} more", shown.len() - 60));
-            }
-            if palette.parts.is_empty() && palette.colors.is_empty() {
-                crate::ui::empty_note(ui, "Right-click a part or a colour anywhere here to add it.");
-            }
-        }
-    }
-
-    fn apply_pick(&mut self, pick: Option<Pick>) {
+    pub(super) fn apply_pick(&mut self, pick: Option<Pick>) {
         match pick {
             Some(Pick::Part(id)) => self.arm_part(id),
             Some(Pick::Color(code)) => self.choose_color(code),
@@ -341,7 +130,7 @@ impl LitorApp {
     }
 
     /// Select every visible part that matches.
-    fn select_matching(&mut self, keep: impl Fn(&litor_model::PartInstance) -> bool) {
+    pub(super) fn select_matching(&mut self, keep: impl Fn(&litor_model::PartInstance) -> bool) {
         let ids: Vec<PartInstanceId> =
             self.workspace.model().iter().filter(|i| !i.hidden && keep(i)).map(|i| i.id).collect();
         self.selection.clear();
@@ -349,7 +138,7 @@ impl LitorApp {
         self.status = format!("Selected {} part(s).", ids.len());
     }
 
-    fn apply_manage(&mut self, manage: Manage) {
+    pub(super) fn apply_manage(&mut self, manage: Manage) {
         let at = self.build_draft.palette;
         if manage.from_selection || manage.add_selection {
             let model = self.workspace.model();
@@ -449,120 +238,6 @@ impl LitorApp {
         }
     }
 
-    /// One part in a palette list: click to pick it up, right-click for
-    /// the rest.
-    fn part_row(&self, ui: &mut egui::Ui, designation: &str, count: Option<usize>, row: Row, pick: &mut Option<Pick>) {
-        let Some(id) = self.catalog.find(designation) else { return };
-        let label = match count {
-            Some(n) => format!("{designation}  {}  ×{n}", self.catalog.description(id)),
-            None => format!("{designation}  {}", self.catalog.description(id)),
-        };
-        let pinned = self.settings.palettes.is_favourite(designation);
-        ui.horizontal(|ui| {
-            let r = ui.add(
-                kit::Button::selectable(self.active_part == id && self.tool == Tool::Place, RichText::new(label).size(theme::text::BODY))
-                    .truncate(),
-            );
-            if r.clicked() {
-                *pick = Some(Pick::Part(id));
-            }
-            r.context_menu(|ui| {
-                if kit::button(ui, if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
-                    *pick = Some(Pick::Pin(designation.to_owned()));
-                    ui.close();
-                }
-                if let Row::Favourite(i) = row {
-                    let n = self.settings.palettes.favourites.len();
-                    if ui.add_enabled(i > 0, kit::Button::new("Move up")).disabled_tip("Already first").clicked() {
-                        *pick = Some(Pick::MoveFavourite(false, i, i - 1));
-                        ui.close();
-                    }
-                    if ui.add_enabled(i + 1 < n, kit::Button::new("Move down")).disabled_tip("Already last").clicked() {
-                        *pick = Some(Pick::MoveFavourite(false, i, i + 1));
-                        ui.close();
-                    }
-                }
-                self.palette_menu(ui, row, pick, |p| p.parts.iter().any(|d| d == designation), |at| {
-                    Pick::TogglePart(at, designation.to_owned())
-                });
-                kit::separator(ui);
-                if kit::button(ui, "Select these in the model").clicked() {
-                    *pick = Some(Pick::SelectPart(id));
-                    ui.close();
-                }
-            });
-        });
-    }
-
-    /// "Add to" each named palette, or "Remove from" the one this row is in.
-    fn palette_menu(
-        &self,
-        ui: &mut egui::Ui,
-        row: Row,
-        pick: &mut Option<Pick>,
-        has: impl Fn(&CustomPalette) -> bool,
-        toggle: impl Fn(usize) -> Pick,
-    ) {
-        if let Row::Custom(at) = row {
-            if kit::button(ui, "Remove from this palette").clicked() {
-                *pick = Some(toggle(at));
-                ui.close();
-            }
-            return;
-        }
-        if self.settings.palettes.custom.is_empty() {
-            return;
-        }
-        kit::menu_button(ui, "Add to palette", |ui| {
-            for (at, palette) in self.settings.palettes.custom.iter().enumerate() {
-                let label = if has(palette) { format!("{} (remove)", palette.name) } else { palette.name.clone() };
-                if kit::button(ui, label).clicked() {
-                    *pick = Some(toggle(at));
-                    ui.close();
-                }
-            }
-        });
-    }
-
-    /// A row of colour swatches: click to choose, right-click for the rest.
-    fn color_row(&self, ui: &mut egui::Ui, colors: impl Iterator<Item = u16>, row: Row, pick: &mut Option<Pick>) {
-        let favourites = matches!(row, Row::Favourite(_));
-        let n = self.settings.palettes.favourite_colors.len();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
-            for (i, code) in colors.enumerate() {
-                let c = self.catalog.color(code);
-                let r = swatch(ui, c.rgb, c.alpha, code == self.active_color, 18.0)
-                    .tip(format!("{} · {code}", self.catalog.color_name(code)));
-                if r.clicked() {
-                    *pick = Some(Pick::Color(code));
-                }
-                r.context_menu(|ui| {
-                    let pinned = self.settings.palettes.favourite_colors.contains(&code);
-                    if kit::button(ui, if pinned { "Unpin" } else { "Pin to favourites" }).clicked() {
-                        *pick = Some(Pick::PinColor(code));
-                        ui.close();
-                    }
-                    if favourites {
-                        if ui.add_enabled(i > 0, kit::Button::new("Move left")).disabled_tip("Already first").clicked() {
-                            *pick = Some(Pick::MoveFavourite(true, i, i - 1));
-                            ui.close();
-                        }
-                        if ui.add_enabled(i + 1 < n, kit::Button::new("Move right")).disabled_tip("Already last").clicked() {
-                            *pick = Some(Pick::MoveFavourite(true, i, i + 1));
-                            ui.close();
-                        }
-                    }
-                    self.palette_menu(ui, row, pick, |p| p.colors.contains(&code), |at| Pick::ToggleColor(at, code));
-                    kit::separator(ui);
-                    if kit::button(ui, "Select parts in this colour").clicked() {
-                        *pick = Some(Pick::SelectColor(code));
-                        ui.close();
-                    }
-                });
-            }
-        });
-    }
 }
 
 fn designation_of(catalog: &litor_parts::Catalog) -> impl Fn(PartId) -> String + '_ {

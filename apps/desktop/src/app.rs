@@ -40,6 +40,7 @@ mod p1reference;
 mod p1analyze;
 mod p1steps;
 mod p1diag;
+mod left_dock;
 
 use command::Command;
 
@@ -2148,236 +2149,6 @@ impl LitorApp {
         self.selection.clear();
         let n = self.workspace.remove_parts(&self.catalog, &ids);
         self.status = format!("Deleted {n} part(s).");
-    }
-
-    /// Recompute the browser's result list if the query changed.
-    ///
-    /// Ranking lives in [`Catalog::search`] so the browser and the
-    /// contact-sheet tool agree; caching it here keeps 20,000 comparisons off
-    /// the per-frame path.
-    fn refresh_results(&mut self) {
-        let key = (self.search.trim().to_lowercase(), self.category_filter);
-        if self.results_key.as_ref() == Some(&key) {
-            return;
-        }
-        // **Every match, not the first 150.** The cap used to stop the list
-        // a fifth of the way down a library of 25,816 parts, which reads as a
-        // scroll that gives up rather than as a limit. It was not buying
-        // anything either: `search` ranks and sorts the whole library before
-        // it truncates, so capping saved 0 ms of the 5 it costs.
-        let (hits, total) = self.catalog.search(&key.0, key.1, usize::MAX);
-        self.result_count = total;
-        self.results = hits;
-        self.results_key = Some(key);
-    }
-
-    /// Ultima's search field: the lens in front, the hint inside.
-    ///
-    /// Also the Korean IME probe called for in v0.2 §10.3 — type into it.
-    /// Hangul only appears at all because `theme.rs` bundles a face that has
-    /// it; egui's own draws every syllable as an empty box.
-    fn search_box(&mut self, ui: &mut egui::Ui) {
-        ui.add(
-            ultima_egui::TextInput::new(&mut self.search)
-                .leading_icon(ultima_egui::icons::SEARCH)
-                .hint("Search name or part number…"),
-        );
-    }
-
-    fn parts_panel(&mut self, ui: &mut egui::Ui) {
-        self.search_box(ui);
-        ui.add_space(theme::space::MD);
-
-        // The library sorts its parts into about ninety categories, which is
-        // the order a real palette works at — too many for a row of chips, so
-        // they get a list of their own that folds away.
-        let current = self.category_filter.map_or_else(
-            || format!("All categories  ·  {}", thousands(self.catalog.len() as u64)),
-            |c| self.catalog.category_name(c).to_owned(),
-        );
-        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-            ui.ctx(),
-            egui::Id::unique("litor.categories"),
-            false,
-        );
-        let open = state.is_open();
-        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-        if theme::row(ui, &current, Some(theme::RAISED), None, Some(chevron)).clicked() {
-            state.toggle(ui);
-        }
-        state.store(ui.ctx());
-        if open {
-            egui::ScrollArea::vertical()
-                .id_salt("litor.categories.scroll")
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    if theme::row(ui, "All categories", None, None, None).clicked() {
-                        self.category_filter = None;
-                    }
-                    for (index, info) in self.catalog.categories().iter().enumerate() {
-                        let id = CategoryId(index as u16);
-                        let on = self.category_filter == Some(id);
-                        let label =
-                            format!("{}  ·  {}", info.name, thousands(info.parts as u64));
-                        let fill = on.then_some(theme::SELECTED);
-                        if theme::row(ui, &label, fill, None, None).clicked() {
-                            self.category_filter = if on { None } else { Some(id) };
-                        }
-                    }
-                });
-        }
-        ui.add_space(theme::space::MD);
-
-        self.refresh_results();
-        let (matches, shown) = (self.result_count, self.results.clone());
-        ui.horizontal(|ui| {
-            theme::label(ui, "parts");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                theme::label(ui, &thousands(matches as u64));
-            });
-        });
-        ui.add_space(theme::space::XS);
-
-        let mut pick_part = None;
-        let mut visible: Vec<PartId> = Vec::new();
-        // The colours below need somewhere to be, and they were being cut off
-        // by the bottom of the dock with no way to reach them. Splitting the
-        // remaining height between the two means neither can hide the other.
-        let height = (ui.available_height() * 0.55).max(180.0);
-        egui::ScrollArea::vertical()
-            .id_salt("litor.parts.results")
-            .max_height(height)
-            .show_rows(ui, theme::metric::CARD, shown.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = theme::space::SM;
-                // **Only the rows on screen are laid out.** Twenty of them,
-                // whether the search matched fifty parts or every one of
-                // them — which is what lets the cap go away.
-                for id in &shown[range] {
-                    let designation = self.catalog.designation(*id);
-                    let description = self.catalog.description(*id);
-                    let unofficial = self.catalog.is_unofficial(*id);
-                    let selected = *id == self.active_part;
-                    // **One card, painted, not a stack of nested layouts.**
-                    // The design's card is 44 tall whatever is in it, and an
-                    // egui row built out of `horizontal` and `vertical` is as
-                    // tall as whatever ended up inside — so the list grew and
-                    // shrank as thumbnails arrived.
-                    let (rect, row) = ui.allocate_exact_size(
-                        egui::vec2(ui.available_width(), theme::metric::CARD),
-                        egui::Sense::click(),
-                    );
-                    if ui.is_rect_visible(rect) {
-                        visible.push(*id);
-                        // Ultima's card: the second surface with a subtle
-                        // edge at rest, the state greys under the pointer
-                        // and when chosen.
-                        let (fill, edge) = match (selected, row.hovered()) {
-                            (true, true) => (theme::PRESSED, theme::EDGE),
-                            (true, false) => (theme::SELECTED, theme::EDGE),
-                            (false, true) => (theme::HOVER, theme::HAIRLINE),
-                            (false, false) => (theme::PANEL, theme::HAIRLINE),
-                        };
-                        ui.painter().rect(
-                            rect,
-                            theme::radius::CARD,
-                            fill,
-                            egui::Stroke::new(1.0, edge),
-                            egui::StrokeKind::Inside,
-                        );
-
-                        let inner = rect.shrink(theme::space::SM);
-                        let mut left = inner.left();
-                        if self.settings.parts.show_thumbnail {
-                            let thumb = egui::Rect::from_min_size(
-                                egui::pos2(left, inner.center().y - theme::metric::THUMBNAIL / 2.0),
-                                egui::Vec2::splat(theme::metric::THUMBNAIL),
-                            );
-                            match self.thumbnails.get(*id) {
-                                Some(tex) => ui.painter().image(
-                                    tex,
-                                    thumb,
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(0.0, 0.0),
-                                        egui::pos2(1.0, 1.0),
-                                    ),
-                                    Color32::WHITE,
-                                ),
-                                // A placeholder keeps the list from jumping as
-                                // thumbnails fill in behind the scroll.
-                                None => ui.painter().rect_filled(
-                                    thumb,
-                                    theme::radius::FIELD,
-                                    theme::SLOT,
-                                ),
-                            };
-                            left = thumb.right() + theme::space::SM;
-                        }
-
-                        let width = (inner.right() - left).max(0.0);
-                        let mut y = inner.center().y;
-                        if self.settings.parts.show_name && self.settings.parts.show_number {
-                            y -= 8.0;
-                        }
-                        if self.settings.parts.show_name {
-                            let galley =
-                                theme::fitted(ui, description, width, theme::INK);
-                            let h = galley.size().y;
-                            ui.painter().galley(
-                                egui::pos2(left, y - h / 2.0),
-                                galley,
-                                theme::INK,
-                            );
-                            y += 16.0;
-                        }
-                        if self.settings.parts.show_number {
-                            // An uncertified part can be wrong in ways an
-                            // official one is not, and the builder is the one
-                            // who can tell when a result looks off.
-                            let under = if unofficial {
-                                format!("{designation}  ·  unofficial")
-                            } else {
-                                designation.to_owned()
-                            };
-                            let colour =
-                                if unofficial { theme::WARN } else { theme::INK_MUTED };
-                            ui.painter().text(
-                                egui::pos2(left, y - 6.0),
-                                egui::Align2::LEFT_TOP,
-                                under,
-                                egui::FontId::proportional(theme::text::LABEL),
-                                colour,
-                            );
-                        }
-                    }
-                    if row.clicked() {
-                        pick_part = Some(*id);
-                    }
-                    if unofficial {
-                        row.tip(
-                            "Not in the official LDraw library — supplied by another \
-                             parts library on this machine",
-                        );
-                    }
-                }
-            });
-        // **Outside the scroll, not at the end of it.** `show_rows` sets the
-        // viewport's height from the row count, so anything added after the
-        // loop lands on top of the last card instead of below it.
-        if matches == 0 {
-            ui.add_space(theme::space::XS);
-            ui::hint(ui, "No parts match.");
-        }
-
-        for id in visible {
-            self.thumbnails.request(id);
-        }
-
-        if let Some(id) = pick_part {
-            self.arm_part(id);
-        }
-
-        ui.add_space(theme::space::SM);
-        self.colour_fold(ui, "litor.colour.parts", "The colour new parts are placed in", self.active_color, self.active_part);
     }
 
     /// A row naming the colour in hand that opens the full picker under it:
@@ -5113,57 +4884,6 @@ impl LitorApp {
 }
 
 impl LitorApp {
-    /// Build's context panel: where things are found — parts to add, the
-    /// model's structure and steps, a reference to build over.
-    fn left_dock(&mut self, ui: &mut egui::Ui) {
-        self.dock_title(ui, Tab::Build.title());
-        Self::dock_section(ui, |ui| {
-            ui::build::find_nav(ui, &mut self.build_draft.left_tab);
-        });
-        theme::hairline(ui);
-        Self::dock_section(ui, |ui| self.left_dock_body(ui));
-    }
-
-    fn left_dock_body(&mut self, ui: &mut egui::Ui) {
-        use ui::build::LeftTab;
-        match self.build_draft.left_tab {
-            LeftTab::Parts => self.parts_panel(ui),
-            LeftTab::Favourites | LeftTab::Recent => self.palette_panel(ui, self.build_draft.left_tab),
-            LeftTab::Structure => {
-                let action = ui::build::submodels(
-                    ui,
-                    &self.chrome,
-                    self.workspace.model(),
-                    self.active_submodel,
-                    self.isolate_submodel,
-                    &mut self.build_draft.submodel_name,
-                    !self.selection.is_empty(),
-                );
-                if let Some(action) = action {
-                    self.submodel_action(action);
-                }
-            }
-            LeftTab::Steps => self.steps_panel(ui),
-            LeftTab::Reference => self.reference_panel(ui),
-            LeftTab::Collection => {
-                ui::section(ui, "my collection");
-                self.chrome.planned(ui, Tier::P1, |ui| {
-                    let _ = ui.add_sized(
-                        [ui.available_width(), 22.0],
-                        kit::Button::new("Import collection"),
-                    );
-                    ui::kv_pending(ui, "Owned");
-                    ui::kv_pending(ui, "Needed");
-                });
-                ui::empty_note(
-                    ui,
-                    "Build from parts you already own. Routed through LEFA \
-                     rather than straight to BrickLink.",
-                );
-            }
-        }
-    }
-
     /// POSE fills both docks: the rig on the left, one joint on the right.
     fn pose_dock(&mut self, ui: &mut egui::Ui, side: ui::pose::Side) {
         if side == ui::pose::Side::Left {
@@ -5990,11 +5710,14 @@ mod tests {
         ("app/p1history.rs", include_str!("app/p1history.rs")),
         ("app/p1palette.rs", include_str!("app/p1palette.rs")),
         ("app/p1reference.rs", include_str!("app/p1reference.rs")),
+        ("app/left_dock.rs", include_str!("app/left_dock.rs")),
         ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
         ("app/p1steps.rs", include_str!("app/p1steps.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),
+        ("ui/parts.rs", include_str!("ui/parts.rs")),
+        ("ui/structure.rs", include_str!("ui/structure.rs")),
         ("ui/photo.rs", include_str!("ui/photo.rs")),
         ("ui/pose.rs", include_str!("ui/pose.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),

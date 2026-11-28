@@ -16,7 +16,8 @@
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use ultima_egui::icons as lucide;
 
-use crate::storage::{Reach, RecentFile};
+use crate::i18n::{t, tf};
+use crate::storage::{Reach, RecentFile, Touch};
 use crate::theme;
 use crate::ui::kit::Tip;
 
@@ -148,15 +149,15 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     let body = Rect::from_min_max(inner.min, egui::pos2(inner.right(), rect.bottom() - account_h));
     let mut ui_top = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
     ui_top.spacing_mut().item_spacing.y = theme::space::XXS;
-    nav_row(&mut ui_top, lucide::HOUSE, "Home", None, true);
+    nav_row(&mut ui_top, lucide::HOUSE, t("Home"), None, true); // where you are
     ui_top
-        .add_enabled_ui(false, |ui| nav_row(ui, lucide::FOLDER, "Projects", None, false))
+        .add_enabled_ui(false, |ui| nav_row(ui, lucide::FOLDER, t("Projects"), None, false))
         .response
-        .disabled_tip("Coming soon — for now, Recent lists everything opened on this Mac");
+        .disabled_tip(t("Coming soon — for now, Recent lists everything opened on this Mac"));
     ui_top
         .add_enabled_ui(false, |ui| nav_row(ui, lucide::LAYOUT_GRID, "LEFA", None, false))
         .response
-        .disabled_tip("Coming soon — Litor is not connected to LEFA yet");
+        .disabled_tip(t("Coming soon — Litor is not connected to LEFA yet"));
 
     // Help sits at the bottom of the navigation, above the account.
     let help_h = theme::metric::FIELD * 3.0 + theme::space::XXS * 2.0 + 28.0;
@@ -165,23 +166,23 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     ui_help.spacing_mut().item_spacing.y = theme::space::XXS;
     ui_help.horizontal(|ui| {
         ui.add_space(theme::space::MD);
-        theme::label(ui, "Help");
+        theme::label(ui, t("Help"));
     });
     ui_help.add_space(theme::space::XS);
     let sample = ui_help
-        .add_enabled_ui(view.sample_blocked.is_none(), |ui| nav_row(ui, lucide::BOX, "Open sample model", None, false))
+        .add_enabled_ui(view.sample_blocked.is_none(), |ui| nav_row(ui, lucide::BOX, t("Open sample model"), None, false))
         .inner
         .disabled_tip(view.sample_blocked.unwrap_or_default());
     if sample.clicked() {
         *action = Some(Action::Sample);
     }
-    if nav_row(&mut ui_help, lucide::KEYBOARD, "Keyboard shortcuts", Some(Trail::Keys("F1")), false).clicked() {
+    if nav_row(&mut ui_help, lucide::KEYBOARD, t("Keyboard shortcuts"), Some(Trail::Keys("F1")), false).clicked() {
         *action = Some(Action::Shortcuts);
     }
     ui_help
-        .add_enabled_ui(false, |ui| nav_row(ui, lucide::BOOK_OPEN, "Docs", Some(Trail::Icon(lucide::EXTERNAL_LINK)), false))
+        .add_enabled_ui(false, |ui| nav_row(ui, lucide::BOOK_OPEN, t("Docs"), Some(Trail::Icon(lucide::EXTERNAL_LINK)), false))
         .response
-        .disabled_tip("Coming soon — the online docs are not published yet. F1 lists every key.");
+        .disabled_tip(t("Coming soon — the online docs are not published yet. F1 lists every key."));
 
     // The account, which there is not one of yet.
     let account = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - account_h), rect.max);
@@ -204,11 +205,11 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     ui_account.vertical(|ui| {
         ui.add_space(theme::space::MD + theme::space::XS);
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new("Not signed in").size(theme::text::BODY).color(theme::INK));
-        ui.label(RichText::new("Litor works fully offline").size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(t("Not signed in")).size(theme::text::BODY).color(theme::INK));
+        ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::INK_MUTED));
     });
     ui_account.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if crate::icon::button(ui, crate::icon::Icon::Gear, "Preferences · Cmd+,", false).clicked() {
+        if crate::icon::button(ui, crate::icon::Icon::Gear, t("Preferences · Cmd+,"), false).clicked() {
             *action = Some(Action::Preferences);
         }
     });
@@ -288,9 +289,9 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             let (title, under) = if view.first_launch {
-                ("Welcome to Litor", "Build, pose, check and photograph brick models on your Mac")
+                (t("Welcome to Litor"), t("Build, pose, check and photograph brick models on your Mac"))
             } else {
-                ("Home", "Start a model, or pick up where you left off")
+                (t("Home"), t("Start a model, or pick up where you left off"))
             };
             ui.label(RichText::new(title).font(ultima_egui::font(ultima_egui::tokens::typography::H5)).color(theme::INK));
             ui.label(RichText::new(under).size(theme::text::BODY).color(theme::INK_MUTED));
@@ -298,11 +299,11 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
         if let Some(name) = &view.back_to {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let back = ui.add(
-                    ultima_egui::Button::new(format!("Back to {name}"))
+                    ultima_egui::Button::new(tf("Back to {name}", &[("name", name)]))
                         .secondary()
                         .trailing_icon(lucide::ARROW_RIGHT),
                 );
-                if back.tip("Return to the model that is still open · Esc").clicked() {
+                if back.tip(t("Return to the model that is still open · Esc")).clicked() {
                     *action = Some(Action::Back);
                 }
             });
@@ -315,12 +316,12 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
         ui.spacing_mut().item_spacing.x = GAP;
         let each = (width - GAP * 2.0) / 3.0;
         let cards = [
-            (lucide::PLUS, "New project", "Empty model in BUILD", "Cmd+N", Action::New),
-            (lucide::FOLDER_OPEN, "Open project", "A .litor file on this Mac", "Cmd+O", Action::Open),
+            (lucide::PLUS, t("New project"), t("Empty model in BUILD"), "Cmd+N", Action::New),
+            (lucide::FOLDER_OPEN, t("Open project"), t("A .litor file on this Mac"), "Cmd+O", Action::Open),
             (
                 lucide::FILE_INPUT,
-                "Import model",
-                ".io · .ldr · .mpd — the original stays untouched",
+                t("Import model"),
+                t(".io · .ldr · .mpd — the original stays untouched"),
                 "Cmd+I",
                 Action::Import,
             ),
@@ -345,7 +346,7 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
             theme::INK_MUTED,
         );
         ui.label(
-            RichText::new("Drop a .litor, .io, .ldr or .mpd file anywhere in this window to open it")
+            RichText::new(t("Drop a .litor, .io, .ldr or .mpd file anywhere in this window to open it"))
                 .size(theme::text::LABEL)
                 .color(theme::INK_MUTED),
         );
@@ -501,18 +502,18 @@ fn recovery_card(ui: &mut Ui, recovery: &Recovery, action: &mut Option<Action>) 
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::MD;
-                    let restore = ui.add(ultima_egui::Button::new("Restore").primary().size(ultima_egui::Size::Sm));
+                    let restore = ui.add(ultima_egui::Button::new(t("Restore")).primary().size(ultima_egui::Size::Sm));
                     if restore
-                        .tip("Open the autosave as an unsaved model. The saved file is not touched until you save.")
+                        .tip(t("Open the autosave as an unsaved model. The saved file is not touched until you save."))
                         .clicked()
                     {
                         *action = Some(Action::Restore);
                     }
                     let _ = ui
-                        .add_enabled(false, ultima_egui::Button::new("Compare").secondary().size(ultima_egui::Size::Sm))
-                        .disabled_tip("Coming soon — Restore opens the autosave unsaved, so nothing is overwritten");
-                    let discard = ui.add(ultima_egui::Button::new("Discard").ghost().size(ultima_egui::Size::Sm));
-                    if discard.tip("Throw the autosave away").clicked() {
+                        .add_enabled(false, ultima_egui::Button::new(t("Compare")).secondary().size(ultima_egui::Size::Sm))
+                        .disabled_tip(t("Coming soon — Restore opens the autosave unsaved, so nothing is overwritten"));
+                    let discard = ui.add(ultima_egui::Button::new(t("Discard")).ghost().size(ultima_egui::Size::Sm));
+                    if discard.tip(t("Throw the autosave away")).clicked() {
                         *action = Some(Action::Discard);
                     }
                 });
@@ -529,17 +530,17 @@ fn recent_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Opt
         ui.set_min_height((min_height - CARD_PAD * 2.0).max(0.0));
         ui.horizontal(|ui| {
             ui.set_min_height(theme::metric::FIELD);
-            heading(ui, "Recent");
+            heading(ui, t("Recent"));
             if !view.recent.is_empty() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let field = ui.add(
                         ultima_egui::TextInput::new(&mut draft.filter)
-                            .hint("Filter recent files")
+                            .hint(t("Filter recent files"))
                             .leading_icon(lucide::SEARCH)
                             .width(220.0)
                             .id_salt("litor.home.filter"),
                     );
-                    crate::ui::name(&field, "Filter recent files");
+                    crate::ui::name(&field, t("Filter recent files"));
                 });
             }
         });
@@ -561,7 +562,7 @@ fn recent_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Opt
         if matching.is_empty() {
             ui.add_space(theme::space::XL);
             ui.label(
-                RichText::new(format!("Nothing here matches '{}'", draft.filter.trim()))
+                RichText::new(tf("Nothing here matches '{filter}'", &[("filter", &draft.filter.trim())]))
                     .size(theme::text::BODY)
                     .color(theme::INK_MUTED),
             );
@@ -579,14 +580,17 @@ fn recent_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Opt
             ui.horizontal(|ui| {
                 let total = view.recent.len();
                 let what = if needle.is_empty() {
-                    format!("{shown} of {total} recent files")
+                    tf("{shown} of {total} recent files", &[("shown", &shown), ("total", &total)])
                 } else {
-                    format!("{shown} of {} matching · {total} recent files", matching.len())
+                    tf(
+                        "{shown} of {matching} matching · {total} recent files",
+                        &[("shown", &shown), ("matching", &matching.len()), ("total", &total)],
+                    )
                 };
                 ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK_MUTED));
                 if matching.len() > RECENT_SHOWN {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let label = if draft.show_all { "Show fewer" } else { "Show all" };
+                        let label = if draft.show_all { t("Show fewer") } else { t("Show all") };
                         let button = ultima_egui::Button::new(label).ghost().size(ultima_egui::Size::Sm);
                         let button = if draft.show_all { button } else { button.trailing_icon(lucide::ARROW_RIGHT) };
                         if ui.add(button).clicked() {
@@ -606,12 +610,12 @@ fn empty_recent(ui: &mut Ui) {
         tile(ui, rect, lucide::FOLDER_OPEN, theme::INK_MUTED);
         ui.add_space(theme::space::XL);
         ui.label(
-            RichText::new("No recent models yet")
+            RichText::new(t("No recent models yet"))
                 .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
                 .color(theme::INK),
         );
         ui.label(
-            RichText::new("Models you create, open or import will show up here.")
+            RichText::new(t("Models you create, open or import will show up here."))
                 .size(theme::text::LABEL)
                 .color(theme::INK_MUTED),
         );
@@ -636,31 +640,31 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
         egui::UiBuilder::new().max_rect(buttons).layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
     button_ui.spacing_mut().item_spacing.x = theme::space::MD;
-    let more = button_ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, format!("More for {name}")).size(ultima_egui::Size::Sm));
+    let more = button_ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, tf("More for {name}", &[("name", &name)])).size(ultima_egui::Size::Sm));
     ultima_egui::dropdown_menu(&more, 200.0, |ui| {
-        let finder = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in folder" };
+        let finder = if cfg!(target_os = "macos") { t("Show in Finder") } else { t("Show in folder") };
         if ui.add(ultima_egui::MenuItem::new(finder).icon(lucide::FOLDER_OPEN).enabled(reach != Reach::DriveMissing)).clicked() {
             *action = Some(Action::ShowInFinder(file.path.clone()));
         }
-        if ui.add(ultima_egui::MenuItem::new("Copy path").icon(lucide::COPY)).clicked() {
+        if ui.add(ultima_egui::MenuItem::new(t("Copy path")).icon(lucide::COPY)).clicked() {
             *action = Some(Action::CopyPath(file.path.clone()));
         }
-        if ui.add(ultima_egui::MenuItem::new("Remove from list").icon(lucide::X)).clicked() {
+        if ui.add(ultima_egui::MenuItem::new(t("Remove from list")).icon(lucide::X)).clicked() {
             *action = Some(Action::Forget(file.path.clone()));
         }
     });
     let (label, fix) = match reach {
-        Reach::Ready => ("Open", Action::OpenRecent(file.path.clone())),
-        Reach::Missing => ("Locate…", Action::Locate(file.path.clone())),
-        Reach::NoPermission => ("Grant access…", Action::Locate(file.path.clone())),
-        Reach::DriveMissing => ("Retry", Action::Retry),
+        Reach::Ready => (t("Open"), Action::OpenRecent(file.path.clone())),
+        Reach::Missing => (t("Locate…"), Action::Locate(file.path.clone())),
+        Reach::NoPermission => (t("Grant access…"), Action::Locate(file.path.clone())),
+        Reach::DriveMissing => (t("Retry"), Action::Retry),
     };
     let button = button_ui.add(ultima_egui::Button::new(label).secondary().size(ultima_egui::Size::Sm));
     let tip = match reach {
-        Reach::Ready => format!("Open {name}"),
-        Reach::Missing => "Find where it went, and this row follows it".to_owned(),
-        Reach::NoPermission => "Pick the file to give Litor permission to read it".to_owned(),
-        Reach::DriveMissing => "Connect the drive, then look again".to_owned(),
+        Reach::Ready => tf("Open {name}", &[("name", &name)]),
+        Reach::Missing => t("Find where it went, and this row follows it").to_owned(),
+        Reach::NoPermission => t("Pick the file to give Litor permission to read it").to_owned(),
+        Reach::DriveMissing => t("Connect the drive, then look again").to_owned(),
     };
     if button.clone().tip(tip).clicked() {
         *action = Some(fix);
@@ -713,12 +717,12 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
     let mut cx = x;
     let (state_icon, state_text, state_ink) = match reach {
         Reach::Ready => match &file.imported_from {
-            Some(from) if file.kind == "litor" => (Some(lucide::FILE_INPUT), format!("Imported from {from}"), theme::INK_MUTED),
-            _ => (None, format!("{} {}", file.touch.verb(), ago(view.now, file.at)), theme::INK_MUTED),
+            Some(from) if file.kind == "litor" => (Some(lucide::FILE_INPUT), tf("Imported from {from}", &[("from", from)]), theme::INK_MUTED),
+            _ => (None, touched(file.touch, &ago(view.now, file.at)), theme::INK_MUTED),
         },
-        Reach::Missing => (Some(lucide::TRIANGLE_ALERT), "File moved or renamed".to_owned(), theme::WARN),
-        Reach::NoPermission => (Some(lucide::LOCK), "No permission to read".to_owned(), theme::BAD),
-        Reach::DriveMissing => (Some(lucide::UNPLUG), "Drive not connected".to_owned(), theme::INK_MUTED),
+        Reach::Missing => (Some(lucide::TRIANGLE_ALERT), t("File moved or renamed").to_owned(), theme::WARN),
+        Reach::NoPermission => (Some(lucide::LOCK), t("No permission to read").to_owned(), theme::BAD),
+        Reach::DriveMissing => (Some(lucide::UNPLUG), t("Drive not connected").to_owned(), theme::INK_MUTED),
     };
     if let Some(icon) = state_icon {
         let size = theme::metric::ICON_SM - 2.0;
@@ -756,6 +760,15 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
     }
 }
 
+/// What happened to a recent file last, and when: "Saved 2h ago".
+fn touched(touch: Touch, when: &str) -> String {
+    match touch {
+        Touch::Opened => tf("Opened {when}", &[("when", &when)]),
+        Touch::Saved => tf("Saved {when}", &[("when", &when)]),
+        Touch::Imported => tf("Imported {when}", &[("when", &when)]),
+    }
+}
+
 /// A path as a person reads it: the home folder as `~`.
 pub fn short_path(path: &str, home: Option<&str>) -> String {
     match home {
@@ -771,16 +784,16 @@ pub fn short_path(path: &str, home: Option<&str>) -> String {
 pub fn ago(now: u64, then: u64) -> String {
     let secs = now.saturating_sub(then);
     match secs {
-        0..60 => "just now".to_owned(),
-        60..3_600 => format!("{} min ago", secs / 60),
-        3_600..86_400 => format!("{}h ago", secs / 3_600),
-        86_400..172_800 => "yesterday".to_owned(),
-        172_800..604_800 => format!("{} days ago", secs / 86_400),
+        0..60 => t("just now").to_owned(),
+        60..3_600 => tf("{n} min ago", &[("n", &(secs / 60))]),
+        3_600..86_400 => tf("{n}h ago", &[("n", &(secs / 3_600))]),
+        86_400..172_800 => t("yesterday").to_owned(),
+        172_800..604_800 => tf("{n} days ago", &[("n", &(secs / 86_400))]),
         _ => {
             let (_, month, day) = civil(then / 86_400);
             const MONTHS: [&str; 12] =
                 ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            format!("on {day} {}", MONTHS[(month as usize - 1).min(11)])
+            tf("on {day} {month}", &[("day", &day), ("month", &t(MONTHS[(month as usize - 1).min(11)]))])
         }
     }
 }
@@ -811,15 +824,14 @@ fn lefa_card(ui: &mut Ui) {
         ui.horizontal(|ui| {
             heading(ui, "LEFA");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                status_badge(ui, "Not connected");
+                status_badge(ui, t("Not connected"));
             });
         });
         ui.add(
             egui::Label::new(
-                RichText::new(
-                    "Connect your LEFA account to sync models between Macs and read 3D feedback here. \
-                     Litor never publishes anything on its own.",
-                )
+                RichText::new(t(
+                    "Connect your LEFA account to sync models between Macs and read 3D feedback here. Litor never publishes anything on its own.",
+                ))
                 .size(theme::text::LABEL)
                 .color(theme::INK_MUTED),
             )
@@ -831,15 +843,15 @@ fn lefa_card(ui: &mut Ui) {
             let _ = ui
                 .add_enabled(
                     false,
-                    ultima_egui::Button::new("Connect LEFA").secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::LOG_IN),
+                    ultima_egui::Button::new(t("Connect LEFA")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::LOG_IN),
                 )
-                .disabled_tip("Coming soon");
+                .disabled_tip(t("Coming soon"));
             let _ = ui
                 .add_enabled(
                     false,
-                    ultima_egui::Button::new("What is LEFA?").ghost().size(ultima_egui::Size::Sm).trailing_icon(lucide::EXTERNAL_LINK),
+                    ultima_egui::Button::new(t("What is LEFA?")).ghost().size(ultima_egui::Size::Sm).trailing_icon(lucide::EXTERNAL_LINK),
                 )
-                .disabled_tip("Coming soon");
+                .disabled_tip(t("Coming soon"));
         });
     });
 }
@@ -862,10 +874,10 @@ fn status_badge(ui: &mut Ui, text: &str) {
 /// The sample, offered while there is nothing of your own to open.
 fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     card(ui, None, |ui| {
-        heading(ui, "Try it with a real model");
+        heading(ui, t("Try it with a real model"));
         ui.add(
             egui::Label::new(
-                RichText::new("Rigged and split into steps, so every workspace has something to show")
+                RichText::new(t("Rigged and split into steps, so every workspace has something to show"))
                     .size(theme::text::LABEL)
                     .color(theme::INK_MUTED),
             )
@@ -887,7 +899,7 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
                         ui.add_space(theme::space::XXS);
                         ui.label(RichText::new("Gao Icarus").size(theme::text::BODY).color(theme::INK));
                         ui.label(
-                            RichText::new("About 2,650 parts · 19 steps")
+                            RichText::new(t("About 2,650 parts · 19 steps"))
                                 .size(theme::text::LABEL)
                                 .color(theme::INK_MUTED),
                         );
@@ -896,10 +908,10 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
                         let open = ui
                             .add_enabled(
                                 view.sample_blocked.is_none(),
-                                ultima_egui::Button::new("Open").secondary().size(ultima_egui::Size::Sm),
+                                ultima_egui::Button::new(t("Open")).secondary().size(ultima_egui::Size::Sm),
                             )
                             .disabled_tip(view.sample_blocked.unwrap_or_default());
-                        crate::ui::name(&open, "Open the sample");
+                        crate::ui::name(&open, t("Open the sample"));
                         if open.clicked() {
                             *action = Some(Action::Sample);
                         }
@@ -912,11 +924,11 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
 /// The three keys worth knowing on day one.
 fn keys_card(ui: &mut Ui) {
     card(ui, None, |ui| {
-        heading(ui, "Three keys to start");
+        heading(ui, t("Three keys to start"));
         for (what, key) in [
-            ("Every shortcut, any time", "F1"),
-            ("Command palette", "Cmd+K"),
-            ("Frame the whole model", "F"),
+            (t("Every shortcut, any time"), "F1"),
+            (t("Command palette"), "Cmd+K"),
+            (t("Frame the whole model"), "F"),
         ] {
             ui.horizontal(|ui| {
                 ui.set_min_height(theme::metric::ROW);

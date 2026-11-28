@@ -297,16 +297,6 @@ pub enum Touch {
     Imported,
 }
 
-impl Touch {
-    pub fn verb(self) -> &'static str {
-        match self {
-            Self::Opened => "Opened",
-            Self::Saved => "Saved",
-            Self::Imported => "Imported",
-        }
-    }
-}
-
 /// One file Home offers to pick up again.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecentFile {

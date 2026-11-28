@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use super::command::Command;
 use super::{LitorApp, Pending, Tab};
+use crate::i18n::{plural, t, tf};
 use crate::storage::{self, Reach, RecentFiles, Touch};
 use crate::ui::home::{self as page, Action};
 
@@ -59,12 +60,11 @@ fn now() -> u64 {
 
 /// "12 minutes", "2 hours", "3 days".
 fn span(secs: u64) -> String {
-    let plural = |n: u64, unit: &str| if n == 1 { format!("1 {unit}") } else { format!("{n} {unit}s") };
     match secs {
-        0..60 => "moments".to_owned(),
-        60..3_600 => plural(secs / 60, "minute"),
-        3_600..86_400 => plural(secs / 3_600, "hour"),
-        _ => plural(secs / 86_400, "day"),
+        0..60 => t("moments").to_owned(),
+        60..3_600 => plural((secs / 60) as usize, "{n} minute", "{n} minutes"),
+        3_600..86_400 => plural((secs / 3_600) as usize, "{n} hour", "{n} hours"),
+        _ => plural((secs / 86_400) as usize, "{n} day", "{n} days"),
     }
 }
 
@@ -87,7 +87,7 @@ impl LitorApp {
             self.document
                 .as_ref()
                 .and_then(|p| p.file_stem())
-                .map_or_else(|| "the model".to_owned(), |n| n.to_string_lossy().into_owned())
+                .map_or_else(|| t("the model").to_owned(), |n| n.to_string_lossy().into_owned())
         });
         self.home.checked = None;
     }
@@ -95,7 +95,7 @@ impl LitorApp {
     /// Close the model and go Home — the last document closed.
     pub(super) fn close_document(&mut self) {
         self.new_document();
-        self.status = "Closed.".into();
+        self.status = t("Closed.").into();
         self.open_home();
         self.home.back_to = None;
     }
@@ -141,7 +141,7 @@ impl LitorApp {
     fn save_recent(&mut self) {
         self.home.checked = None;
         if let Err(e) = self.home.recent.save() {
-            self.status = format!("Recent files not saved — {e}");
+            self.status = tf("Recent files not saved — {e}", &[("e", &e)]);
         }
     }
 
@@ -197,7 +197,7 @@ impl LitorApp {
 
         let recovery = self.recovery_card();
         let first_launch = !self.settings.general.seen_welcome;
-        let sample_blocked = self.loading.is_some().then_some("Reading the part library…");
+        let sample_blocked = self.loading.is_some().then(|| t("Reading the part library…"));
         let home_dir = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
         let view = page::View {
             first_launch,
@@ -226,16 +226,17 @@ impl LitorApp {
             .document
             .as_deref()
             .and_then(|d| Path::new(d).file_name())
-            .map_or_else(|| format!("{} (never saved)", found.name), |n| n.to_string_lossy().into_owned());
+            .map_or_else(|| tf("{name} (never saved)", &[("name", &found.name)]), |n| n.to_string_lossy().into_owned());
         let mut detail = format!(
-            "{file} · autosaved {} · {} parts",
-            page::ago(now(), found.at),
-            super::thousands(found.parts as u64)
+            "{file} · {} · {}",
+            tf("autosaved {when}", &[("when", &page::ago(now(), found.at))]),
+            plural(found.parts, "{n} part", "{n} parts")
         );
         if let Some(saved) = saved {
-            detail.push_str(&format!(" · {} after the last save", span(found.at - saved)));
+            detail.push_str(" · ");
+            detail.push_str(&tf("{span} after the last save", &[("span", &span(found.at - saved))]));
         }
-        Some(page::Recovery { title: "Unsaved work from your last session".to_owned(), detail })
+        Some(page::Recovery { title: t("Unsaved work from your last session").to_owned(), detail })
     }
 
     // -- doing ---------------------------------------------------------------
@@ -253,7 +254,7 @@ impl LitorApp {
         );
         if needs_library && self.loading.is_some() {
             self.home.queued = Some(action);
-            self.status = "Reading the part library… it opens as soon as that is done.".into();
+            self.status = t("Reading the part library… it opens as soon as that is done.").into();
             return;
         }
         match action {
@@ -271,21 +272,21 @@ impl LitorApp {
             Action::CopyPath(path) => {
                 if let Some(ctx) = ctx {
                     ctx.copy_text(path);
-                    self.status = "Copied the path.".into();
+                    self.status = t("Copied the path.").into();
                 }
             }
             Action::Forget(path) => {
                 if self.home.recent.remove(&path) {
                     self.save_recent();
-                    self.status = "Removed from Recent. The file itself is untouched.".into();
+                    self.status = t("Removed from Recent. The file itself is untouched.").into();
                 }
             }
             Action::Discard => {
                 self.recovery = None;
                 let keep = self.settings.files.keep_backups;
                 self.status = match storage::discard_recovery(keep) {
-                    Ok(_) => "Discarded the unsaved work from the last session.".into(),
-                    Err(e) => format!("Could not put the autosave aside — {e}"),
+                    Ok(_) => t("Discarded the unsaved work from the last session.").into(),
+                    Err(e) => tf("Could not put the autosave aside — {e}", &[("e", &e)]),
                 };
             }
             Action::Restore => self.restore_recovery(),
@@ -297,7 +298,7 @@ impl LitorApp {
     fn restore_recovery(&mut self) {
         let Some(found) = self.recovery.clone() else { return };
         let Some(json) = storage::recovery_snapshot() else {
-            self.status = "The autosave could not be read.".into();
+            self.status = t("The autosave could not be read.").into();
             return;
         };
         self.load_json(&json, found.document.as_ref().map(PathBuf::from));
@@ -310,7 +311,7 @@ impl LitorApp {
         // **Left dirty on purpose.** Restoring does not overwrite the file it
         // came from until the builder presses Save.
         self.saved_revision = self.saved_revision.wrapping_sub(1);
-        self.status = "Restored — not saved yet.".into();
+        self.status = t("Restored — not saved yet.").into();
     }
 
     /// A file that moved, or one this user could not read: pick it, and the
@@ -319,8 +320,8 @@ impl LitorApp {
         let old_path = Path::new(old);
         let start = old_path.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf);
         let mut dialog = rfd::FileDialog::new()
-            .add_filter("Litor projects and models", &["litor", "json", "io", "ldr", "mpd"])
-            .set_title("Locate");
+            .add_filter(t("Litor projects and models"), &["litor", "json", "io", "ldr", "mpd"])
+            .set_title(t("Locate"));
         if let Some(start) = start {
             dialog = dialog.set_directory(start);
         }
@@ -341,7 +342,7 @@ impl LitorApp {
             std::process::Command::new("xdg-open").arg(folder).spawn()
         };
         if let Err(e) = shown {
-            self.status = format!("Could not show the file — {e}");
+            self.status = tf("Could not show the file — {e}", &[("e", &e)]);
         }
     }
 }

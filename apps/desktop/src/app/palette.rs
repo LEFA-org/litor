@@ -1,199 +1,221 @@
-//! Cmd+K: every command, by name.
+//! Cmd+K: everything with a name, found by typing it.
 //!
 //! A builder who knows what they want and not where it lives types it. The
-//! list is [`Command::all`], so the palette offers exactly what the menus and
-//! the keyboard do, and a command that cannot run is shown greyed rather than
-//! hidden — "why is Mirror not here" is a worse question than "why is it
-//! grey".
+//! commands are [`Command::all`], so the palette offers exactly what the
+//! menus and the keyboard do, and a command that cannot run is shown greyed
+//! rather than hidden — "why is Mirror not here" is a worse question than
+//! "why is it grey". Beside them: the parts already in the model, the parts
+//! in the library, and the places to go. `ui/command_palette.rs` draws it.
 
-use crate::ui::kit::Tip;
+use litor_model::{PartId, PartInstanceId};
+use ultima_egui::icons as lucide;
 
-use super::LitorApp;
 use super::command::Command;
-use crate::theme;
+use super::{LitorApp, Tab};
+use crate::ui::command_palette::{self, Entry, Kind, Reply, fuzzy_score};
+use crate::ui::settings::Section;
+use crate::ui::shortcuts::Scope;
+
+/// How many rows a kind gets while every kind is shown, and after Tab.
+const FEW: usize = 6;
+const MANY: usize = 60;
 
 #[derive(Debug, Default)]
 pub struct Palette {
     pub open: bool,
-    query: String,
-    cursor: usize,
-    /// Focus the text box on the first frame it is shown.
-    fresh: bool,
+    state: command_palette::State,
+    /// The library's answer to the last query: ranking twenty thousand
+    /// parts is not a once-a-frame job.
+    parts: Option<(String, usize, Vec<PartId>)>,
 }
 
 impl Palette {
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
-            self.query.clear();
-            self.cursor = 0;
-            self.fresh = true;
+            self.state.reset();
         }
     }
 }
 
-/// How well `query` matches `text`, or `None` when it does not.
-///
-/// Every query character must appear in order. Matches at the start of a word
-/// and runs of consecutive characters score higher, so "mx" finds "Mirror X"
-/// before "Select same type + colour".
-pub fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
-    let query: Vec<char> = query.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    if query.is_empty() {
-        return Some(0);
+/// What a row does when chosen.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Command(Command),
+    Instance(PartInstanceId),
+    Part(PartId),
+    Workspace(Tab),
+    Preferences(Section),
+}
+
+fn scope_icon(scope: Scope) -> char {
+    match scope {
+        Scope::Global => lucide::COMMAND,
+        Scope::Build => lucide::BLOCKS,
+        Scope::Pose => lucide::PERSON_STANDING,
+        Scope::Analyze => lucide::SCALE,
+        Scope::Photo => lucide::CAMERA,
     }
-    let text: Vec<char> = text.to_lowercase().chars().collect();
-    let mut score = 0;
-    let mut qi = 0;
-    let mut last: Option<usize> = None;
-    for (ti, c) in text.iter().enumerate() {
-        if qi < query.len() && *c == query[qi] {
-            let word_start = ti == 0 || !text[ti - 1].is_alphanumeric();
-            score += if word_start { 10 } else { 1 };
-            if last.is_some_and(|l| l + 1 == ti) {
-                score += 5;
-            }
-            last = Some(ti);
-            qi += 1;
-        }
-    }
-    (qi == query.len()).then_some(score - text.len() as i32 / 8)
 }
 
 impl LitorApp {
+    /// Every row the query finds, grouped in the board's order.
+    fn palette_rows(&mut self) -> Vec<(Entry, Target)> {
+        let query = self.palette.state.query.trim().to_owned();
+        let filter = self.palette.state.filter;
+        let limit = |kind: Kind| if filter == Some(kind) { MANY } else { FEW };
+        let mut out = Vec::new();
+
+        // Actions. The workspaces are under Go to, not here twice.
+        let mut actions: Vec<(i32, Command)> = Command::all()
+            .into_iter()
+            .filter(|c| !matches!(c, Command::Mode(_)))
+            .filter_map(|c| fuzzy_score(&query, &c.label()).map(|s| (s, c)))
+            .collect();
+        actions.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
+        if !query.is_empty() {
+            actions.truncate(limit(Kind::Action));
+        }
+        for (_, command) in actions {
+            out.push((
+                Entry {
+                    kind: Kind::Action,
+                    icon: scope_icon(command.scope()),
+                    label: command.label(),
+                    detail: command.scope().tag().to_owned(),
+                    key: command.shortcut_label(),
+                    blocked: self.blocked(command).map(str::to_owned),
+                },
+                Target::Command(command),
+            ));
+        }
+
+        if !query.is_empty() {
+            // In this model: by name, or by instance number.
+            let needle = query.to_lowercase();
+            let number = needle.trim_start_matches('#');
+            let model = self.workspace.model();
+            for inst in model.iter() {
+                if out.iter().filter(|(e, _)| e.kind == Kind::Model).count() >= limit(Kind::Model) {
+                    break;
+                }
+                let name = self.catalog.description(inst.part);
+                let by_name = name.to_lowercase().contains(&needle);
+                let by_id = !number.is_empty() && inst.id.0.to_string() == number;
+                if !(by_name || by_id) {
+                    continue;
+                }
+                let step = model.step(inst.step).map(|s| s.name.clone()).unwrap_or_default();
+                out.push((
+                    Entry {
+                        kind: Kind::Model,
+                        icon: lucide::BOX,
+                        label: format!("{name}  #{}", inst.id.0),
+                        detail: if step.is_empty() { "Select".into() } else { format!("Select · in {step}") },
+                        key: String::new(),
+                        blocked: None,
+                    },
+                    Target::Instance(inst.id),
+                ));
+            }
+
+            // Parts to add. Not while the library is still being read: a
+            // part id means something else in the stand-in catalogue.
+            if self.loading.is_none() {
+                let want = limit(Kind::Part);
+                let fresh = !matches!(&self.palette.parts, Some((q, n, _)) if *q == query && *n == want);
+                if fresh {
+                    let (found, _) = self.catalog.search(&query, None, want);
+                    self.palette.parts = Some((query.clone(), want, found));
+                }
+                for id in self.palette.parts.as_ref().map(|(_, _, ids)| ids.clone()).unwrap_or_default() {
+                    out.push((
+                        Entry {
+                            kind: Kind::Part,
+                            icon: lucide::BOX,
+                            label: self.catalog.description(id).to_owned(),
+                            detail: self.catalog.designation(id).to_owned(),
+                            key: String::new(),
+                            blocked: None,
+                        },
+                        Target::Part(id),
+                    ));
+                }
+            }
+        }
+
+        // Go to: the workspaces, then the pages of Preferences.
+        let mut places: Vec<(i32, Entry, Target)> = Vec::new();
+        for tab in Tab::ALL {
+            let label = format!("{} workspace", tab.label().to_uppercase());
+            if let Some(score) = fuzzy_score(&query, &label) {
+                let entry = Entry {
+                    kind: Kind::GoTo,
+                    icon: tab.icon().glyph().unwrap_or(lucide::ARROW_RIGHT),
+                    label,
+                    detail: String::new(),
+                    key: Command::Mode(tab).shortcut_label(),
+                    blocked: None,
+                };
+                places.push((score, entry, Target::Workspace(tab)));
+            }
+        }
+        if !query.is_empty() {
+            for section in Section::ALL {
+                let label = format!("Preferences · {}", section.label());
+                if let Some(score) = fuzzy_score(&query, &label) {
+                    let entry = Entry {
+                        kind: Kind::GoTo,
+                        icon: lucide::SETTINGS,
+                        label,
+                        detail: String::new(),
+                        key: Command::Preferences.shortcut_label(),
+                        blocked: None,
+                    };
+                    places.push((score, entry, Target::Preferences(section)));
+                }
+            }
+        }
+        places.sort_by_key(|(s, ..)| std::cmp::Reverse(*s));
+        places.truncate(limit(Kind::GoTo).max(Tab::ALL.len()));
+        out.extend(places.into_iter().map(|(_, e, t)| (e, t)));
+        out
+    }
+
     pub(super) fn palette_window(&mut self, ctx: &egui::Context) {
         if !self.palette.open {
             return;
         }
-        let mut found: Vec<(i32, Command)> = Command::all()
-            .into_iter()
-            .filter_map(|c| fuzzy_score(&self.palette.query, &c.label()).map(|s| (s, c)))
-            .collect();
-        // Stable: equal scores keep the list's own order.
-        found.sort_by_key(|(s, _)| std::cmp::Reverse(*s));
-        let count = found.len();
-        self.palette.cursor = self.palette.cursor.min(count.saturating_sub(1));
-
-        let (up, down, enter, escape) = ctx.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::ArrowDown),
-                i.key_pressed(egui::Key::Enter),
-                i.key_pressed(egui::Key::Escape),
-            )
-        });
-        if escape {
-            self.palette.open = false;
+        let rows = self.palette_rows();
+        let entries: Vec<Entry> = rows.iter().map(|(e, _)| e.clone()).collect();
+        let Some(reply) = command_palette::show(ctx, &mut self.palette.state, &entries) else {
             return;
-        }
-        if down && count > 0 {
-            self.palette.cursor = (self.palette.cursor + 1) % count;
-        }
-        if up && count > 0 {
-            self.palette.cursor = (self.palette.cursor + count - 1) % count;
-        }
-
-        let mut chosen: Option<Command> = None;
-        if enter && let Some((_, command)) = found.get(self.palette.cursor) {
-            chosen = Some(*command);
-        }
-
-        let width = 480.0;
-        egui::Area::new(egui::Id::unique("litor.palette"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-            .show(ctx, |ui| {
-                // Ultima's floating surface, field and menu items: the
-                // palette is a menu you type into.
-                ultima_egui::popup_frame(ui.ctx())
-                    .inner_margin(theme::space::MD as i8)
-                    .show(ui, |ui| {
-                        ui.set_width(width);
-                        let edit = ui.add(
-                            ultima_egui::TextInput::new(&mut self.palette.query)
-                                .leading_icon(ultima_egui::icons::SEARCH)
-                                .hint("Type a command"),
-                        );
-                        if self.palette.fresh {
-                            edit.request_focus();
-                            self.palette.fresh = false;
-                        }
-                        if edit.changed() {
-                            self.palette.cursor = 0;
-                        }
-                        ui.add_space(theme::space::XS);
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                            for (row, (_, command)) in found.iter().enumerate() {
-                                let blocked = self.blocked(*command);
-                                let current = row == self.palette.cursor;
-                                // The arrow keys' row is lit as the pointer's
-                                // would be, under the item rather than over it.
-                                let under = ui.painter().add(egui::Shape::Noop);
-                                let response = ui
-                                    .add(
-                                        ultima_egui::MenuItem::new(command.label())
-                                            .hint(command.shortcut_label())
-                                            .enabled(blocked.is_none()),
-                                    )
-                                    .disabled_tip(blocked.unwrap_or_default());
-                                if current {
-                                    ui.painter().set(
-                                        under,
-                                        egui::epaint::RectShape::filled(
-                                            response.rect,
-                                            theme::radius::CARD,
-                                            ultima_egui::hover_fill(ui),
-                                        ),
-                                    );
-                                    response.scroll_to_me(None);
-                                }
-                                if response.clicked() {
-                                    chosen = Some(*command);
-                                }
-                            }
-                            if found.is_empty() {
-                                ultima_egui::EmptyState::new("No command matches")
-                                    .icon(ultima_egui::icons::SEARCH_X)
-                                    .description("Try fewer letters, or the first letter of each word")
-                                    .show(ui);
-                            }
-                        });
-                    });
-            });
-
-        if let Some(command) = chosen {
-            self.palette.open = false;
-            if self.can_run(command) {
-                self.run(command);
-            } else {
-                self.status = format!("{} — nothing to do it to.", command.label());
+        };
+        self.palette.open = false;
+        let Reply::Run(index) = reply else { return };
+        let Some((entry, target)) = rows.get(index) else { return };
+        match *target {
+            Target::Command(command) => {
+                if self.can_run(command) {
+                    self.run(command);
+                } else {
+                    self.status = format!("{} — {}.", command.label(), entry.blocked.as_deref().unwrap_or("nothing to do it to"));
+                }
+            }
+            Target::Instance(id) => {
+                self.tab = Tab::Build;
+                self.selection.set_one(Some(id));
+                self.status = format!("Selected {}.", entry.label);
+            }
+            Target::Part(id) => {
+                self.tab = Tab::Build;
+                self.arm_part(id);
+            }
+            Target::Workspace(tab) => self.run(Command::Mode(tab)),
+            Target::Preferences(section) => {
+                self.settings_window.open = true;
+                self.settings_window.section = section;
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn initials_find_their_command_first() {
-        let mirror = fuzzy_score("mx", "Mirror X").expect("matches");
-        let other = fuzzy_score("mx", "Select same type + colour mix").unwrap_or(i32::MIN);
-        assert!(mirror > other, "{mirror} vs {other}");
-    }
-
-    #[test]
-    fn letters_out_of_order_do_not_match() {
-        assert!(fuzzy_score("xm", "Mirror X").is_none());
-        assert_eq!(fuzzy_score("", "anything"), Some(0));
-    }
-
-    #[test]
-    fn a_whole_word_beats_scattered_letters() {
-        let whole = fuzzy_score("save", "Save pose").unwrap();
-        let scattered = fuzzy_score("save", "Select same visible").unwrap_or(i32::MIN);
-        assert!(whole > scattered);
     }
 }

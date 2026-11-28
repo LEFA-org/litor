@@ -30,6 +30,7 @@ use crate::thumbnails::Thumbnails;
 
 pub mod command;
 mod palette;
+mod prefs;
 mod undo;
 mod p1build;
 mod p1pose;
@@ -646,14 +647,16 @@ impl LitorApp {
         // part browser says what it is waiting for. Nothing can be built
         // meanwhile, because a part id means something different in the two
         // catalogs and swapping under a model would silently change parts.
+        let (settings, settings_complaint) = crate::settings::Settings::load();
+        // The library chosen in Preferences, Files, if there is one.
+        let ldraw = settings.files.ldraw_override();
         let (send, loading) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(Catalog::with_default_ldraw());
+            let _ = send.send(ldraw.map_or_else(Catalog::with_default_ldraw, Catalog::with_ldraw));
         });
         let catalog = Catalog::new();
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
-        let (settings, settings_complaint) = crate::settings::Settings::load();
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
 
         let app = Self {
@@ -669,7 +672,12 @@ impl LitorApp {
             tab: Tab::Build,
             chrome: Chrome::default(),
             build_draft: ui::build::Draft::default(),
-            pose_draft: ui::pose::Draft::default(),
+            pose_draft: ui::pose::Draft {
+                show_bodies: settings.pose.show_bodies,
+                show_joints: settings.pose.show_joints,
+                show_links: settings.pose.show_links,
+                ..Default::default()
+            },
             scene: litor_photo::Scene::default(),
             export_status: String::new(),
             status_log: crate::status::Log::default(),
@@ -4207,7 +4215,7 @@ impl eframe::App for LitorApp {
         // egui sleeps when idle, and idle is exactly when an autosave should
         // run. Without it the timer only fires while something else is
         // already redrawing.
-        let files = self.settings.files;
+        let files = self.settings.files.clone();
         if files.autosave {
             let interval = files.interval();
             let due = self.last_autosave.elapsed() >= interval;
@@ -4258,13 +4266,7 @@ impl eframe::App for LitorApp {
         if let Some(path) = dropped.first() {
             self.guard(Pending::Open(path.clone()));
         }
-        ui::settings::show(
-            ui.ctx(),
-            &mut self.settings_window,
-            &mut self.settings,
-            &self.chrome,
-            &self.catalog,
-        );
+        self.preferences_window(ui.ctx());
         if let Some(complaint) = self.settings_complaint.take() {
             self.status = format!("Preferences file ignored — {complaint}");
         }
@@ -4754,6 +4756,9 @@ mod tests {
         ("ui/pose/library.rs", include_str!("ui/pose/library.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
+        ("ui/shortcuts.rs", include_str!("ui/shortcuts.rs")),
+        ("ui/command_palette.rs", include_str!("ui/command_palette.rs")),
+        ("app/prefs.rs", include_str!("app/prefs.rs")),
         ("ui/help.rs", include_str!("ui/help.rs")),
         ("ui/home.rs", include_str!("ui/home.rs")),
         ("app/home.rs", include_str!("app/home.rs")),

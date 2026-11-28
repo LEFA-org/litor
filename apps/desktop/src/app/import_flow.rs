@@ -252,7 +252,7 @@ fn clock(at: u64) -> String {
 }
 
 /// `18:02`
-fn clock_hm(at: u64) -> String {
+pub(super) fn clock_hm(at: u64) -> String {
     clock(at)[..5].to_owned()
 }
 

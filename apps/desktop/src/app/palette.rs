@@ -12,6 +12,7 @@ use ultima_egui::icons as lucide;
 
 use super::command::Command;
 use super::{LitorApp, Tab};
+use crate::i18n::{t, tf};
 use crate::ui::command_palette::{self, Entry, Kind, Reply, fuzzy_score};
 use crate::ui::settings::Section;
 use crate::ui::shortcuts::Scope;
@@ -35,8 +36,7 @@ impl Palette {
         if self.open {
             self.state.reset();
         }
-    }
-}
+    }}
 
 /// What a row does when chosen.
 #[derive(Debug, Clone, Copy)]
@@ -111,7 +111,7 @@ impl LitorApp {
                         kind: Kind::Model,
                         icon: lucide::BOX,
                         label: format!("{name}  #{}", inst.id.0),
-                        detail: if step.is_empty() { "Select".into() } else { format!("Select · in {step}") },
+                        detail: if step.is_empty() { t("Select").into() } else { tf("Select · in {step}", &[("step", &step)]) },
                         key: String::new(),
                         blocked: None,
                     },
@@ -147,7 +147,7 @@ impl LitorApp {
         // Go to: the workspaces, then the pages of Preferences.
         let mut places: Vec<(i32, Entry, Target)> = Vec::new();
         for tab in Tab::ALL {
-            let label = format!("{} workspace", tab.label().to_uppercase());
+            let label = tf("{name} workspace", &[("name", &tab.label().to_uppercase())]);
             if let Some(score) = fuzzy_score(&query, &label) {
                 let entry = Entry {
                     kind: Kind::GoTo,
@@ -162,7 +162,7 @@ impl LitorApp {
         }
         if !query.is_empty() {
             for section in Section::ALL {
-                let label = format!("Preferences · {}", section.label());
+                let label = tf("Preferences · {section}", &[("section", &section.label())]);
                 if let Some(score) = fuzzy_score(&query, &label) {
                     let entry = Entry {
                         kind: Kind::GoTo,
@@ -199,13 +199,16 @@ impl LitorApp {
                 if self.can_run(command) {
                     self.run(command);
                 } else {
-                    self.status = format!("{} — {}.", command.label(), entry.blocked.as_deref().unwrap_or("nothing to do it to"));
+                    self.status = tf(
+                        "{command} — {why}.",
+                        &[("command", &command.label()), ("why", &entry.blocked.as_deref().unwrap_or(t("nothing to do it to")))],
+                    );
                 }
             }
             Target::Instance(id) => {
                 self.tab = Tab::Build;
                 self.selection.set_one(Some(id));
-                self.status = format!("Selected {}.", entry.label);
+                self.status = tf("Selected {part}.", &[("part", &entry.label)]);
             }
             Target::Part(id) => {
                 self.tab = Tab::Build;

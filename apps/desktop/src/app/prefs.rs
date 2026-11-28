@@ -7,6 +7,7 @@ use std::path::Path;
 use super::LitorApp;
 use crate::diagnostics::bytes;
 use crate::ui::settings::{self, Action, Cell, Diagnostics, Section, View};
+use crate::i18n::{plural, t, tf};
 use crate::ui::thousands;
 
 /// A thumbnail on the GPU: 128 square, four bytes a pixel.
@@ -65,20 +66,24 @@ impl LitorApp {
                 if let Some(dir) = pick_folder(start) {
                     if dir.join("parts").is_dir() {
                         self.settings.files.ldraw_path = dir.display().to_string();
-                        self.status = format!("Litor reads the library at {} from the next launch.", tilde(&dir));
+                        self.status = tf("Litor reads the library at {path} from the next launch.", &[("path", &tilde(&dir))]);
                     } else {
-                        self.status = format!("{} is not an LDraw library: it has no parts folder.", tilde(&dir));
+                        self.status = tf("{path} is not an LDraw library: it has no parts folder.", &[("path", &tilde(&dir))]);
                     }
                 }
             }
             Action::DefaultLdraw => {
                 self.settings.files.ldraw_path.clear();
-                self.status = "Litor finds the library by itself from the next launch.".into();
+                self.status = t("Litor finds the library by itself from the next launch.").into();
             }
             Action::ClearCache => {
                 let n = self.thumbnails.cached();
                 self.thumbnails.forget_all();
-                self.status = format!("{} thumbnail(s) cleared; they are drawn again as they are seen.", thousands(n as u64));
+                self.status = plural(
+                    n,
+                    "{n} thumbnail cleared; it is drawn again when it is seen.",
+                    "{n} thumbnails cleared; they are drawn again as they are seen.",
+                );
             }
             Action::CopyDiagnostics => {
                 let Some(card) = &view.diagnostics else { return };
@@ -88,7 +93,7 @@ impl LitorApp {
                     text.push_str(&format!("File: {shown}\n"));
                 }
                 ctx.copy_text(text);
-                self.status = "Diagnostics copied.".into();
+                self.status = t("Diagnostics copied.").into();
             }
         }
     }
@@ -96,26 +101,31 @@ impl LitorApp {
     fn preferences_view(&self) -> View {
         let mem = self.renderer.memory();
         let thumbs = self.thumbnails.cached() as u64 * THUMBNAIL_BYTES;
-        let cache = format!(
-            "{} · {} part meshes and {} thumbnails · rebuilt when needed",
-            bytes(mem.geometry + thumbs),
-            thousands(mem.parts as u64),
-            thousands(self.thumbnails.cached() as u64),
+        let cache = tf(
+            "{size} · {meshes} part meshes and {thumbnails} thumbnails · rebuilt when needed",
+            &[
+                ("size", &bytes(mem.geometry + thumbs)),
+                ("meshes", &thousands(mem.parts as u64)),
+                ("thumbnails", &thousands(self.thumbnails.cached() as u64)),
+            ],
         );
         let catalog = &self.catalog;
-        let mut library = format!("{} parts", thousands(catalog.len() as u64));
+        let mut library = plural(catalog.len(), "{n} part", "{n} parts");
         if catalog.unofficial_count() > 0 {
-            library.push_str(&format!(" · {} not yet certified", thousands(catalog.unofficial_count() as u64)));
+            library.push_str(" · ");
+            library.push_str(&tf("{n} not yet certified", &[("n", &thousands(catalog.unofficial_count() as u64))]));
         }
         if self.loading.is_some() {
-            library = "still being read".into();
+            library = t("still being read").into();
         }
-        let tables = format!(
-            "{} with colour data · {} colours unmatched{}",
-            thousands(catalog.availability_len() as u64),
-            catalog.unmapped_colors(),
-            if catalog.cross_referenced() > 0 { format!(" · {} cross-referenced", catalog.cross_referenced()) } else { String::new() },
+        let mut tables = tf(
+            "{parts} with colour data · {colours} colours unmatched",
+            &[("parts", &thousands(catalog.availability_len() as u64)), ("colours", &catalog.unmapped_colors())],
         );
+        if catalog.cross_referenced() > 0 {
+            tables.push_str(" · ");
+            tables.push_str(&tf("{n} cross-referenced", &[("n", &catalog.cross_referenced())]));
+        }
         View {
             shortcuts: crate::ui::shortcuts::rows(),
             diagnostics: (self.settings_window.section == Section::Advanced).then(|| self.preferences_diagnostics()),

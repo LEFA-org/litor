@@ -10,6 +10,7 @@
 use egui::{RichText, Ui};
 
 use crate::app::command::Command;
+use crate::i18n::t;
 use crate::theme;
 
 /// What the viewport is doing, as far as the mouse is concerned.
@@ -47,15 +48,15 @@ impl Viewport {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::BuildSelect => "Build",
-            Self::BuildPlace => "Build, placing a part",
-            Self::BuildPaint => "Build, painting",
-            Self::BuildDelete => "Build, deleting",
-            Self::Pose => "Pose",
-            Self::PoseReach => "Pose, pulling a hand or foot",
-            Self::Analyze => "Analyze",
-            Self::Photo => "Photo",
-            Self::PhotoLocked => "Photo, camera locked",
+            Self::BuildSelect => t("Build"),
+            Self::BuildPlace => t("Build, placing a part"),
+            Self::BuildPaint => t("Build, painting"),
+            Self::BuildDelete => t("Build, deleting"),
+            Self::Pose => t("Pose"),
+            Self::PoseReach => t("Pose, pulling a hand or foot"),
+            Self::Analyze => t("Analyze"),
+            Self::Photo => t("Photo"),
+            Self::PhotoLocked => t("Photo, camera locked"),
         }
     }
 
@@ -104,11 +105,12 @@ impl Viewport {
         }
     }
 
-    /// One line for the bottom of the viewport.
+    /// One line for the bottom of the viewport, in the interface's
+    /// language: the table above is English, and each half is looked up.
     pub fn strip(self) -> String {
         self.mouse()
             .iter()
-            .map(|(gesture, action)| format!("{gesture} {action}"))
+            .map(|(gesture, action)| format!("{} {}", t(*gesture), t(*action)))
             .collect::<Vec<_>>()
             .join("  ·  ")
     }
@@ -147,7 +149,7 @@ pub fn reference(ui: &mut Ui) {
         ui.add_space(theme::space::MD);
         ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
     };
-    heading(ui, "MOUSE");
+    heading(ui, t("MOUSE"));
     egui::Grid::new("litor.help.mouse").num_columns(2).spacing([theme::space::XL, theme::space::XS]).show(ui, |ui| {
         for mode in Viewport::ALL {
             ui.label(RichText::new(mode.title()).color(theme::INK));
@@ -155,16 +157,16 @@ pub fn reference(ui: &mut Ui) {
             ui.end_row();
         }
     });
-    heading(ui, "KEYS");
+    heading(ui, t("KEYS"));
     keys(ui);
-    heading(ui, "COMMANDS");
+    heading(ui, t("COMMANDS"));
     commands(ui);
 }
 
 /// The viewport's own keys.
 pub fn keys(ui: &mut Ui) {
     for (action, keys) in KEYS {
-        super::kv(ui, action, keys);
+        super::kv(ui, t(*action), t(*keys));
     }
 }
 

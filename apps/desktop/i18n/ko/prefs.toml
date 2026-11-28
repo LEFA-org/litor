@@ -1,0 +1,7 @@
+# Korean: the prefs area. Owner and files: apps/desktop/i18n/README.md.
+# "English source string" = "한국어"
+
+# Preferences > General > Language (settings.rs, ui/settings.rs)
+"Language" = "언어"
+"System" = "시스템"
+"System follows the language macOS is set to" = "시스템은 macOS에 설정된 언어를 따라요"

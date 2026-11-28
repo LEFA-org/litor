@@ -413,6 +413,41 @@ pub struct Settings {
     pub palettes: crate::palettes::Palettes,
 }
 
+/// The language the interface is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    /// Whatever the machine is set to. See `i18n::system`.
+    #[default]
+    System,
+    English,
+    Korean,
+}
+
+impl Language {
+    pub const ALL: [Self; 3] = [Self::System, Self::English, Self::Korean];
+
+    /// A language is named in itself, so someone who cannot read the
+    /// current one can still find theirs.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => crate::i18n::t("System"),
+            Self::English => crate::i18n::Lang::En.native_name(),
+            Self::Korean => crate::i18n::Lang::Ko.native_name(),
+        }
+    }
+
+    /// The language to draw in: `LITOR_LANG` first, then this choice, with
+    /// System asking the machine.
+    pub fn resolve(self) -> crate::i18n::Lang {
+        use crate::i18n::{self, Lang};
+        i18n::env_override().unwrap_or(match self {
+            Self::System => i18n::system(),
+            Self::English => Lang::En,
+            Self::Korean => Lang::Ko,
+        })
+    }
+}
+
 /// Things that belong to no one workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -428,6 +463,8 @@ pub struct General {
     /// Which pieces of first-run guidance have been seen. See
     /// `ui/onboarding.rs`.
     pub tips: Tips,
+    /// The interface language. A file from before the setting reads System.
+    pub language: Language,
 }
 
 /// The first-run guidance already seen: the welcome tour, and each concept
@@ -592,6 +629,16 @@ mod tests {
         s.general.tips.rig = true;
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.tips, s.general.tips);
+    }
+
+    #[test]
+    fn a_file_from_before_the_language_setting_follows_the_system() {
+        let s: Settings = serde_json::from_str(r#"{"general":{"seen_welcome":true}}"#).unwrap();
+        assert_eq!(s.general.language, Language::System);
+        let mut s = s;
+        s.general.language = Language::Korean;
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.language, Language::Korean);
     }
 
     #[test]

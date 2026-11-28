@@ -9,6 +9,7 @@
 //! state, which is the whole argument of v0.2 §10.2 for staying native — the UI
 //! toolkit can be swapped without touching the renderer.
 
+use crate::i18n::{plural, t, tf};
 use crate::ui::kit::{self, Tip};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -85,11 +86,11 @@ impl Tab {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Build => "Build",
-            Self::Pose => "Pose",
-            Self::Analyze => "Analyze",
-            Self::Photo => "Photo",
-            Self::Instructions => "Instructions",
+            Self::Build => t("Build"),
+            Self::Pose => t("Pose"),
+            Self::Analyze => t("Analyze"),
+            Self::Photo => t("Photo"),
+            Self::Instructions => t("Instructions"),
         }
     }
 
@@ -97,7 +98,7 @@ impl Tab {
     /// does not fit there, and the manual is what a builder calls it.
     fn rail_label(self) -> &'static str {
         match self {
-            Self::Instructions => "Manual",
+            Self::Instructions => t("Manual"),
             other => other.label(),
         }
     }
@@ -105,11 +106,11 @@ impl Tab {
     /// What the mode is for, in one line, for the rail's tooltip.
     fn purpose(self) -> &'static str {
         match self {
-            Self::Build => "Place, move and colour parts",
-            Self::Pose => "Find the joints and pose the model",
-            Self::Analyze => "Size, weight, balance and stability",
-            Self::Photo => "Light, frame and take product photos",
-            Self::Instructions => "Lay the build steps out as a printed manual",
+            Self::Build => t("Place, move and colour parts"),
+            Self::Pose => t("Find the joints and pose the model"),
+            Self::Analyze => t("Size, weight, balance and stability"),
+            Self::Photo => t("Light, frame and take product photos"),
+            Self::Instructions => t("Lay the build steps out as a printed manual"),
         }
     }
 
@@ -151,8 +152,8 @@ impl StepView {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Whole => "Whole model",
-            Self::ThroughCurrent => "Through step",
+            Self::Whole => t("Whole model"),
+            Self::ThroughCurrent => t("Through step"),
         }
     }
 }
@@ -198,13 +199,13 @@ enum Pending {
 impl Pending {
     fn describe(&self) -> &'static str {
         match self {
-            Self::New => "start a new model",
-            Self::Close => "close it",
-            Self::Open(_) => "open another project",
-            Self::Import(_) => "import another model",
-            Self::Sample => "load the sample",
-            Self::Quit => "quit",
-            Self::Revision(_) => "open an old revision",
+            Self::New => t("start a new model"),
+            Self::Close => t("close it"),
+            Self::Open(_) => t("open another project"),
+            Self::Import(_) => t("import another model"),
+            Self::Sample => t("load the sample"),
+            Self::Quit => t("quit"),
+            Self::Revision(_) => t("open an old revision"),
         }
     }
 }
@@ -336,12 +337,12 @@ enum Tool {
 impl Tool {
     fn hint(self) -> &'static str {
         match self {
-            Self::Select => "Click a part to select it; Del removes it, a colour paints it",
-            Self::Move => "Drag an arrow to move the selection; the arrow keys nudge it",
-            Self::Rotate => "Drag the ring or press R to turn the selection",
-            Self::Paint => "Click parts to paint · Alt-click picks a colour",
-            Self::Delete => "Click a part to delete it · Esc stops",
-            Self::Place => "Click to place; Esc to stop placing",
+            Self::Select => t("Click a part to select it; Del removes it, a colour paints it"),
+            Self::Move => t("Drag an arrow to move the selection; the arrow keys nudge it"),
+            Self::Rotate => t("Drag the ring or press R to turn the selection"),
+            Self::Paint => t("Click parts to paint · Alt-click picks a colour"),
+            Self::Delete => t("Click a part to delete it · Esc stops"),
+            Self::Place => t("Click to place; Esc to stop placing"),
         }
     }
 }
@@ -782,7 +783,7 @@ impl LitorApp {
             uploaded: None,
             analysis: litor_build::Analysis::empty(),
             model_bounds: None,
-            status: "Reading the part library…".into(),
+            status: t("Reading the part library…").into(),
             loading: Some(loading),
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
@@ -895,7 +896,7 @@ impl LitorApp {
 
     fn frame_model(&mut self) {
         if self.camera_locked() {
-            self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             return;
         }
         let aspect = {
@@ -933,7 +934,7 @@ impl LitorApp {
         self.camera.pitch = pitch;
         self.camera.distance = distance;
         self.camera.fov_y = self.scene.lens.vertical_fov();
-        self.export_status = format!("{} · {}", preset.label(), self.scene.lens.label());
+        self.export_status = format!("{} · {}", t(preset.label()), self.scene.lens.label());
     }
 
     fn take_photo(&mut self) {
@@ -942,7 +943,7 @@ impl LitorApp {
         // scratch directory, which is a developer's folder.
         let dir = self.settings.photo.resolved_directory();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.export_status = format!("Cannot write to {} — {e}", dir.display());
+            self.export_status = tf("Cannot write to {path} — {e}", &[("path", &dir.display()), ("e", &e)]);
             return;
         }
         let stamp = std::time::SystemTime::now()
@@ -958,10 +959,10 @@ impl LitorApp {
         // gives exactly the behaviour there was before it existed.
         let path = if self.settings.photo.ask_where {
             let picked = rfd::FileDialog::new()
-                .add_filter("Image", &["png", "webp"])
+                .add_filter(t("Image"), &["png", "webp"])
                 .set_directory(&dir)
                 .set_file_name(&suggested)
-                .set_title("Save photograph")
+                .set_title(t("Save photograph"))
                 .save_file();
             match picked {
                 Some(path) => path,
@@ -989,15 +990,15 @@ impl LitorApp {
             &path,
             self.env_image.as_ref(),
         ) {
-            Ok((w, h)) => format!("Saved {w} × {h} to {}", path.display()),
-            Err(e) => format!("Export failed — {e}"),
+            Ok((w, h)) => tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &path.display())]),
+            Err(e) => tf("Export failed — {e}", &[("e", &e)]),
         };
     }
 
     fn report(&mut self, result: Result<(), BuildError>, ok: &str) {
         self.status = match result {
             Ok(()) => ok.to_owned(),
-            Err(e) => format!("Blocked — {e}"),
+            Err(e) => tf("Blocked — {e}", &[("e", &e)]),
         };
     }
 
@@ -1014,41 +1015,40 @@ impl LitorApp {
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
         let chrome = self.chrome;
         theme::ghost(ui);
-        kit::menu_button(ui, "File", |ui| {
+        kit::menu_button(ui, t("File"), |ui| {
             chrome.live(ui, |ui| {
-                if kit::button(ui, "Home").clicked() {
+                if kit::button(ui, t("Home")).clicked() {
                     self.open_home();
                     ui.close();
                 }
                 kit::separator(ui);
-                if kit::button(ui, "New").clicked() {
+                if kit::button(ui, t("New")).clicked() {
                     self.guard(Pending::New);
                     ui.close();
                 }
-                if kit::button(ui, "Open…").clicked() {
+                if kit::button(ui, t("Open…")).clicked() {
                     self.open_project();
                     ui.close();
                 }
-                if kit::button(ui, "Save").clicked() {
+                if kit::button(ui, t("Save")).clicked() {
                     self.save_project();
                     ui.close();
                 }
-                if kit::button(ui, "Save As…").clicked() {
+                if kit::button(ui, t("Save As…")).clicked() {
                     self.save_project_as();
                     ui.close();
                 }
-                if kit::button(ui, "Close").tip("Close this model and go Home").clicked() {
+                if kit::button(ui, t("Close")).tip(t("Close this model and go Home")).clicked() {
                     self.guard(Pending::Close);
                     ui.close();
                 }
             });
             kit::separator(ui);
             // Checklist §22: the formats a Studio user arrives with.
-            kit::menu_button(ui, "Import", |ui| {
+            kit::menu_button(ui, t("Import"), |ui| {
                 chrome.live(ui, |ui| {
-                    if kit::button(ui, "Model…")
-                        .tip(".io from Studio, or .ldr / .mpd. Dropping a file \
-                                        on the window does the same thing.")
+                    if kit::button(ui, t("Model…"))
+                        .tip(t(".io from Studio, or .ldr / .mpd. Dropping a file on the window does the same thing."))
                         .clicked()
                     {
                         self.pick_and_import();
@@ -1077,15 +1077,15 @@ impl LitorApp {
             let mut save_with_note = false;
             chrome.live(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Note");
+                    ui.label(t("Note"));
                     ui.add(
                         kit::TextEdit::singleline(&mut self.revision_note)
-                            .hint_text("What changed")
+                            .hint_text(t("What changed"))
                             .desired_width(150.0),
                     );
                 });
-                if kit::button(ui, "Save revision")
-                    .tip("Save, and record the note in this project's build log")
+                if kit::button(ui, t("Save revision"))
+                    .tip(t("Save, and record the note in this project's build log"))
                     .clicked()
                 {
                     save_with_note = true;
@@ -1097,11 +1097,11 @@ impl LitorApp {
             }
             kit::separator(ui);
             chrome.live(ui, |ui| {
-                if kit::button(ui, "Load sample model").clicked() {
+                if kit::button(ui, t("Load sample model")).clicked() {
                     self.guard(Pending::Sample);
                     ui.close();
                 }
-                let prefs = kit::Button::new("Preferences…").shortcut_text("Cmd+,");
+                let prefs = kit::Button::new(t("Preferences…")).shortcut_text("Cmd+,");
                 if ui.add(prefs).clicked() {
                     self.settings_window.open = true;
                     ui.close();
@@ -1109,7 +1109,7 @@ impl LitorApp {
             });
         });
 
-        kit::menu_button(ui, "Edit", |ui| {
+        kit::menu_button(ui, t("Edit"), |ui| {
             // Every row is a `Command`, so the shortcut printed is the one
             // the keyboard runs and the palette lists the same thing.
             let mut pressed: Option<Command> = None;
@@ -1136,7 +1136,7 @@ impl LitorApp {
                     }
                 });
             }
-            kit::menu_button(ui, "Select", |ui| {
+            kit::menu_button(ui, t("Select"), |ui| {
                 chrome.live(ui, |ui| {
                     for by in litor_build::select::SelectBy::SIMPLE {
                         let command = Command::Select(by);
@@ -1163,42 +1163,41 @@ impl LitorApp {
             }
         });
 
-        kit::menu_button(ui, "View", |ui| {
+        kit::menu_button(ui, t("View"), |ui| {
             // The way back from Hide, which is not undoable. Always reachable
             // and always says how much there is to bring back.
             let hidden = self.workspace.hidden_count();
             let mut show_all = false;
             chrome.live(ui, |ui| {
                 let button = kit::Button::new(match hidden {
-                    0 => "Show all".to_owned(),
-                    n => format!("Show all ({n} hidden)"),
+                    0 => t("Show all").to_owned(),
+                    n => tf("Show all ({n} hidden)", &[("n", &n)]),
                 });
-                if ui.add_enabled(hidden > 0, button).disabled_tip("Nothing is hidden").clicked() {
+                if ui.add_enabled(hidden > 0, button).disabled_tip(t("Nothing is hidden")).clicked() {
                     show_all = true;
                     ui.close();
                 }
             });
             if show_all {
                 let n = self.workspace.show_all();
-                self.status = format!("Showing {n} part(s) again.");
+                self.status = plural(n, "Showing {n} part again.", "Showing {n} parts again.");
             }
             kit::separator(ui);
             chrome.live(ui, |ui| {
-                kit::checkbox(ui, &mut self.settings.viewport.show_grid, "Grid");
-                if kit::checkbox(ui, &mut self.settings.viewport.show_edges, "Edges")
-                    .tip(
-                        "Part outlines — real parts meet with no gap, so without \
-                         these adjacent bricks read as one block",
-                    )
+                kit::checkbox(ui, &mut self.settings.viewport.show_grid, t("Grid"));
+                if kit::checkbox(ui, &mut self.settings.viewport.show_edges, t("Edges"))
+                    .tip(t(
+                        "Part outlines — real parts meet with no gap, so without these adjacent bricks read as one block",
+                    ))
                     .changed()
                 {
                     self.renderer.set_show_edges(self.settings.viewport.show_edges);
                 }
-                kit::checkbox(ui, &mut self.settings.viewport.show_centre_of_mass, "Centre of mass overlay");
-                kit::checkbox(ui, &mut self.settings.viewport.show_collisions, "Collision overlay")
-                    .tip("Outline every pair of parts whose bodies run into each other");
-                kit::checkbox(ui, &mut self.settings.viewport.show_hints, "Mouse hints")
-                    .tip("The line along the bottom of the viewport saying what the mouse does here");
+                kit::checkbox(ui, &mut self.settings.viewport.show_centre_of_mass, t("Centre of mass overlay"));
+                kit::checkbox(ui, &mut self.settings.viewport.show_collisions, t("Collision overlay"))
+                    .tip(t("Outline every pair of parts whose bodies run into each other"));
+                kit::checkbox(ui, &mut self.settings.viewport.show_hints, t("Mouse hints"))
+                    .tip(t("The line along the bottom of the viewport saying what the mouse does here"));
             });
             kit::separator(ui);
             for command in [Command::ToggleContext, Command::ToggleInspector] {
@@ -1208,13 +1207,13 @@ impl LitorApp {
                 }
             }
             let mut bottom = self.shell.is_open(self.tab);
-            if kit::checkbox(ui, &mut bottom, "Bottom panel").changed() {
+            if kit::checkbox(ui, &mut bottom, t("Bottom panel")).changed() {
                 self.shell.set_open(self.tab, bottom);
             }
             kit::separator(ui);
             chrome.live(ui, |ui| {
                 for preset in litor_photo::CameraPreset::ALL {
-                    if kit::button(ui, preset.label()).clicked() {
+                    if kit::button(ui, t(preset.label())).clicked() {
                         self.apply_camera_preset(preset);
                         ui.close();
                     }
@@ -1236,8 +1235,8 @@ impl LitorApp {
 
     /// Where to find out how the rest works.
     fn help_menu(&mut self, ui: &mut egui::Ui) {
-        kit::menu_button(ui, "Help", |ui| {
-            if kit::button(ui, "Getting started").tip("Home: start a model, open one, or try the sample").clicked() {
+        kit::menu_button(ui, t("Help"), |ui| {
+            if kit::button(ui, t("Getting started")).tip(t("Home: start a model, open one, or try the sample")).clicked() {
                 self.open_home();
                 ui.close();
             }
@@ -1247,7 +1246,7 @@ impl LitorApp {
                     ui.close();
                 }
             }
-            if kit::button(ui, "Concepts…").tip("The words Litor uses, and the tips to show again").clicked() {
+            if kit::button(ui, t("Concepts…")).tip(t("The words Litor uses, and the tips to show again")).clicked() {
                 self.onboarding.guide.concepts_open = true;
                 ui.close();
             }
@@ -1433,7 +1432,7 @@ impl LitorApp {
         self.autosaved_revision = self.document_revision();
         if let Err(e) = crate::storage::write_recovery(&json, &about) {
             // Said once, not once a frame.
-            self.status = format!("Could not write the recovery copy — {e}");
+            self.status = tf("Could not write the recovery copy — {e}", &[("e", &e)]);
         }
     }
 
@@ -1456,7 +1455,7 @@ impl LitorApp {
                 // A save the builder cancelled out of is not a save, and going
                 // ahead would lose exactly what they just refused to lose.
                 if self.is_dirty() {
-                    self.status = "Not saved — nothing was discarded.".into();
+                    self.status = t("Not saved — nothing was discarded.").into();
                     return;
                 }
             }
@@ -1524,7 +1523,7 @@ impl LitorApp {
         self.rebuild_rig_quietly();
         self.mark_saved();
         self.begin_session();
-        self.status = "Cleared.".into();
+        self.status = t("Cleared.").into();
         self.loaded(None, crate::storage::Touch::Opened);
     }
 
@@ -1544,14 +1543,14 @@ impl LitorApp {
         match action {
             ShotAction::Capture => {
                 let name = match self.photo_draft.shot_name.trim() {
-                    "" => format!("Shot {}", self.shots.len() + 1),
+                    "" => tf("Shot {n}", &[("n", &(self.shots.len() + 1))]),
                     typed => typed.to_owned(),
                 };
                 self.shots.push(self.current_shot(name));
                 self.touched();
                 self.photo_draft.shot_name.clear();
                 self.photo_draft.renaming = None;
-                self.status = format!("Saved {} shot(s).", self.shots.len());
+                self.status = plural(self.shots.len(), "Saved {n} shot.", "Saved {n} shots.");
             }
             ShotAction::Rename(index) => {
                 let name = self.photo_draft.shot_name.trim().to_owned();
@@ -1567,7 +1566,7 @@ impl LitorApp {
             ShotAction::Duplicate(index) => {
                 if let Some(shot) = self.shots.get(index) {
                     let mut copy = shot.clone();
-                    copy.name = format!("{} copy", shot.name);
+                    copy.name = tf("{name} copy", &[("name", &shot.name)]);
                     // A copy has no image of its own yet.
                     copy.taken = None;
                     self.shots.insert(index + 1, copy);
@@ -1579,7 +1578,7 @@ impl LitorApp {
                 // the camera locked so that it stays the same picture.
                 if let Some(shot) = self.shots.get(index) {
                     let mut copy = shot.clone();
-                    copy.name = format!("{} variant", shot.name);
+                    copy.name = tf("{name} variant", &[("name", &shot.name)]);
                     copy.taken = None;
                     let mut stage = copy.stage.take().unwrap_or_else(|| self.stage.clone());
                     stage.camera_locked = true;
@@ -1593,7 +1592,7 @@ impl LitorApp {
                 if index < self.shots.len() {
                     let gone = self.shots.remove(index);
                     self.touched();
-                    self.status = format!("Deleted {}.", gone.name);
+                    self.status = tf("Deleted {name}.", &[("name", &gone.name)]);
                 }
             }
             ShotAction::Apply(index) => {
@@ -1630,9 +1629,9 @@ impl LitorApp {
                 }
                 self.refresh_pose();
                 self.status = if lost > 0 {
-                    format!("Applied {} — {lost} joint(s) no longer exist.", shot.name)
+                    tf("Applied {name} — {lost} joints no longer exist.", &[("name", &shot.name), ("lost", &lost)])
                 } else {
-                    format!("Applied {}.", shot.name)
+                    tf("Applied {name}.", &[("name", &shot.name)])
                 };
             }
         }
@@ -1704,7 +1703,7 @@ impl LitorApp {
                     })
                     .collect();
                 let r = self.workspace.transform_many(&self.catalog, &moves);
-                self.report(r, "Moved.");
+                self.report(r, t("Moved."));
             }
             TransformAction::SetRotation(degrees) => {
                 // The lattice has four rotations about Y and no others, so a
@@ -1718,7 +1717,7 @@ impl LitorApp {
                 for id in ids {
                     let _ = self.workspace.turn_part(&self.catalog, id, turn);
                 }
-                self.status = format!("Turned to {}°.", quarters * 90);
+                self.status = tf("Turned to {deg}°.", &[("deg", &(quarters * 90))]);
             }
         }
     }
@@ -1825,7 +1824,7 @@ impl LitorApp {
                     let at = drag.applied as f32 * about.unit();
                     self.connector_blocked(ids, Some(at));
                 }
-                _ => self.status = format!("Blocked — {e}"),
+                _ => self.status = tf("Blocked — {e}", &[("e", &e)]),
             },
         }
     }
@@ -1890,7 +1889,7 @@ impl LitorApp {
             let back: Vec<_> = drag.from.clone();
             let _ = self.workspace.preview_transform(&self.catalog, &back);
         }
-        self.status = "Drag cancelled.".into();
+        self.status = t("Drag cancelled.").into();
     }
 
     /// The mouse came up: this is the moment the gesture becomes history.
@@ -1902,8 +1901,8 @@ impl LitorApp {
         self.workspace.record_transform(&drag.from);
         self.status = match drag.handle {
             Handle::Ring if drag.about.is_some() => self.connector_turned_line(drag.from.len(), drag.applied),
-            Handle::Ring => format!("Turned {} part(s).", drag.from.len()),
-            Handle::Axis(_) => format!("Moved {} part(s).", drag.from.len()),
+            Handle::Ring => plural(drag.from.len(), "Turned {n} part.", "Turned {n} parts."),
+            Handle::Axis(_) => plural(drag.from.len(), "Moved {n} part.", "Moved {n} parts."),
         };
     }
 
@@ -1921,7 +1920,7 @@ impl LitorApp {
             .collect();
         self.selection.clear();
         self.selection.extend(ids.iter().copied());
-        self.status = format!("{} parts selected.", ids.len());
+        self.status = tf("{n} parts selected.", &[("n", &ids.len())]);
     }
 
     /// Take a copy of the selection.
@@ -1929,8 +1928,8 @@ impl LitorApp {
         let model = self.workspace.model();
         self.clipboard = self.selection.iter().filter_map(|id| model.get(id).cloned()).collect();
         self.status = match self.clipboard.len() {
-            0 => "Nothing to copy.".into(),
-            n => format!("Copied {n} part(s)."),
+            0 => t("Nothing to copy.").into(),
+            n => plural(n, "Copied {n} part.", "Copied {n} parts."),
         };
     }
 
@@ -1942,7 +1941,7 @@ impl LitorApp {
     /// across the build order. The assembly in focus wins for the same reason.
     fn paste_parts(&mut self, parts: &[PartInstance], offset: Pos) {
         if parts.is_empty() {
-            self.status = "Nothing to paste.".into();
+            self.status = t("Nothing to paste.").into();
             return;
         }
         let step = match self.settings.steps.add_to {
@@ -1976,9 +1975,9 @@ impl LitorApp {
             Ok(ids) => {
                 self.selection.clear();
                 self.selection.extend(ids.iter().copied());
-                self.status = format!("Pasted {} part(s).", ids.len());
+                self.status = plural(ids.len(), "Pasted {n} part.", "Pasted {n} parts.");
             }
-            Err(e) => self.status = format!("Blocked — {e}"),
+            Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
         }
     }
 
@@ -2017,7 +2016,7 @@ impl LitorApp {
         // A selection you cannot see is a trap: the gizmo would sit on
         // nothing and Delete would take parts that are not on screen.
         self.selection.clear();
-        self.status = format!("Hid {n} part(s). View, Show all brings them back.");
+        self.status = plural(n, "Hid {n} part. View, Show all brings it back.", "Hid {n} parts. View, Show all brings them back.");
     }
 
     fn isolate_selection(&mut self) {
@@ -2030,7 +2029,7 @@ impl LitorApp {
             .map(|i| i.id)
             .collect();
         let n = self.workspace.set_hidden(&ids, true);
-        self.status = format!("Hid {n} part(s) around the selection.");
+        self.status = plural(n, "Hid {n} part around the selection.", "Hid {n} parts around the selection.");
     }
 
     fn delete_selection(&mut self) {
@@ -2040,7 +2039,7 @@ impl LitorApp {
         }
         self.selection.clear();
         let n = self.workspace.remove_parts(&self.catalog, &ids);
-        self.status = format!("Deleted {n} part(s).");
+        self.status = plural(n, "Deleted {n} part.", "Deleted {n} parts.");
     }
 
 
@@ -2071,14 +2070,14 @@ impl LitorApp {
         // Settings ▸ Parts & Colors.
         self.chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                if kit::selectable_label(ui, !self.color_filter_model, "All")
-                    .tip("Every colour the part can take")
+                if kit::selectable_label(ui, !self.color_filter_model, t("All"))
+                    .tip(t("Every colour the part can take"))
                     .clicked()
                 {
                     self.color_filter_model = false;
                 }
-                if kit::selectable_label(ui, self.color_filter_model, format!("Model ({})", used.len()))
-                    .tip("Only the colours already in this model")
+                if kit::selectable_label(ui, self.color_filter_model, tf("Model ({n})", &[("n", &used.len())]))
+                    .tip(t("Only the colours already in this model"))
                     .clicked()
                 {
                     self.color_filter_model = true;
@@ -2088,17 +2087,17 @@ impl LitorApp {
         if self.settings.parts.only_part_colors && made_in.is_none() {
             match self.settings.parts.unknown_colors {
                 crate::settings::UnknownColors::ShowAll => {
-                    ui::empty_note(ui, "No colour data for this part; showing all.")
+                    ui::empty_note(ui, t("No colour data for this part; showing all."))
                 }
                 crate::settings::UnknownColors::Hide => {
-                    ui::empty_note(ui, "No colour data for this part.")
+                    ui::empty_note(ui, t("No colour data for this part."))
                 }
             }
         } else if made_in
             .as_ref()
             .is_some_and(|(_, source)| *source == litor_parts::availability::Source::Variant)
         {
-            ui::empty_note(ui, "Colours taken from this part's base number.");
+            ui::empty_note(ui, t("Colours taken from this part's base number."));
         }
         ui.add_space(2.0);
 
@@ -2146,29 +2145,29 @@ impl LitorApp {
         if grouped {
             let total = offered.len();
             let selected = match chosen {
-                None => format!("All ({total})"),
+                None => tf("All ({n})", &[("n", &total)]),
                 Some(group) => {
                     let count = groups.iter().find(|(g, _)| *g == group).map_or(0, |(_, n)| *n);
-                    format!("{} ({count})", group.label())
+                    format!("{} ({count})", t(group.label()))
                 }
             };
             kit::ComboBox::from_id_salt("color_group")
                 .selected_text(RichText::new(selected).size(crate::theme::text::LABEL))
                 .width(ui.available_width())
                 .show_ui(ui, |ui| {
-                    kit::selectable_value(ui, &mut self.color_group, None, format!("All ({total})"));
+                    kit::selectable_value(ui, &mut self.color_group, None, tf("All ({n})", &[("n", &total)]));
                     for (group, count) in &groups {
                         kit::selectable_value(ui, 
                             &mut self.color_group,
                             Some(*group),
-                            format!("{} ({count})", group.label()),
+                            format!("{} ({count})", t(group.label())),
                         );
                     }
                 });
             // A group the part has none of is not silently swapped for
             // another: the picker says so and falls back to what it does have.
             if self.color_group.is_some() && chosen.is_none() {
-                ui::empty_note(ui, "This part has none of that group; showing all its colours.");
+                ui::empty_note(ui, t("This part has none of that group; showing all its colours."));
             }
             ui.add_space(4.0);
         }
@@ -2219,9 +2218,9 @@ impl LitorApp {
         if let Some(id) = self.selection.primary() {
             let turn = if back { Orientation::IDENTITY.yaw_ccw() } else { Orientation::IDENTITY.yaw_cw() };
             let r = self.workspace.turn_part(&self.catalog, id, turn);
-            self.report(r, "Rotated.");
+            self.report(r, t("Rotated."));
         } else {
-            self.status = format!("Placing at {}.", rot.label());
+            self.status = tf("Placing at {rotation}.", &[("rotation", &rot.label())]);
         }
     }
 
@@ -2412,7 +2411,7 @@ impl LitorApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Keyboard and mouse")
+        egui::Window::new(t("Keyboard and mouse"))
             .open(&mut open)
             .default_width(560.0)
             .collapsible(false)
@@ -2613,8 +2612,8 @@ impl LitorApp {
         }
         self.selection.extend(caught.iter().copied());
         self.status = match self.selection.len() {
-            0 => "Nothing in the box.".into(),
-            n => format!("{n} parts selected."),
+            0 => t("Nothing in the box.").into(),
+            n => tf("{n} parts selected.", &[("n", &n)]),
         };
     }
 
@@ -2700,7 +2699,7 @@ impl LitorApp {
 
         // A locked camera is the composition variants are compared in.
         if self.camera_locked() && (response.dragged() || (response.hovered() && scroll.abs() > 0.0)) {
-            self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             self.handle_keys(ui);
             return;
         }
@@ -2742,7 +2741,7 @@ impl LitorApp {
             if let Some(hit) = self.pick_at(&ray) {
                 let at = ray.origin + ray.dir * hit.t;
                 self.scene.dof.focus = self.camera.eye().distance(at);
-                self.status = format!("Focused at {:.0} LDU.", self.scene.dof.focus);
+                self.status = tf("Focused at {ldu} LDU.", &[("ldu", &format!("{:.0}", self.scene.dof.focus))]);
             }
         }
         if matches!(self.tab, Tab::Build | Tab::Pose)
@@ -2766,7 +2765,7 @@ impl LitorApp {
         let hit = self.pick_at(&ray);
 
         if self.loading.is_some() {
-            self.status = "Still reading the part library…".into();
+            self.status = t("Still reading the part library…").into();
             return;
         }
         // Nothing is placed from POSE: a part armed in BUILD waits there.
@@ -2774,7 +2773,7 @@ impl LitorApp {
         match tool {
             Tool::Place => {
                 let Some((p, snapped, _)) = self.placement_for(&ray) else {
-                    self.status = "Nothing under the cursor to build on.".into();
+                    self.status = t("Nothing under the cursor to build on.").into();
                     return;
                 };
                 let orient = snapped.unwrap_or(self.active_orient);
@@ -2802,18 +2801,18 @@ impl LitorApp {
                         self.selection.set_one(Some(id));
                         self.guidance_placed(id, snapped.is_some(), p.supported);
                         self.status = if overlapping > 0 {
-                            format!("Placed — overlapping {overlapping} part(s).")
+                            plural(overlapping, "Placed — overlapping {n} part.", "Placed — overlapping {n} parts.")
                         } else {
                             match snapped {
-                                Some(_) => format!("Snapped at {}.", grid_label(p.pos)),
+                                Some(_) => tf("Snapped at {at}.", &[("at", &grid_label(p.pos))]),
                                 None if p.supported => {
-                                    format!("Placed at {}.", grid_label(p.pos))
+                                    tf("Placed at {at}.", &[("at", &grid_label(p.pos))])
                                 }
-                                None => "Placed — unsupported, nothing beneath it.".into(),
+                                None => t("Placed — unsupported, nothing beneath it.").into(),
                             }
                         };
                     }
-                    Err(e) => self.status = format!("Blocked — {e}"),
+                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
                 }
             }
             Tool::Paint | Tool::Delete => {
@@ -2838,9 +2837,9 @@ impl LitorApp {
                     self.refresh_highlight();
                 }
                 self.status = match self.selection.len() {
-                    0 => "Nothing there.".into(),
-                    1 => "Selected.".into(),
-                    n => format!("{n} parts selected."),
+                    0 => t("Nothing there.").into(),
+                    1 => t("Selected.").into(),
+                    n => tf("{n} parts selected.", &[("n", &n)]),
                 };
                 // Pick: Submodel and Group widen a click to what it is in.
                 if self.tab == Tab::Build
@@ -2899,7 +2898,7 @@ impl LitorApp {
             }
             if pressed.contains(&Key::Escape) {
                 self.preview = None;
-                self.status = "Cancelled.".into();
+                self.status = t("Cancelled.").into();
                 return;
             }
         }
@@ -2919,7 +2918,7 @@ impl LitorApp {
                     // builder expects.
                     if self.tool == Tool::Place {
                         self.tool = Tool::Select;
-                        self.status = "Stopped placing.".into();
+                        self.status = t("Stopped placing.").into();
                     } else if !self.selection.is_empty() {
                         self.selection.clear();
                     } else if self.tool != Tool::Select {
@@ -2955,7 +2954,7 @@ impl LitorApp {
             _ => return,
         };
         let r = self.workspace.move_part(&self.catalog, inst.id, delta);
-        self.report(r, &format!("Moved {}.", self.step_label()));
+        self.report(r, &tf("Moved {distance}.", &[("distance", &self.step_label())]));
     }
 
     /// Read the rig off the model again, and forget any pose.
@@ -2965,7 +2964,7 @@ impl LitorApp {
     /// apply somebody else's numbers to new joints.
     fn rebuild_rig(&mut self) {
         self.rebuild_rig_quietly();
-        self.status = format!("Auto-rig — {}.", self.rig_summary());
+        self.status = tf("Auto-rig — {rig}.", &[("rig", &self.rig_summary())]);
     }
 
     /// Rebuild after a correction, keeping hold of the joint being worked on.
@@ -2995,10 +2994,9 @@ impl LitorApp {
 
     /// What the rig came out as, for the status bar.
     fn rig_summary(&self) -> String {
-        format!(
-            "{} joints over {} pieces",
-            self.rig.joints.len(),
-            self.rig.segments.len()
+        tf(
+            "{joints} joints over {pieces} pieces",
+            &[("joints", &self.rig.joints.len()), ("pieces", &self.rig.segments.len())],
         )
     }
 
@@ -3094,7 +3092,7 @@ impl LitorApp {
                     self.pose_draft.selected_pose = self.poses.position(&name);
                     self.pose_draft.pose_name.clear();
                     self.touched();
-                    self.status = format!("Saved pose '{name}'.");
+                    self.status = tf("Saved pose '{name}'.", &[("name", &name)]);
                 }
             }
             PoseAction::LoadPose(index) => {
@@ -3103,9 +3101,9 @@ impl LitorApp {
                     self.pose = pose;
                     self.refresh_pose();
                     self.status = if lost == 0 {
-                        format!("Pose '{name}'.")
+                        tf("Pose '{name}'.", &[("name", &name)])
                     } else {
-                        format!("Pose '{name}' — {lost} joints are no longer in the rig.")
+                        tf("Pose '{name}' — {lost} joints are no longer in the rig.", &[("name", &name), ("lost", &lost)])
                     };
                 }
             }
@@ -3113,19 +3111,19 @@ impl LitorApp {
                 if let Some(gone) = self.poses.remove(index) {
                     self.pose_draft.selected_pose = None;
                     self.touched();
-                    self.status = format!("Deleted pose '{}'.", gone.name);
+                    self.status = tf("Deleted pose '{name}'.", &[("name", &gone.name)]);
                 }
             }
             PoseAction::MarkPart => {
                 self.pose_draft.marked = self.selection.single();
                 self.status = match self.selection.single().and_then(|id| self.workspace.model().get(id)) {
-                    Some(inst) => format!("Marked {}.", self.catalog.designation(inst.part)),
-                    None => "Nothing selected.".into(),
+                    Some(inst) => tf("Marked {part}.", &[("part", &self.catalog.designation(inst.part))]),
+                    None => t("Nothing selected.").into(),
                 };
             }
             PoseAction::ClearMark => {
                 self.pose_draft.marked = None;
-                self.status = "Mark cleared.".into();
+                self.status = t("Mark cleared.").into();
             }
             PoseAction::Cut(port) => {
                 if let (Some(a), Some(b)) = (self.pose_draft.marked, self.selection.single())
@@ -3135,7 +3133,7 @@ impl LitorApp {
                     self.pose_draft.marked = None;
                     self.rebuild_rig();
                     self.status =
-                        format!("Cut a {} joint — {}.", port.label(), self.rig_summary());
+                        tf("Cut a {kind} joint — {rig}.", &[("kind", &t(port.label())), ("rig", &self.rig_summary())]);
                 }
             }
             PoseAction::Bond => {
@@ -3145,14 +3143,14 @@ impl LitorApp {
                     self.rig_edits.bond(a, b);
                     self.pose_draft.marked = None;
                     self.rebuild_rig();
-                    self.status = format!("Held together — {}.", self.rig_summary());
+                    self.status = tf("Held together — {rig}.", &[("rig", &self.rig_summary())]);
                 }
             }
             PoseAction::Weld(joint) => {
                 if let Some(j) = self.rig.joint(joint).copied() {
                     self.rig_edits.weld(j.parts.0, j.parts.1);
                     self.rebuild_rig();
-                    self.status = format!("Joint welded shut — {}.", self.rig_summary());
+                    self.status = tf("Joint welded shut — {rig}.", &[("rig", &self.rig_summary())]);
                 }
             }
             PoseAction::SetPort(joint, port) => {
@@ -3186,7 +3184,7 @@ impl LitorApp {
                 if let Some(j) = self.rig.joint(joint).copied() {
                     self.rig_edits.forget(j.parts.0, j.parts.1);
                     self.rebuild_rig_keeping_selection();
-                    self.status = format!("Back to what auto-rigging found — {}.", self.rig_summary());
+                    self.status = tf("Back to what auto-rigging found — {rig}.", &[("rig", &self.rig_summary())]);
                 }
             }
             PoseAction::ForgetAll => {
@@ -3197,22 +3195,22 @@ impl LitorApp {
             PoseAction::WeldPair((a, b)) => {
                 self.rig_edits.weld(a, b);
                 self.rebuild_rig();
-                self.status = format!("Welded — {}.", self.rig_summary());
+                self.status = tf("Welded — {rig}.", &[("rig", &self.rig_summary())]);
             }
             PoseAction::CutPair((a, b), port) => {
                 self.rig_edits.cut(a, b, port);
                 self.rebuild_rig();
-                self.status = format!("Cut a {} joint — {}.", port.label(), self.rig_summary());
+                self.status = tf("Cut a {kind} joint — {rig}.", &[("kind", &t(port.label())), ("rig", &self.rig_summary())]);
             }
             PoseAction::SeatLoose => {
                 let moved = self.workspace.seat_loose(&self.catalog, &self.rig_edits.connections);
                 self.rebuild_rig();
-                self.status = format!("Seated {moved} parts — {}.", self.rig_summary());
+                self.status = tf("Seated {moved} parts — {rig}.", &[("moved", &moved), ("rig", &self.rig_summary())]);
             }
             PoseAction::ResetAll => {
                 self.pose.clear();
                 self.refresh_pose();
-                self.status = "Pose cleared.".into();
+                self.status = t("Pose cleared.").into();
             }
             PoseAction::RenamePose(_)
             | PoseAction::DuplicatePose(_)
@@ -3236,7 +3234,7 @@ impl LitorApp {
                 self.pose.clear();
                 self.posed.clear();
                 self.rebuild_rig();
-                self.status = format!("Pose applied to {moved} parts.");
+                self.status = tf("Pose applied to {moved} parts.", &[("moved", &moved)]);
             }
         }
     }
@@ -3292,7 +3290,7 @@ impl LitorApp {
             ui::build::SubmodelAction::Isolate(on) => self.isolate_submodel = on,
             ui::build::SubmodelAction::New => {
                 let name = match self.build_draft.submodel_name.trim() {
-                    "" => format!("Assembly {}", self.workspace.model().submodels().len()),
+                    "" => tf("Assembly {n}", &[("n", &self.workspace.model().submodels().len())]),
                     typed => typed.to_owned(),
                 };
                 // Nested under whatever is in focus, which is what "new
@@ -3300,7 +3298,7 @@ impl LitorApp {
                 let id = self.workspace.add_submodel(&name, self.active_submodel);
                 self.build_draft.submodel_name.clear();
                 self.focus_submodel(Some(id));
-                self.status = format!("Made '{name}'. New parts go into it.");
+                self.status = tf("Made '{name}'. New parts go into it.", &[("name", &name)]);
             }
             ui::build::SubmodelAction::Rename => {
                 let name = self.build_draft.submodel_name.trim().to_owned();
@@ -3309,7 +3307,7 @@ impl LitorApp {
                     && self.workspace.rename_submodel(id, &name)
                 {
                     self.build_draft.submodel_name.clear();
-                    self.status = format!("Renamed to '{name}'.");
+                    self.status = tf("Renamed to '{name}'.", &[("name", &name)]);
                 }
             }
             ui::build::SubmodelAction::MoveSelection => {
@@ -3317,7 +3315,7 @@ impl LitorApp {
                 let ids: Vec<PartInstanceId> = self.selection.iter().collect();
                 let moved = self.workspace.set_part_submodel(&ids, id);
                 self.rebuild_rig_quietly();
-                self.status = format!("Moved {moved} part(s) into the assembly.");
+                self.status = plural(moved, "Moved {n} part into the assembly.", "Moved {n} parts into the assembly.");
             }
             ui::build::SubmodelAction::DuplicateLinked => {
                 let Some(id) = self.active_submodel else { return };
@@ -3333,16 +3331,16 @@ impl LitorApp {
                 match self.workspace.duplicate_linked(&self.catalog, id, offset) {
                     Ok(copy) => {
                         self.focus_submodel(Some(copy));
-                        self.status = "Linked copy made — an edit to either is made to both.".into();
+                        self.status = t("Linked copy made — an edit to either is made to both.").into();
                     }
-                    Err(e) => self.status = format!("Blocked — {e}"),
+                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
                 }
             }
             ui::build::SubmodelAction::Release => {
                 if let Some(id) = self.active_submodel
                     && self.workspace.release_instance(&self.catalog, id)
                 {
-                    self.status = "Released — this assembly no longer follows the others.".into();
+                    self.status = t("Released — this assembly no longer follows the others.").into();
                 }
             }
             ui::build::SubmodelAction::SelectInstance => {
@@ -3352,7 +3350,7 @@ impl LitorApp {
                     model.iter().filter(|i| model.submodel_contains(id, i.submodel)).map(|i| i.id).collect();
                 self.selection.clear();
                 self.selection.extend(ids.iter().copied());
-                self.status = format!("{} parts selected.", ids.len());
+                self.status = tf("{n} parts selected.", &[("n", &ids.len())]);
             }
             ui::build::SubmodelAction::Focus(id) => {
                 // Clicking the assembly already in focus lets it go, so there
@@ -3360,7 +3358,7 @@ impl LitorApp {
                 if self.active_submodel == Some(id) {
                     self.focus_submodel(None);
                     self.frame_model();
-                    self.status = "Showing the whole model.".into();
+                    self.status = t("Showing the whole model.").into();
                     return;
                 }
                 self.focus_submodel(Some(id));
@@ -3372,9 +3370,9 @@ impl LitorApp {
                     .unwrap_or_default();
                 let parts = self.frame_submodel(id);
                 self.status = if parts == 0 {
-                    format!("{name} — nothing in it but other assemblies.")
+                    tf("{name} — nothing in it but other assemblies.", &[("name", &name)])
                 } else {
-                    format!("{name} — {parts} parts.")
+                    tf("{name} — {parts} parts.", &[("name", &name), ("parts", &parts)])
                 };
             }
         }
@@ -3418,9 +3416,9 @@ impl LitorApp {
     fn step_label(&self) -> String {
         let studs = self.settings.build.grid_studs;
         if (studs - 1.0).abs() < 0.001 {
-            "one stud".into()
+            t("one stud").into()
         } else {
-            format!("{studs} studs")
+            tf("{studs} studs", &[("studs", &studs)])
         }
     }
 
@@ -3953,8 +3951,8 @@ impl LitorApp {
     /// Ask for a file and read it.
     fn pick_and_import(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter("Models", &["io", "ldr", "mpd"])
-            .set_title("Import a model")
+            .add_filter(t("Models"), &["io", "ldr", "mpd"])
+            .set_title(t("Import a model"))
             .pick_file();
         if let Some(path) = picked {
             self.guard(Pending::Import(path));
@@ -3991,7 +3989,7 @@ impl LitorApp {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "model.litor".to_owned());
         let picked = rfd::FileDialog::new()
-            .add_filter("Litor project", &["litor"])
+            .add_filter(t("Litor project"), &["litor"])
             .set_directory(
                 self.document
                     .as_ref()
@@ -3999,7 +3997,7 @@ impl LitorApp {
                     .unwrap_or_else(|| self.settings.general.resolved_directory()),
             )
             .set_file_name(suggested)
-            .set_title("Save as")
+            .set_title(t("Save as"))
             .save_file();
         if let Some(path) = picked {
             self.save_to(&path);
@@ -4025,9 +4023,9 @@ impl LitorApp {
                 self.record_revision(path, &json);
                 self.reload_log();
                 self.remember_saved(path);
-                format!("Saved to {} (revision {})", path.display(), self.doc_revision_saved)
+                tf("Saved to {path} (revision {revision})", &[("path", &path.display()), ("revision", &self.doc_revision_saved)])
             }
-            Err(e) => format!("Save failed — {e}"),
+            Err(e) => tf("Save failed — {e}", &[("e", &e)]),
         };
     }
 
@@ -4039,10 +4037,10 @@ impl LitorApp {
     /// already here*.
     fn open_project(&mut self) {
         let picked = rfd::FileDialog::new()
-            .add_filter("Litor projects and models", &["litor", "json", "io", "ldr", "mpd"])
-            .add_filter("Litor project", &["litor", "json"])
-            .add_filter("Models", &["io", "ldr", "mpd"])
-            .set_title("Open")
+            .add_filter(t("Litor projects and models"), &["litor", "json", "io", "ldr", "mpd"])
+            .add_filter(t("Litor project"), &["litor", "json"])
+            .add_filter(t("Models"), &["io", "ldr", "mpd"])
+            .set_title(t("Open"))
             .pick_file();
         let Some(path) = picked else { return };
         self.guard(Pending::Open(path));
@@ -4060,7 +4058,7 @@ impl LitorApp {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
-                self.status = format!("Open failed — {e}");
+                self.status = tf("Open failed — {e}", &[("e", &e)]);
                 return;
             }
         };
@@ -4121,11 +4119,11 @@ impl LitorApp {
                 self.reload_log();
                 self.last_written = Some(self.workspace.model().clone());
                 self.begin_session();
-                self.status = format!("Opened '{name}' ({} parts).", self.workspace.model().len());
+                self.status = tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &self.workspace.model().len())]);
                 let opened = self.document.clone();
                 self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
             }
-            Err(e) => self.status = format!("Open failed — {e}"),
+            Err(e) => self.status = tf("Open failed — {e}", &[("e", &e)]),
         }
     }
 }
@@ -4245,12 +4243,16 @@ impl LitorApp {
 
 impl eframe::App for LitorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The language is a preference, read every frame so a change in
+        // Preferences shows on the next one. An atomic store; System asked
+        // the machine once.
+        crate::i18n::set(self.settings.general.language.resolve());
         // The chrome's tint is a preference; keep the copy it draws with in
         // step with the stored one.
         self.chrome.show_state = self.settings.advanced.implementation_status;
         self.guidance_begin();
         if self.take_catalog() {
-            self.status = format!("{} parts.", thousands(self.catalog.len() as u64));
+            self.status = tf("{n} parts.", &[("n", &thousands(self.catalog.len() as u64))]);
         }
         // Keep the clock running while the library is still being read, or
         // egui sleeps and the swap never happens.
@@ -4343,7 +4345,7 @@ impl eframe::App for LitorApp {
         }
         self.preferences_window(ui.ctx());
         if let Some(complaint) = self.settings_complaint.take() {
-            self.status = format!("Preferences file ignored — {complaint}");
+            self.status = tf("Preferences file ignored — {complaint}", &[("complaint", &complaint)]);
         }
 
         // The title bar sits on the panel grey with a hairline under it; the
@@ -4371,7 +4373,7 @@ impl eframe::App for LitorApp {
                     // Keep the change in this session, and say why it will not
                     // outlive it. Retrying every frame would spam the disk.
                     self.saved_settings = self.settings.clone();
-                    self.status = format!("Preferences not saved — {e}");
+                    self.status = tf("Preferences not saved — {e}", &[("e", &e)]);
                 }
             }
         }
@@ -4747,8 +4749,11 @@ mod tests {
             // Only what reaches the screen: text inside quotes.
             let mut in_string = false;
             let mut escaped = false;
-            for c in line.chars() {
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
                 match c {
+                    // A comment, quotes and all, is for us, not the screen.
+                    '/' if !in_string && chars.peek() == Some(&'/') => break,
                     _ if escaped => escaped = false,
                     '\\' if in_string => escaped = true,
                     '"' => in_string = !in_string,
@@ -4770,6 +4775,8 @@ mod tests {
         // a string: comments are for us, not for the screen.
         assert!(undrawable("ui.label(\"1 · 2 × 3\")").is_empty());
         assert!(undrawable("// \u{25b2} in a comment is fine").is_empty());
+        assert!(undrawable("// \"\u{25b2}\" quoted in a comment too").is_empty());
+        assert_eq!(undrawable("t(\"a // b \u{25b2}\")"), vec!['\u{25b2}'], "a // inside a string is not a comment");
     }
 
     #[test]
@@ -4866,6 +4873,7 @@ mod tests {
         ("ui/instructions.rs", include_str!("ui/instructions.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
+        ("i18n.rs", include_str!("i18n.rs")),
     ];
 
     #[test]

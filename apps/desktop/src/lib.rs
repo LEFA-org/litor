@@ -10,6 +10,7 @@
 pub mod app;
 pub mod camera;
 pub mod diagnostics;
+pub mod i18n;
 pub mod icon;
 pub mod palettes;
 pub mod print;

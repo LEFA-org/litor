@@ -104,7 +104,7 @@ impl Chrome {
             add(ui)
         });
         if planned && !self.show_state {
-            result.response.clone().tip("Not available yet");
+            result.response.clone().tip(crate::i18n::t("Not available yet"));
         }
         if self.show_state {
             let color = match state {

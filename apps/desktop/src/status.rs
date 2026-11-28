@@ -5,6 +5,13 @@
 //! and was gone as soon as anything else happened. Rather than touch every
 //! writer, the line is read here: each new sentence is classified by the
 //! wording the writers already share, and kept in a short history.
+//!
+//! **In another language the same words are looked for in translation.**
+//! Each fragment below is also a catalog key: in Korean, a sentence is an
+//! error when it contains the Korean for "Blocked", "Could not" and the rest
+//! anywhere (word order moves the verb to the end, so "starts with" means
+//! nothing there). A translator who writes a failure keeps the catalog's
+//! word for it in the sentence — see `i18n/ko/GLOSSARY.md`.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -26,9 +33,16 @@ pub fn classify(text: &str) -> Kind {
     const WARN_START: &[&str] = &["Nothing", "Not saved", "Still ", "The camera is locked", "That part is in no piece"];
     const WARN_IN: &[&str] = &["nothing to do", "left out of", "colliding"];
     let t = text.trim();
-    if ERROR_START.iter().any(|p| t.starts_with(p)) || ERROR_IN.iter().any(|p| t.contains(p)) {
+    // A fragment's translation, anywhere in the sentence.
+    let translated = |p: &&'static str| {
+        let word = crate::i18n::t(p);
+        word != *p && t.contains(word)
+    };
+    let error = ERROR_START.iter().chain(ERROR_IN);
+    let warn = WARN_START.iter().chain(WARN_IN);
+    if ERROR_START.iter().any(|p| t.starts_with(p)) || ERROR_IN.iter().any(|p| t.contains(p)) || error.clone().any(translated) {
         Kind::Error
-    } else if WARN_START.iter().any(|p| t.starts_with(p)) || WARN_IN.iter().any(|p| t.contains(p)) {
+    } else if WARN_START.iter().any(|p| t.starts_with(p)) || WARN_IN.iter().any(|p| t.contains(p)) || warn.clone().any(translated) {
         Kind::Warn
     } else {
         Kind::Info
@@ -73,10 +87,10 @@ impl Log {
 /// "just now", "40 s ago", "3 min ago".
 pub fn age(elapsed: Duration) -> String {
     match elapsed.as_secs() {
-        0..=4 => "just now".into(),
-        s @ 5..=59 => format!("{s} s ago"),
-        s @ 60..=3599 => format!("{} min ago", s / 60),
-        s => format!("{} h ago", s / 3600),
+        0..=4 => crate::i18n::t("just now").into(),
+        s @ 5..=59 => crate::i18n::tf("{n} s ago", &[("n", &s)]),
+        s @ 60..=3599 => crate::i18n::tf("{n} min ago", &[("n", &(s / 60))]),
+        s => crate::i18n::tf("{n} h ago", &[("n", &(s / 3600))]),
     }
 }
 
@@ -127,7 +141,7 @@ impl SaveState {
     /// matters.
     pub fn label(self) -> &'static str {
         let mac = cfg!(target_os = "macos");
-        match self {
+        crate::i18n::t(match self {
             Self::Synced => "Saved · synced",
             Self::Local if mac => "Saved on this Mac",
             Self::Local => "Saved on this computer",
@@ -137,7 +151,7 @@ impl SaveState {
             Self::Saving => "Saving…",
             Self::Failed => "Save failed · Retry",
             Self::NotSaved => "Not saved yet",
-        }
+        })
     }
 
     /// Whether a click on the line does something: retry a failed save.
@@ -148,7 +162,9 @@ impl SaveState {
 
 /// Whether a status sentence reports a save that did not reach the disk.
 pub fn is_save_failure(text: &str) -> bool {
-    text.trim().starts_with("Save failed")
+    // The Korean for "Save failed — {e}" starts with the Korean for this.
+    let t = text.trim();
+    t.starts_with("Save failed") || t.starts_with(crate::i18n::t("Save failed"))
 }
 
 #[cfg(test)]

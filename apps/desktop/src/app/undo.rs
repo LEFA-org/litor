@@ -160,10 +160,10 @@ impl LitorApp {
         self.undo_log.sync(&self.workspace);
         let entry = if forward { self.undo_log.undone.pop() } else { self.undo_log.done.pop() };
         let Some(entry) = entry else {
-            self.status = if forward { "Nothing to redo." } else { "Nothing to undo." }.into();
+            self.status = crate::i18n::t(if forward { "Nothing to redo." } else { "Nothing to undo." }).into();
             return;
         };
-        let verb = if forward { "Redo" } else { "Undo" };
+        let verb = crate::i18n::t(if forward { "Redo" } else { "Undo" });
         let back = match entry {
             Entry::Model => {
                 self.status = format!("{verb}.");
@@ -178,7 +178,7 @@ impl LitorApp {
             Entry::Side { label, key, state } => {
                 let now = self.side_state();
                 self.restore_side(*state);
-                self.status = format!("{verb} {label}.");
+                self.status = crate::i18n::tf("{verb} {what}.", &[("verb", &verb), ("what", &crate::i18n::t(label))]);
                 Entry::Side { label, key, state: Box::new(now) }
             }
         };

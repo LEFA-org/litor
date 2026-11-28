@@ -17,6 +17,7 @@ use ultima_egui::icons as lucide;
 
 use super::command::Command;
 use super::{LitorApp, Pending, Tab};
+use crate::i18n::{plural, t, tf};
 use crate::icon::Icon;
 use crate::status::{Kind, SaveState};
 use crate::theme;
@@ -72,15 +73,15 @@ pub enum BottomTab {
 impl BottomTab {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Steps => "Steps",
-            Self::Revisions => "Revisions",
-            Self::Logs => "Logs",
-            Self::Poses => "Poses",
-            Self::Findings => "Findings",
-            Self::PoseComparison => "Pose comparison",
-            Self::Shots => "Shots",
-            Self::RenderQueue => "Render queue",
-            Self::Validation => "Validation",
+            Self::Steps => t("Steps"),
+            Self::Revisions => t("Revisions"),
+            Self::Logs => t("Logs"),
+            Self::Poses => t("Poses"),
+            Self::Findings => t("Findings"),
+            Self::PoseComparison => t("Pose comparison"),
+            Self::Shots => t("Shots"),
+            Self::RenderQueue => t("Render queue"),
+            Self::Validation => t("Validation"),
         }
     }
 }
@@ -191,21 +192,17 @@ pub struct Finding {
     pub count: usize,
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{} {many}", super::thousands(n as u64)) }
-}
-
 impl Finding {
     /// The few words the status bar has room for.
     pub fn short(self) -> String {
         let n = self.count;
         match self.look {
-            Look::Review => format!("{} to review", super::thousands(n as u64)),
-            Look::Collisions => plural(n, "collision", "collisions"),
-            Look::Placeholders => plural(n, "placeholder", "placeholders"),
-            Look::Unsupported => format!("{} unsupported", super::thousands(n as u64)),
-            Look::Groups => format!("{n} separate groups"),
-            Look::TipsOver => "tips over".into(),
+            Look::Review => tf("{n} to review", &[("n", &super::thousands(n as u64))]),
+            Look::Collisions => plural(n, "{n} collision", "{n} collisions"),
+            Look::Placeholders => plural(n, "{n} placeholder", "{n} placeholders"),
+            Look::Unsupported => tf("{n} unsupported", &[("n", &super::thousands(n as u64))]),
+            Look::Groups => tf("{n} separate groups", &[("n", &n)]),
+            Look::TipsOver => t("tips over").into(),
         }
     }
 
@@ -213,22 +210,22 @@ impl Finding {
     pub fn long(self) -> String {
         let n = self.count;
         match self.look {
-            Look::Review => plural(n, "joint to review", "joints to review"),
-            Look::Collisions => plural(n, "pair of parts colliding", "pairs of parts colliding"),
-            Look::Placeholders => plural(n, "part shown as a placeholder", "parts shown as placeholders"),
-            Look::Unsupported => plural(n, "part with nothing under it", "parts with nothing under them"),
-            Look::Groups => format!("The model is in {n} separate groups"),
-            Look::TipsOver => "The model tips over".into(),
+            Look::Review => plural(n, "{n} joint to review", "{n} joints to review"),
+            Look::Collisions => plural(n, "{n} pair of parts colliding", "{n} pairs of parts colliding"),
+            Look::Placeholders => plural(n, "{n} part shown as a placeholder", "{n} parts shown as placeholders"),
+            Look::Unsupported => plural(n, "{n} part with nothing under it", "{n} parts with nothing under them"),
+            Look::Groups => tf("The model is in {n} separate groups", &[("n", &n)]),
+            Look::TipsOver => t("The model tips over").into(),
         }
     }
 
     /// What a click on it does, as the button says it.
     pub fn action(self) -> &'static str {
         match self.look {
-            Look::Review => "Open rig review",
-            Look::Collisions => "Show collisions",
-            Look::Placeholders => "Why",
-            Look::Unsupported | Look::Groups | Look::TipsOver => "Open in Analyze",
+            Look::Review => t("Open rig review"),
+            Look::Collisions => t("Show collisions"),
+            Look::Placeholders => t("Why"),
+            Look::Unsupported | Look::Groups | Look::TipsOver => t("Open in Analyze"),
         }
     }
 }
@@ -246,7 +243,7 @@ pub fn health_text(findings: &[Finding]) -> Option<String> {
     let mut words: Vec<String> = findings.iter().take(HEALTH_NAMED).map(|f| f.short()).collect();
     let rest = findings.len().saturating_sub(HEALTH_NAMED);
     if rest > 0 {
-        words.push(format!("{rest} more"));
+        words.push(tf("{n} more", &[("n", &rest)]));
     }
     Some(words.join(" · "))
 }
@@ -353,8 +350,8 @@ pub fn document_tab(ui: &mut egui::Ui, label: &str, tip: &str) -> DocumentTab {
     }
     let colour = if hit.hovered() { theme::INK } else { theme::INK_MUTED };
     paint_glyph(ui, lucide::X, close.shrink(3.0), colour);
-    name(&hit, egui::Role::Button, "Close this model", false);
-    let hit = hit.tip("Close this model");
+    name(&hit, egui::Role::Button, t("Close this model"), false);
+    let hit = hit.tip(t("Close this model"));
     DocumentTab { close: hit.clicked() }
 }
 
@@ -403,7 +400,7 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
     if state.actionable() {
         response.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    response.tip(match state {
+    response.tip(t(match state {
         SaveState::Synced => "Saved here and on LEFA",
         SaveState::Local => "Everything is written to this machine · Cmd+S",
         SaveState::Offline => "Saved here; LEFA could not be reached",
@@ -411,7 +408,7 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
         SaveState::Saving => "Writing the file",
         SaveState::Failed => "The last save did not reach the disk · click to try again",
         SaveState::NotSaved => "This model is not in a file yet · Cmd+S asks where",
-    })
+    }))
 }
 
 /// A hairline standing up between two groups in a bar.
@@ -525,7 +522,7 @@ pub fn tab_row_labelled(
         egui::pos2(row.right() - theme::space::MD - size / 2.0, row.center().y),
         Vec2::splat(size),
     );
-    let label = if open { "Close the panel" } else { "Open the panel" };
+    let label = if open { t("Close the panel") } else { t("Open the panel") };
     let response = ui.interact(chevron, ui.scope_id().with("litor.bottom.chevron"), Sense::click());
     if response.hovered() {
         ui.painter().rect_filled(chevron, theme::radius::FIELD, theme::HOVER);
@@ -569,7 +566,7 @@ pub fn health_line(ui: &mut egui::Ui, findings: &[Finding]) -> Option<Finding> {
     let ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
     ui.painter().galley(egui::pos2(rect.left() + dot, rect.center().y - galley.size().y / 2.0), galley, ink);
     name(&response, egui::Role::Button, &text, false);
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip("What wants a look · click to go to it");
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(t("What wants a look · click to go to it"));
     let mut picked = None;
     ultima_egui::dropdown_menu(&response, 320.0, |ui| {
         for finding in findings {
@@ -647,12 +644,12 @@ impl LitorApp {
         let share = ui
             .add_enabled(
                 false,
-                ultima_egui::Button::new("Share to LEFA")
+                ultima_egui::Button::new(t("Share to LEFA"))
                     .secondary()
                     .leading_icon(lucide::UPLOAD)
                     .size(ultima_egui::Size::Sm),
             )
-            .disabled_tip(SHARE_BLOCKED);
+            .disabled_tip(t(SHARE_BLOCKED));
         // Where the Save, Sync and Publish card points, and its moment.
         self.onboarding.anchors.share = Some(share.rect);
         self.onboarding.share_pointed = share.contains_pointer();
@@ -695,8 +692,8 @@ impl LitorApp {
     /// The logo, in its tile. A click goes Home.
     pub(super) fn mark(&mut self, ui: &mut egui::Ui) {
         let logo = logo_tile(ui).on_hover_cursor(egui::CursorIcon::PointingHand);
-        name(&logo, egui::Role::Button, "Home", false);
-        if logo.tip("Home").clicked() {
+        name(&logo, egui::Role::Button, t("Home"), false);
+        if logo.tip(t("Home")).clicked() {
             self.open_home();
         }
     }
@@ -708,13 +705,13 @@ impl LitorApp {
     /// design's, the count is the truth. Whether it is saved is the save
     /// line's to say, not an asterisk's.
     pub(super) fn document_chips(&mut self, ui: &mut egui::Ui) {
-        let label = self.document_name().unwrap_or_else(|| "Untitled".to_owned());
+        let label = self.document_name().unwrap_or_else(|| t("Untitled").to_owned());
         let tip = match &self.document {
             Some(p) => p.display().to_string(),
-            None => "Not saved anywhere yet".to_owned(),
+            None => t("Not saved anywhere yet").to_owned(),
         };
         let tab = document_tab(ui, &label, &tip);
-        let new = crate::icon::button(ui, Icon::Plus, "Start a new model", false);
+        let new = crate::icon::button(ui, Icon::Plus, t("Start a new model"), false);
 
         // The × closes the model and goes back to Home; + starts an empty
         // one. The guard stands between either click and unsaved work.
@@ -764,15 +761,15 @@ impl LitorApp {
             // Feedback and Settings sit at the bottom, away from the
             // workspaces: neither is a place to work.
             .footer(|ui| {
-                if crate::icon::button(ui, Icon::Gear, "Settings · Cmd+,", settings_open).clicked() {
+                if crate::icon::button(ui, Icon::Gear, t("Settings · Cmd+,"), settings_open).clicked() {
                     settings_open = !settings_open;
                 }
                 let _ = ui
                     .add_enabled(
                         false,
-                        ultima_egui::IconButton::new(lucide::MESSAGE_CIRCLE, "Feedback").size(ultima_egui::Size::Sm),
+                        ultima_egui::IconButton::new(lucide::MESSAGE_CIRCLE, t("Feedback")).size(ultima_egui::Size::Sm),
                     )
-                    .disabled_tip(FEEDBACK_BLOCKED);
+                    .disabled_tip(t(FEEDBACK_BLOCKED));
             })
             .show(ui, |ui| {
                 for tab in Tab::ALL {
@@ -841,12 +838,12 @@ impl LitorApp {
             Look::Review => self.run(Command::OpenRigReview),
             Look::Collisions => {
                 self.settings.viewport.show_collisions = true;
-                self.status = format!("{} — outlined in the viewport.", finding.long());
+                self.status = tf("{what} — outlined in the viewport.", &[("what", &finding.long())]);
             }
             Look::Placeholders => {
-                self.status = format!(
-                    "{} — the part library here does not have them. Point Settings at a fuller LDraw library to fill them in.",
-                    finding.long()
+                self.status = tf(
+                    "{what} — the part library here does not have them. Point Settings at a fuller LDraw library to fill them in.",
+                    &[("what", &finding.long())],
                 );
             }
             Look::Unsupported | Look::Groups | Look::TipsOver => {
@@ -871,25 +868,25 @@ impl LitorApp {
         let findings = self.findings(ui.ctx());
         self.shell.findings = findings.len();
 
-        let mut counts = vec![format!("{} parts", super::thousands(self.analysis.part_count as u64))];
+        let mut counts = vec![tf("{n} parts", &[("n", &super::thousands(self.analysis.part_count as u64))])];
         match self.tab {
             Tab::Build => {
                 let model = self.workspace.model();
                 let steps = model.steps().len();
                 if steps > 0 {
                     let index = model.step_index(self.current_step).unwrap_or(0);
-                    counts.push(format!("Step {} of {steps}", index + 1));
+                    counts.push(tf("Step {n} of {total}", &[("n", &(index + 1)), ("total", &steps)]));
                 }
                 // Hidden work must never be invisible *and* forgotten — that
                 // is the obligation that comes with Hide not being undoable.
                 let hidden = self.workspace.hidden_count();
                 if hidden > 0 {
-                    counts.push(format!("{} hidden", super::thousands(hidden as u64)));
+                    counts.push(tf("{n} hidden", &[("n", &super::thousands(hidden as u64))]));
                 }
             }
-            Tab::Pose => counts.push(plural(self.rig.joints.len(), "joint", "joints")),
+            Tab::Pose => counts.push(plural(self.rig.joints.len(), "{n} joint", "{n} joints")),
             Tab::Analyze => counts.push(crate::ui::analyze::weight(self.analysis.total_weight_g, self.settings.analyze.weight)),
-            Tab::Photo => counts.push(plural(self.shots.len(), "shot", "shots")),
+            Tab::Photo => counts.push(plural(self.shots.len(), "{n} shot", "{n} shots")),
             Tab::Instructions => counts = self.manual_counts(),
         }
         if self.settings.advanced.diagnostics {
@@ -985,7 +982,7 @@ impl LitorApp {
         let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x, theme::metric::ROW), Sense::click());
         ui.painter().galley(egui::pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, ink);
         name(&response, egui::Role::Button, &latest.text, false);
-        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip("Click for the log");
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(t("Click for the log"));
         if error {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), Sense::hover());
             paint_glyph(ui, lucide::CIRCLE_X, rect, theme::BAD);
@@ -1068,15 +1065,17 @@ impl LitorApp {
                 // "Step 19 of 19 · Step 19" says it twice: a step still on the
                 // name it was made with gets none.
                 match crate::ui::steps::own_name(index + 1, name) {
-                    Some(name) => format!("Step {} of {} · {name}", index + 1, steps.len()),
-                    None => format!("Step {} of {}", index + 1, steps.len()),
+                    Some(name) => {
+                        tf("Step {n} of {total} · {name}", &[("n", &(index + 1)), ("total", &steps.len()), ("name", &name)])
+                    }
+                    None => tf("Step {n} of {total}", &[("n", &(index + 1)), ("total", &steps.len())]),
                 }
             }
             Tab::Pose => self.pose_status(),
             Tab::Analyze => self.analyze_summary(),
             Tab::Photo => match self.batch_progress() {
-                Some(p) => format!("Rendering {} of {}", p.done + 1, p.total),
-                None => plural(self.shots.len(), "shot", "shots"),
+                Some(p) => tf("Rendering {n} of {total}", &[("n", &(p.done + 1)), ("total", &p.total)]),
+                None => plural(self.shots.len(), "{n} shot", "{n} shots"),
             },
             Tab::Instructions => self.manual_summary(),
         }
@@ -1116,32 +1115,32 @@ impl LitorApp {
         // goes nowhere else yet, so the button does not say sync.
         let record = ui
             .add(
-                ultima_egui::Button::new("Record progress…")
+                ultima_egui::Button::new(t("Record progress…"))
                     .secondary()
                     .leading_icon(lucide::HISTORY)
                     .size(ultima_egui::Size::Sm),
             )
-            .tip("What this sitting changed, with a note, saved as a revision");
+            .tip(t("What this sitting changed, with a note, saved as a revision"));
         if record.clicked() {
             self.session.open = true;
         }
         let history = ui
             .add(
-                ultima_egui::Button::new("History…")
+                ultima_egui::Button::new(t("History…"))
                     .secondary()
                     .leading_icon(lucide::HISTORY)
                     .size(ultima_egui::Size::Sm),
             )
-            .tip("Every revision, what changed since, compare and restore · Cmd+Y");
+            .tip(t("Every revision, what changed since, compare and restore · Cmd+Y"));
         if history.clicked() {
             self.open_history();
         }
         if self.document.is_none() {
-            crate::ui::empty_note(ui, "Save the model to a file to start its history. Every save then writes a revision here.");
+            crate::ui::empty_note(ui, t("Save the model to a file to start its history. Every save then writes a revision here."));
             return;
         }
         if self.build_log.is_empty() {
-            crate::ui::empty_note(ui, "Every save writes a revision here, with what changed in it.");
+            crate::ui::empty_note(ui, t("Every save writes a revision here, with what changed in it."));
             return;
         }
         let mut open = None;
@@ -1157,24 +1156,24 @@ impl LitorApp {
                     let s = &record.stats;
                     let mut what = Vec::new();
                     for (n, label) in [
-                        (s.added, "added"),
-                        (s.removed, "removed"),
-                        (s.moved, "moved"),
-                        (s.painted, "painted"),
-                        (s.restepped, "restepped"),
+                        (s.added, "{n} added"),
+                        (s.removed, "{n} removed"),
+                        (s.moved, "{n} moved"),
+                        (s.painted, "{n} painted"),
+                        (s.restepped, "{n} restepped"),
                     ] {
                         if n > 0 {
-                            what.push(format!("{n} {label}"));
+                            what.push(tf(label, &[("n", &n)]));
                         }
                     }
-                    let what = if what.is_empty() { format!("{} parts", s.parts) } else { what.join(" · ") };
+                    let what = if what.is_empty() { tf("{n} parts", &[("n", &s.parts)]) } else { what.join(" · ") };
                     ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK));
                     if !record.note.is_empty() {
                         ui.label(RichText::new(&record.note).size(theme::text::LABEL).color(theme::INK_MUTED));
                     }
                     if ui
-                        .add(ultima_egui::Button::new("Open").ghost().size(ultima_egui::Size::Sm))
-                        .tip("The model as it was at this revision, as a new unsaved model")
+                        .add(ultima_egui::Button::new(t("Open")).ghost().size(ultima_egui::Size::Sm))
+                        .tip(t("The model as it was at this revision, as a new unsaved model"))
                         .clicked()
                     {
                         open = Some(record.revision);
@@ -1191,7 +1190,7 @@ impl LitorApp {
     fn logs_tab(&mut self, ui: &mut egui::Ui) {
         let now = Instant::now();
         if self.status_log.latest().is_none() {
-            crate::ui::empty_note(ui, "Nothing has happened yet.");
+            crate::ui::empty_note(ui, t("Nothing has happened yet."));
             return;
         }
         egui::ScrollArea::vertical().id_salt("litor.bottom.logs").show(ui, |ui| {
@@ -1242,7 +1241,7 @@ impl LitorApp {
             self.shell_button(ui, Command::CreateShot, Some(lucide::CAMERA));
         });
         if self.shots.is_empty() {
-            crate::ui::empty_note(ui, "Frame a picture and capture it: a shot keeps the camera, light and pose together.");
+            crate::ui::empty_note(ui, t("Frame a picture and capture it: a shot keeps the camera, light and pose together."));
             return;
         }
         let picked = crate::ui::photo::shot_strip(ui, &self.shots, &self.photo_draft.info.shots, self.photo_draft.current);
@@ -1261,7 +1260,7 @@ impl LitorApp {
         });
         let rows = self.queue_rows();
         if rows.is_empty() {
-            crate::ui::empty_note(ui, "Nothing rendering. Render this shot, from a shot's menu, queues just that one.");
+            crate::ui::empty_note(ui, t("Nothing rendering. Render this shot, from a shot's menu, queues just that one."));
             return;
         }
         if let Some(action) = crate::ui::photo::render_queue(ui, &rows) {

@@ -16,7 +16,7 @@ use ultima_egui::tokens::foundation as fd;
 
 use super::kit::{self, Tip};
 use super::shortcuts::{self, Scope, ShortcutRow};
-use crate::settings::{AddTo, Collision, ColorGrouping, Files, FutureSteps, General, Length, Settings, UnknownColors, Weight};
+use crate::settings::{AddTo, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
 use crate::theme;
 
 /// The window's width, from the board.
@@ -368,6 +368,11 @@ fn note(ui: &mut Ui, text: &str) {
 
 fn general(ui: &mut Ui, settings: &mut Settings) {
     let g = &mut settings.general;
+    // Drawn in the language chosen as soon as it is chosen: the next frame
+    // reads it (`LitorApp::ui`).
+    setting(ui, crate::i18n::t("Language"), crate::i18n::t("System follows the language macOS is set to"), |ui| {
+        segments(ui, &mut g.language, Language::ALL.map(|l| (l, l.label().to_owned())));
+    });
     setting(ui, "Interface size", "Everything larger or smaller: text, controls and panels", |ui| {
         let mut percent = (g.ui_scale() * 100.0).round() as u32;
         segments(ui, &mut percent, General::UI_SCALES.map(|p| (p, format!("{p}%"))));

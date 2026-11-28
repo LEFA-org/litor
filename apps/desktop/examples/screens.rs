@@ -17,6 +17,8 @@
 //! real `~/Library/Application Support/Litor`, and Home is a first launch.
 //! When `LITOR_LDRAW_PATH` is not set, `~/ldraw` is used if it is there.
 //! `LITOR_SCREENS=<part of a file name>` captures only the matching screens.
+//! The screens are in English whatever the machine is set to;
+//! `LITOR_LANG=ko` draws them in Korean.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -286,6 +288,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // SAFETY: single-threaded so far.
     unsafe { std::env::set_var("HOME", &home) };
+    // The same pictures on every machine: English unless `LITOR_LANG=ko`
+    // asks for Korean, whatever the machine itself is set to.
+    litor_desktop::i18n::pin_system(litor_desktop::i18n::Lang::En);
+    if let Some(lang) = litor_desktop::i18n::env_override() {
+        eprintln!("language: {}", lang.code());
+    }
 
     let gpu = Gpu::new()?;
     eprintln!("adapter: {}", gpu.state.adapter.get_info().name);

@@ -6,6 +6,7 @@
 //! The architecture doc's rule — *the menu path and the keyboard shortcut must
 //! call the same function* — is this file.
 
+use crate::i18n::{lower, t, tf};
 use crate::ui::kit::{self, Tip};
 use litor_build::select::SelectBy;
 
@@ -199,50 +200,50 @@ impl Command {
 
     pub fn label(self) -> String {
         match self {
-            Self::Undo => "Undo".into(),
-            Self::Redo => "Redo".into(),
-            Self::Cut => "Cut".into(),
-            Self::Copy => "Copy".into(),
-            Self::Paste => "Paste".into(),
-            Self::Duplicate => "Duplicate".into(),
-            Self::Delete => "Delete".into(),
-            Self::SelectAll => "Select All".into(),
-            Self::Deselect => "Deselect".into(),
-            Self::Select(by) => format!("Select {}", by.label().to_lowercase()),
-            Self::SelectThroughStep => "Select through current step".into(),
-            Self::Group => "Group selection".into(),
-            Self::Ungroup => "Ungroup".into(),
-            Self::Hide => "Hide selection".into(),
-            Self::Isolate => "Isolate selection".into(),
-            Self::ShowAll => "Show all".into(),
-            Self::FrameModel => "Frame model".into(),
-            Self::MirrorCopy(axis) => format!("Mirror {}", axis.label()),
-            Self::MirrorInPlace(axis) => format!("Mirror {} in place", axis.label()),
-            Self::Replace => "Replace part…".into(),
-            Self::NewDocument => "New model".into(),
-            Self::Open => "Open…".into(),
-            Self::Import => "Import…".into(),
-            Self::Save => "Save".into(),
-            Self::SaveAs => "Save As…".into(),
-            Self::Preferences => "Preferences…".into(),
-            Self::Palette => "Command palette".into(),
-            Self::FindParts => "Find a part".into(),
-            Self::Mode(tab) => format!("Go to {}", tab.label()),
-            Self::AutoRig => "Auto rig".into(),
-            Self::OpenRigReview => "Open rig review".into(),
-            Self::SavePose => "Save pose".into(),
-            Self::ToggleCentreOfMass => "Show centre of mass".into(),
-            Self::ToggleCollisions => "Show collisions".into(),
-            Self::CreateShot => "Create shot".into(),
-            Self::TakePhoto => "Take photo".into(),
-            Self::RenderShots => "Render selected shots".into(),
-            Self::SyncProgress => "Sync progress".into(),
-            Self::History => "History…".into(),
-            Self::Export => "Export…".into(),
-            Self::Diagnostics => "Diagnostics…".into(),
-            Self::KeyboardHelp => "Keyboard and mouse…".into(),
-            Self::ToggleContext => "Toggle context panel".into(),
-            Self::ToggleInspector => "Toggle inspector".into(),
+            Self::Undo => t("Undo").into(),
+            Self::Redo => t("Redo").into(),
+            Self::Cut => t("Cut").into(),
+            Self::Copy => t("Copy").into(),
+            Self::Paste => t("Paste").into(),
+            Self::Duplicate => t("Duplicate").into(),
+            Self::Delete => t("Delete").into(),
+            Self::SelectAll => t("Select All").into(),
+            Self::Deselect => t("Deselect").into(),
+            Self::Select(by) => tf("Select {what}", &[("what", &lower(by.label()))]),
+            Self::SelectThroughStep => t("Select through current step").into(),
+            Self::Group => t("Group selection").into(),
+            Self::Ungroup => t("Ungroup").into(),
+            Self::Hide => t("Hide selection").into(),
+            Self::Isolate => t("Isolate selection").into(),
+            Self::ShowAll => t("Show all").into(),
+            Self::FrameModel => t("Frame model").into(),
+            Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
+            Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
+            Self::Replace => t("Replace part…").into(),
+            Self::NewDocument => t("New model").into(),
+            Self::Open => t("Open…").into(),
+            Self::Import => t("Import…").into(),
+            Self::Save => t("Save").into(),
+            Self::SaveAs => t("Save As…").into(),
+            Self::Preferences => t("Preferences…").into(),
+            Self::Palette => t("Command palette").into(),
+            Self::FindParts => t("Find a part").into(),
+            Self::Mode(tab) => tf("Go to {workspace}", &[("workspace", &tab.label())]),
+            Self::AutoRig => t("Auto rig").into(),
+            Self::OpenRigReview => t("Open rig review").into(),
+            Self::SavePose => t("Save pose").into(),
+            Self::ToggleCentreOfMass => t("Show centre of mass").into(),
+            Self::ToggleCollisions => t("Show collisions").into(),
+            Self::CreateShot => t("Create shot").into(),
+            Self::TakePhoto => t("Take photo").into(),
+            Self::RenderShots => t("Render selected shots").into(),
+            Self::SyncProgress => t("Sync progress").into(),
+            Self::History => t("History…").into(),
+            Self::Export => t("Export…").into(),
+            Self::Diagnostics => t("Diagnostics…").into(),
+            Self::KeyboardHelp => t("Keyboard and mouse…").into(),
+            Self::ToggleContext => t("Toggle context panel").into(),
+            Self::ToggleInspector => t("Toggle inspector").into(),
         }
     }
 
@@ -367,7 +368,7 @@ impl LitorApp {
         const SELECT_FIRST: &str = "Select one or more parts first";
         let any = !self.selection.is_empty();
         let building = self.tab == Tab::Build;
-        let ok = |can: bool, why: &'static str| (!can).then_some(why);
+        let ok = |can: bool, why: &'static str| (!can).then_some(t(why));
         // INSTRUCTIONS looks at the model and never changes its parts: that
         // goes through Edit in BUILD.
         if self.tab == Tab::Instructions
@@ -386,7 +387,7 @@ impl LitorApp {
                     | Command::Replace
             )
         {
-            return Some("Instructions never change the model · Edit in BUILD");
+            return Some(t("Instructions never change the model · Edit in BUILD"));
         }
         match command {
             Command::Undo => ok(self.undo_log.can_undo(&self.workspace), "Nothing to undo"),
@@ -397,7 +398,7 @@ impl LitorApp {
             Command::Group => ok(any, SELECT_FIRST),
             Command::Ungroup => {
                 if !any {
-                    Some(SELECT_FIRST)
+                    Some(t(SELECT_FIRST))
                 } else {
                     let ids: Vec<_> = self.selection.iter().collect();
                     ok(!self.workspace.groups_of_selection(&ids).is_empty(), "The selection is in no group")
@@ -407,9 +408,9 @@ impl LitorApp {
             Command::ShowAll => ok(self.workspace.hidden_count() > 0, "Nothing is hidden"),
             Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
                 if self.loading.is_some() {
-                    Some("Still reading the part library")
+                    Some(t("Still reading the part library"))
                 } else if !building {
-                    Some("Only in Build")
+                    Some(t("Only in Build"))
                 } else {
                     ok(any, SELECT_FIRST)
                 }
@@ -417,7 +418,7 @@ impl LitorApp {
             Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
             Command::RenderShots => {
                 if self.batch.is_some() {
-                    Some("A batch is already rendering")
+                    Some(t("A batch is already rendering"))
                 } else {
                     ok(!self.shots.is_empty(), "Save a shot first")
                 }
@@ -457,7 +458,7 @@ impl LitorApp {
             Command::Isolate => self.isolate_selection(),
             Command::ShowAll => {
                 let n = self.workspace.show_all();
-                self.status = format!("Showing {n} part(s) again.");
+                self.status = crate::i18n::plural(n, "Showing {n} part again.", "Showing {n} parts again.");
             }
             Command::FrameModel => self.frame_model(),
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
@@ -488,7 +489,7 @@ impl LitorApp {
             Command::SavePose => {
                 self.tab = Tab::Pose;
                 if self.pose_draft.pose_name.trim().is_empty() {
-                    self.pose_draft.pose_name = format!("Pose {}", self.poses.poses.len() + 1);
+                    self.pose_draft.pose_name = tf("Pose {n}", &[("n", &(self.poses.poses.len() + 1))]);
                 }
                 self.pose_action(crate::ui::pose::PoseAction::SavePose);
             }
@@ -502,7 +503,7 @@ impl LitorApp {
                 if *on {
                     self.refresh_inspection();
                     let n = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
-                    self.status = format!("{n} colliding pair(s).");
+                    self.status = crate::i18n::plural(n, "{n} colliding pair.", "{n} colliding pairs.");
                 }
             }
             Command::CreateShot => {

@@ -11,4 +11,6 @@
 - `litor_build` must not depend on `litor_photo`; `litor_render` knows nothing
   of rigs or connections.
 - Colours only from `apps/desktop/src/theme.rs`.
-- UI strings use ASCII plus `·×°—…` only (enforced by the glyph test).
+- UI strings in source are English, ASCII plus `·×°—…` only (enforced by the glyph test);
+  translations live in `apps/desktop/i18n/<lang>/*.toml` and may use any glyph the
+  bundled font has.

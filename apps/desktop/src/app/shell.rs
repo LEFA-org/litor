@@ -581,7 +581,7 @@ impl LitorApp {
     /// menus and their keys: the calm rules keep toggles off the screen.
     pub(super) fn app_bar_actions(&mut self, ui: &mut egui::Ui) {
         // Secondary, not primary: the top bar has no primary button.
-        let _ = ui
+        let share = ui
             .add_enabled(
                 false,
                 ultima_egui::Button::new("Share to LEFA")
@@ -590,6 +590,9 @@ impl LitorApp {
                     .size(ultima_egui::Size::Sm),
             )
             .disabled_tip(SHARE_BLOCKED);
+        // Where the Save, Sync and Publish card points, and its moment.
+        self.onboarding.anchors.share = Some(share.rect);
+        self.onboarding.share_pointed = share.contains_pointer();
         ui.add_space(theme::space::MD);
 
         if !self.is_dirty() {
@@ -829,6 +832,8 @@ impl LitorApp {
 
         let mut picked = None;
         let mut open_logs = false;
+        let mut health = None;
+        self.onboarding.anchors.status_bar = Some(ui.max_rect());
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XXL;
             ui.add_space(theme::space::XL);
@@ -837,10 +842,14 @@ impl LitorApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::XL);
-                picked = health_line(ui, &findings);
+                let line = ui.scope(|ui| health_line(ui, &findings));
+                picked = line.inner;
+                health = (!findings.is_empty()).then_some(line.response.rect);
                 open_logs = self.status_line(ui, now);
             });
         });
+        // The welcome tour's last mark points here.
+        self.onboarding.anchors.health = health;
         if let Some(finding) = picked {
             self.look_at(finding);
         }
@@ -894,7 +903,7 @@ impl LitorApp {
         } else {
             egui::Panel::bottom("litor.bottom.closed").exact_size(TAB_ROW).resizable(false)
         };
-        panel.frame(theme::bare_frame(theme::PANEL)).show(ui, |ui| {
+        let shown = panel.frame(theme::bare_frame(theme::PANEL)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let chosen = self.shell.chosen(tab);
             let summary = self.bottom_summary();
@@ -916,6 +925,8 @@ impl LitorApp {
                     ui.push_id(("litor.bottom", chosen.label()), |ui| self.bottom_tab(ui, chosen));
                 });
         });
+        // The Steps card sits over the panel.
+        self.onboarding.anchors.bottom = Some(shown.response.rect);
     }
 
     /// The tab row's one line at the right: where you are in what the panel

@@ -76,6 +76,12 @@ pub const BAD: Color32 = opaque(UI.feedback_danger);
 /// Fine. Used by the implementation-status tint, a developer's overlay.
 pub const GOOD: Color32 = opaque(UI.feedback_success);
 
+/// What the welcome tour lays over everything but the thing it points at:
+/// black at 45%.
+pub const SCRIM: Color32 = Color32::from_black_alpha(115);
+/// The ring around the thing the tour points at.
+pub const SPOTLIGHT: Color32 = Color32::WHITE;
+
 // ---------------------------------------------------------------------------
 // shape
 // ---------------------------------------------------------------------------
@@ -145,6 +151,9 @@ pub mod metric {
     /// Either dock. Ultima's body text is 14, so the dock is wider than the
     /// 200 it was at 12.
     pub const DOCK: f32 = 240.0;
+    /// The right dock, which holds the inspector's three tabs: the design's
+    /// width.
+    pub const RIGHT_DOCK: f32 = 300.0;
     /// The title bar: the 36 px logo tile with 10 above and below.
     pub const TOP_BAR: f32 = 56.0;
     /// The heading strip at the top of a dock.

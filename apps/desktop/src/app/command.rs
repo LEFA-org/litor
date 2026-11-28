@@ -113,6 +113,8 @@ pub enum Command {
     SaveAs,
     Preferences,
     Palette,
+    /// Give the parts search the keyboard, in BUILD.
+    FindParts,
     Mode(Tab),
     AutoRig,
     OpenRigReview,
@@ -163,6 +165,7 @@ impl Command {
             Self::Save,
             Self::SaveAs,
             Self::Preferences,
+            Self::FindParts,
         ]);
         out.extend(Tab::ALL.into_iter().map(Self::Mode));
         out.extend([
@@ -210,6 +213,7 @@ impl Command {
             Self::SaveAs => "Save As…".into(),
             Self::Preferences => "Preferences…".into(),
             Self::Palette => "Command palette".into(),
+            Self::FindParts => "Find a part".into(),
             Self::Mode(tab) => format!("Go to {}", tab.label()),
             Self::AutoRig => "Auto rig".into(),
             Self::OpenRigReview => "Open rig review".into(),
@@ -246,6 +250,7 @@ impl Command {
         const IMPORT: [Shortcut; 1] = [Shortcut::cmd(Key::I)];
         const PREFS: [Shortcut; 1] = [Shortcut::cmd(Key::Comma)];
         const PALETTE: [Shortcut; 1] = [Shortcut::cmd(Key::K)];
+        const FIND: [Shortcut; 1] = [Shortcut::cmd(Key::F)];
         const CONNECTED: [Shortcut; 1] = [Shortcut::cmd_shift(Key::C)];
         const MIRROR_X: [Shortcut; 1] = [Shortcut::cmd_shift(Key::M)];
         const HIDE: [Shortcut; 1] = [Shortcut::plain(Key::H)];
@@ -275,6 +280,7 @@ impl Command {
             Self::Import => &IMPORT,
             Self::Preferences => &PREFS,
             Self::Palette => &PALETTE,
+            Self::FindParts => &FIND,
             Self::Select(SelectBy::Connected) => &CONNECTED,
             Self::MirrorCopy(Axis::X) => &MIRROR_X,
             Self::Hide => &HIDE,
@@ -302,7 +308,7 @@ impl Command {
     pub fn is_global(self) -> bool {
         matches!(
             self,
-            Self::Palette | Self::Preferences | Self::Save | Self::SaveAs | Self::Open | Self::KeyboardHelp
+            Self::Palette | Self::FindParts | Self::Preferences | Self::Save | Self::SaveAs | Self::Open | Self::KeyboardHelp
         )
     }
 }
@@ -391,6 +397,12 @@ impl LitorApp {
             Command::SaveAs => self.save_project_as(),
             Command::Preferences => self.settings_window.open = !self.settings_window.open,
             Command::Palette => self.palette.toggle(),
+            Command::FindParts => {
+                self.tab = Tab::Build;
+                self.build_draft.left_tab = crate::ui::build::LeftTab::Parts;
+                self.settings.viewport.show_context = true;
+                self.focus_parts_search = true;
+            }
             Command::Mode(tab) => self.tab = tab,
             Command::AutoRig => {
                 self.tab = Tab::Pose;
@@ -526,6 +538,16 @@ mod tests {
         assert!(redo.matches(egui::Key::Z, mods(true, true)));
         assert!(!redo.matches(egui::Key::Z, mods(true, false)), "Cmd+Z is undo, not redo");
         assert_eq!(redo.label(), "Shift+Cmd+Z");
+    }
+
+    #[test]
+    fn cmd_k_is_the_palette_and_cmd_f_finds_a_part() {
+        assert_eq!(Command::Palette.shortcut_label(), "Cmd+K");
+        assert_eq!(Command::FindParts.shortcut_label(), "Cmd+F");
+        // Plain F frames the model; only Cmd+F goes to the search.
+        assert_eq!(Command::FrameModel.shortcut_label(), "F");
+        // From a text box too: the search is a text box.
+        assert!(Command::FindParts.is_global());
     }
 
     #[test]

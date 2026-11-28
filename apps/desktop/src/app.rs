@@ -45,6 +45,7 @@ mod viewport_chrome;
 mod left_dock;
 mod home;
 mod inspector;
+mod onboarding;
 
 use command::Command;
 
@@ -558,6 +559,10 @@ pub struct LitorApp {
     step_thumbs: HashMap<StepId, (u64, egui::TextureHandle)>,
     /// Two clicks being taken on a reference image, to calibrate it.
     reference_measure: Option<(crate::reference::Plane, Vec<Vec3>)>,
+    /// The welcome tour and the concept cards. See `app/onboarding.rs`.
+    onboarding: onboarding::Onboarding,
+    /// Cmd+F: give the parts search the keyboard on its next frame.
+    focus_parts_search: bool,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -749,6 +754,8 @@ impl LitorApp {
             step_range: (1, 1),
             step_thumbs: HashMap::new(),
             reference_measure: None,
+            onboarding: onboarding::Onboarding::default(),
+            focus_parts_search: false,
         };
         app
     }
@@ -1206,6 +1213,10 @@ impl LitorApp {
                     self.run(command);
                     ui.close();
                 }
+            }
+            if kit::button(ui, "Concepts…").tip("The words Litor uses, and the tips to show again").clicked() {
+                self.onboarding.guide.concepts_open = true;
+                ui.close();
             }
             kit::separator(ui);
             for tab in Tab::ALL {
@@ -2970,6 +2981,7 @@ impl LitorApp {
                 ) {
                     Ok(id) => {
                         self.selection.set_one(Some(id));
+                        self.guidance_placed(id, snapped.is_some(), p.supported);
                         self.status = if overlapping > 0 {
                             format!("Placed — overlapping {overlapping} part(s).")
                         } else {
@@ -4504,6 +4516,7 @@ impl eframe::App for LitorApp {
         // The chrome's tint is a preference; keep the copy it draws with in
         // step with the stored one.
         self.chrome.show_state = self.settings.advanced.implementation_status;
+        self.guidance_begin();
         if self.take_catalog() {
             self.status = format!("{} parts.", thousands(self.catalog.len() as u64));
         }
@@ -4641,6 +4654,7 @@ impl eframe::App for LitorApp {
         // See `app/home.rs`.
         if self.home_open {
             egui::CentralPanel::no_frame().show(ui, |ui| self.home(ui));
+            self.guidance(ui.ctx());
             return;
         }
 
@@ -4663,7 +4677,7 @@ impl eframe::App for LitorApp {
         // Left finds, right edits; Analyze has nothing to find, so no left.
         // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
         if matches!(self.tab, Tab::Build | Tab::Pose | Tab::Photo) && self.settings.viewport.show_context {
-            egui::Panel::left("litor.left")
+            let shown = egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
                 // the width its widest row demands, and one `horizontal` with
@@ -4677,13 +4691,14 @@ impl eframe::App for LitorApp {
                     Tab::Photo => self.photo_context(ui),
                     _ => self.left_dock(ui),
                 }));
+            self.onboarding.anchors.left_dock = Some(shown.response.rect);
         }
 
         if self.settings.viewport.show_inspector {
-            egui::Panel::right("litor.right")
+            let shown = egui::Panel::right("litor.right")
                 .resizable(true)
-                .size_range(theme::metric::DOCK..=260.0)
-                .default_size(theme::metric::DOCK)
+                .size_range(theme::metric::RIGHT_DOCK..=360.0)
+                .default_size(theme::metric::RIGHT_DOCK)
                 .frame(theme::bare_frame(theme::PANEL))
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Build => self.right_dock(ui),
@@ -4691,12 +4706,16 @@ impl eframe::App for LitorApp {
                     Tab::Analyze => self.analyze_dock(ui),
                     Tab::Photo => self.photo_dock(ui),
                 }));
+            self.onboarding.anchors.right_dock = Some(shown.response.rect);
         }
 
         // Under the viewport and between the docks: the workspace's tabs.
         self.bottom_panel(ui);
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+
+        // Over everything: the welcome tour, a concept card, Concepts.
+        self.guidance(ui.ctx());
     }
 }
 
@@ -5076,6 +5095,8 @@ mod tests {
         ("ui/help.rs", include_str!("ui/help.rs")),
         ("ui/home.rs", include_str!("ui/home.rs")),
         ("app/home.rs", include_str!("app/home.rs")),
+        ("app/onboarding.rs", include_str!("app/onboarding.rs")),
+        ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];

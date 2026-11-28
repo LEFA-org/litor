@@ -173,6 +173,15 @@ fn general(ui: &mut egui::Ui, chrome: &Chrome, settings: &mut Settings) -> bool 
         kit::checkbox(ui, &mut restore, "Restore previous project");
         kit::checkbox(ui, &mut restore, "Open last used workspace");
     });
+
+    heading(ui, "TIPS");
+    chrome.live(ui, |ui| {
+        if crate::ui::onboarding::show_tips_again_button(ui).clicked() {
+            settings.general.tips = crate::settings::Tips::default();
+            changed = true;
+        }
+    });
+    note(ui, "The welcome tour and each concept card, as on the first day. Help > Concepts keeps the words.");
     changed
 }
 

@@ -410,6 +410,29 @@ pub struct General {
     /// Everything drawn larger or smaller, in percent. 0 (a file from before
     /// the setting) means 100.
     pub ui_scale_percent: u32,
+    /// Which pieces of first-run guidance have been seen. See
+    /// `ui/onboarding.rs`.
+    pub tips: Tips,
+}
+
+/// The first-run guidance already seen: the welcome tour, and each concept
+/// card. Every field defaults to unseen, so a file from before the guidance
+/// shows it once, and Show tips again puts this back to its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Tips {
+    /// The tour was finished or skipped. Either ends it for good.
+    pub tour_done: bool,
+    /// Connected, contact and collision.
+    pub connections: bool,
+    /// Bodies, joints and review.
+    pub rig: bool,
+    /// What ANALYZE's numbers are and are not.
+    pub analyze: bool,
+    /// Steps are the build order.
+    pub steps: bool,
+    /// Save, Sync and Publish are three different things.
+    pub sharing: bool,
 }
 
 impl General {
@@ -526,6 +549,18 @@ mod tests {
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.build.snap, "what it did say is honoured");
         assert!(s.parts.show_thumbnail, "what it did not say falls back");
+    }
+
+    #[test]
+    fn a_file_from_before_the_tips_shows_them_and_remembers_them() {
+        let old = r#"{"general":{"seen_welcome":true}}"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        assert!(s.general.seen_welcome);
+        assert_eq!(s.general.tips, Tips::default(), "nothing seen yet");
+        s.general.tips.tour_done = true;
+        s.general.tips.rig = true;
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.tips, s.general.tips);
     }
 
     #[test]

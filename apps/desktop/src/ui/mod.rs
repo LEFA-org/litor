@@ -20,6 +20,7 @@ pub mod help;
 pub mod home;
 pub mod inspector;
 pub mod kit;
+pub mod onboarding;
 pub mod parts;
 pub mod photo;
 pub mod structure;

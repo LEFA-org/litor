@@ -766,12 +766,15 @@ impl LitorApp {
     /// Everything over the viewport, for the workspace that is showing.
     pub(super) fn viewport_chrome(&mut self, ctx: &egui::Context, viewport: Rect) {
         let inset = theme::space::XL;
+        self.onboarding.anchors.viewport = Some(viewport);
         if self.tab == Tab::Build {
             let lit = if self.tool == Tool::Place { Tool::Select } else { self.tool };
             let mut picked = None;
-            egui::Area::new(egui::Id::unique("litor.viewport.tools"))
+            let strip = egui::Area::new(egui::Id::unique("litor.viewport.tools"))
                 .fixed_pos(viewport.left_top() + vec2(inset, inset))
                 .show(ctx, |ui| picked = tool_strip(ui, lit, &mut self.settings.build));
+            // The welcome tour's second mark points here.
+            self.onboarding.anchors.tools = Some(strip.response.rect);
             if let Some(tool) = picked {
                 self.set_tool(tool);
             }

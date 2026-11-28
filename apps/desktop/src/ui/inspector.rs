@@ -217,10 +217,10 @@ pub fn header(ui: &mut Ui, title: &str, meta: &str, actions: impl FnOnce(&mut Ui
 /// count.
 ///
 /// Ultima's `Tabs`, drawn here because its 24 px of padding per tab does not
-/// fit three tabs and a badge in a 240 px dock. The row reaches half the
-/// dock's inset out on either side, so the first label still lines up with
-/// the content under it; then the padding narrows, and only then do the
-/// labels drop to the caption size.
+/// fit three tabs and a badge in the dock. The row reaches half the dock's
+/// inset out on either side, so the first label still lines up with the
+/// content under it, and each tab has that half inset either side of its
+/// label: at the dock's 300 px the three fit at body size, badge and all.
 pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
     let height = theme::metric::FIELD + theme::space::XS;
     let (allocated, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
@@ -237,39 +237,20 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
     };
     let badge_width = badge_text.as_ref().map(|t| (measure(t, theme::text::LABEL) + theme::space::MD).max(18.0));
     let badge_gap = theme::space::XS;
-    let layout = |size: f32, pad: f32| -> Vec<f32> {
-        Tab::ALL
-            .iter()
-            .map(|tab| {
-                let mut w = measure(tab.label(), size) + pad * 2.0;
-                if *tab == Tab::Connections
-                    && let Some(b) = badge_width
-                {
-                    w += badge_gap + b;
-                }
-                w
-            })
-            .collect()
-    };
+    let (size, pad) = (theme::text::BODY, bleed);
+    let widths: Vec<f32> = Tab::ALL
+        .iter()
+        .map(|tab| {
+            let mut w = measure(tab.label(), size) + pad * 2.0;
+            if *tab == Tab::Connections
+                && let Some(b) = badge_width
+            {
+                w += badge_gap + b;
+            }
+            w
+        })
+        .collect();
     let gap = theme::space::XXS;
-    let fits = |widths: &[f32]| widths.iter().sum::<f32>() + gap * (widths.len() as f32 - 1.0) <= row.width();
-    // Widest first; the last is used whether it fits or not.
-    let candidates = [
-        (theme::text::BODY, bleed),
-        (theme::text::BODY, theme::space::SM),
-        (theme::text::BODY, theme::space::XS),
-        (theme::text::LABEL, theme::space::SM),
-        (theme::text::LABEL, theme::space::XS),
-    ];
-    let (mut size, mut pad) = candidates[candidates.len() - 1];
-    let mut widths = layout(size, pad);
-    for (s, p) in candidates {
-        let w = layout(s, p);
-        if fits(&w) {
-            (size, pad, widths) = (s, p, w);
-            break;
-        }
-    }
 
     let mut changed = false;
     // The first label sits on the content's edge.

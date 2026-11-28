@@ -495,15 +495,16 @@ fn the_health_line_says_nothing_when_nothing_wants_a_look() {
 use litor_desktop::ui::inspector as dock;
 use litor_model::{PartId, PartInstanceId, StepId};
 
-/// The dock's content width: 240 less 16 either side.
-const DOCK_CONTENT: f32 = 208.0;
+/// The dock's content width: 300 less 16 either side.
+const DOCK_CONTENT: f32 = 268.0;
 
 #[test]
 fn the_right_dock_has_three_tabs_and_they_fit_the_dock() {
     let mut harness = themed().build_ui_state(
         |ui, tab: &mut dock::Tab| {
             ui.set_max_width(DOCK_CONTENT);
-            dock::tabs(ui, tab, Some(7));
+            // The widest badge there is.
+            dock::tabs(ui, tab, Some(100));
         },
         dock::Tab::default(),
     );

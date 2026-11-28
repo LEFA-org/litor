@@ -106,8 +106,10 @@ impl Button {
     }
 
     /// The keys that do the same, shown at the right in a menu.
+    /// Written the Mac way, "Cmd+,"; shown the way this platform writes it.
     pub fn shortcut_text(mut self, keys: impl Into<String>) -> Self {
-        self.shortcut = Some(keys.into());
+        let keys: String = keys.into();
+        self.shortcut = Some(crate::i18n::native(&keys).into_owned());
         self
     }
 

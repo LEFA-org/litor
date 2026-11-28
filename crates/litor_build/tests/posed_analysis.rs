@@ -22,7 +22,7 @@ fn close(a: f32, b: f32, tolerance: f32) -> bool {
 #[test]
 fn analysis_of_a_posed_model_equals_analysis_after_baking_it() {
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return;
     }
@@ -82,7 +82,7 @@ fn a_pose_moves_the_centre_of_mass() {
     // The symptom the whole change exists for. Without it the test above
     // would pass on a pose that does nothing.
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return;
     }
@@ -111,7 +111,7 @@ fn a_pose_moves_the_centre_of_mass() {
 #[test]
 fn an_empty_pose_analyses_exactly_as_the_model_does() {
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return;
     }
@@ -154,7 +154,7 @@ fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
     // connector has to hit. The rig finds them anyway by measuring pairs, and
     // this is what handing that to the connection graph is worth.
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return;
     }

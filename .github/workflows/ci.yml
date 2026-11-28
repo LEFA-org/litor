@@ -1,0 +1,62 @@
+# Build and test on the two desktops Litor ships for.
+#
+# There is no LDraw library on the runners, on purpose: the tests that need
+# one skip themselves (they ask `Catalog::has_ldraw()` / `default_ldraw_path()`),
+# so this is the suite a fresh checkout gets. The library-backed tests run on
+# a developer's machine with `LITOR_LDRAW_PATH=$HOME/ldraw cargo tw`.
+#
+# The design system, `ultima-egui`, is a git dependency on a private
+# repository (github.com/officeshinyujun/ultima-rust). The workflow's own
+# GITHUB_TOKEN cannot read a repository of another owner, so CI needs a
+# repository secret named ULTIMA_RUST_TOKEN: a fine-grained personal access
+# token with read-only "Contents" access to that one repository. Without it
+# the fetch fails at the first cargo step.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      ULTIMA_RUST_TOKEN: ${{ secrets.ULTIMA_RUST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      # `.cargo/config.toml` sets `git-fetch-with-cli`, so cargo fetches the
+      # git dependency with the git client, which reads this rewrite.
+      - name: Let git read the design system
+        if: env.ULTIMA_RUST_TOKEN != ''
+        shell: bash
+        run: >-
+          git config --global
+          url."https://x-access-token:${ULTIMA_RUST_TOKEN}@github.com/officeshinyujun/ultima-rust".insteadOf
+          "https://github.com/officeshinyujun/ultima-rust"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check every target
+        run: cargo check --workspace --all-targets
+
+      - name: Test
+        run: cargo test --workspace --lib --tests

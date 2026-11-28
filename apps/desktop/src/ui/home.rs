@@ -428,6 +428,7 @@ fn tile(ui: &Ui, rect: Rect, icon: char, ink: Color32) {
 
 /// A key hint in a box: `Cmd+N`.
 fn keys(ui: &Ui, right_top: egui::Pos2, text: &str) {
+    let text = &*crate::i18n::native(text);
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(theme::text::LABEL),
@@ -457,6 +458,7 @@ fn line(ui: &Ui, text: &str, size: f32, weight: u16, colour: Color32, width: f32
 
 /// New, Open, Import: the whole card is the button.
 fn action_card(ui: &mut Ui, width: f32, icon: char, title: &str, under: &str, shortcut: &str) -> egui::Response {
+    let shortcut = &*crate::i18n::native(shortcut);
     let (rect, response) = ui.allocate_exact_size(vec2(width, ACTION_HEIGHT), Sense::click());
     let name = format!("{title} · {shortcut}");
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
@@ -642,7 +644,7 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
     button_ui.spacing_mut().item_spacing.x = theme::space::MD;
     let more = button_ui.add(ultima_egui::IconButton::new(lucide::ELLIPSIS, tf("More for {name}", &[("name", &name)])).size(ultima_egui::Size::Sm));
     ultima_egui::dropdown_menu(&more, 200.0, |ui| {
-        let finder = if cfg!(target_os = "macos") { t("Show in Finder") } else { t("Show in folder") };
+        let finder = t("Show in Finder");
         if ui.add(ultima_egui::MenuItem::new(finder).icon(lucide::FOLDER_OPEN).enabled(reach != Reach::DriveMissing)).clicked() {
             *action = Some(Action::ShowInFinder(file.path.clone()));
         }
@@ -770,13 +772,17 @@ fn touched(touch: Touch, when: &str) -> String {
 }
 
 /// A path as a person reads it: the home folder as `~`.
+///
+/// Either separator ends the home folder, so `C:\Users\a\Models\x.litor`
+/// reads `~\Models\x.litor`; on Windows the drive and folder names match
+/// in any case, as the file system does.
 pub fn short_path(path: &str, home: Option<&str>) -> String {
-    match home {
-        Some(home) if !home.is_empty() && path.starts_with(home) && path[home.len()..].starts_with('/') => {
-            format!("~{}", &path[home.len()..])
-        }
-        _ => path.to_owned(),
-    }
+    let home = home.map(|h| h.trim_end_matches(['/', '\\'])).filter(|h| !h.is_empty());
+    let Some(home) = home else { return path.to_owned() };
+    let Some(head) = path.get(..home.len()) else { return path.to_owned() };
+    let same = if cfg!(windows) { head.eq_ignore_ascii_case(home) } else { head == home };
+    let rest = &path[home.len()..];
+    if same && rest.starts_with(['/', '\\']) { format!("~{rest}") } else { path.to_owned() }
 }
 
 /// How long ago, the way the row says it: "just now", "5 min ago", "2h ago",

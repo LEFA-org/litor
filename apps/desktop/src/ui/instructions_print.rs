@@ -797,10 +797,7 @@ pub fn short_path(path: &str, most: usize) -> String {
 
 /// A path with the home folder as `~`.
 pub fn tilde(path: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
-        _ => path.to_owned(),
-    }
+    crate::storage::tilde(path)
 }
 
 /// "Exporting PDF": which page, and how long is left. Returns whether Cancel

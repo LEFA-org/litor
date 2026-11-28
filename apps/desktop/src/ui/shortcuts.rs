@@ -125,6 +125,7 @@ pub fn keycap(ui: &mut Ui, text: &str) -> egui::Response {
 }
 
 pub fn keycap_tinted(ui: &mut Ui, text: &str, ink: Color32) -> egui::Response {
+    let text = &*crate::i18n::native(text);
     let font = egui::FontId::proportional(theme::text::LABEL);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
     let size = vec2((galley.size().x + 2.0 * theme::space::SM).max(20.0), 20.0);
@@ -177,7 +178,7 @@ mod tests {
     fn the_table_lists_the_palette_and_its_key() {
         let rows = rows();
         let palette = rows.iter().find(|r| r.action == "Command palette").expect("listed");
-        assert_eq!(palette.keys, vec!["Cmd+K".to_owned()]);
+        assert_eq!(palette.keys, vec![Command::Palette.shortcut_label()], "as this platform writes it");
         assert_eq!(palette.scope, Scope::Global);
     }
 }

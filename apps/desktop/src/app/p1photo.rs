@@ -442,13 +442,7 @@ impl LitorApp {
 
     /// Show a file in its folder.
     fn reveal(&mut self, path: &std::path::Path) {
-        let shown = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg("-R").arg(path).spawn()
-        } else {
-            let folder = path.parent().unwrap_or(std::path::Path::new("/"));
-            std::process::Command::new("xdg-open").arg(folder).spawn()
-        };
-        if let Err(e) = shown {
+        if let Err(e) = crate::reveal::reveal(path) {
             self.status = tf("Could not show the file — {e}", &[("e", &e)]);
         }
     }

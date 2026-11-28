@@ -17,6 +17,7 @@ pub mod icon;
 pub mod palettes;
 pub mod print;
 pub mod reference;
+pub mod reveal;
 pub mod selection;
 pub mod settings;
 pub mod status;

@@ -1579,7 +1579,7 @@ impl LitorApp {
     pub(super) fn open_manual_export(&mut self) {
         let Some(doc) = self.manual_doc() else { return };
         let name = file_stem(&self.model_name(), &doc.title);
-        let dir = std::env::var_os("HOME").map(PathBuf::from).map(|h| h.join("Documents")).unwrap_or_default();
+        let dir = crate::storage::home_dir().map(|h| h.join("Documents")).unwrap_or_default();
         let settings = ExportSettings {
             from: 1,
             to: doc.page_count(),
@@ -1889,10 +1889,14 @@ impl LitorApp {
                 let file = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 match print_view::export_done(ctx, &file, &line) {
                     Some(DoneAction::ShowInFinder) => {
-                        let _ = std::process::Command::new("open").arg("-R").arg(&target).spawn();
+                        if let Err(e) = crate::reveal::reveal(&target) {
+                            self.status = tf("Could not show the file — {e}", &[("e", &e)]);
+                        }
                     }
                     Some(DoneAction::Open) => {
-                        let _ = std::process::Command::new("open").arg(&target).spawn();
+                        if let Err(e) = crate::reveal::open(&target) {
+                            self.status = tf("Could not open the file — {e}", &[("e", &e)]);
+                        }
                     }
                     Some(DoneAction::Close) => {}
                     None => self.manual.export = ExportState::Done { target, line },

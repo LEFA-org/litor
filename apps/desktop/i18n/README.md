@@ -105,6 +105,13 @@ Then add `"English" = "한국어"` to your catalog for each key.
   rail (48 px), tab rows, buttons in a 240 px dock, `kv` rows.
 - A string with no translation shows in English. That is fine while you work,
   and the screen still works.
+- **Mac words.** Write keys and places the Mac way, in English and in Korean:
+  `Cmd+S`, `Shift+Cmd+Z`, `Show in Finder`, `this Mac` / `이 Mac`,
+  `Finder에서`. On Windows and Linux every string from `t`/`tf`/`plural`
+  is rewritten on the way out (`Ctrl+S`, `Ctrl+Shift+Z`, `File Explorer` /
+  `파일 탐색기`, `this PC` / `이 PC`); the rules are `KEY_WORDS` and
+  `KO_WINDOWS` & co. in `i18n.rs`. Keep to the phrasings those rules know.
+  Key text built outside `t` goes through `i18n::native`.
 
 ## The catalog format
 

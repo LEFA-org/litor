@@ -6,7 +6,7 @@ use litor_model::{Model, Orientation, PartInstance, Pos, StepId};
 
 fn catalog() -> Option<&'static litor_parts::Catalog> {
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return None;
     }
@@ -42,7 +42,7 @@ fn a_brick_is_symmetric_and_a_wing_has_a_counterpart() {
 fn a_pose_mirrors_across_the_rigs_own_left_right_line() {
     use litor_build::rig::{Pose, mirror_pose, symmetry_plane};
     let catalog = litor_parts::Catalog::shared();
-    if catalog.find("3001").is_none() {
+    if !catalog.has_ldraw() {
         eprintln!("no LDraw library here — skipping");
         return;
     }

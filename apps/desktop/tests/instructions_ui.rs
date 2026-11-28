@@ -19,6 +19,8 @@ use litor_desktop::ui::instructions_print as print;
 use litor_desktop::ui::instructions::{CanvasIn, PageTool};
 
 fn harness<State>(size: egui::Vec2, state: State, draw: impl FnMut(&mut egui::Ui, &mut State) + 'static) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(size)
         .with_context_setup(litor_desktop::theme::apply)
@@ -482,6 +484,8 @@ struct CanvasState {
 fn canvas(sheet: SheetView, selected: Option<BlockId>, tool: PageTool) -> Harness<'static, CanvasState> {
     let state = CanvasState { sheet, selected, tool, last: None, zoom: 0.0 };
     // Short steps, so two clicks a frame apart are a double click.
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<CanvasState>::builder()
         .with_size(egui::vec2(900.0, 700.0))
         .with_step_dt(0.05)

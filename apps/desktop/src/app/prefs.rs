@@ -15,11 +15,7 @@ const THUMBNAIL_BYTES: u64 = 128 * 128 * 4;
 
 /// A path as a person reads it: the home folder written `~`.
 pub(super) fn tilde(path: &Path) -> String {
-    let text = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && text.starts_with(&home) => format!("~{}", &text[home.len()..]),
-        _ => text,
-    }
+    crate::storage::tilde(&path.display().to_string())
 }
 
 /// A path with its folders left out: `~/…/name.litor`.

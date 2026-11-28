@@ -270,7 +270,7 @@ fn file_name(path: &Path) -> String {
 }
 
 fn home_dir() -> Option<String> {
-    std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned())
+    crate::storage::home_dir().map(|h| h.to_string_lossy().into_owned())
 }
 
 fn shown_path(path: &Path) -> String {

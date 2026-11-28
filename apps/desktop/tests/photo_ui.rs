@@ -80,6 +80,8 @@ fn docks(s: &mut State) -> Docks<'_> {
 }
 
 fn left_dock(state: State) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(egui::vec2(260.0, 900.0))
         .with_context_setup(litor_desktop::theme::apply)
@@ -97,6 +99,8 @@ fn left_dock(state: State) -> Harness<'static, State> {
 }
 
 fn right_dock(state: State) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(egui::vec2(300.0, 900.0))
         .with_context_setup(litor_desktop::theme::apply)
@@ -275,6 +279,8 @@ fn the_render_queue_offers_one_thing_per_row() {
             state: QueueState::Failed { reason: "out of GPU memory at 4K".into() },
         },
     ];
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<(Vec<QueueRow>, Option<QueueAction>)>::builder()
         .with_size(egui::vec2(600.0, 500.0))
         .with_context_setup(litor_desktop::theme::apply)
@@ -307,6 +313,8 @@ fn the_render_queue_offers_one_thing_per_row() {
 #[test]
 fn the_shot_strip_marks_the_current_card_and_applies_a_click() {
     let shots = vec![shot("Hero", 50.0, None), shot("Front", 85.0, None)];
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<(Vec<Shot>, Option<usize>)>::builder()
         .with_size(egui::vec2(600.0, 200.0))
         .with_context_setup(litor_desktop::theme::apply)
@@ -332,6 +340,8 @@ fn the_outdated_banner_offers_keep_and_rerender() {
     assert_eq!(title, "Hero was taken on rev 14 · the model is now rev 16");
     assert_eq!(photo::outdated_title("Hero", Some(16), Some(16)), "Hero was taken on rev 16 · the model has changed since");
     assert_eq!(photo::outdated_title("Hero", None, None), "Hero was taken before the model last changed");
+    // The labels looked for are the Mac's: "Cmd+S", "Show in Finder".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<Option<OutdatedAction>>::builder()
         .with_size(egui::vec2(700.0, 120.0))
         .with_context_setup(litor_desktop::theme::apply)

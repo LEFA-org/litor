@@ -356,8 +356,8 @@ impl Photo {
         if !self.directory.trim().is_empty() {
             return std::path::PathBuf::from(self.directory.trim());
         }
-        match std::env::var_os("HOME") {
-            Some(home) => std::path::PathBuf::from(home).join("Pictures/Litor"),
+        match crate::storage::home_dir() {
+            Some(home) => home.join("Pictures").join("Litor"),
             None => std::path::PathBuf::from("litor-photos"),
         }
     }
@@ -503,8 +503,8 @@ impl General {
         if !self.project_directory.trim().is_empty() {
             return std::path::PathBuf::from(self.project_directory.trim());
         }
-        match std::env::var_os("HOME") {
-            Some(home) => std::path::PathBuf::from(home).join("Documents"),
+        match crate::storage::home_dir() {
+            Some(home) => home.join("Documents"),
             None => std::path::PathBuf::from("."),
         }
     }

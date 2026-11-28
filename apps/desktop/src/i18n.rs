@@ -17,6 +17,7 @@
 //! frame is drawn in it. The app sets it from Preferences › General every
 //! frame (an atomic store), so a change there shows at once.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::sync::OnceLock;
@@ -95,8 +96,10 @@ pub fn env_override() -> Option<Lang> {
 static SYSTEM: OnceLock<Lang> = OnceLock::new();
 
 /// The language the machine is set to: on macOS the first of the
-/// preferred languages (`defaults read -g AppleLanguages`), otherwise — or
-/// when that says nothing — `LC_ALL`, `LC_MESSAGES` or `LANG`. Asked once.
+/// preferred languages (`defaults read -g AppleLanguages`), on Windows the
+/// user's locale (`LocaleName` in the registry), otherwise — or when that
+/// says nothing — `LC_ALL`, `LC_MESSAGES` or `LANG`, then English. Asked
+/// once.
 pub fn system() -> Lang {
     *SYSTEM.get_or_init(detect_system)
 }
@@ -116,6 +119,10 @@ fn detect_system() -> Lang {
     {
         return lang;
     }
+    #[cfg(windows)]
+    if let Some(lang) = windows_locale() {
+        return lang;
+    }
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -123,14 +130,256 @@ fn detect_system() -> Lang {
         .unwrap_or(Lang::En)
 }
 
+/// The display language Windows is set to, from the user's locale in the
+/// registry. `reg` is a console program, so it is started with
+/// `CREATE_NO_WINDOW`: without it a console window flashes up as the app
+/// opens. Asked once, through [`system`].
+#[cfg(windows)]
+fn windows_locale() -> Option<Lang> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("reg")
+        .args(["query", r"HKCU\Control Panel\International", "/v", "LocaleName"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    locale_name(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The value of `LocaleName` in what `reg query` prints:
+/// `HKEY_CURRENT_USER\Control Panel\International` and then
+/// `    LocaleName    REG_SZ    ko-KR`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn locale_name(reg: &str) -> Option<Lang> {
+    reg.lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("LocaleName"))
+        .and_then(|l| l.split_whitespace().nth(2))
+        .and_then(Lang::from_code)
+}
+
 /// The first entry of `defaults read -g AppleLanguages`, which prints a
 /// property list: `(\n    "ko-KR",\n    "en-US"\n)`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn first_apple_language(plist: &str) -> Option<Lang> {
     plist
         .split([',', '\n', '(', ')'])
         .map(|s| s.trim().trim_matches('"'))
         .find(|s| !s.is_empty())
         .and_then(Lang::from_code)
+}
+
+// ---------------------------------------------------------------------------
+// the platform's words
+// ---------------------------------------------------------------------------
+
+/// The desktop the app runs on, as far as its words go: which keys a
+/// shortcut is written with, what the file browser is called, what "this
+/// computer" is.
+///
+/// The source and the catalogs are written for the Mac — "Cmd+S", "Show in
+/// Finder", "on this Mac" — and every string [`t`], [`tf`], [`plural`] and
+/// [`lower`] return passes through [`native_in`] on the way out, so Windows
+/// reads "Ctrl+S", "Show in File Explorer", "on this PC" without a second
+/// set of keys in the catalogs. Text built outside them (a shortcut label, a
+/// keycap) goes through [`native`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl Platform {
+    /// The one this build runs on. Anything that is neither macOS nor
+    /// Windows is written for as Linux.
+    pub const fn host() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::Mac
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
+        }
+    }
+}
+
+/// 0 is "the host"; otherwise `1 + Platform as u8`.
+static PLATFORM: AtomicU8 = AtomicU8::new(0);
+
+/// Write the words for this platform from now on, whatever the host is.
+///
+/// For the UI tests, which look for the Mac's words on every machine
+/// (`set_platform(Platform::Mac)` before the first frame). Only ever pin
+/// the Mac this way; a test that wants another platform's words asks for
+/// them by name instead —
+/// [`native_in`], [`t_on`] — so it does not change them under a test running
+/// beside it.
+pub fn set_platform(platform: Platform) {
+    PLATFORM.store(1 + platform as u8, Ordering::Relaxed);
+}
+
+/// The platform the words are written for: the host unless
+/// [`set_platform`] said otherwise.
+pub fn platform() -> Platform {
+    match PLATFORM.load(Ordering::Relaxed) {
+        1 => Platform::Mac,
+        2 => Platform::Windows,
+        3 => Platform::Linux,
+        _ => Platform::host(),
+    }
+}
+
+/// Keys, the same in every language. The longer forms come first, so
+/// "Shift+Cmd+Z" becomes "Ctrl+Shift+Z" — the order Windows writes it in —
+/// rather than "Shift+Ctrl+Z".
+const KEY_WORDS: &[(&str, &str)] = &[
+    ("Shift+Cmd+Opt+", "Ctrl+Alt+Shift+"),
+    ("Shift+Opt+Cmd+", "Ctrl+Alt+Shift+"),
+    ("Cmd+Opt+Shift+", "Ctrl+Alt+Shift+"),
+    ("Shift+Cmd+", "Ctrl+Shift+"),
+    ("Shift+Opt+", "Alt+Shift+"),
+    ("Cmd+Opt+", "Ctrl+Alt+"),
+    ("Opt+Cmd+", "Ctrl+Alt+"),
+    ("Cmd+", "Ctrl+"),
+    ("Opt+", "Alt+"),
+    ("Cmd-click", "Ctrl-click"),
+    ("Cmd-drag", "Ctrl-drag"),
+    ("Opt-click", "Alt-click"),
+    ("Opt-drag", "Alt-drag"),
+];
+
+// The words, per platform and language. A rule whose pattern ends in a
+// letter matches a whole word only: "this Mac" is not the start of "this
+// Machine".
+const EN_WINDOWS: &[(&str, &str)] = &[
+    ("Show in Finder", "Show in File Explorer"),
+    ("Finder", "File Explorer"),
+    ("between Macs", "between PCs"),
+    ("this Mac", "this PC"),
+    ("your Mac", "your PC"),
+    ("macOS", "Windows"),
+];
+const EN_LINUX: &[(&str, &str)] = &[
+    ("Show in Finder", "Show in folder"),
+    ("Finder", "the file manager"),
+    ("between Macs", "between computers"),
+    ("this Mac", "this computer"),
+    ("your Mac", "your computer"),
+    ("macOS", "the system"),
+];
+// Korean, as the catalogs phrase it: "이 Mac에", "Mac에서", "여러 Mac",
+// "Finder에서 보기", "macOS에". The catalogs already say "이 컴퓨터" where
+// the English says "this machine", so that is Linux's word too.
+const KO_WINDOWS: &[(&str, &str)] = &[
+    ("Finder", "\u{d30c}\u{c77c} \u{d0d0}\u{c0c9}\u{ae30}"), // 파일 탐색기
+    ("\u{c774} Mac", "\u{c774} PC"),                         // 이 Mac
+    ("\u{c5ec}\u{b7ec} Mac", "\u{c5ec}\u{b7ec} PC"),         // 여러 Mac
+    ("Mac\u{c5d0}\u{c11c}", "PC\u{c5d0}\u{c11c}"),           // Mac에서
+    ("macOS", "Windows"),
+];
+const KO_LINUX: &[(&str, &str)] = &[
+    // Finder에서 보기 -> 폴더에서 보기, the catalog's "Show in folder".
+    ("Finder\u{c5d0}\u{c11c} \u{bcf4}\u{ae30}", "\u{d3f4}\u{b354}\u{c5d0}\u{c11c} \u{bcf4}\u{ae30}"),
+    ("Finder", "\u{d30c}\u{c77c} \u{ad00}\u{b9ac}\u{c790}"), // 파일 관리자
+    ("\u{c774} Mac", "\u{c774} \u{cef4}\u{d4e8}\u{d130}"),   // 이 컴퓨터
+    ("\u{c5ec}\u{b7ec} Mac", "\u{c5ec}\u{b7ec} \u{cef4}\u{d4e8}\u{d130}"),
+    ("Mac\u{c5d0}\u{c11c}", "\u{cef4}\u{d4e8}\u{d130}\u{c5d0}\u{c11c}"),
+    ("macOS", "\u{c2dc}\u{c2a4}\u{d15c}"), // 시스템
+];
+
+fn word_rules(platform: Platform, lang: Lang) -> &'static [(&'static str, &'static str)] {
+    match (platform, lang) {
+        (Platform::Mac, _) => &[],
+        (Platform::Windows, Lang::En) => EN_WINDOWS,
+        (Platform::Windows, Lang::Ko) => KO_WINDOWS,
+        (Platform::Linux, Lang::En) => EN_LINUX,
+        (Platform::Linux, Lang::Ko) => KO_LINUX,
+    }
+}
+
+/// `text` as `platform` writes it, `text` being in `lang`: the Mac's keys
+/// and words replaced by this platform's. Borrowed when nothing changes,
+/// which on the Mac is always.
+pub fn native_in(platform: Platform, lang: Lang, text: &str) -> Cow<'_, str> {
+    if platform == Platform::Mac {
+        return Cow::Borrowed(text);
+    }
+    let mut out = Cow::Borrowed(text);
+    for (from, to) in KEY_WORDS.iter().chain(word_rules(platform, lang)) {
+        if out.contains(from)
+            && let Some(replaced) = replace_words(&out, from, to)
+        {
+            out = Cow::Owned(replaced);
+        }
+    }
+    out
+}
+
+/// Text built outside [`t`] — a shortcut label, a keycap — as this platform
+/// writes it, in the current language.
+pub fn native(text: &str) -> Cow<'_, str> {
+    native_in(platform(), current(), text)
+}
+
+/// Every `from` in `text` replaced by `to`, except where `from` ends in a
+/// letter and the text goes on with one: whole words only. `None` when no
+/// occurrence qualified.
+fn replace_words(text: &str, from: &str, to: &str) -> Option<String> {
+    let whole_word = from.ends_with(|c: char| c.is_ascii_alphabetic());
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        out.push_str(&rest[..at]);
+        if whole_word && after.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+            out.push_str(from);
+        } else {
+            out.push_str(to);
+            changed = true;
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// [`native_in`] for a `&'static str`, still a `&'static str`, so [`t`]
+/// keeps its signature.
+///
+/// On the Mac it is the string itself: no lock, no allocation. Elsewhere
+/// each string is rewritten the first time it is asked for and remembered: a
+/// string that does not change maps to itself, and one that does is leaked
+/// once, as a `Box<str>`, and handed out from then on. The leak is bounded:
+/// what reaches here is a literal or a catalog entry, a fixed set compiled
+/// into the binary, times the three platforms and two languages — so after
+/// the first frame each call is one map lookup, the price of the catalog's
+/// own. The map is keyed by the string's address and length, not its text:
+/// a `&'static str` is never freed, so its address names it, and the lookup
+/// need not hash the text again.
+fn native_static(platform: Platform, lang: Lang, text: &'static str) -> &'static str {
+    use std::sync::RwLock;
+    type Key = (Platform, Lang, usize, usize);
+    static CACHE: OnceLock<RwLock<HashMap<Key, &'static str>>> = OnceLock::new();
+    if platform == Platform::Mac {
+        return text;
+    }
+    let key = (platform, lang, text.as_ptr() as usize, text.len());
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(found) = cache.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found;
+    }
+    let rewritten: &'static str = match native_in(platform, lang, text) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(s) => leak(s),
+    };
+    cache.write().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert(rewritten)
 }
 
 // ---------------------------------------------------------------------------
@@ -177,9 +426,18 @@ pub fn t(english: &'static str) -> &'static str {
 }
 
 /// The text for `english` in `lang`: the translation if there is one,
-/// otherwise the English.
+/// otherwise the English — either written for this platform ([`native_in`]).
 pub fn t_in(lang: Lang, english: &'static str) -> &'static str {
-    catalog(lang).and_then(|c| c.get(english).copied()).unwrap_or(english)
+    t_on(platform(), lang, english)
+}
+
+/// [`t_in`] for a named platform.
+pub fn t_on(platform: Platform, lang: Lang, english: &'static str) -> &'static str {
+    match catalog(lang).and_then(|c| c.get(english).copied()) {
+        Some(translated) => native_static(platform, lang, translated),
+        // No translation: it is English, and English's words apply.
+        None => native_static(platform, Lang::En, english),
+    }
 }
 
 /// Whether `english` has a translation in `lang`.
@@ -303,7 +561,7 @@ pub fn plural_in(lang: Lang, n: usize, one: &'static str, many: &'static str) ->
 /// "같은 색상 선택" in Korean.
 pub fn lower(english: &'static str) -> String {
     match current() {
-        Lang::En => english.to_lowercase(),
+        Lang::En => t_in(Lang::En, english).to_lowercase(),
         lang => t_in(lang, english).to_owned(),
     }
 }
@@ -730,5 +988,102 @@ mod tests {
         assert_eq!(first_apple_language("()"), None);
         assert_eq!(Lang::from_code("ko_KR.UTF-8"), Some(Lang::Ko));
         assert_eq!(Lang::from_code(""), None);
+    }
+
+    #[test]
+    fn the_system_language_is_read_from_the_windows_registry() {
+        let reg = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    ko-KR\r\n\r\n";
+        assert_eq!(locale_name(reg), Some(Lang::Ko));
+        assert_eq!(locale_name("    LocaleName    REG_SZ    en-US\n"), Some(Lang::En));
+        assert_eq!(locale_name("ERROR: The system was unable to find the specified registry key or value."), None);
+        assert_eq!(locale_name("    LocaleName    REG_SZ\n"), None);
+    }
+
+    // -- the platform's words ------------------------------------------------
+
+    fn win(text: &str) -> String {
+        native_in(Platform::Windows, Lang::En, text).into_owned()
+    }
+
+    #[test]
+    fn the_mac_reads_what_the_source_says() {
+        for text in ["Shift+Cmd+Z", "Cmd+K", "Show in Finder", "Saved on this Mac", "Cmd+Opt+I"] {
+            assert!(matches!(native_in(Platform::Mac, Lang::En, text), Cow::Borrowed(s) if s == text));
+        }
+        let k = "Show in Finder";
+        assert!(std::ptr::eq(t_on(Platform::Mac, Lang::En, k), k), "no copy on the Mac");
+        assert_eq!(t_on(Platform::Mac, Lang::Ko, "Show in Finder"), "Finder\u{c5d0}\u{c11c} \u{bcf4}\u{ae30}");
+    }
+
+    #[test]
+    fn windows_writes_ctrl_alt_file_explorer_and_this_pc() {
+        assert_eq!(win("Cmd+K"), "Ctrl+K");
+        assert_eq!(win("Preferences · Cmd+,"), "Preferences · Ctrl+,");
+        assert_eq!(win("Cmd+Opt+I"), "Ctrl+Alt+I");
+        assert_eq!(win("Opt+drag"), "Alt+drag");
+        assert_eq!(win("Cmd-click to add"), "Ctrl-click to add");
+        assert_eq!(win("Show in Finder"), "Show in File Explorer");
+        assert_eq!(win("Open it in Finder"), "Open it in File Explorer");
+        assert_eq!(win("Saved on this Mac"), "Saved on this PC");
+        assert_eq!(win("A .litor file on this Mac"), "A .litor file on this PC");
+        assert_eq!(win("Build brick models on your Mac"), "Build brick models on your PC");
+        assert_eq!(win("sync models between Macs and"), "sync models between PCs and");
+        assert_eq!(win("System follows the language macOS is set to"), "System follows the language Windows is set to");
+        // Whole words only, and nothing else is touched.
+        assert_eq!(win("this Machine"), "this Machine");
+        assert!(matches!(native_in(Platform::Windows, Lang::En, "Frame the model"), Cow::Borrowed(_)));
+        // Through t(), cached: the same answer twice, from the same place.
+        let first = t_on(Platform::Windows, Lang::En, "Deleted {name} · Cmd+Z brings it back.");
+        assert_eq!(first, "Deleted {name} · Ctrl+Z brings it back.");
+        assert!(std::ptr::eq(first, t_on(Platform::Windows, Lang::En, "Deleted {name} · Cmd+Z brings it back.")));
+        // Linux has its own words for the same.
+        assert_eq!(native_in(Platform::Linux, Lang::En, "Show in Finder"), "Show in folder");
+        assert_eq!(native_in(Platform::Linux, Lang::En, "Saved on this Mac · Cmd+S"), "Saved on this computer · Ctrl+S");
+    }
+
+    #[test]
+    fn shift_comes_after_ctrl_on_windows() {
+        assert_eq!(win("Shift+Cmd+Z"), "Ctrl+Shift+Z");
+        assert_eq!(win("Redo · Shift+Cmd+Z"), "Redo · Ctrl+Shift+Z");
+        assert_eq!(win("Shift+Cmd+Opt+S"), "Ctrl+Alt+Shift+S");
+        assert_eq!(win("Shift+Opt+R"), "Alt+Shift+R");
+        // Already Windows' order, or no Cmd at all: left alone.
+        assert_eq!(win("Ctrl+Shift+Z"), "Ctrl+Shift+Z");
+        assert_eq!(win("Shift+R"), "Shift+R");
+        // Twice is the same as once.
+        assert_eq!(win(&win("Shift+Cmd+Z · Cmd+S")), "Ctrl+Shift+Z · Ctrl+S");
+    }
+
+    #[test]
+    fn korean_on_windows_says_pc_and_file_explorer() {
+        let ko = |english: &'static str| t_on(Platform::Windows, Lang::Ko, english);
+        let file_explorer = "\u{d30c}\u{c77c} \u{d0d0}\u{c0c9}\u{ae30}";
+        assert_eq!(ko("Show in Finder"), format!("{file_explorer}\u{c5d0}\u{c11c} \u{bcf4}\u{ae30}"));
+        assert_eq!(ko("Saved on this Mac"), "\u{c774} PC\u{c5d0} \u{c800}\u{c7a5}\u{b428}"); // 이 PC에 저장됨
+        assert!(ko("Deleted {name} · Cmd+Z brings it back.").contains("Ctrl+Z"));
+        assert!(ko("Build, pose, check and photograph brick models on your Mac").starts_with("PC\u{c5d0}\u{c11c}"));
+        assert!(ko("System follows the language macOS is set to").contains("Windows"));
+        // A string with no Korean yet is English, and gets English's words.
+        assert_eq!(ko("Open it in Finder, surely untranslated"), "Open it in File Explorer, surely untranslated");
+    }
+
+    #[test]
+    fn no_catalog_string_says_mac_on_windows() {
+        // Every English key and every Korean translation, as Windows and
+        // Linux show them: no Mac key, no Mac word left over.
+        let mac_words = |s: &str| {
+            s.contains("Cmd") || s.contains("Opt+") || s.contains("Finder") || s.contains("macOS") || {
+                // "Mac" as a word: not "Machine", not "Macro".
+                s.match_indices("Mac").any(|(at, _)| !s[at + 3..].starts_with(|c: char| c.is_ascii_lowercase()))
+            }
+        };
+        for platform in [Platform::Windows, Platform::Linux] {
+            for (_, entry) in all_entries() {
+                for (lang, text) in [(Lang::En, entry.key), (Lang::Ko, entry.value)] {
+                    let shown = native_in(platform, lang, text);
+                    assert!(!mac_words(&shown), "{platform:?} shows {shown:?} for {:?}", entry.key);
+                }
+            }
+        }
     }
 }

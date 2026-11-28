@@ -1967,11 +1967,7 @@ fn folder_field(ui: &mut Ui, text: &str) -> Response {
 
 /// A path as a person reads it: the home folder as `~`.
 fn short_path(path: &std::path::Path) -> String {
-    let text = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && text.starts_with(&home) => format!("~{}", &text[home.len()..]),
-        _ => text,
-    }
+    crate::storage::tilde(&path.display().to_string())
 }
 
 fn output_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, current: Option<usize>) {

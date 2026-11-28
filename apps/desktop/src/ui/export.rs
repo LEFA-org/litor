@@ -320,8 +320,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
         let browse_w = 96.0;
         let field_w = ui.available_width() - browse_w - theme::space::MD;
         // The home folder as `~`, the way the import dialog shows a path.
-        let home = std::env::var("HOME").ok();
-        path_field(ui, field_w, &crate::ui::home::short_path(&form.path, home.as_deref()));
+        path_field(ui, field_w, &crate::storage::tilde(&form.path));
         if ui.add(ultima_egui::Button::new(t("Choose…")).secondary().size(ultima_egui::Size::Sm)).clicked() {
             *asked = Some(ExportAction::Browse);
         }

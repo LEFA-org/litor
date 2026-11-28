@@ -107,7 +107,10 @@ pub fn write_recovery(json: &str, about: &Recovered) -> io::Result<()> {
     write_atomic(&sidecar, note.as_bytes())
 }
 
-/// Forget the snapshot. Called on every clean transition.
+/// Forget this session's snapshot. Called on every clean transition.
+///
+/// Only this session's: an offer from a session that crashed earlier has been
+/// moved aside by [`pending_recovery`] and waits for its own answer.
 pub fn clear_recovery() {
     for path in [snapshot_path(), sidecar_path()].into_iter().flatten() {
         let _ = std::fs::remove_file(path);
@@ -115,35 +118,72 @@ pub fn clear_recovery() {
 }
 
 /// What the last session left behind, if it left anything.
+///
+/// **Called once, at startup, and it claims what it finds.** The snapshot is
+/// renamed to `pending.*`, so nothing this session does — a save, a new
+/// model, quitting — can clear it before the builder has answered. Home
+/// offers it as a quiet card until it is restored or discarded, and an offer
+/// nobody answered is offered again at the next launch. A second crash before
+/// then puts the older offer aside under a stamped name rather than over it.
 pub fn pending_recovery() -> Option<Recovered> {
-    let (snapshot, sidecar) = (snapshot_path()?, sidecar_path()?);
-    if !snapshot.is_file() {
+    claim_in(&recovery_dir()?, 10)
+}
+
+fn claim_in(dir: &Path, keep: u32) -> Option<Recovered> {
+    let (snapshot, sidecar) = (dir.join("autosave.litor"), dir.join("autosave.json"));
+    let (pending, note) = (dir.join("pending.litor"), dir.join("pending.json"));
+    if snapshot.is_file() {
+        if pending.is_file() {
+            let _ = stamp_aside(dir, &pending, keep);
+            let _ = std::fs::remove_file(&note);
+        }
+        if std::fs::rename(&snapshot, &pending).is_ok() {
+            let _ = std::fs::rename(&sidecar, &note);
+        }
+    }
+    if !pending.is_file() {
         return None;
     }
-    let text = std::fs::read_to_string(&sidecar).ok()?;
+    let text = std::fs::read_to_string(&note).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// The snapshot itself, for loading.
+/// The claimed snapshot itself, for loading.
 pub fn recovery_snapshot() -> Option<String> {
-    std::fs::read_to_string(snapshot_path()?).ok()
+    std::fs::read_to_string(recovery_dir()?.join("pending.litor")).ok()
 }
 
-/// Put the snapshot aside under a stamped name instead of deleting it.
-///
-/// The third answer to the recovery prompt. Without it, somebody who is not
-/// ready to decide gets asked again at every launch for ever.
-pub fn keep_recovery_for_later(keep: u32) -> io::Result<PathBuf> {
-    let (Some(snapshot), Some(dir)) = (snapshot_path(), recovery_dir()) else {
-        return Err(io::Error::other("no home directory"));
-    };
+/// The offer is answered. The snapshot is put aside under a stamped name,
+/// not deleted — only the newest `keep` of those are kept — so a Discard
+/// clicked by mistake is a file to find rather than work lost.
+pub fn discard_recovery(keep: u32) -> io::Result<PathBuf> {
+    let dir = recovery_dir().ok_or_else(|| io::Error::other("no home directory"))?;
+    discard_in(&dir, keep)
+}
+
+fn discard_in(dir: &Path, keep: u32) -> io::Result<PathBuf> {
+    let kept = stamp_aside(dir, &dir.join("pending.litor"), keep);
+    let _ = std::fs::remove_file(dir.join("pending.json"));
+    kept
+}
+
+/// The offer is answered by opening it: nothing to keep.
+pub fn forget_recovery() {
+    if let Some(dir) = recovery_dir() {
+        for name in ["pending.litor", "pending.json"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+}
+
+/// Move a snapshot aside under a stamped name, keeping the newest `keep`.
+fn stamp_aside(dir: &Path, snapshot: &Path, keep: u32) -> io::Result<PathBuf> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_nanos());
     let kept = dir.join(format!("autosave-{stamp}.litor"));
-    std::fs::rename(&snapshot, &kept)?;
-    clear_recovery();
-    prune_kept(&dir, keep);
+    std::fs::rename(snapshot, &kept)?;
+    prune_kept(dir, keep);
     Ok(kept)
 }
 
@@ -244,6 +284,182 @@ pub fn write_log_thumbnail(document: &Path, revision: u64, png: &[u8]) -> io::Re
     Ok(format!("thumbs/{name}"))
 }
 
+// ---------------------------------------------------------------------------
+// recent files
+// ---------------------------------------------------------------------------
+
+/// What last happened to a recent file, for the "Saved 2h ago" line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub enum Touch {
+    #[default]
+    Opened,
+    Saved,
+    Imported,
+}
+
+impl Touch {
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Opened => "Opened",
+            Self::Saved => "Saved",
+            Self::Imported => "Imported",
+        }
+    }
+}
+
+/// One file Home offers to pick up again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecentFile {
+    pub path: String,
+    /// The name without its extension, as the row prints it.
+    pub name: String,
+    /// The extension, lower case and without the dot: `litor`, `io`, `ldr`,
+    /// `mpd`.
+    pub kind: String,
+    /// Seconds since the epoch.
+    pub at: u64,
+    #[serde(default)]
+    pub touch: Touch,
+    /// The model file a project was first imported from, when it was.
+    #[serde(default)]
+    pub imported_from: Option<String>,
+}
+
+/// The files Home lists under Recent, newest first.
+///
+/// Kept in its own file beside the preferences rather than inside them: the
+/// list changes on every open and save, and a preferences file rewritten that
+/// often is a preferences file one crash away from being lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct RecentFiles {
+    pub files: Vec<RecentFile>,
+}
+
+impl RecentFiles {
+    /// How many are kept. Home shows five; Show all shows the rest.
+    pub const LIMIT: usize = 30;
+
+    pub fn path() -> Option<PathBuf> {
+        Some(support_dir()?.join("recent.json"))
+    }
+
+    /// The list as saved, or an empty one. A list that will not read is not
+    /// worth a complaint: it is a convenience, and it refills itself.
+    pub fn load() -> Self {
+        Self::path().map(|p| Self::load_from(&p)).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        let path = Self::path().ok_or_else(|| io::Error::other("no home directory"))?;
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &Path) -> io::Result<()> {
+        let json = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        write_atomic(path, json.as_bytes())
+    }
+
+    /// The form a path is compared in: absolute and with links resolved when
+    /// the file is there, as given when it is not.
+    fn key(path: &Path) -> PathBuf {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    /// Put a file at the top of the list, once.
+    pub fn touch(&mut self, path: &Path, touch: Touch, at: u64) {
+        let key = Self::key(path);
+        let shown = key.display().to_string();
+        let previous = self.files.iter().position(|f| f.path == shown).map(|i| self.files.remove(i));
+        let name = key
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| shown.clone());
+        let kind = key
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        self.files.insert(
+            0,
+            RecentFile {
+                path: shown,
+                name,
+                kind,
+                at,
+                touch,
+                imported_from: previous.and_then(|p| p.imported_from),
+            },
+        );
+        self.files.truncate(Self::LIMIT);
+    }
+
+    /// Note which model a project started as.
+    pub fn set_imported_from(&mut self, path: &Path, from: &Path) {
+        let shown = Self::key(path).display().to_string();
+        if let Some(entry) = self.files.iter_mut().find(|f| f.path == shown) {
+            entry.imported_from = from.file_name().map(|n| n.to_string_lossy().into_owned());
+        }
+    }
+
+    /// Take a file off the list. The file itself is not touched.
+    pub fn remove(&mut self, path: &str) -> bool {
+        let before = self.files.len();
+        self.files.retain(|f| f.path != path);
+        self.files.len() != before
+    }
+
+    /// A file that moved: the row follows it rather than becoming a second
+    /// row for the same model.
+    pub fn relocate(&mut self, old: &str, new: &Path, at: u64) {
+        let imported_from = self.files.iter().find(|f| f.path == old).and_then(|f| f.imported_from.clone());
+        self.remove(old);
+        self.touch(new, Touch::Opened, at);
+        if let Some(first) = self.files.first_mut()
+            && first.imported_from.is_none()
+        {
+            first.imported_from = imported_from;
+        }
+    }
+}
+
+/// Whether a recent file can be opened, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Ready,
+    /// Nothing at that path any more.
+    Missing,
+    /// There, but this user may not read it.
+    NoPermission,
+    /// On a drive that is not connected.
+    DriveMissing,
+}
+
+/// Ask the disk about a recent file. One `open` — cheap enough for a list.
+pub fn reach(path: &Path) -> Reach {
+    match std::fs::File::open(path) {
+        Ok(_) => Reach::Ready,
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Reach::NoPermission,
+        Err(_) => {
+            // `/Volumes/<drive>/…` with no `/Volumes/<drive>`: the file is
+            // probably fine, the drive is just not here.
+            let mut parts = path.components();
+            let on_volume = matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(std::path::Component::RootDir), Some(v), Some(_)) if v.as_os_str() == "Volumes"
+            );
+            let drive: PathBuf = path.components().take(3).collect();
+            if on_volume && !drive.exists() { Reach::DriveMissing } else { Reach::Missing }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +529,133 @@ mod tests {
         std::fs::create_dir_all(&blocked).expect("makes a directory in the way");
         assert!(write_atomic(&blocked, b"nope").is_err());
         assert_eq!(std::fs::read(&good).expect("reads"), b"precious");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn crash(dir: &Path, name: &str) {
+        let about = Recovered { document: None, name: name.into(), parts: 3, at: 7 };
+        write_atomic(&dir.join("autosave.litor"), name.as_bytes()).expect("writes");
+        write_atomic(&dir.join("autosave.json"), serde_json::to_string(&about).unwrap().as_bytes())
+            .expect("writes");
+    }
+
+    fn kept(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("autosave-"))
+            .count()
+    }
+
+    #[test]
+    fn a_recovery_offer_outlives_this_sessions_clean_up() {
+        let dir = scratch("recovery-claim");
+        assert!(claim_in(&dir, 10).is_none(), "nothing left behind, nothing offered");
+        crash(&dir, "first");
+        assert_eq!(claim_in(&dir, 10).expect("offered").name, "first");
+        // Where a save's clean-up would have taken it, it is gone.
+        assert!(!dir.join("autosave.litor").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("pending.litor")).unwrap(), "first");
+        // Not answered: offered again next time.
+        assert_eq!(claim_in(&dir, 10).expect("still offered").name, "first");
+        // A second crash: the newer is offered, the older is put aside.
+        crash(&dir, "second");
+        assert_eq!(claim_in(&dir, 10).expect("offered").name, "second");
+        assert_eq!(kept(&dir), 1, "the first offer was put aside, not overwritten");
+        // Discarded: no longer offered, but still on disk.
+        discard_in(&dir, 10).expect("puts it aside");
+        assert!(claim_in(&dir, 10).is_none(), "answered, so no longer offered");
+        assert_eq!(kept(&dir), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_recent_list_survives_a_round_trip() {
+        let dir = scratch("recent-trip");
+        let model = dir.join("Clockwork Dragon.litor");
+        write_atomic(&model, b"{}").expect("writes");
+        let mut list = RecentFiles::default();
+        list.touch(&model, Touch::Saved, 100);
+        list.touch(&dir.join("gone/spider.io"), Touch::Imported, 50);
+        let file = dir.join("recent.json");
+        list.save_to(&file).expect("saves");
+        let back = RecentFiles::load_from(&file);
+        assert_eq!(back, list);
+        assert_eq!(back.files[0].name, "spider");
+        assert_eq!(back.files[0].kind, "io");
+        assert_eq!(back.files[1].name, "Clockwork Dragon");
+        assert_eq!(back.files[1].kind, "litor");
+        assert_eq!(back.files[1].touch, Touch::Saved);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_missing_or_broken_recent_list_is_an_empty_one() {
+        let dir = scratch("recent-broken");
+        assert!(RecentFiles::load_from(&dir.join("nothing.json")).files.is_empty());
+        let file = dir.join("recent.json");
+        write_atomic(&file, b"{ not json").expect("writes");
+        assert!(RecentFiles::load_from(&file).files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_opened_twice_is_one_row_at_the_top() {
+        let dir = scratch("recent-dedupe");
+        let a = dir.join("a.litor");
+        let b = dir.join("b.ldr");
+        write_atomic(&a, b"{}").expect("writes");
+        write_atomic(&b, b"0").expect("writes");
+        let mut list = RecentFiles::default();
+        list.touch(&a, Touch::Opened, 1);
+        list.touch(&b, Touch::Imported, 2);
+        // The same file by another spelling of its path.
+        std::fs::create_dir_all(dir.join("sub")).expect("makes a folder");
+        list.touch(&dir.join("sub/../a.litor"), Touch::Saved, 3);
+        assert_eq!(list.files.len(), 2, "{:?}", list.files);
+        assert_eq!(list.files[0].name, "a");
+        assert_eq!(list.files[0].at, 3);
+        assert_eq!(list.files[0].touch, Touch::Saved);
+        assert_eq!(list.files[1].name, "b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_recent_list_keeps_only_the_newest() {
+        let mut list = RecentFiles::default();
+        for n in 0..(RecentFiles::LIMIT + 5) {
+            list.touch(Path::new(&format!("/nowhere/m{n}.litor")), Touch::Opened, n as u64);
+        }
+        assert_eq!(list.files.len(), RecentFiles::LIMIT);
+        assert_eq!(list.files[0].name, format!("m{}", RecentFiles::LIMIT + 4));
+    }
+
+    #[test]
+    fn removing_and_relocating_keep_one_row_per_model() {
+        let mut list = RecentFiles::default();
+        list.touch(Path::new("/nowhere/old/turtle.litor"), Touch::Saved, 1);
+        list.set_imported_from(Path::new("/nowhere/old/turtle.litor"), Path::new("/x/boiler_turtle.mpd"));
+        list.touch(Path::new("/nowhere/other.litor"), Touch::Saved, 2);
+        list.relocate("/nowhere/old/turtle.litor", Path::new("/nowhere/new/turtle.litor"), 3);
+        assert_eq!(list.files.len(), 2);
+        assert_eq!(list.files[0].path, "/nowhere/new/turtle.litor");
+        assert_eq!(list.files[0].imported_from.as_deref(), Some("boiler_turtle.mpd"));
+        assert!(list.remove("/nowhere/other.litor"));
+        assert!(!list.remove("/nowhere/other.litor"), "already gone");
+        assert_eq!(list.files.len(), 1);
+    }
+
+    #[test]
+    fn a_recent_file_says_why_it_cannot_be_opened() {
+        let dir = scratch("recent-reach");
+        let here = dir.join("here.litor");
+        write_atomic(&here, b"{}").expect("writes");
+        assert_eq!(reach(&here), Reach::Ready);
+        assert_eq!(reach(&dir.join("moved.litor")), Reach::Missing);
+        assert_eq!(
+            reach(Path::new("/Volumes/litor-no-such-drive-here/model.litor")),
+            Reach::DriveMissing
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

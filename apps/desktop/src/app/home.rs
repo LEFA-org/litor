@@ -1,0 +1,361 @@
+//! Home, as the app runs it: when it shows, what it is drawn from, and what
+//! its buttons do. The drawing is `ui/home.rs`.
+//!
+//! Home stands in front of the workspace — the rail, the docks, the viewport
+//! and the status bar — whenever there is no model to work on: at launch,
+//! after the last model is closed, and when File, Home asks for it. Opening,
+//! creating or importing anything leaves it for BUILD.
+//!
+//! It replaces two things that used to interrupt the first minute: the
+//! Getting started card, and the modal that offered a crashed session back.
+//! The recovery offer is a card on Home now, and stays until it is answered.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use super::command::Command;
+use super::{LitorApp, Pending, Tab};
+use crate::storage::{self, Reach, RecentFiles, Touch};
+use crate::ui::home::{self as page, Action};
+
+/// What Home keeps while the app runs.
+pub(super) struct Home {
+    recent: RecentFiles,
+    draft: page::Draft,
+    /// Whether each recent file can be opened, asked of the disk now and
+    /// then rather than every frame.
+    reach: Vec<Reach>,
+    checked: Option<Instant>,
+    /// The model still open behind Home, when File, Home was used with one.
+    back_to: Option<String>,
+    /// Something asked for before the part library had been read. A model
+    /// opened against the stand-in library would resolve its parts wrongly,
+    /// so it waits — a second or two, once, at launch.
+    queued: Option<Action>,
+    /// The model file the open project was imported from, until it is saved
+    /// as a project — so its row can say where it came from.
+    imported: Option<PathBuf>,
+}
+
+impl Home {
+    pub(super) fn load() -> Self {
+        Self {
+            recent: RecentFiles::load(),
+            draft: page::Draft::default(),
+            reach: Vec::new(),
+            checked: None,
+            back_to: None,
+            queued: None,
+            imported: None,
+        }
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// "12 minutes", "2 hours", "3 days".
+fn span(secs: u64) -> String {
+    let plural = |n: u64, unit: &str| if n == 1 { format!("1 {unit}") } else { format!("{n} {unit}s") };
+    match secs {
+        0..60 => "moments".to_owned(),
+        60..3_600 => plural(secs / 60, "minute"),
+        3_600..86_400 => plural(secs / 3_600, "hour"),
+        _ => plural(secs / 86_400, "day"),
+    }
+}
+
+/// When a file was last written, in seconds since the epoch.
+fn modified(path: &Path) -> Option<u64> {
+    let time = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+}
+
+impl LitorApp {
+    // -- when Home shows -----------------------------------------------------
+
+    /// File, Home: show Home, with a way back to the model if one is open.
+    pub(super) fn open_home(&mut self) {
+        if self.home_open {
+            return;
+        }
+        self.home_open = true;
+        self.home.back_to = (!self.workspace.model().is_empty() || self.document.is_some()).then(|| {
+            self.document
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .map_or_else(|| "the model".to_owned(), |n| n.to_string_lossy().into_owned())
+        });
+        self.home.checked = None;
+    }
+
+    /// Close the model and go Home — the last document closed.
+    pub(super) fn close_document(&mut self) {
+        self.new_document();
+        self.status = "Closed.".into();
+        self.open_home();
+        self.home.back_to = None;
+    }
+
+    /// Back to the workspace.
+    pub(super) fn leave_home(&mut self) {
+        if !self.home_open {
+            return;
+        }
+        self.home_open = false;
+        self.home.back_to = None;
+        self.home.queued = None;
+        // Home has been seen; the next one is the ordinary one.
+        self.settings.general.seen_welcome = true;
+    }
+
+    /// **The hook every load calls when it succeeds.** A model is open, so
+    /// Home steps aside for BUILD, and a file joins Recent.
+    pub(super) fn loaded(&mut self, path: Option<&Path>, touch: Touch) {
+        if self.home_open {
+            self.leave_home();
+            self.tab = Tab::Build;
+        }
+        self.home.imported = match touch {
+            Touch::Imported => path.map(Path::to_path_buf),
+            _ => None,
+        };
+        if let Some(path) = path {
+            self.home.recent.touch(path, touch, now());
+            self.save_recent();
+        }
+    }
+
+    /// The hook a save calls when it succeeds.
+    pub(super) fn remember_saved(&mut self, path: &Path) {
+        self.home.recent.touch(path, Touch::Saved, now());
+        if let Some(from) = self.home.imported.take() {
+            self.home.recent.set_imported_from(path, &from);
+        }
+        self.save_recent();
+    }
+
+    fn save_recent(&mut self) {
+        self.home.checked = None;
+        if let Err(e) = self.home.recent.save() {
+            self.status = format!("Recent files not saved — {e}");
+        }
+    }
+
+    /// Whether a command stops at Home rather than reaching the workspace
+    /// behind it. Undo, Delete and the rest would change a model nobody can
+    /// see; the ways into a model wait for the part library like the cards.
+    pub(super) fn home_intercepts(&mut self, command: Command) -> bool {
+        if !self.home_open {
+            return false;
+        }
+        match command {
+            Command::NewDocument => self.home_act(Action::New, None),
+            Command::Open => self.home_act(Action::Open, None),
+            Command::Import => self.home_act(Action::Import, None),
+            Command::Mode(_) if self.home.back_to.is_some() => {
+                self.leave_home();
+                return false;
+            }
+            // The model behind Home can still be saved from here.
+            Command::Save | Command::SaveAs if self.home.back_to.is_some() => return false,
+            Command::Preferences | Command::Palette | Command::KeyboardHelp | Command::Diagnostics => {
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    // -- drawing -------------------------------------------------------------
+
+    /// Draw Home over everything below the top bar, and do what it asks.
+    pub(super) fn home(&mut self, ui: &mut egui::Ui) {
+        if self.loading.is_none()
+            && let Some(action) = self.home.queued.take()
+        {
+            self.home_act(action, Some(ui.ctx()));
+        }
+        if self.home.back_to.is_some() && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.leave_home();
+            return;
+        }
+
+        let stale = self.home.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(3))
+            || self.home.reach.len() != self.home.recent.files.len();
+        if stale {
+            self.home.reach =
+                self.home.recent.files.iter().map(|f| storage::reach(Path::new(&f.path))).collect();
+            self.home.checked = Some(Instant::now());
+        }
+        // Keep looking now and then, so a drive plugged in or a file put
+        // back shows without a click.
+        ui.ctx().request_repaint_after(Duration::from_secs(3));
+
+        let recovery = self.recovery_card();
+        let first_launch = !self.settings.general.seen_welcome;
+        let sample_blocked = self.loading.is_some().then_some("Reading the part library…");
+        let home_dir = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+        let view = page::View {
+            first_launch,
+            recent: self.home.recent.files.iter().zip(self.home.reach.iter().copied()).collect(),
+            now: now(),
+            home_dir,
+            recovery,
+            sample_blocked,
+            back_to: self.home.back_to.clone(),
+        };
+        let action = page::show(ui, &view, &mut self.home.draft);
+        if let Some(action) = action {
+            self.home_act(action, Some(ui.ctx()));
+        }
+    }
+
+    /// The recovery card, when there is unsaved work newer than the last save.
+    fn recovery_card(&self) -> Option<page::Recovery> {
+        let found = self.recovery.as_ref()?;
+        let saved = found.document.as_deref().map(Path::new).and_then(modified);
+        // A save after the autosave already holds everything in it.
+        if saved.is_some_and(|saved| saved >= found.at) {
+            return None;
+        }
+        let file = found
+            .document
+            .as_deref()
+            .and_then(|d| Path::new(d).file_name())
+            .map_or_else(|| format!("{} (never saved)", found.name), |n| n.to_string_lossy().into_owned());
+        let mut detail = format!(
+            "{file} · autosaved {} · {} parts",
+            page::ago(now(), found.at),
+            super::thousands(found.parts as u64)
+        );
+        if let Some(saved) = saved {
+            detail.push_str(&format!(" · {} after the last save", span(found.at - saved)));
+        }
+        Some(page::Recovery { title: "Unsaved work from your last session".to_owned(), detail })
+    }
+
+    // -- doing ---------------------------------------------------------------
+
+    fn home_act(&mut self, action: Action, ctx: Option<&egui::Context>) {
+        let needs_library = matches!(
+            action,
+            Action::New
+                | Action::Open
+                | Action::Import
+                | Action::Sample
+                | Action::OpenRecent(_)
+                | Action::Locate(_)
+                | Action::Restore
+        );
+        if needs_library && self.loading.is_some() {
+            self.home.queued = Some(action);
+            self.status = "Reading the part library… it opens as soon as that is done.".into();
+            return;
+        }
+        match action {
+            Action::New => self.guard(Pending::New),
+            Action::Open => self.open_project(),
+            Action::Import => self.pick_and_import(),
+            Action::Sample => self.guard(Pending::Sample),
+            Action::Shortcuts => self.help_open = true,
+            Action::Preferences => self.settings_window.open = true,
+            Action::Back => self.leave_home(),
+            Action::OpenRecent(path) => self.guard(Pending::Open(PathBuf::from(path))),
+            Action::Locate(old) => self.locate(&old),
+            Action::Retry => self.home.checked = None,
+            Action::ShowInFinder(path) => self.show_in_finder(&path),
+            Action::CopyPath(path) => {
+                if let Some(ctx) = ctx {
+                    ctx.copy_text(path);
+                    self.status = "Copied the path.".into();
+                }
+            }
+            Action::Forget(path) => {
+                if self.home.recent.remove(&path) {
+                    self.save_recent();
+                    self.status = "Removed from Recent. The file itself is untouched.".into();
+                }
+            }
+            Action::Discard => {
+                self.recovery = None;
+                let keep = self.settings.files.keep_backups;
+                self.status = match storage::discard_recovery(keep) {
+                    Ok(_) => "Discarded the unsaved work from the last session.".into(),
+                    Err(e) => format!("Could not put the autosave aside — {e}"),
+                };
+            }
+            Action::Restore => self.restore_recovery(),
+        }
+    }
+
+    /// Open the autosave as an unsaved document. The file it came from is not
+    /// written until the builder saves.
+    fn restore_recovery(&mut self) {
+        let Some(found) = self.recovery.clone() else { return };
+        let Some(json) = storage::recovery_snapshot() else {
+            self.status = "The autosave could not be read.".into();
+            return;
+        };
+        self.load_json(&json, found.document.as_ref().map(PathBuf::from));
+        if self.home_open {
+            // `load_json` said why in the status line; the offer stays.
+            return;
+        }
+        self.recovery = None;
+        storage::forget_recovery();
+        // **Left dirty on purpose.** Restoring does not overwrite the file it
+        // came from until the builder presses Save.
+        self.saved_revision = self.saved_revision.wrapping_sub(1);
+        self.status = "Restored — not saved yet.".into();
+    }
+
+    /// A file that moved, or one this user could not read: pick it, and the
+    /// row follows it.
+    fn locate(&mut self, old: &str) {
+        let old_path = Path::new(old);
+        let start = old_path.ancestors().skip(1).find(|p| p.is_dir()).map(Path::to_path_buf);
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Litor projects and models", &["litor", "json", "io", "ldr", "mpd"])
+            .set_title("Locate");
+        if let Some(start) = start {
+            dialog = dialog.set_directory(start);
+        }
+        if let Some(name) = old_path.file_name() {
+            dialog = dialog.set_file_name(name.to_string_lossy());
+        }
+        let Some(new) = dialog.pick_file() else { return };
+        self.home.recent.relocate(old, &new, now());
+        self.save_recent();
+        self.guard(Pending::Open(new));
+    }
+
+    fn show_in_finder(&mut self, path: &str) {
+        let shown = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg("-R").arg(path).spawn()
+        } else {
+            let folder = Path::new(path).parent().unwrap_or(Path::new("/"));
+            std::process::Command::new("xdg-open").arg(folder).spawn()
+        };
+        if let Err(e) = shown {
+            self.status = format!("Could not show the file — {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_span_reads_in_whole_units() {
+        assert_eq!(span(30), "moments");
+        assert_eq!(span(60), "1 minute");
+        assert_eq!(span(12 * 60), "12 minutes");
+        assert_eq!(span(2 * 3_600 + 5), "2 hours");
+        assert_eq!(span(3 * 86_400), "3 days");
+    }
+}

@@ -17,6 +17,7 @@ use egui::{Color32, RichText, Ui};
 pub mod analyze;
 pub mod build;
 pub mod help;
+pub mod home;
 pub mod kit;
 pub mod parts;
 pub mod photo;

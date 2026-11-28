@@ -651,9 +651,11 @@ impl LitorApp {
         let tab = document_tab(ui, &label, &tip);
         let new = crate::icon::button(ui, Icon::Plus, "Start a new model", false);
 
-        // Both doors lead to the same room: an empty document. The guard is
-        // what stands between the click and losing unsaved work.
-        if tab.close || new.clicked() {
+        // The × closes the model and goes back to Home; + starts an empty
+        // one. The guard stands between either click and unsaved work.
+        if tab.close {
+            self.guard(Pending::Close);
+        } else if new.clicked() {
             self.guard(Pending::New);
         }
     }

@@ -242,6 +242,8 @@ impl Command {
         const SAVE: [Shortcut; 1] = [Shortcut::cmd(Key::S)];
         const SAVE_AS: [Shortcut; 1] = [Shortcut::cmd_shift(Key::S)];
         const OPEN: [Shortcut; 1] = [Shortcut::cmd(Key::O)];
+        const NEW: [Shortcut; 1] = [Shortcut::cmd(Key::N)];
+        const IMPORT: [Shortcut; 1] = [Shortcut::cmd(Key::I)];
         const PREFS: [Shortcut; 1] = [Shortcut::cmd(Key::Comma)];
         const PALETTE: [Shortcut; 1] = [Shortcut::cmd(Key::K)];
         const CONNECTED: [Shortcut; 1] = [Shortcut::cmd_shift(Key::C)];
@@ -269,6 +271,8 @@ impl Command {
             Self::Save => &SAVE,
             Self::SaveAs => &SAVE_AS,
             Self::Open => &OPEN,
+            Self::NewDocument => &NEW,
+            Self::Import => &IMPORT,
             Self::Preferences => &PREFS,
             Self::Palette => &PALETTE,
             Self::Select(SelectBy::Connected) => &CONNECTED,
@@ -348,6 +352,11 @@ impl LitorApp {
     /// Do it.
     pub(super) fn run(&mut self, command: Command) {
         if !self.can_run(command) {
+            return;
+        }
+        // Home stands in front of the workspace: only what makes sense there
+        // gets through. See `app/home.rs`.
+        if self.home_intercepts(command) {
             return;
         }
         match command {

@@ -13,6 +13,7 @@ use egui::{Align2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, U
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::kit::Tip;
 
@@ -40,22 +41,24 @@ pub const PAUSED: &str = "Paused · Esc to stop";
 
 /// "1 part", "31 parts".
 pub fn parts(n: usize) -> String {
-    let n_text = crate::ui::thousands(n as u64);
-    if n == 1 { format!("{n_text} part") } else { format!("{n_text} parts") }
+    plural(n, "{n} part", "{n} parts")
 }
 
 /// The name a builder gave a step, or nothing when it still has the one it
 /// was made with ("Step 4" on the fourth step says nothing twice).
 pub fn own_name(number: usize, name: &str) -> Option<&str> {
     let name = name.trim();
-    (!name.is_empty() && name != format!("Step {number}")).then_some(name)
+    // The default is "Step 4" in English and its translation otherwise; a
+    // step made in either language still has the name it was made with.
+    let default = name == format!("Step {number}") || name == tf("Step {n}", &[("n", &number)]);
+    (!name.is_empty() && !default).then_some(name)
 }
 
 /// "Step 8 · Upper body", or "Step 8" for a step without a name of its own.
 pub fn step_title(number: usize, name: &str) -> String {
     match own_name(number, name) {
-        Some(name) => format!("Step {number} · {name}"),
-        None => format!("Step {number}"),
+        Some(name) => tf("Step {n} · {name}", &[("n", &number), ("name", &name)]),
+        None => tf("Step {n}", &[("n", &number)]),
     }
 }
 
@@ -63,10 +66,10 @@ pub fn step_title(number: usize, name: &str) -> String {
 /// happens to the steps after it. `later` is `None` on the last step, and
 /// otherwise whether those are ghosted (rather than hidden).
 pub fn chip_text(number: usize, adds: usize, later: Option<bool>) -> String {
-    let head = format!("+{} in step {number}", parts(adds));
+    let head = tf("+{parts} in step {number}", &[("parts", &parts(adds)), ("number", &number)]);
     match later {
-        Some(true) => format!("{head} · later steps ghosted"),
-        Some(false) => format!("{head} · later steps hidden"),
+        Some(true) => tf("{head} · later steps ghosted", &[("head", &head)]),
+        Some(false) => tf("{head} · later steps hidden", &[("head", &head)]),
         None => head,
     }
 }
@@ -101,19 +104,19 @@ pub fn tab_actions(ui: &mut Ui, move_blocked: Option<&str>, play_blocked: Option
     out.play = ui
         .add_enabled(
             play_blocked.is_none(),
-            ultima_egui::Button::new("Play").ghost().leading_icon(lucide::PLAY).size(sm),
+            ultima_egui::Button::new(t("Play")).ghost().leading_icon(lucide::PLAY).size(sm),
         )
-        .tip("Play the build one step at a time")
+        .tip(t("Play the build one step at a time"))
         .disabled_tip(play_blocked.unwrap_or_default())
         .clicked();
     out.move_here = ui
-        .add_enabled(move_blocked.is_none(), ultima_egui::Button::new("Move selection here").ghost().size(sm))
-        .tip("Put the selected parts in the current step. They stay where they are in the model.")
+        .add_enabled(move_blocked.is_none(), ultima_egui::Button::new(t("Move selection here")).ghost().size(sm))
+        .tip(t("Put the selected parts in the current step. They stay where they are in the model."))
         .disabled_tip(move_blocked.unwrap_or_default())
         .clicked();
     out.add = ui
-        .add(ultima_egui::Button::new("Add step").secondary().leading_icon(lucide::PLUS).size(sm))
-        .tip("Add a step at the end of the build")
+        .add(ultima_egui::Button::new(t("Add step")).secondary().leading_icon(lucide::PLUS).size(sm))
+        .tip(t("Add a step at the end of the build"))
         .clicked();
     out
 }
@@ -200,16 +203,16 @@ pub fn strip(ui: &mut Ui, cards: &[StepCard], reveal: bool) -> Option<StripActio
                     }
                     ultima_egui::context_menu(&response, 220.0, |ui| {
                         if ui
-                            .add_enabled(index > 0, ultima_egui::MenuItem::new("Move earlier"))
-                            .disabled_tip("Already the first step")
+                            .add_enabled(index > 0, ultima_egui::MenuItem::new(t("Move earlier")))
+                            .disabled_tip(t("Already the first step"))
                             .clicked()
                         {
                             action = Some(StripAction::Move { step: card.id, to: index - 1 });
                             ui.close();
                         }
                         if ui
-                            .add_enabled(index < last, ultima_egui::MenuItem::new("Move later"))
-                            .disabled_tip("Already the last step")
+                            .add_enabled(index < last, ultima_egui::MenuItem::new(t("Move later")))
+                            .disabled_tip(t("Already the last step"))
                             .clicked()
                         {
                             action = Some(StripAction::Move { step: card.id, to: index + 1 });
@@ -217,9 +220,9 @@ pub fn strip(ui: &mut Ui, cards: &[StepCard], reveal: bool) -> Option<StripActio
                         }
                         ultima_egui::menu_separator(ui);
                         if ui
-                            .add_enabled(cards.len() > 1, ultima_egui::MenuItem::new("Remove step").icon(lucide::TRASH_2))
-                            .tip("Its parts go to the step before it. No part is deleted.")
-                            .disabled_tip("A build keeps at least one step")
+                            .add_enabled(cards.len() > 1, ultima_egui::MenuItem::new(t("Remove step")).icon(lucide::TRASH_2))
+                            .tip(t("Its parts go to the step before it. No part is deleted."))
+                            .disabled_tip(t("A build keeps at least one step"))
                             .clicked()
                         {
                             action = Some(StripAction::Remove(card.id));
@@ -236,7 +239,7 @@ pub fn strip(ui: &mut Ui, cards: &[StepCard], reveal: bool) -> Option<StripActio
             });
         });
     if let Some(held) = dragging {
-        drag_label(ui, &format!("Step {}", held.from + 1));
+        drag_label(ui, &tf("Step {n}", &[("n", &(held.from + 1))]));
     }
     action
 }
@@ -275,8 +278,20 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
             job.append(name, theme::space::SM, text_format(theme::INK));
         }
         None => {
-            job.append("Step", 0.0, text_format(theme::INK));
-            job.append(&number.to_string(), theme::space::XS, text_format(number_ink));
+            // "Step 4" in English, "4단계" in Korean: the words around the
+            // number in the ink, the number in its own.
+            let template = t("Step {n}");
+            let (before, after) = template.split_once("{n}").unwrap_or((template, ""));
+            let (before, after) = (before.trim_end(), after.trim_start());
+            if !before.is_empty() {
+                job.append(before, 0.0, text_format(theme::INK));
+            }
+            let gap = if before.is_empty() { 0.0 } else { theme::space::XS };
+            job.append(&number.to_string(), gap, text_format(number_ink));
+            if !after.is_empty() {
+                let gap = if template.contains("} ") { theme::space::XS } else { 0.0 };
+                job.append(after, gap, text_format(theme::INK));
+            }
         }
     }
     job.wrap = egui::text::TextWrapping { max_width: inner.width(), max_rows: 1, break_anywhere: true, ..Default::default() };
@@ -300,7 +315,7 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
         }
         x += THUMB + theme::space::XS;
     }
-    let count = if card.adds == 0 { "nothing yet".to_owned() } else { format!("+{}", parts(card.adds)) };
+    let count = if card.adds == 0 { t("nothing yet").to_owned() } else { tf("+{parts}", &[("parts", &parts(card.adds))]) };
     let count = painter.layout_no_wrap(count, label.clone(), theme::INK_MUTED);
     let count_top = if card.thumbs.is_empty() { top } else { top + THUMB + theme::space::MD };
     painter.galley(pos2(inner.left(), count_top.min(inner.bottom() - count.size().y)), count, theme::INK_MUTED);
@@ -314,7 +329,7 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
 /// The dashed card at the end of the strip.
 fn add_card(ui: &mut Ui, height: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Add"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Add")));
     if ui.is_rect_visible(rect) {
         if response.hovered() {
             ui.painter().rect_filled(rect, theme::radius::CARD, theme::HOVER);
@@ -322,7 +337,7 @@ fn add_card(ui: &mut Ui, height: f32) -> Response {
         dashed_rect(ui, rect, theme::EDGE);
         let ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
         let galley =
-            ui.painter().layout_no_wrap("Add".to_owned(), egui::FontId::proportional(theme::text::BODY), ink);
+            ui.painter().layout_no_wrap(t("Add").to_owned(), egui::FontId::proportional(theme::text::BODY), ink);
         let icon = theme::metric::ICON_SM;
         let width = icon + theme::space::XS + galley.size().x;
         let left = rect.center().x - width / 2.0;
@@ -338,7 +353,7 @@ fn add_card(ui: &mut Ui, height: f32) -> Response {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
         }
     }
-    response.tip("Add a step at the end of the build").on_hover_cursor(egui::CursorIcon::PointingHand)
+    response.tip(t("Add a step at the end of the build")).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A 1 px dashed outline.
@@ -374,16 +389,16 @@ pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> bool {
             ui.set_max_width(440.0);
             ui.spacing_mut().item_spacing.y = theme::space::SM;
             let title = if parts_in_it == 0 {
-                "One step, with nothing in it yet".to_owned()
+                t("One step, with nothing in it yet").to_owned()
             } else {
-                format!("All {} are in one step", parts(parts_in_it))
+                tf("All {parts} are in one step", &[("parts", &parts(parts_in_it))])
             };
             ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
             ui.add(
                 egui::Label::new(
-                    RichText::new(
+                    RichText::new(t(
                         "Split the build into steps to check it in order, play it back, and make instructions later.",
-                    )
+                    ))
                     .size(theme::text::LABEL)
                     .color(theme::INK_MUTED),
                 )
@@ -391,12 +406,12 @@ pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> bool {
             );
             add = ui
                 .add(
-                    ultima_egui::Button::new("Add step")
+                    ultima_egui::Button::new(t("Add step"))
                         .secondary()
                         .leading_icon(lucide::PLUS)
                         .size(ultima_egui::Size::Sm),
                 )
-                .tip("Add a second step. Parts placed from then on go into it.")
+                .tip(t("Add a second step. Parts placed from then on go into it."))
                 .clicked();
         });
     add
@@ -460,20 +475,23 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
             .color(theme::INK),
     );
     ui.label(
-        RichText::new(format!("+{} · {} so far", parts(sheet.adds), crate::ui::thousands(sheet.so_far as u64)))
+        RichText::new(tf(
+            "+{parts} · {total} so far",
+            &[("parts", &parts(sheet.adds)), ("total", &crate::ui::thousands(sheet.so_far as u64))],
+        ))
             .size(theme::text::LABEL)
             .color(theme::INK_MUTED),
     );
 
-    group_label(ui, "Name");
+    group_label(ui, t("Name"));
     if ui
-        .add(ultima_egui::TextInput::new(sheet.name).hint("Step name").id_salt("litor.step.name"))
+        .add(ultima_egui::TextInput::new(sheet.name).hint(t("Step name")).id_salt("litor.step.name"))
         .changed()
     {
         action = Some(SheetAction::Rename);
     }
 
-    group_label(ui, "View");
+    group_label(ui, t("View"));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
         let picture = vec2(96.0, 54.0);
@@ -499,18 +517,18 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XS;
             let saved = sheet.view.is_some();
-            let label = if saved { "Update from view" } else { "Save this view" };
+            let label = if saved { t("Update from view") } else { t("Save this view") };
             if ui
                 .add(ultima_egui::Button::new(label).secondary().size(sm))
-                .tip("Opening this step looks from where the camera is now")
+                .tip(t("Opening this step looks from where the camera is now"))
                 .clicked()
             {
                 action = Some(SheetAction::UpdateView);
             }
             if ui
-                .add_enabled(saved, ultima_egui::Button::new("Clear").ghost().size(sm))
-                .tip("Forget this step's view")
-                .disabled_tip("No view saved · opening this step leaves the camera where it is")
+                .add_enabled(saved, ultima_egui::Button::new(t("Clear")).ghost().size(sm))
+                .tip(t("Forget this step's view"))
+                .disabled_tip(t("No view saved · opening this step leaves the camera where it is"))
                 .clicked()
             {
                 action = Some(SheetAction::ClearView);
@@ -518,26 +536,26 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
         });
     });
 
-    group_label(ui, "Show");
+    group_label(ui, t("Show"));
     ui.spacing_mut().item_spacing.y = theme::space::MD;
     if ui
-        .add(ultima_egui::Switch::new(sheet.later_ghosted, "Later steps as ghosts"))
-        .tip("Off hides them. For every step: Settings · Steps.")
+        .add(ultima_egui::Switch::new(sheet.later_ghosted, t("Later steps as ghosts")))
+        .tip(t("Off hides them. For every step: Settings · Steps."))
         .changed()
     {
         action = Some(SheetAction::Show);
     }
     if ui
-        .add(ultima_egui::Switch::new(sheet.highlight_new, "Highlight new parts"))
-        .tip("Mark what this step adds. For every step: Settings · Steps.")
+        .add(ultima_egui::Switch::new(sheet.highlight_new, t("Highlight new parts")))
+        .tip(t("Mark what this step adds. For every step: Settings · Steps."))
         .changed()
     {
         action = Some(SheetAction::Show);
     }
 
-    group_label(ui, "Note");
+    group_label(ui, t("Note"));
     if ui
-        .add(ultima_egui::TextArea::new(sheet.note).hint("What the builder should know at this step").rows(3))
+        .add(ultima_egui::TextArea::new(sheet.note).hint(t("What the builder should know at this step")).rows(3))
         .lost_focus()
     {
         action = Some(SheetAction::Note);
@@ -547,17 +565,17 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         if ui
-            .add_enabled(sheet.adds > 0, ultima_egui::Button::new("Select its parts").ghost().size(sm))
-            .tip("Select every part this step adds")
-            .disabled_tip("Nothing in this step yet")
+            .add_enabled(sheet.adds > 0, ultima_egui::Button::new(t("Select its parts")).ghost().size(sm))
+            .tip(t("Select every part this step adds"))
+            .disabled_tip(t("Nothing in this step yet"))
             .clicked()
         {
             action = Some(SheetAction::SelectParts);
         }
         if ui
-            .add_enabled(sheet.can_remove, ultima_egui::Button::new("Remove step").ghost().size(sm))
-            .tip("Its parts go to the step before it. No part is deleted.")
-            .disabled_tip("A build keeps at least one step")
+            .add_enabled(sheet.can_remove, ultima_egui::Button::new(t("Remove step")).ghost().size(sm))
+            .tip(t("Its parts go to the step before it. No part is deleted."))
+            .disabled_tip(t("A build keeps at least one step"))
             .clicked()
         {
             action = Some(SheetAction::Remove);
@@ -589,7 +607,7 @@ pub fn step_chip(ui: &mut Ui, text: &str) -> bool {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
                 ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
                 close = ui
-                    .add(ultima_egui::IconButton::new(lucide::X, "Show the whole model").size(ultima_egui::Size::Sm))
+                    .add(ultima_egui::IconButton::new(lucide::X, t("Show the whole model")).size(ultima_egui::Size::Sm))
                     .clicked();
             });
         });
@@ -601,7 +619,7 @@ pub fn playing_chip(ui: &mut Ui, paused: bool) {
     chip_frame()
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::SM as i8))
         .show(ui, |ui| {
-            ui.label(RichText::new(if paused { PAUSED } else { PLAYING }).size(theme::text::LABEL).color(theme::INK));
+            ui.label(RichText::new(t(if paused { PAUSED } else { PLAYING })).size(theme::text::LABEL).color(theme::INK));
         });
 }
 
@@ -665,21 +683,20 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                         theme::INK_MUTED,
                     );
                     ui.label(
-                        RichText::new(format!(
-                            "Built · {} steps · {}",
-                            view.total,
-                            parts(parts_built)
+                        RichText::new(tf(
+                            "Built · {steps} steps · {parts}",
+                            &[("steps", &view.total), ("parts", &parts(parts_built))],
                         ))
                         .size(theme::text::BODY)
                         .color(theme::INK),
                     );
                     if ui
-                        .add(ultima_egui::Button::new("Play again").secondary().leading_icon(lucide::PLAY).size(sm))
+                        .add(ultima_egui::Button::new(t("Play again")).secondary().leading_icon(lucide::PLAY).size(sm))
                         .clicked()
                     {
                         action = Some(PlayAction::PlayAgain);
                     }
-                    if ui.add(ultima_egui::Button::new("Exit").ghost().size(sm)).tip("Esc").clicked() {
+                    if ui.add(ultima_egui::Button::new(t("Exit")).ghost().size(sm)).tip("Esc").clicked() {
                         action = Some(PlayAction::Exit);
                     }
                     return;
@@ -687,16 +704,16 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
 
                 ui.spacing_mut().item_spacing.x = theme::space::XS;
                 if ui
-                    .add_enabled(view.number > 1, ultima_egui::IconButton::new(lucide::CHEVRON_LEFT, "Previous step").size(sm))
-                    .disabled_tip("Already the first step")
+                    .add_enabled(view.number > 1, ultima_egui::IconButton::new(lucide::CHEVRON_LEFT, t("Previous step")).size(sm))
+                    .disabled_tip(t("Already the first step"))
                     .clicked()
                 {
                     action = Some(PlayAction::Previous);
                 }
                 let (glyph, name, what) = if view.paused {
-                    (lucide::PLAY, "Resume", PlayAction::Resume)
+                    (lucide::PLAY, t("Resume"), PlayAction::Resume)
                 } else {
-                    (lucide::PAUSE, "Pause", PlayAction::Pause)
+                    (lucide::PAUSE, t("Pause"), PlayAction::Pause)
                 };
                 if ui.add(ultima_egui::IconButton::new(glyph, name).secondary().size(sm)).clicked() {
                     action = Some(what);
@@ -704,9 +721,9 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                 if ui
                     .add_enabled(
                         view.number < view.total,
-                        ultima_egui::IconButton::new(lucide::CHEVRON_RIGHT, "Next step").size(sm),
+                        ultima_egui::IconButton::new(lucide::CHEVRON_RIGHT, t("Next step")).size(sm),
                     )
-                    .disabled_tip("Already the last step")
+                    .disabled_tip(t("Already the last step"))
                     .clicked()
                 {
                     action = Some(PlayAction::Next);
@@ -718,13 +735,13 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
                         ui.label(
-                            RichText::new(format!("Step {} of {}", view.number, view.total))
+                            RichText::new(tf("Step {n} of {total}", &[("n", &view.number), ("total", &view.total)]))
                                 .size(theme::text::BODY)
                                 .color(theme::INK),
                         );
                         let under = match own_name(view.number, view.name) {
-                            Some(name) => format!("{name} · +{}", parts(view.adds)),
-                            None => format!("+{}", parts(view.adds)),
+                            Some(name) => tf("{name} · +{parts}", &[("name", &name), ("parts", &parts(view.adds))]),
+                            None => tf("+{parts}", &[("parts", &parts(view.adds))]),
                         };
                         ui.label(RichText::new(under).size(theme::text::LABEL).color(theme::INK_MUTED));
                     });
@@ -736,9 +753,9 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
 
                 speed_track(ui, seconds);
                 ui.add_space(theme::space::XS);
-                ui.add(ultima_egui::Switch::new(looping, "Loop"));
+                ui.add(ultima_egui::Switch::new(looping, t("Loop")));
                 ui.add_space(theme::space::XS);
-                if ui.add(ultima_egui::Button::new("Exit").ghost().size(sm)).tip("Esc").clicked() {
+                if ui.add(ultima_egui::Button::new(t("Exit")).ghost().size(sm)).tip("Esc").clicked() {
                     action = Some(PlayAction::Exit);
                 }
             });
@@ -754,8 +771,8 @@ fn ticks(ui: &mut Ui, number: usize, total: usize) -> Option<usize> {
     let width = ((TICKS_WIDTH - gap * (total - 1) as f32) / total as f32).max(1.0);
     let full = width * total as f32 + gap * (total - 1) as f32;
     let (rect, response) = ui.allocate_exact_size(vec2(full, TICK_HEIGHT + theme::space::XS * 2.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Go to a step"));
-    let response = response.tip("Click a step to go to it");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t("Go to a step")));
+    let response = response.tip(t("Click a step to go to it"));
     for index in 0..total {
         let x = rect.left() + index as f32 * (width + gap);
         let tick = Rect::from_min_size(pos2(x, rect.center().y - TICK_HEIGHT / 2.0), vec2(width, TICK_HEIGHT));
@@ -802,7 +819,7 @@ fn speed_track(ui: &mut Ui, seconds: &mut f32) {
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::ITEM);
         }
-        if response.tip(format!("Show each step for {label}")).clicked() {
+        if response.tip(tf("Show each step for {time}", &[("time", label)])).clicked() {
             *seconds = *value;
         }
     }

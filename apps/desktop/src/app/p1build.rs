@@ -2,6 +2,7 @@
 //! mirror and replace — the app side of `litor_build::{select, mirror,
 //! replace}`.
 
+use crate::i18n::{t, tf};
 use crate::ui::kit::{self, Tip};
 use litor_build::{mirror, replace};
 use litor_build::select::{self, SelectBy};
@@ -27,9 +28,9 @@ impl MirrorPlane {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::RestOfModel => "model centre",
-            Self::Selection => "selection centre",
-            Self::World => "origin",
+            Self::RestOfModel => t("model centre"),
+            Self::Selection => t("selection centre"),
+            Self::World => t("origin"),
         }
     }
 }
@@ -169,12 +170,12 @@ impl LitorApp {
             self.selection.clear();
         }
         self.selection.extend(found.iter().copied());
-        self.status = format!("{} — {} parts selected.", by.label(), self.selection.len());
+        self.status = tf("{by} — {n} parts selected.", &[("by", &t(by.label())), ("n", &self.selection.len())]);
         // In a model held together throughout, "connected" is nearly all of
         // it. Say which selection picks out one piece instead.
         let total = self.workspace.model().len();
         if by == SelectBy::Connected && total > 0 && self.selection.len() * 2 > total {
-            self.status.push_str(" Most of the model is joined to it — for one limb or piece, use Same rigid body or Same joint branch.");
+            self.status.push_str(t(" Most of the model is joined to it — for one limb or piece, use Same rigid body or Same joint branch."));
         }
     }
 
@@ -197,14 +198,14 @@ impl LitorApp {
                 ui.close();
             }
         };
-        kit::menu_button(ui, "Select", |ui| {
+        kit::menu_button(ui, t("Select"), |ui| {
             for by in SelectBy::SIMPLE {
                 item(self, ui, Command::Select(by));
             }
             item(self, ui, Command::SelectThroughStep);
         });
         if self.tab == Tab::Build {
-            kit::menu_button(ui, "Mirror", |ui| {
+            kit::menu_button(ui, t("Mirror"), |ui| {
                 for axis in Axis::ALL {
                     item(self, ui, Command::MirrorCopy(axis));
                 }
@@ -263,21 +264,21 @@ impl LitorApp {
         let mut notes = Vec::new();
         let swapped = result.count(mirror::How::Counterpart);
         if swapped > 0 {
-            notes.push((format!("{swapped} swapped for their left/right counterpart"), false));
+            notes.push((tf("{n} swapped for their left/right counterpart", &[("n", &swapped)]), false));
         }
         let wrong = result.count(mirror::How::Asymmetric);
         if wrong > 0 {
-            notes.push((format!("{wrong} have no mirror-image part — placed turned, not mirrored"), true));
+            notes.push((tf("{n} have no mirror-image part — placed turned, not mirrored", &[("n", &wrong)]), true));
         }
         let parts = if copy { result.copies(model) } else { result.in_place(model) };
-        let title = format!(
-            "{} {} {} part(s) across {} — plane at {:.1} LDU",
-            if copy { "Mirror" } else { "Mirror in place" },
-            axis.label(),
-            parts.len(),
-            plane.label(),
-            twice as f32 / 2.0
-        );
+        let at = format!("{:.1}", twice as f32 / 2.0);
+        let args: [(&str, &dyn std::fmt::Display); 4] =
+            [("axis", &axis.label()), ("n", &parts.len()), ("plane", &plane.label()), ("at", &at)];
+        let title = if copy {
+            tf("Mirror {axis} {n} part(s) across {plane} — plane at {at} LDU", &args)
+        } else {
+            tf("Mirror in place {axis} {n} part(s) across {plane} — plane at {at} LDU", &args)
+        };
         let clashes = if copy {
             self.workspace.add_clashes(&self.catalog, &parts)
         } else {
@@ -304,16 +305,15 @@ impl LitorApp {
         if clashes.clashing.is_empty() {
             return;
         }
-        let what = format!(
-            "{} part(s) would sit inside {} part(s) already there",
-            clashes.clashing.len(),
-            clashes.blockers.len()
+        let what = tf(
+            "{n} part(s) would sit inside {m} part(s) already there",
+            &[("n", &clashes.clashing.len()), ("m", &clashes.blockers.len())],
         );
         notes.push((
             if clashes.blocked {
-                format!("{what} — Apply is blocked. Choose another plane or part, or set collisions to Warn.")
+                tf("{what} — Apply is blocked. Choose another plane or part, or set collisions to Warn.", &[("what", &what)])
             } else {
-                format!("{what} — they will overlap.")
+                tf("{what} — they will overlap.", &[("what", &what)])
             },
             true,
         ));
@@ -322,7 +322,7 @@ impl LitorApp {
     /// Carry out what is being previewed.
     pub(super) fn apply_preview(&mut self) {
         if self.preview.as_ref().is_some_and(|p| p.clashes.blocked) {
-            self.status = "Blocked — the preview collides with parts already there; see the note above it.".into();
+            self.status = t("Blocked — the preview collides with parts already there; see the note above it.").into();
             return;
         }
         let Some(preview) = self.preview.take() else { return };
@@ -345,7 +345,7 @@ impl LitorApp {
                     Ok(made) => {
                         for sub in whole {
                             let (name, parent) = match self.workspace.model().submodel(sub) {
-                                Some(s) => (format!("{} mirror", s.name), s.parent),
+                                Some(s) => (tf("{name} mirror", &[("name", &s.name)]), s.parent),
                                 None => continue,
                             };
                             let mirrored = self.workspace.add_submodel(&name, parent);
@@ -359,14 +359,14 @@ impl LitorApp {
                         }
                         self.selection.clear();
                         self.selection.extend(made.iter().copied());
-                        self.status = format!("{} — done.", preview.title);
+                        self.status = tf("{title} — done.", &[("title", &preview.title)]);
                     }
-                    Err(e) => self.status = format!("Blocked — {e}"),
+                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
                 }
             }
             PreviewApply::Replace(parts) => match self.workspace.replace_parts(&self.catalog, &parts) {
-                Ok(n) => self.status = format!("Changed {n} part(s)."),
-                Err(e) => self.status = format!("Blocked — {e}"),
+                Ok(n) => self.status = tf("Changed {n} part(s).", &[("n", &n)]),
+                Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
             },
         }
     }
@@ -406,14 +406,14 @@ impl LitorApp {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let blocked = preview.clashes.blocked;
                                 if ui
-                                    .add_enabled(!blocked, kit::Button::new("Apply"))
+                                    .add_enabled(!blocked, kit::Button::new(t("Apply")))
                                     .tip("Enter")
-                                    .disabled_tip("It would collide — see the note")
+                                    .disabled_tip(t("It would collide — see the note"))
                                     .clicked()
                                 {
                                     apply = true;
                                 }
-                                if kit::button(ui, "Cancel").tip("Esc").clicked() {
+                                if kit::button(ui, t("Cancel")).tip("Esc").clicked() {
                                     cancel = true;
                                 }
                             });
@@ -427,7 +427,7 @@ impl LitorApp {
             self.apply_preview();
         } else if cancel {
             self.preview = None;
-            self.status = "Cancelled.".into();
+            self.status = t("Cancelled.").into();
         }
     }
 
@@ -511,29 +511,30 @@ impl LitorApp {
         // Only meaningful when every target is the part ranked against.
         let mixed = targets.iter().filter_map(|id| model.get(*id)).any(|i| Some(i.part) != self.replace.from);
         if mixed {
-            notes.push(("The selection holds more than one kind of part; all become this one".into(), true));
+            notes.push((t("The selection holds more than one kind of part; all become this one").into(), true));
         }
         if to.lost() > 0 {
             notes.push((
-                format!(
-                    "{} of {} connectors have no match on the new part — connections there may break",
-                    to.lost(),
-                    to.total
+                tf(
+                    "{lost} of {total} connectors have no match on the new part — connections there may break",
+                    &[("lost", &to.lost()), ("total", &to.total)],
                 ),
                 true,
             ));
         } else if to.total > 0 {
-            notes.push((format!("Every connector kept ({} of {})", to.kept, to.total), false));
+            notes.push((tf("Every connector kept ({kept} of {total})", &[("kept", &to.kept), ("total", &to.total)]), false));
         }
         let clashes = self.workspace.replace_clashes(&self.catalog, &swaps);
         Self::clash_notes(&clashes, &mut notes);
         Some(Preview {
             clashes,
-            title: format!(
-                "Replace {} part(s) with {} {}",
-                swaps.len(),
-                self.catalog.designation(to.part),
-                self.catalog.description(to.part)
+            title: tf(
+                "Replace {n} part(s) with {part} {name}",
+                &[
+                    ("n", &swaps.len()),
+                    ("part", &self.catalog.designation(to.part)),
+                    ("name", &self.catalog.description(to.part)),
+                ],
             ),
             notes,
             ghosts: swaps.clone(),
@@ -553,44 +554,50 @@ impl LitorApp {
         let mut chosen: Option<usize> = None;
         let from_name = format!("{} {}", self.catalog.designation(from), self.catalog.description(from));
         let targets = self.replace_targets().len();
-        egui::Window::new("Replace")
+        egui::Window::new(t("Replace"))
+            .id(egui::Id::unique("litor.replace.window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(360.0)
             .show(ctx, |ui| {
-                ui.label(egui::RichText::new(format!("Replacing {from_name}")).size(crate::theme::text::BODY));
+                ui.label(egui::RichText::new(tf("Replacing {name}", &[("name", &from_name)])).size(crate::theme::text::BODY));
                 ui.horizontal(|ui| {
-                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::Selection, "Selected parts");
-                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::SameType, "Every one in the model");
+                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::Selection, t("Selected parts"));
+                    kit::selectable_value(ui, &mut self.replace.scope, ReplaceScope::SameType, t("Every one in the model"));
                 });
-                kit::checkbox(ui, &mut self.replace.keep_color, "Keep each part's colour")
-                    .tip("Off: every replacement takes the colour picked in the palette");
+                kit::checkbox(ui, &mut self.replace.keep_color, t("Keep each part's colour"))
+                    .tip(t("Off: every replacement takes the colour picked in the palette"));
                 ui.label(
-                    egui::RichText::new(format!("{targets} part(s) will change"))
+                    egui::RichText::new(tf("{n} part(s) will change", &[("n", &targets)]))
                         .size(crate::theme::text::LABEL)
                         .color(crate::theme::INK_MUTED),
                 );
                 ui.add(
                     kit::TextEdit::singleline(&mut self.replace.query)
-                        .hint_text("Search, or leave empty for the same category")
+                        .hint_text(t("Search, or leave empty for the same category"))
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                     for (row, c) in self.replace.ranked.iter().enumerate().take(80) {
                         let connectors = if c.total == 0 {
-                            "no connectors".to_owned()
+                            t("no connectors").to_owned()
                         } else {
-                            format!("{}/{} connectors", c.kept, c.total)
+                            tf("{kept}/{total} connectors", &[("kept", &c.kept), ("total", &c.total)])
                         };
                         let text = format!(
-                            "{}  {}\n{} · shape {:.0}%{}",
+                            "{}  {}\n{}",
                             self.catalog.designation(c.part),
                             self.catalog.description(c.part),
-                            connectors,
-                            c.fit * 100.0,
-                            if c.same_category { " · same category" } else { "" },
+                            tf(
+                                "{connectors} · shape {fit}%{same}",
+                                &[
+                                    ("connectors", &connectors),
+                                    ("fit", &format!("{:.0}", c.fit * 100.0)),
+                                    ("same", &if c.same_category { t(" · same category") } else { "" }),
+                                ],
+                            ),
                         );
                         let color = if c.lost() == 0 { crate::theme::INK } else { crate::theme::INK_MUTED };
                         if ui
@@ -604,7 +611,7 @@ impl LitorApp {
                         }
                     }
                     if self.replace.ranked.is_empty() {
-                        ui.label(egui::RichText::new("Nothing matches").color(crate::theme::INK_MUTED));
+                        ui.label(egui::RichText::new(t("Nothing matches")).color(crate::theme::INK_MUTED));
                     }
                 });
             });

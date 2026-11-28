@@ -58,9 +58,9 @@ impl CustomPalette {
     }
 
     pub fn from_file(text: &str) -> Result<Self, String> {
-        let file: PaletteFile = serde_json::from_str(text).map_err(|e| format!("not a palette file ({e})"))?;
+        let file: PaletteFile = serde_json::from_str(text).map_err(|e| crate::i18n::tf("not a palette file ({e})", &[("e", &e)]))?;
         if file.litor_palette > FILE_VERSION {
-            return Err(format!("made by a newer Litor (palette format {})", file.litor_palette));
+            return Err(crate::i18n::tf("made by a newer Litor (palette format {n})", &[("n", &file.litor_palette)]));
         }
         Ok(file.palette)
     }
@@ -153,7 +153,7 @@ impl Palettes {
 
     /// A name no palette but `except` has, from what was asked for.
     fn free_name(&self, wanted: &str, except: Option<usize>) -> String {
-        let base = if wanted.trim().is_empty() { "Palette".to_owned() } else { wanted.trim().to_owned() };
+        let base = if wanted.trim().is_empty() { crate::i18n::t("Palette").to_owned() } else { wanted.trim().to_owned() };
         let taken = |name: &str| self.custom.iter().enumerate().any(|(i, p)| Some(i) != except && p.name == name);
         let mut name = base.clone();
         let mut n = 2;
@@ -175,7 +175,7 @@ impl Palettes {
     /// A copy beside it, named after it.
     pub fn duplicate_custom(&mut self, index: usize) -> Option<usize> {
         let mut copy = self.custom.get(index)?.clone();
-        copy.name = format!("{} copy", copy.name);
+        copy.name = crate::i18n::tf("{name} copy", &[("name", &copy.name)]);
         let at = index + 1;
         copy.name = self.free_name(&copy.name, None);
         self.custom.insert(at, copy);

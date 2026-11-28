@@ -19,6 +19,7 @@ use litor_model::{PartId, StepId};
 use super::shell::{self, BottomTab};
 use super::{LitorApp, StepView, Tab, Tool};
 use crate::settings::FutureSteps;
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::steps::{self as view, PlayAction, SheetAction, StripAction};
 
@@ -85,13 +86,13 @@ impl LitorApp {
         let model = self.workspace.model();
         let current = self.current_step;
         let move_blocked = if self.selection.is_empty() {
-            Some("Select parts in the viewport first")
+            Some(t("Select parts in the viewport first"))
         } else if self.selection.iter().all(|id| model.get(id).is_none_or(|i| i.step == current)) {
-            Some("The selection is in this step already")
+            Some(t("The selection is in this step already"))
         } else {
             None
         };
-        let play_blocked = (model.steps().len() < 2).then_some("One step has nothing to play through · add a step first");
+        let play_blocked = (model.steps().len() < 2).then_some(t("One step has nothing to play through · add a step first"));
         let asked = view::tab_actions(&mut row_ui, move_blocked, play_blocked);
 
         if asked.add {
@@ -102,7 +103,7 @@ impl LitorApp {
             let moved = ids.iter().filter(|id| self.workspace.set_part_step(**id, current)).count();
             let number = self.workspace.model().step_index(current).map_or(0, |i| i + 1);
             if moved > 0 {
-                self.status = format!("Moved {} to step {number}.", view::parts(moved));
+                self.status = tf("Moved {parts} to step {number}.", &[("parts", &view::parts(moved)), ("number", &number)]);
             }
         }
         if asked.play {
@@ -166,11 +167,11 @@ impl LitorApp {
         match action {
             StepAction::Add => {
                 let count = self.workspace.model().steps().len();
-                let id = self.workspace.add_step(format!("Step {}", count + 1));
+                let id = self.workspace.add_step(tf("Step {n}", &[("n", &(count + 1))]));
                 self.current_step = id;
                 self.step_name_for = None;
                 self.step_note_for = None;
-                self.status = "Step added.".into();
+                self.status = t("Step added.").into();
             }
             StepAction::Remove(id) => {
                 let Some(index) = self.workspace.model().step_index(id) else { return };
@@ -184,15 +185,15 @@ impl LitorApp {
                     self.step_name_for = None;
                     self.step_note_for = None;
                     self.status = if index == 0 {
-                        "Step removed · its parts moved to the step after.".into()
+                        t("Step removed · its parts moved to the step after.").into()
                     } else {
-                        "Step removed · its parts moved to the step before.".into()
+                        t("Step removed · its parts moved to the step before.").into()
                     };
                 }
             }
             StepAction::Move(id, to) => {
                 if self.workspace.move_step(id, to) {
-                    self.status = "Step reordered.".into();
+                    self.status = t("Step reordered.").into();
                 }
             }
             StepAction::Rename(id, name) => self.workspace.rename_step(id, name),
@@ -254,7 +255,7 @@ impl LitorApp {
                 let c = &self.camera;
                 let saved = [c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.distance];
                 if self.workspace.set_step_camera(current, Some(saved)) {
-                    self.status = "This step now opens on this view.".into();
+                    self.status = t("This step now opens on this view.").into();
                 }
             }
             Some(SheetAction::ClearView) => {
@@ -263,7 +264,7 @@ impl LitorApp {
             Some(SheetAction::Note) => {
                 let note = self.step_note.clone();
                 if self.workspace.set_step_note(current, &note) {
-                    self.status = "Step note saved.".into();
+                    self.status = t("Step note saved.").into();
                 }
             }
             Some(SheetAction::Show) => {

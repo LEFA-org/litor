@@ -10,94 +10,28 @@ use egui::{RichText, Ui};
 
 use super::{Chrome, Tier, section};
 
-/// What the left panel is showing. The left panel is where things are
-/// found (UI_STRUCTURE §2.3), so these are the kinds of thing a builder looks
-/// for, grouped by why: something to add, the model's own structure, a guide.
+/// What the left dock is showing: parts to add, or the model's own
+/// structure. Two faces of one segmented control.
 ///
-/// The right panel has no list of its own any more: it is the inspector, and
-/// steps and submodels — things to find, not properties — moved here.
+/// Favorites, Recent and Collection are sources of parts, so they are in
+/// the Parts tab's select ([`crate::ui::parts::Source`]). Steps are in the
+/// bottom panel, and the reference images behind the Structure tab's More.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LeftTab {
     #[default]
     Parts,
-    Favourites,
-    Recent,
-    Collection,
     Structure,
-    Steps,
-    Reference,
 }
 
 impl LeftTab {
-    pub const ALL: [Self; 7] = [
-        Self::Parts,
-        Self::Favourites,
-        Self::Recent,
-        Self::Collection,
-        Self::Structure,
-        Self::Steps,
-        Self::Reference,
-    ];
+    pub const ALL: [Self; 2] = [Self::Parts, Self::Structure];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Parts => "Parts",
-            Self::Favourites => "Favorites",
-            Self::Recent => "Recent",
-            Self::Collection => "Collection",
             Self::Structure => "Structure",
-            Self::Steps => "Steps",
-            Self::Reference => "Reference",
         }
     }
-
-    /// The heading it sits under.
-    pub fn group(self) -> &'static str {
-        match self {
-            Self::Parts | Self::Favourites | Self::Recent | Self::Collection => "ADD",
-            Self::Structure | Self::Steps => "SCENE",
-            Self::Reference => "GUIDE",
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            Self::Parts => "Every part in the library: pick one to place it",
-            Self::Favourites => "Parts and colours you pinned, and your palettes",
-            Self::Recent => "Parts you picked up lately, and what this model uses",
-            Self::Collection => "Build from the parts you own",
-            Self::Structure => "The model's assemblies (submodels)",
-            Self::Steps => "The build, step by step",
-            Self::Reference => "Images to build over",
-        }
-    }
-}
-
-/// The left panel's list of places: a heading per group, the places in it
-/// as one wrapped row of chips. Returns whether the choice changed.
-pub fn find_nav(ui: &mut Ui, current: &mut LeftTab) -> bool {
-    let mut changed = false;
-    // Drawn per group so each group's chips wrap together under its heading.
-    let mut first = true;
-    for heading in ["ADD", "SCENE", "GUIDE"] {
-        if !first {
-            ui.add_space(crate::theme::space::XS);
-        }
-        first = false;
-        ui.label(RichText::new(heading).size(crate::theme::text::LABEL).color(super::MUTED));
-        ui.horizontal_wrapped(|ui| {
-            for tab in LeftTab::ALL.into_iter().filter(|t| t.group() == heading) {
-                if kit::selectable_label(ui, *current == tab, tab.label())
-                    .tip(tab.hint())
-                    .clicked()
-                {
-                    changed |= *current != tab;
-                    *current = tab;
-                }
-            }
-        });
-    }
-    changed
 }
 
 /// Rotation increment, per the checklist's recommended steps.
@@ -149,6 +83,14 @@ pub struct Draft {
     /// Put the cursor in the rename box the next time it is drawn.
     pub palette_rename_focus: bool,
     pub left_tab: LeftTab,
+    /// Where the Parts tab's grid takes its parts from.
+    pub source: crate::ui::parts::Source,
+    /// The full colour picker, folded open under the colour section.
+    pub more_colours: bool,
+    /// The Structure tab's tree: filter, folds, rename.
+    pub tree: crate::ui::structure::TreeState,
+    /// The Structure tab is showing the reference images.
+    pub references_open: bool,
     pub local_axis: bool,
     pub rotation_step: RotationStep,
     pub grid_studs: f32,
@@ -167,6 +109,10 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             left_tab: LeftTab::default(),
+            source: crate::ui::parts::Source::default(),
+            more_colours: false,
+            tree: crate::ui::structure::TreeState::default(),
+            references_open: false,
             submodel_name: String::new(),
             palette: 0,
             palette_filter: String::new(),
@@ -344,143 +290,6 @@ pub enum SubmodelAction {
     SelectInstance,
 }
 
-/// Submodel tree — checklist section 11.
-///
-/// The real assemblies now, read from the model: an `.mpd` or an `.io` is
-/// built out of them, and flattening the tree on import threw away the
-/// structure its author worked in.
-pub fn submodels(
-    ui: &mut Ui,
-    chrome: &Chrome,
-    model: &litor_model::Model,
-    active: Option<litor_model::SubmodelId>,
-    isolate: bool,
-    name: &mut String,
-    has_selection: bool,
-) -> Option<SubmodelAction> {
-    let mut action = None;
-
-    section(ui, "submodels");
-    chrome.live(ui, |ui| {
-        ui.horizontal(|ui| {
-            if kit::button(ui, "New")
-                .tip("A new assembly, inside the one in focus")
-                .clicked()
-            {
-                action = Some(SubmodelAction::New);
-            }
-            if ui
-                .add_enabled(active.is_some(), kit::Button::new("Rename"))
-                .tip("Rename the assembly in focus to the name typed below")
-                .disabled_tip("Pick an assembly in the list first")
-                .clicked()
-            {
-                action = Some(SubmodelAction::Rename);
-            }
-            if ui
-                .add_enabled(active.is_some() && has_selection, kit::Button::new("Move here"))
-                .tip("Put the selected parts into the assembly in focus")
-                .disabled_tip(if active.is_none() {
-                    "Pick an assembly in the list first"
-                } else {
-                    "Select one or more parts first"
-                })
-                .clicked()
-            {
-                action = Some(SubmodelAction::MoveSelection);
-            }
-        });
-        ui.add(
-            kit::TextEdit::singleline(name)
-                .hint_text("Assembly name")
-                .desired_width(ui.available_width()),
-        );
-    });
-    let linked = active.and_then(|id| model.submodel(id)).is_some_and(|s| s.link.is_some());
-    let real = active.is_some_and(|id| id != litor_model::SubmodelId::ROOT);
-    chrome.live(ui, |ui| {
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(real, kit::Button::new("Duplicate linked"))
-                .tip("Another copy of this assembly beside it; an edit to either is made to both")
-                .disabled_tip("Pick an assembly in the list first — the whole model cannot be copied this way")
-                .clicked()
-            {
-                action = Some(SubmodelAction::DuplicateLinked);
-            }
-            if ui
-                .add_enabled(linked, kit::Button::new("Release"))
-                .tip("Keep the parts, stop following the other instances")
-                .disabled_tip("Only for an assembly made with Duplicate linked")
-                .clicked()
-            {
-                action = Some(SubmodelAction::Release);
-            }
-        });
-        if ui
-            .add_enabled(active.is_some(), kit::Button::new("Select instance"))
-            .tip("Select every part in this assembly — then move it, or hide it")
-            .disabled_tip("Pick an assembly in the list first")
-            .clicked()
-        {
-            action = Some(SubmodelAction::SelectInstance);
-        }
-    });
-
-    ui.add_space(4.0);
-    chrome.live(ui, |ui| {
-        let mut isolate = isolate;
-        if kit::checkbox(ui, &mut isolate, "Show only the selected assembly")
-            .tip("The rest of the model stays visible, faded")
-            .changed()
-        {
-            action = Some(SubmodelAction::Isolate(isolate));
-        }
-    });
-
-    ui.add_space(2.0);
-    let tree = model.submodel_tree();
-    chrome.live(ui, |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("litor.submodels")
-            .max_height((ui.available_height() - 40.0).max(120.0))
-            .show(ui, |ui| {
-                // Rows end at the dock's edge. Indented long names used to
-                // make the list wider than the dock, and the dock then laid
-                // itself out past the viewport's edge, which hid its left side.
-                let width = ui.available_width();
-                ui.set_max_width(width);
-                for (id, depth) in &tree {
-                    let Some(sub) = model.submodel(*id) else { continue };
-                    let parts = model.parts_in(*id);
-                    ui.horizontal(|ui| {
-                        ui.set_max_width(width);
-                        ui.add_space(*depth as f32 * 12.0);
-                        let mut label = if parts == 0 {
-                            sub.name.clone()
-                        } else {
-                            format!("{}  ·  {parts}", sub.name)
-                        };
-                        if let Some(link) = sub.link {
-                            label.push_str(&format!("  ·  linked ×{}", model.link_members(link.group).len()));
-                        }
-                        let row = ui
-                            .add(kit::Button::selectable(active == Some(*id), label.clone()).truncate())
-                            .tip(label);
-                        if row.clicked() {
-                            action = Some(SubmodelAction::Focus(*id));
-                        }
-                    });
-                }
-            });
-    });
-
-    if tree.len() == 1 {
-        super::empty_note(ui, "A model is one submodel until you make another.");
-    }
-    action
-}
-
 /// Reference images — checklist §17.
 ///
 /// Three planes, because that is how a builder works from a photograph: one
@@ -618,10 +427,8 @@ mod tests {
     }
 
     #[test]
-    fn every_dock_tab_has_a_distinct_name() {
-        let left: std::collections::HashSet<_> = LeftTab::ALL.iter().map(|t| t.label()).collect();
-        assert_eq!(left.len(), LeftTab::ALL.len());
-        // Every place is under one of the three headings the nav draws.
-        assert!(LeftTab::ALL.iter().all(|t| ["ADD", "SCENE", "GUIDE"].contains(&t.group())));
+    fn the_left_dock_is_parts_or_structure() {
+        let left: Vec<_> = LeftTab::ALL.iter().map(|t| t.label()).collect();
+        assert_eq!(left, ["Parts", "Structure"]);
     }
 }

@@ -147,17 +147,180 @@ fn a_dock_keeps_its_width_while_its_contents_change_width() {
 }
 
 #[test]
-fn the_left_dock_tabs_are_distinct_and_include_reference() {
+fn the_left_dock_is_parts_or_structure() {
+    // The redesign's two faces. Favorites, Recent and Collection are sources
+    // in the Parts tab's select; steps live in the bottom panel; reference
+    // images behind Structure's More.
     let labels: Vec<&str> = build::LeftTab::ALL.iter().map(|t| t.label()).collect();
-    // UI_STRUCTURE §3.2: parts to add, the model's structure and steps, and a
-    // guide — steps and submodels moved here from the inspector.
-    for wanted in ["Parts", "Favorites", "Recent", "Collection", "Structure", "Steps", "Reference"] {
-        assert!(labels.contains(&wanted), "no {wanted}");
+    assert_eq!(labels, ["Parts", "Structure"]);
+}
+
+#[test]
+fn the_parts_select_offers_every_source_and_then_the_categories() {
+    use litor_desktop::ui::parts::{self, MenuEntry, Source};
+    let item = |value: Source, label: &str, on: bool| MenuEntry::Item { value, label: label.into(), count: None, on };
+    let entries = vec![
+        item(Source::Library, "All parts", true),
+        item(Source::Favourites, "Favorites", false),
+        item(Source::Recent, "Recent", false),
+        item(Source::Collection, "Collection", false),
+        MenuEntry::Separator,
+        MenuEntry::Heading("Categories".into()),
+        item(Source::Library, "Brick", false),
+    ];
+    let mut harness = themed().build_ui_state(
+        move |ui, picked: &mut Option<Source>| {
+            ui.set_max_width(256.0);
+            if let Some(source) = parts::source_select(ui, "test.source", "All parts · Brick", &entries) {
+                *picked = Some(source);
+            }
+        },
+        None,
+    );
+    harness.run();
+    // One field, naming where the parts come from.
+    harness.get_by_label("All parts · Brick").click();
+    harness.run();
+    for wanted in ["Favorites", "Recent", "Collection", "Categories", "Brick"] {
+        assert!(harness.query_by_label(wanted).is_some(), "the menu has no {wanted}");
     }
-    let mut seen = std::collections::HashSet::new();
-    for label in labels {
-        assert!(seen.insert(label), "duplicate tab label {label}");
+    harness.get_by_label("Recent").click();
+    harness.run();
+    assert_eq!(*harness.state(), Some(Source::Recent));
+}
+
+#[test]
+fn the_parts_grid_lays_out_only_what_is_on_screen() {
+    use litor_desktop::ui::parts::{self, Tile};
+    // Twenty-five thousand parts, the size of the library: the grid must ask
+    // for a screenful of tiles, not for all of them.
+    let mut harness = themed().with_size(egui::vec2(256.0, 600.0)).build_ui_state(
+        |ui, asked: &mut usize| {
+            *asked = 0;
+            let out = parts::tile_grid(
+                ui,
+                "test.grid",
+                25_000,
+                (true, true),
+                |i| {
+                    *asked += 1;
+                    Tile {
+                        name: format!("Brick {i}"),
+                        number: format!("{}", 3000 + i),
+                        chosen: i == 0,
+                        favourite: i == 1,
+                        ..Tile::default()
+                    }
+                },
+                |_, _| {},
+            );
+            assert_eq!(out.visible.len(), *asked);
+        },
+        0usize,
+    );
+    harness.run();
+    let asked = *harness.state();
+    assert!(asked > 0 && asked < 60, "the grid asked for {asked} tiles");
+    assert_eq!(asked % 3, 0, "three to a row");
+    assert!(harness.query_by_label("Brick 0 3000").is_some(), "a tile is named by its name and number");
+}
+
+#[test]
+fn the_colour_in_hand_has_the_ring_and_the_rest_do_not() {
+    use litor_desktop::ui::parts::{self, Swatch};
+    let swatches = vec![
+        Swatch { code: 4, rgb: [201, 26, 9], alpha: 255, name: "Red".into() },
+        Swatch { code: 14, rgb: [242, 205, 55], alpha: 255, name: "Yellow".into() },
+        Swatch { code: 36, rgb: [201, 26, 9], alpha: 128, name: "Trans-Red".into() },
+    ];
+    let mut harness = themed().build_ui_state(
+        move |ui, active: &mut u16| {
+            ui.set_max_width(256.0);
+            if let Some(code) = parts::swatch_row(ui, &swatches, *active, |_, _| {}) {
+                *active = code;
+            }
+        },
+        4u16,
+    );
+    harness.run();
+    use egui::accesskit::Toggled;
+    assert_eq!(harness.get_by_label("Red").accesskit_node().toggled(), Some(Toggled::True));
+    assert_eq!(harness.get_by_label("Yellow").accesskit_node().toggled(), Some(Toggled::False));
+    harness.get_by_label("Yellow").click();
+    harness.run();
+    assert_eq!(*harness.state(), 14);
+}
+
+/// A model with an assembly inside an assembly, and a hidden part.
+fn sample_model() -> litor_model::Model {
+    use litor_model::{Model, Orientation, PartId, PartInstance, PartInstanceId, Placement, Pos, StepId, SubmodelId};
+    let mut model = Model::new();
+    let body = model.add_submodel("Body", Some(SubmodelId::ROOT));
+    let chest = model.add_submodel("Chest", Some(body));
+    for (id, sub, hidden) in [(1, SubmodelId::ROOT, false), (2, body, false), (3, chest, true)] {
+        model.insert(PartInstance {
+            id: PartInstanceId(id),
+            part: PartId(id as u16),
+            color: 4,
+            placement: Placement::Grid { pos: Pos::new(id as i32 * 20, 0, 0), orient: Orientation::IDENTITY },
+            step: StepId::FIRST,
+            submodel: sub,
+            hidden,
+            slot: None,
+        });
     }
+    model
+}
+
+#[test]
+fn the_structure_tab_is_a_tree_with_its_actions_and_a_footer() {
+    use litor_desktop::ui::structure::{self, StructureAction, TreeInput, TreeState};
+    struct State {
+        model: litor_model::Model,
+        tree: TreeState,
+        asked: Vec<StructureAction>,
+    }
+    let mut harness = themed().with_size(egui::vec2(280.0, 600.0)).build_ui_state(
+        |ui, s: &mut State| {
+            ui.set_max_width(280.0);
+            let input = TreeInput {
+                model: &s.model,
+                name: &|p| format!("Brick {}", p.0),
+                selected: &|_| false,
+                active: None,
+                isolate: false,
+                has_selection: false,
+            };
+            if let Some(a) = structure::structure(ui, &mut s.tree, &input) {
+                s.asked.push(a);
+            }
+            if let Some(a) = structure::footer(ui, &s.model) {
+                s.asked.push(a);
+            }
+        },
+        State { model: sample_model(), tree: TreeState::default(), asked: Vec::new() },
+    );
+    harness.run();
+    // The Model row's actions, each named.
+    for wanted in ["New submodel", "Make submodel", "More"] {
+        assert!(harness.query_by_label(wanted).is_some(), "no {wanted}");
+    }
+    // The tree: the model open, its submodel folded, its own part under it.
+    assert_eq!(harness.query_all_by_label("Model").count(), 2, "the Model row, and the model at the root of the tree");
+    for wanted in ["Body", "Brick 1"] {
+        assert!(harness.query_by_label(wanted).is_some(), "the tree has no {wanted}");
+    }
+    assert!(harness.query_by_label("Chest").is_none(), "a folded submodel hides what is inside it");
+    // Nothing hidden is lost: the footer counts it and offers the way back.
+    assert!(harness.query_by_label("2 submodels · 1 hidden").is_some());
+
+    harness.get_by_label("Body").click();
+    harness.run();
+    assert!(harness.state().asked.iter().any(|a| matches!(a, StructureAction::Focus(_))), "clicking a submodel focuses it");
+    let body = harness.state().model.submodels().iter().find(|s| s.name == "Body").map(|s| s.id).unwrap();
+    harness.state_mut().tree.expanded.insert(body);
+    harness.run();
+    assert!(harness.query_by_label("Chest").is_some(), "an open submodel shows what is inside it");
 }
 
 #[test]

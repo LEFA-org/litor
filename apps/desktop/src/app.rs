@@ -526,6 +526,9 @@ pub struct LitorApp {
     uploaded_tab: Option<Tab>,
     /// Shots being rendered one per frame.
     batch: Option<p1photo::Batch>,
+    /// What PHOTO keeps beside the shots: when each image was made, the
+    /// thumbnails, the renders that finished.
+    photo: p1photo::PhotoState,
     /// The rig, poses and shots as JSON at the last save, to tell whether
     /// the next one changed them.
     last_side_digest: Option<(String, String, String)>,
@@ -737,6 +740,7 @@ impl LitorApp {
             stage: litor_photo::stage::Stage::default(),
             uploaded_tab: None,
             batch: None,
+            photo: p1photo::PhotoState::default(),
             last_side_digest: None,
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
@@ -2218,7 +2222,7 @@ impl LitorApp {
         // frame is whatever shape the chosen aspect ratio asks for, centred,
         // with the rest of the viewport dimmed away.
         let frame = if self.tab.is_photo() {
-            photo::frame_rect(rect, self.scene.aspect)
+            photo::frame_rect(photo::frame_area(rect), self.scene.aspect)
         } else {
             rect
         };
@@ -2277,6 +2281,7 @@ impl LitorApp {
         if self.tab.is_photo() {
             photo::paint_letterbox(ui.painter(), rect, frame);
             photo::paint_guides(ui.painter(), frame, &self.scene);
+            self.photo_overlay(ui, frame);
         }
         // Off unless View › Mouse hints asks for it: the tools say what a
         // click does, and a sentence always under the model is clutter.
@@ -4045,40 +4050,43 @@ impl LitorApp {
         self.analyze_result(ui);
     }
 
-    /// PHOTO's inspector.
+    /// PHOTO's right dock: the shot, in Camera, Look and Output.
     fn photo_dock(&mut self, ui: &mut egui::Ui) {
+        self.photo_sync(ui.ctx());
+        let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
         let status = self.export_status.clone();
-        let action = Self::dock_section(ui, |ui| {
-            photo::inspector(
-                ui,
-                &self.chrome,
-                &mut self.scene,
-                &mut self.photo_draft,
-                &status,
-                &mut self.stage,
-                &mut self.settings.photo,
-            )
-        });
+        let action = photo::inspector(
+            ui,
+            &mut photo::Docks {
+                scene: &mut self.scene,
+                stage: &mut self.stage,
+                draft: &mut self.photo_draft,
+                settings: &mut self.settings.photo,
+                shots: &self.shots,
+                poses: &poses,
+                status: &status,
+            },
+        );
         self.photo_action(action);
     }
 
-    /// PHOTO's context panel: the shots and the stage.
+    /// PHOTO's left dock: the stage and the shots.
     fn photo_context(&mut self, ui: &mut egui::Ui) {
-        self.dock_title(ui, Tab::Photo.title());
+        self.photo_sync(ui.ctx());
         let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
-        let progress = self.batch_progress();
-        let action = Self::dock_section(ui, |ui| {
-            photo::context(
-                ui,
-                &self.chrome,
-                &mut self.photo_draft,
-                &self.shots,
-                &mut self.stage,
-                &poses,
-                &mut self.settings.photo,
-                progress,
-            )
-        });
+        let status = self.export_status.clone();
+        let action = photo::context(
+            ui,
+            &mut photo::Docks {
+                scene: &mut self.scene,
+                stage: &mut self.stage,
+                draft: &mut self.photo_draft,
+                settings: &mut self.settings.photo,
+                shots: &self.shots,
+                poses: &poses,
+                status: &status,
+            },
+        );
         self.photo_action(action);
     }
 
@@ -4111,12 +4119,25 @@ impl LitorApp {
             && !self.camera_locked()
         {
             self.apply_camera_preset(preset);
+            // The chip stays lit while the camera is still where it put it.
+            self.photo_draft.framing = Some((preset, self.camera.to_photo_camera()));
         }
         if action.export {
-            self.take_photo();
+            self.take_shot_photo();
+        }
+        if action.update_shot {
+            self.update_shot();
+        }
+        if action.pick_folder {
+            self.pick_photo_folder();
+        }
+        if let Some((from, to)) = action.reorder {
+            self.move_shot(from, to);
         }
         if let Some(shot) = action.shot {
+            self.before_shot_action(shot);
             self.shot_action(shot);
+            self.after_shot_action(shot);
         }
     }
 

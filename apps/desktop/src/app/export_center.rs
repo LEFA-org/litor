@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use super::LitorApp;
 use super::command::Command;
 use super::shell::BottomTab;
+use crate::i18n::{plural, t, tf};
 use crate::ui::export::{self as view, ExportAction, ExportForm, ExportView, Kind, Progress};
 
 /// Everything the dialog keeps while the app runs.
@@ -48,7 +49,7 @@ impl LitorApp {
         self.document
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or_else(|| "Untitled".to_owned(), |n| n.to_string_lossy().into_owned())
+            .map_or_else(|| t("Untitled").to_owned(), |n| n.to_string_lossy().into_owned())
     }
 
     /// Beside the project, or in the folder Preferences names.
@@ -128,9 +129,9 @@ impl LitorApp {
         }
         let estimate = self.export_estimate();
         let under = if self.doc_revision_saved > 0 {
-            format!("{} · rev {}", self.export_name(), self.doc_revision_saved)
+            tf("{name} · rev {rev}", &[("name", &self.export_name()), ("rev", &self.doc_revision_saved)])
         } else {
-            format!("{} · not saved yet", self.export_name())
+            tf("{name} · not saved yet", &[("name", &self.export_name())])
         };
         let result_name = Path::new(&self.export.form.path)
             .file_name()
@@ -138,11 +139,11 @@ impl LitorApp {
         let mut detail = format!(
             "{} · {} · {}",
             view::size_words(estimate.bytes),
-            crate::ui::dialogs::plural(estimate.parts, "part", "parts"),
-            crate::ui::dialogs::plural(estimate.steps, "step", "steps")
+            plural(estimate.parts, "{n} part", "{n} parts"),
+            plural(estimate.steps, "{n} step", "{n} steps")
         );
         if self.export.form.kind == Kind::LitorCopy {
-            detail.push_str(" · rig, poses and shots");
+            detail.push_str(t(" · rig, poses and shots"));
         }
         let progress = self.export.progress.clone();
         let mut form = self.export.form.clone();
@@ -178,7 +179,7 @@ impl LitorApp {
             .add_filter(ext, &[ext])
             .set_directory(folder)
             .set_file_name(file)
-            .set_title("Export to")
+            .set_title(t("Export to"))
             .save_file();
         if let Some(path) = picked {
             self.export.form.path = path.display().to_string();
@@ -200,11 +201,14 @@ impl LitorApp {
         self.export.progress = match self.write_export(&form, &path) {
             Ok(bytes) => {
                 let file = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                self.status = format!("Exported {} · {} · nothing was uploaded.", path.display(), view::size_words(bytes));
+                self.status = tf(
+                    "Exported {path} · {size} · nothing was uploaded.",
+                    &[("path", &path.display()), ("size", &view::size_words(bytes))],
+                );
                 Progress::Done { file, bytes }
             }
             Err(why) => {
-                self.status = format!("Export failed — {why}");
+                self.status = tf("Export failed — {e}", &[("e", &why)]);
                 Progress::Failed(why)
             }
         };
@@ -212,12 +216,12 @@ impl LitorApp {
 
     fn write_export(&self, form: &ExportForm, path: &Path) -> Result<u64, String> {
         if form.path.trim().is_empty() {
-            return Err("choose where to save it first".into());
+            return Err(t("choose where to save it first").into());
         }
         if form.kind == Kind::LitorCopy && self.document.as_deref() == Some(path) {
-            return Err("that is the open project · choose another name for the copy".into());
+            return Err(t("that is the open project · choose another name for the copy").into());
         }
-        let bytes = self.export_bytes(form).ok_or_else(|| "this kind writes no file".to_owned())?;
+        let bytes = self.export_bytes(form).ok_or_else(|| t("this kind writes no file").to_owned())?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }

@@ -11,6 +11,7 @@
 use egui::{Margin, RichText, Sense, Stroke, Ui, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::dialogs::{self, Frame};
 use crate::ui::kit::{self, Tip};
@@ -40,21 +41,21 @@ impl Kind {
         match self {
             Self::Ldr => ".ldr",
             Self::Mpd => ".mpd",
-            Self::LitorCopy => ".litor copy",
-            Self::Shots => "Shots · PNG / WebP",
-            Self::PartsCsv => "Parts list CSV · later",
-            Self::BrickLinkXml => "BrickLink XML · later",
-            Self::ViewerPackage => "Viewer package · later",
+            Self::LitorCopy => t(".litor copy"),
+            Self::Shots => t("Shots · PNG / WebP"),
+            Self::PartsCsv => t("Parts list CSV · later"),
+            Self::BrickLinkXml => t("BrickLink XML · later"),
+            Self::ViewerPackage => t("Viewer package · later"),
         }
     }
 
     /// Why it cannot be chosen yet, for the kinds that cannot.
     pub fn later(self) -> Option<&'static str> {
         match self {
-            Self::PartsCsv => Some("A parts list with quantities and colours is planned, not built yet"),
-            Self::BrickLinkXml => Some("A wanted list for BrickLink is planned, not built yet"),
+            Self::PartsCsv => Some(t("A parts list with quantities and colours is planned, not built yet")),
+            Self::BrickLinkXml => Some(t("A wanted list for BrickLink is planned, not built yet")),
             Self::ViewerPackage => {
-                Some("The public viewer package is its own export, and comes with LEFA, which is not connected yet")
+                Some(t("The public viewer package is its own export, and comes with LEFA, which is not connected yet"))
             }
             _ => None,
         }
@@ -63,32 +64,32 @@ impl Kind {
     /// The heading over the right side.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Ldr => "LDraw model (.ldr)",
-            Self::Mpd => "LDraw multi-part model (.mpd)",
-            Self::LitorCopy => "Litor project copy (.litor)",
-            Self::Shots => "Shots · PNG / WebP",
-            Self::PartsCsv => "Parts list CSV",
+            Self::Ldr => t("LDraw model (.ldr)"),
+            Self::Mpd => t("LDraw multi-part model (.mpd)"),
+            Self::LitorCopy => t("Litor project copy (.litor)"),
+            Self::Shots => t("Shots · PNG / WebP"),
+            Self::PartsCsv => t("Parts list CSV"),
             Self::BrickLinkXml => "BrickLink XML",
-            Self::ViewerPackage => "Viewer package",
+            Self::ViewerPackage => t("Viewer package"),
         }
     }
 
     /// One line under the heading: what the file is, and what it leaves out.
     pub fn about(self) -> &'static str {
         match self {
-            Self::Ldr => "One file other LDraw tools can open. Rig, poses and shots are Litor data and are not included.",
-            Self::Mpd => {
-                "One file with a section per submodel, the way Studio and LDraw editors nest them. \
-                 Rig, poses and shots are not included."
+            Self::Ldr => {
+                t("One file other LDraw tools can open. Rig, poses and shots are Litor data and are not included.")
             }
-            Self::LitorCopy => {
-                "The whole project as it is now, with rig, poses and shots. The open project stays \
-                 where it is and keeps its history."
-            }
+            Self::Mpd => t(
+                "One file with a section per submodel, the way Studio and LDraw editors nest them. Rig, poses and shots are not included.",
+            ),
+            Self::LitorCopy => t(
+                "The whole project as it is now, with rig, poses and shots. The open project stays where it is and keeps its history.",
+            ),
             Self::Shots => {
-                "Saved shots, rendered by PHOTO's render queue at the format and size PHOTO's Output sets."
+                t("Saved shots, rendered by PHOTO's render queue at the format and size PHOTO's Output sets.")
             }
-            Self::PartsCsv | Self::BrickLinkXml | Self::ViewerPackage => "Not built yet.",
+            Self::PartsCsv | Self::BrickLinkXml | Self::ViewerPackage => t("Not built yet."),
         }
     }
 
@@ -191,9 +192,9 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
             id: "litor.export",
             width: 960.0,
             icon: None,
-            title: "Export",
+            title: t("Export"),
             under: Some(view.under),
-            note: Some(NOT_PUBLIC),
+            note: Some(t(NOT_PUBLIC)),
             close: true,
         },
         |ui| {
@@ -217,7 +218,7 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
         },
         |ui| {
             let enabled = can_export(kind, view);
-            let label = if kind == Kind::Shots { "Send to render queue" } else { "Export" };
+            let label = if kind == Kind::Shots { t("Send to render queue") } else { t("Export") };
             let button = ultima_egui::Button::new(label)
                 .primary()
                 .leading_icon(lucide::DOWNLOAD)
@@ -225,7 +226,7 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
             if ui.add_enabled(enabled, button).disabled_tip(blocked_reason(kind, view)).clicked() {
                 action = Some(ExportAction::Export);
             }
-            if ui.add(ultima_egui::Button::new("Cancel").ghost().size(ultima_egui::Size::Sm)).clicked() {
+            if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                 action = Some(ExportAction::Close);
             }
         },
@@ -251,8 +252,8 @@ pub fn can_export(kind: Kind, view: &ExportView<'_>) -> bool {
 
 fn blocked_reason(kind: Kind, view: &ExportView<'_>) -> &'static str {
     match kind {
-        Kind::Shots if view.shots == 0 => "Save a shot in PHOTO first",
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy => "There are no parts to export",
+        Kind::Shots if view.shots == 0 => t("Save a shot in PHOTO first"),
+        Kind::Ldr | Kind::Mpd | Kind::LitorCopy => t("There are no parts to export"),
         _ => kind.later().unwrap_or_default(),
     }
 }
@@ -269,7 +270,7 @@ fn kind_list(ui: &mut Ui, form: &mut ExportForm) {
     column.spacing_mut().item_spacing.y = theme::space::XS;
     for (group, kinds) in Kind::GROUPS {
         column.add_space(theme::space::XS);
-        column.label(RichText::new(group).size(theme::text::LABEL).color(theme::INK_MUTED));
+        column.label(RichText::new(t(group)).size(theme::text::LABEL).color(theme::INK_MUTED));
         for kind in kinds {
             let on = form.kind == *kind;
             let later = kind.later();
@@ -315,19 +316,19 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
         _ => return,
     }
 
-    field_row(ui, "Save to", |ui| {
+    field_row(ui, t("Save to"), |ui| {
         let browse_w = 96.0;
         let field_w = ui.available_width() - browse_w - theme::space::MD;
         // The home folder as `~`, the way the import dialog shows a path.
         let home = std::env::var("HOME").ok();
         path_field(ui, field_w, &crate::ui::home::short_path(&form.path, home.as_deref()));
-        if ui.add(ultima_egui::Button::new("Choose…").secondary().size(ultima_egui::Size::Sm)).clicked() {
+        if ui.add(ultima_egui::Button::new(t("Choose…")).secondary().size(ultima_egui::Size::Sm)).clicked() {
             *asked = Some(ExportAction::Browse);
         }
     });
 
     if form.kind.is_ldraw() {
-        field_row(ui, "Submodels", |ui| {
+        field_row(ui, t("Submodels"), |ui| {
             ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
                 ui.push_id("litor.export.submodels", |ui| {
                     if form.kind == Kind::Ldr {
@@ -335,7 +336,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
                         // what an .mpd is for.
                         let mut keep = false;
                         theme::segmented(ui, &mut keep, &[false, true], |k| {
-                            if k { "Keep as .mpd" } else { "Flatten into one file" }
+                            if k { t("Keep as .mpd") } else { t("Flatten into one file") }
                         });
                         if keep {
                             form.kind = Kind::Mpd;
@@ -344,21 +345,23 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
                         }
                     } else {
                         theme::segmented(ui, &mut form.mpd_flatten, &[false, true], |f| {
-                            if f { "Flatten into one file" } else { "Keep as submodels" }
+                            if f { t("Flatten into one file") } else { t("Keep as submodels") }
                         });
                     }
                 });
             });
         });
-        field_row(ui, "Steps", |ui| {
+        field_row(ui, t("Steps"), |ui| {
             ui.allocate_ui(vec2(220.0, theme::metric::ROW + 6.0), |ui| {
                 ui.push_id("litor.export.steps", |ui| {
-                    theme::segmented(ui, &mut form.steps, &[true, false], |s| if s { "Write STEP lines" } else { "Ignore" });
+                    theme::segmented(ui, &mut form.steps, &[true, false], |s| {
+                        if s { t("Write STEP lines") } else { t("Ignore") }
+                    });
                 });
             });
         });
-        field_row(ui, "Coordinates", |ui| {
-            static_field(ui, "LDraw (-Y up, LDU) · as the format expects");
+        field_row(ui, t("Coordinates"), |ui| {
+            static_field(ui, t("LDraw (-Y up, LDU) · as the format expects"));
         });
         if view.placeholders > 0 {
             placeholder_note(ui, form, view.placeholders);
@@ -366,7 +369,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     }
 
     ui.add_space(theme::space::XS);
-    ui.label(muted("You will get"));
+    ui.label(muted(t("You will get")));
     result_line(ui, view.result_name, view.result_detail);
     progress(ui, view.progress);
 }
@@ -374,16 +377,14 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
 /// Media: the shots, handed to PHOTO.
 fn shots(ui: &mut Ui, view: &ExportView<'_>) {
     let what = match view.shots {
-        0 => "No saved shots yet. Frame a picture in PHOTO and capture it first.".to_owned(),
-        1 => "1 saved shot goes to the render queue.".to_owned(),
-        n => format!("{} saved shots go to the render queue.", crate::ui::thousands(n as u64)),
+        0 => t("No saved shots yet. Frame a picture in PHOTO and capture it first.").to_owned(),
+        n => plural(n, "{n} saved shot goes to the render queue.", "{n} saved shots go to the render queue."),
     };
     ui.add(egui::Label::new(RichText::new(what).size(theme::text::BODY).color(theme::INK)).wrap());
     ui.add(
-        egui::Label::new(muted(
-            "Shots ticked in PHOTO are rendered; with none ticked, every shot is. The queue shows each \
-             render, and the files go where PHOTO's Output says.",
-        ))
+        egui::Label::new(muted(t(
+            "Shots ticked in PHOTO are rendered; with none ticked, every shot is. The queue shows each render, and the files go where PHOTO's Output says.",
+        )))
         .wrap(),
     );
 }
@@ -429,7 +430,7 @@ fn static_field(ui: &mut Ui, text: &str) {
     ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
     let galley = theme::fitted(ui, text, rect.width() - 2.0 * theme::space::XL, theme::INK);
     ui.painter().galley(egui::pos2(rect.left() + theme::space::XL, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
-    response.on_hover_text("LDraw has one coordinate system; Litor converts to it on the way out.");
+    response.on_hover_text(t("LDraw has one coordinate system; Litor converts to it on the way out."));
 }
 
 /// The parts no library here has: written by number, or left out.
@@ -448,16 +449,16 @@ fn placeholder_note(ui: &mut Ui, form: &mut ExportForm, count: usize) {
         ui.vertical(|ui| {
             ui.set_width(ui.available_width() - toggle_w);
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
-            let title = dialogs::plural(count, "placeholder part", "placeholder parts");
+            let title = plural(count, "{n} placeholder part", "{n} placeholder parts");
             ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
             let detail = if form.leave_out_placeholders {
-                "Left out of this file. The project keeps them."
+                t("Left out of this file. The project keeps them.")
             } else {
-                "Written with their original part numbers so other tools can find them. Choose Leave out to drop them."
+                t("Written with their original part numbers so other tools can find them. Choose Leave out to drop them.")
             };
             ui.add(egui::Label::new(muted(detail)).wrap());
         });
-        kit::checkbox(ui, &mut form.leave_out_placeholders, "Leave out");
+        kit::checkbox(ui, &mut form.leave_out_placeholders, t("Leave out"));
     });
 }
 
@@ -481,9 +482,13 @@ fn result_line(ui: &mut Ui, name: &str, detail: &str) {
 
 fn progress(ui: &mut Ui, progress: &Progress) {
     let (fraction, words, ink) = match progress {
-        Progress::NotStarted => (0.0, "Not started".to_owned(), theme::INK_MUTED),
-        Progress::Done { file, bytes } => (1.0, format!("Written · {file} · {}", size_words(*bytes)), theme::INK_MUTED),
-        Progress::Failed(why) => (0.0, format!("Not written — {why}"), theme::BAD),
+        Progress::NotStarted => (0.0, t("Not started").to_owned(), theme::INK_MUTED),
+        Progress::Done { file, bytes } => (
+            1.0,
+            tf("Written · {file} · {size}", &[("file", &file), ("size", &size_words(*bytes))]),
+            theme::INK_MUTED,
+        ),
+        Progress::Failed(why) => (0.0, tf("Not written — {why}", &[("why", &why)]), theme::BAD),
     };
     kit::progress(ui, fraction);
     ui.label(RichText::new(words).size(theme::text::LABEL).color(ink));
@@ -494,11 +499,12 @@ pub fn size_words(bytes: u64) -> String {
     const KB: u64 = 1_024;
     const MB: u64 = 1_024 * 1_024;
     match bytes {
-        0..KB => format!("{bytes} bytes"),
-        KB..MB => format!("about {} KB", bytes.div_ceil(KB)),
+        0..KB => tf("{n} bytes", &[("n", &bytes)]),
+        KB..MB => tf("about {n} KB", &[("n", &bytes.div_ceil(KB))]),
         _ => {
             let mb = bytes as f64 / MB as f64;
-            if mb < 10.0 { format!("about {mb:.1} MB") } else { format!("about {mb:.0} MB") }
+            let n = if mb < 10.0 { format!("{mb:.1}") } else { format!("{mb:.0}") };
+            tf("about {n} MB", &[("n", &n)])
         }
     }
 }

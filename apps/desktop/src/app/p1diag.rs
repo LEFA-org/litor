@@ -2,6 +2,7 @@
 //! app cost, what is on the GPU, and a report to copy — the app side of
 //! `crate::diagnostics`.
 
+use crate::i18n::{t, tf};
 use crate::ui::kit::{self, Tip};
 use egui::RichText;
 
@@ -102,7 +103,8 @@ impl LitorApp {
         // Opens over the right of the viewport, clear of the File menu and
         // the panels people reach for while reading it.
         let at = egui::pos2(ctx.content_rect().right() - 420.0 - 280.0, 90.0);
-        egui::Window::new("Diagnostics").open(&mut open).default_width(380.0).default_pos(at).show(ctx, |ui| {
+        let window = egui::Window::new(t("Diagnostics")).id(egui::Id::unique("litor.diagnostics"));
+        window.open(&mut open).default_width(380.0).default_pos(at).show(ctx, |ui| {
             frame_graph(ui, &samples);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (title, rows) in &report.sections {
@@ -115,22 +117,22 @@ impl LitorApp {
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                copy = kit::button(ui, "Copy report").tip("As text, to paste into an issue").clicked();
-                save = kit::button(ui, "Save report…").clicked();
-                reset = kit::button(ui, "Reset").tip("Forget the frames and timings so far").clicked();
+                copy = kit::button(ui, t("Copy report")).tip(t("As text, to paste into an issue")).clicked();
+                save = kit::button(ui, t("Save report…")).clicked();
+                reset = kit::button(ui, t("Reset")).tip(t("Forget the frames and timings so far")).clicked();
             });
         });
         self.diag.open = open;
         if copy {
             ctx.copy_text(report.to_text());
-            self.status = "Diagnostics report copied.".into();
+            self.status = t("Diagnostics report copied.").into();
         }
         if save
             && let Some(path) = rfd::FileDialog::new().set_file_name("litor-diagnostics.txt").save_file()
         {
             self.status = match std::fs::write(&path, report.to_text()) {
-                Ok(()) => format!("Diagnostics report saved to {}", path.display()),
-                Err(e) => format!("Diagnostics report not saved — {e}"),
+                Ok(()) => tf("Diagnostics report saved to {path}", &[("path", &path.display())]),
+                Err(e) => tf("Diagnostics report not saved — {e}", &[("e", &e)]),
             };
         }
         if reset {

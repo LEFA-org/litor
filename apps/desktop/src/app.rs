@@ -4248,11 +4248,13 @@ impl eframe::App for LitorApp {
         #[cfg(target_os = "macos")]
         {
             let zoom = f64::from(ui.ctx().zoom_factor());
-            crate::macos::place_traffic_lights(
+            let end = crate::macos::place_traffic_lights(
                 frame,
                 f64::from(shell::TRAFFIC_LIGHTS_INSET) * zoom,
                 f64::from(theme::metric::TOP_BAR) * zoom / 2.0,
             );
+            // Back in the bar's own points, for where the mark starts.
+            self.shell.lights_end = end.map(|x| (x / zoom) as f32);
         }
         #[cfg(not(target_os = "macos"))]
         let _ = frame;

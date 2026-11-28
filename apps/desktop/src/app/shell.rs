@@ -35,9 +35,12 @@ const LOGO_MARK: f32 = 16.0;
 /// Where the window's traffic lights start, from the left edge. They are
 /// centred on the bar's height by `crate::macos`.
 pub const TRAFFIC_LIGHTS_INSET: f32 = 20.0;
-/// What the traffic lights take up, with the gap after them: three 14 pt
-/// buttons, AppKit's 23 pt apart, then 16 pt of air before the mark.
-const TRAFFIC_LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_INSET + 2.0 * 23.0 + 14.0 + 16.0;
+/// The air between the last traffic light and the mark.
+const AFTER_TRAFFIC_LIGHTS: f32 = 16.0;
+/// Where the mark starts when the lights could not be measured (the first
+/// frame, full screen): three 14 pt buttons 23 pt apart, as macOS has drawn
+/// them so far, then the same air.
+const TRAFFIC_LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_INSET + 2.0 * 23.0 + 14.0 + AFTER_TRAFFIC_LIGHTS;
 /// One workspace in the rail: the mark over its name.
 const RAIL_ITEM: Vec2 = vec2(48.0, 48.0);
 /// The bottom panel when it is open, before anyone drags it.
@@ -134,6 +137,10 @@ pub struct Shell {
     collisions: usize,
     /// How many findings the status bar showed this frame.
     findings: usize,
+    /// Where the window's last traffic light ends, in the bar's points, as
+    /// `crate::macos` measured it this frame. `None` where nothing was
+    /// measured: not macOS, full screen, a headless run.
+    pub(super) lights_end: Option<f32>,
 }
 
 impl Default for Shell {
@@ -145,6 +152,7 @@ impl Default for Shell {
             stable: (u64::MAX, Instant::now()),
             collisions: 0,
             findings: 0,
+            lights_end: None,
         }
     }
 }
@@ -618,7 +626,14 @@ impl LitorApp {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
             // The native macOS traffic lights occupy this part of the
             // integrated titlebar. Keep the mark and menus clear of them.
-            ui.add_space(if cfg!(target_os = "macos") { TRAFFIC_LIGHTS_ROOM } else { theme::space::XL });
+            // Measured where it can be: the last light's real right edge, so the
+            // gap holds whatever size and spacing this macOS gives them.
+            let room = match self.shell.lights_end {
+                Some(end) => end + AFTER_TRAFFIC_LIGHTS,
+                None if cfg!(target_os = "macos") => TRAFFIC_LIGHTS_ROOM,
+                None => theme::space::XL,
+            };
+            ui.add_space(room);
             self.mark(ui);
             ui.add_space(theme::space::SM);
             self.menu_bar(ui);

@@ -20,25 +20,28 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 /// Centre the traffic lights on `centre_y` points from the window's top,
 /// the first one's left edge `inset_x` points from its left.
 ///
-/// Does nothing off macOS's own windows (headless runs, tests) and in full
-/// screen, where the system shows the buttons in its own bar.
-pub fn place_traffic_lights(window: &impl HasWindowHandle, inset_x: f64, centre_y: f64) {
-    let Ok(handle) = window.window_handle() else { return };
-    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return };
+/// Returns where the last button ends, in points from the window's left
+/// edge, so the bar can start its own marks just after it whatever size
+/// and spacing this macOS gives the buttons. `None` off macOS's own windows
+/// (headless runs, tests) and in full screen, where the system shows the
+/// buttons in its own bar and nothing is moved.
+pub fn place_traffic_lights(window: &impl HasWindowHandle, inset_x: f64, centre_y: f64) -> Option<f64> {
+    let handle = window.window_handle().ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return None };
     // SAFETY: an AppKit window handle's `ns_view` is the live content view,
     // and eframe calls the app on the main thread, where AppKit wants it.
     let view: &NSView = unsafe { appkit.ns_view.cast().as_ref() };
-    let Some(window) = view.window() else { return };
+    let window = view.window()?;
     if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
-        return;
+        return None;
     }
     let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
         .map(|kind| window.standardWindowButton(kind));
-    let [Some(close), Some(minimise), Some(zoom)] = buttons else { return };
+    let [Some(close), Some(minimise), Some(zoom)] = buttons else { return None };
     // The buttons sit in the title bar view, inside its container: the
     // container's height is what sets how far down they are.
     // SAFETY: plain view-hierarchy reads on the main thread.
-    let Some(container) = (unsafe { close.superview().and_then(|bar| bar.superview()) }) else { return };
+    let container = unsafe { close.superview().and_then(|bar| bar.superview()) }?;
 
     let button_height = close.frame().size.height;
     let height = (centre_y + button_height / 2.0).round();
@@ -62,4 +65,6 @@ pub fn place_traffic_lights(window: &impl HasWindowHandle, inset_x: f64, centre_
             button.setFrameOrigin(NSPoint::new(x, y));
         }
     }
+    let last = zoom.frame();
+    Some(last.origin.x + last.size.width)
 }

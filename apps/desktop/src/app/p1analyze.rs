@@ -23,6 +23,7 @@ use litor_render::LineVertex;
 
 use super::shell::{Finding, Look};
 use super::{LitorApp, Tab};
+use crate::i18n::{lower, plural, t, tf};
 use crate::theme;
 use crate::ui::analyze::{
     self as view, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, Measure, NavRow,
@@ -71,11 +72,11 @@ impl Weights {
     pub fn confidence(&self) -> &'static str {
         let all = (self.parts + self.absent).max(1) as f32;
         if self.left_out() == 0 && self.estimated == 0 {
-            "High confidence"
+            t("High confidence")
         } else if self.left_out() == 0 && (self.estimated as f32) / all <= 0.5 {
-            "Medium confidence"
+            t("Medium confidence")
         } else {
-            "Low confidence"
+            t("Low confidence")
         }
     }
 
@@ -85,13 +86,13 @@ impl Weights {
         if self.measured > 0 {
             out.push(Basis::new(
                 BasisKind::Measured,
-                format!("{} parts with a measured or listed weight", thousands(self.measured as u64)),
+                tf("{n} parts with a measured or listed weight", &[("n", &thousands(self.measured as u64))]),
             ));
         }
         if self.estimated > 0 {
             out.push(Basis::new(
                 BasisKind::Estimated,
-                format!("{} parts weighed by estimate from size", thousands(self.estimated as u64)),
+                tf("{n} parts weighed by estimate from size", &[("n", &thousands(self.estimated as u64))]),
             ));
         }
         if self.left_out() > 0 {
@@ -101,8 +102,12 @@ impl Weights {
     }
 
     fn missing_line(&self) -> String {
-        let kinds = if self.missing_kinds > 0 { format!(" ({} kinds)", self.missing_kinds) } else { String::new() };
-        format!("{} parts with no weight data{kinds} · left out", thousands(self.left_out() as u64))
+        let n = thousands(self.left_out() as u64);
+        if self.missing_kinds > 0 {
+            tf("{n} parts with no weight data ({kinds} kinds) · left out", &[("n", &n), ("kinds", &self.missing_kinds)])
+        } else {
+            tf("{n} parts with no weight data · left out", &[("n", &n)])
+        }
     }
 }
 
@@ -149,10 +154,6 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{} {many}", thousands(n as u64)) }
-}
-
 /// A theme colour at an alpha, as the overlay's lines take it.
 fn rgba(colour: Color32, alpha: f32) -> [f32; 4] {
     let [r, g, b, _] = colour.to_normalized_gamma_f32();
@@ -197,7 +198,7 @@ impl LitorApp {
             self.workspace.analyze_posed_with(&self.catalog, &view, &joined)
         };
         let reports = litor_build::stability::compare(model, &self.rig, &self.poses, &weigh);
-        self.status = format!("Weighed {} pose(s).", reports.len().saturating_sub(1));
+        self.status = plural(reports.len().saturating_sub(1), "Weighed {n} pose.", "Weighed {n} poses.");
         self.pose_reports = Some((self.workspace.revision(), reports));
         self.analyze.compared = unix_now();
     }
@@ -224,7 +225,7 @@ impl LitorApp {
 
     /// "Rev 16": the model revision every number here belongs to.
     pub(super) fn analyze_rev(&self) -> String {
-        format!("Rev {}", thousands(self.workspace.revision()))
+        tf("Rev {n}", &[("n", &thousands(self.workspace.revision()))])
     }
 
     /// The pose the numbers belong to, and its index when it is a saved one.
@@ -233,7 +234,7 @@ impl LitorApp {
     /// answer is kept until the pose, the rig or the saved poses change.
     fn analyze_pose(&self) -> (String, Option<usize>) {
         if self.pose.is_empty() {
-            return ("As built".to_owned(), None);
+            return (t("As built").to_owned(), None);
         }
         let sum: f32 = self.pose.turned_joints().map(|(_, a)| a[0] + a[1] * 3.0 + a[2] * 7.0).sum();
         let names: usize = self.poses.poses.iter().map(|p| p.name.len() + 1).sum();
@@ -247,7 +248,7 @@ impl LitorApp {
             .find(|&i| self.poses.load(i, &self.rig).is_some_and(|(pose, _)| pose == self.pose));
         let (name, index) = match saved {
             Some(i) => (self.poses.poses[i].name.clone(), Some(i)),
-            None => ("Unsaved pose".to_owned(), None),
+            None => (t("Unsaved pose").to_owned(), None),
         };
         *self.analyze.pose.borrow_mut() = Some((key, name.clone(), index));
         (name, index)
@@ -255,7 +256,10 @@ impl LitorApp {
 
     /// The tab row's line: "All results: rev 16 · Takeoff".
     pub(super) fn analyze_summary(&self) -> String {
-        format!("All results: rev {} · {}", thousands(self.workspace.revision()), self.analyze_pose().0)
+        tf(
+            "All results: rev {n} · {pose}",
+            &[("n", &thousands(self.workspace.revision())), ("pose", &self.analyze_pose().0)],
+        )
     }
 
     /// Where the weights come from, counted once per revision.
@@ -352,7 +356,7 @@ impl LitorApp {
         egui::Frame::NONE
             .inner_margin(egui::Margin { left: pad, right: pad, top: theme::space::XL as i8, bottom: 0 })
             .show(ui, |ui| {
-                ui.label(egui::RichText::new("Analyze").size(theme::text::TITLE).color(theme::INK));
+                ui.label(egui::RichText::new(t("Analyze")).size(theme::text::TITLE).color(theme::INK));
                 ui.add_space(theme::space::MD);
                 let context = self.analyze_context();
                 pick = view::context_box(ui, &context);
@@ -387,15 +391,15 @@ impl LitorApp {
 
     fn analyze_context(&self) -> Context {
         let rev = self.analyze_rev();
-        let mut models = vec![Choice::new(rev.clone(), true).hint("current")];
+        let mut models = vec![Choice::new(rev.clone(), true).hint(t("current"))];
         for record in self.build_log.iter().rev().take(REVISIONS_LISTED) {
             models.push(
-                Choice::new(format!("Open saved r{} as a copy", record.revision), false)
+                Choice::new(tf("Open saved r{n} as a copy", &[("n", &record.revision)]), false)
                     .hint(crate::ui::home::ago(unix_now(), record.at)),
             );
         }
         let (pose, saved) = self.analyze_pose();
-        let mut poses = vec![Choice::new("As built", self.pose.is_empty())];
+        let mut poses = vec![Choice::new(t("As built"), self.pose.is_empty())];
         for (index, named) in self.poses.poses.iter().enumerate() {
             poses.push(Choice::new(named.name.clone(), saved == Some(index)));
         }
@@ -433,17 +437,22 @@ impl LitorApp {
         let empty = a.part_count == 0;
         let known = weights.known_share() >= KNOWN_ENOUGH;
         let review = self.rig.review().review;
-        let not = |text: &str| text.to_owned();
+        let not = |text: &'static str| t(text).to_owned();
         Kind::ALL
             .iter()
             .map(|&kind| {
                 let (value, tone) = match kind {
                     _ if empty && kind != Kind::JointLoad => (not("Nothing built yet"), Tone::Neutral),
                     Kind::Connections => {
-                        let mut value = format!("{} joined", thousands(a.connections.len() as u64));
-                        if review > 0 {
-                            value.push_str(&format!(" · {} to review", thousands(review as u64)));
-                        }
+                        let joined = thousands(a.connections.len() as u64);
+                        let value = if review > 0 {
+                            tf(
+                                "{n} joined · {review} to review",
+                                &[("n", &joined), ("review", &thousands(review as u64))],
+                            )
+                        } else {
+                            tf("{n} joined", &[("n", &joined)])
+                        };
                         let tone = if review > 0 || !a.floating.is_empty() || a.groups.len() > 1 {
                             Tone::Warn
                         } else {
@@ -454,25 +463,25 @@ impl LitorApp {
                     Kind::Collision => match &collisions {
                         None => (not("Checking…"), Tone::Neutral),
                         Some(c) if c.is_empty() => (not("No overlaps"), Tone::Neutral),
-                        Some(c) => (plural(c.len(), "overlap", "overlaps"), Tone::Bad),
+                        Some(c) => (plural(c.len(), "{n} overlap", "{n} overlaps"), Tone::Bad),
                     },
                     Kind::Weight => {
                         let mut value = view::weight(a.total_weight_g, units.weight);
                         if weights.estimated > 0 || weights.left_out() > 0 {
-                            value.push_str(" · est.");
+                            value = tf("{weight} · est.", &[("weight", &value)]);
                         }
                         (value, Tone::Neutral)
                     }
                     Kind::CentreOfMass if !known => (not("Insufficient data"), Tone::Warn),
                     Kind::CentreOfMass => {
-                        (format!("{} up", view::length(a.centre_of_mass[1], units.length)), Tone::Neutral)
+                        (tf("{length} up", &[("length", &view::length(a.centre_of_mass[1], units.length))]), Tone::Neutral)
                     }
                     Kind::GroundContact if a.ground_contacts == 0 => (not("No ground contact"), Tone::Warn),
-                    Kind::GroundContact => (plural(a.ground_contacts, "contact", "contacts"), Tone::Neutral),
+                    Kind::GroundContact => (plural(a.ground_contacts, "{n} contact", "{n} contacts"), Tone::Neutral),
                     Kind::Stability if a.balance == Balance::Indeterminate || !known => {
                         (not("Insufficient data"), Tone::Warn)
                     }
-                    Kind::Stability => (a.balance.label().to_owned(), balance_tone(a.balance)),
+                    Kind::Stability => (t(a.balance.label()).to_owned(), balance_tone(a.balance)),
                     Kind::JointLoad => (not("Not analyzed"), Tone::Neutral),
                 };
                 NavRow { kind, value, tone }
@@ -504,25 +513,27 @@ impl LitorApp {
         let rev = self.analyze_rev();
         let (pose, _) = self.analyze_pose();
         let now = unix_now();
-        let when = |at: u64| format!("computed {}", crate::ui::home::ago(now, at));
+        let when = |at: u64| tf("computed {ago}", &[("ago", &crate::ui::home::ago(now, at))]);
         let mut meta = format!("{rev} · {pose} · {}", when(computed));
         let units = self.settings.analyze;
         let a = &self.analysis;
         let known = weights.known_share() >= KNOWN_ENOUGH;
         let nothing = Body::NotAnalyzed {
-            why: "Nothing built yet. Add parts in Build and every result here fills in.".to_owned(),
+            why: t("Nothing built yet. Add parts in Build and every result here fills in.").to_owned(),
             run: false,
         };
         let insufficient = || Body::Insufficient {
-            why: "Too much of the weight is unknown to place the centre of mass honestly.".to_owned(),
+            why: t("Too much of the weight is unknown to place the centre of mass honestly.").to_owned(),
             missing: vec![
                 Basis::new(BasisKind::Missing, weights.missing_line()),
                 Basis::new(
                     BasisKind::Assumption,
-                    format!(
-                        "Needs at least {:.0}% of parts weighed · now {:.0}%",
-                        KNOWN_ENOUGH * 100.0,
-                        (weights.known_share() * 100.0).floor()
+                    tf(
+                        "Needs at least {need}% of parts weighed · now {now}%",
+                        &[
+                            ("need", &format!("{:.0}", KNOWN_ENOUGH * 100.0)),
+                            ("now", &format!("{:.0}", (weights.known_share() * 100.0).floor())),
+                        ],
                     ),
                 ),
             ],
@@ -537,9 +548,10 @@ impl LitorApp {
 
         let body = match kind {
             Kind::JointLoad => Body::NotAnalyzed {
-                why: "Joint load needs how hard each joint grips, and no part library records that yet, \
-                      so there is nothing to run."
-                    .to_owned(),
+                why: t(
+                    "Joint load needs how hard each joint grips, and no part library records that yet, so there is nothing to run.",
+                )
+                .to_owned(),
                 run: false,
             },
             _ if a.part_count == 0 => nothing,
@@ -548,45 +560,49 @@ impl LitorApp {
                 let engaged: u32 = a.connections.iter().map(|c| c.count).sum();
                 let groups = a.groups.len();
                 let mut measured = vec![
-                    Measure::text("Joined pairs", thousands(a.connections.len() as u64)),
-                    Measure::text("Connectors engaged", thousands(u64::from(engaged))),
-                    Measure::text("Separate groups", thousands(groups.max(1) as u64)),
-                    Measure::text("Unsupported parts", thousands(a.floating.len() as u64)),
+                    Measure::text(t("Joined pairs"), thousands(a.connections.len() as u64)),
+                    Measure::text(t("Connectors engaged"), thousands(u64::from(engaged))),
+                    Measure::text(t("Separate groups"), thousands(groups.max(1) as u64)),
+                    Measure::text(t("Unsupported parts"), thousands(a.floating.len() as u64)),
                 ];
                 if review > 0 {
-                    measured.push(Measure::text("Joints to review", thousands(review as u64)));
+                    measured.push(Measure::text(t("Joints to review"), thousands(review as u64)));
                 }
                 let mut based_on = vec![Basis::new(
                     BasisKind::Assumption,
-                    "Joined means through connectors. Touching is contact, not a connection.",
+                    t("Joined means through connectors. Touching is contact, not a connection."),
                 )];
                 if a.free_parts > 0 {
                     based_on.push(Basis::new(
                         BasisKind::Missing,
-                        format!("{} parts not examined · imported, off the lattice", thousands(a.free_parts as u64)),
+                        tf("{n} parts not examined · imported, off the lattice", &[("n", &thousands(a.free_parts as u64))]),
                     ));
                 }
                 if a.posed_parts > 0 {
                     based_on.push(Basis::new(
                         BasisKind::Assumption,
-                        format!("{} parts moved by the pose", thousands(a.posed_parts as u64)),
+                        tf("{n} parts moved by the pose", &[("n", &thousands(a.posed_parts as u64))]),
                     ));
                 }
                 let problem = groups > 1 || !a.floating.is_empty();
                 let note = if groups > 1 {
-                    Some(format!(
-                        "The model is in {groups} separate groups; the largest holds {} parts.",
-                        thousands(a.groups.first().map_or(0, Vec::len) as u64)
+                    Some(tf(
+                        "The model is in {groups} separate groups; the largest holds {n} parts.",
+                        &[("groups", &groups), ("n", &thousands(a.groups.first().map_or(0, Vec::len) as u64))],
                     ))
                 } else if !a.floating.is_empty() {
-                    Some(format!("{} with nothing under them.", plural(a.floating.len(), "part", "parts")))
+                    Some(plural(a.floating.len(), "{n} part with nothing under it.", "{n} parts with nothing under them."))
                 } else if review > 0 {
-                    Some(format!("{} the rig is not sure of. Review them before trusting a pose.", plural(review, "joint", "joints")))
+                    Some(plural(
+                        review,
+                        "{n} joint the rig is not sure of. Review it before trusting a pose.",
+                        "{n} joints the rig is not sure of. Review them before trusting a pose.",
+                    ))
                 } else {
-                    Some("Every examined part is joined to the rest.".to_owned())
+                    Some(t("Every examined part is joined to the rest.").to_owned())
                 };
                 Body::Ready(Ready {
-                    verdict: Value::Text(format!("{} joined", thousands(a.connections.len() as u64))),
+                    verdict: Value::Text(tf("{n} joined", &[("n", &thousands(a.connections.len() as u64))])),
                     tone: if problem { Tone::Warn } else { Tone::Neutral },
                     confidence: None,
                     measured,
@@ -597,17 +613,17 @@ impl LitorApp {
             }
             Kind::Collision => match collisions {
                 None => Body::Analyzing {
-                    step: "Checking for overlaps once the model sits still.".to_owned(),
+                    step: t("Checking for overlaps once the model sits still.").to_owned(),
                     progress: None,
                     cancel: false,
                 },
                 Some(found) => {
                     let at = self.analyze.collided.map_or(now, |(_, at)| at);
-                    meta = format!("{rev} · As built · {}", when(at));
+                    meta = format!("{rev} · {} · {}", t("As built"), when(at));
                     let deepest = found.iter().map(|c| c.depth).fold(0.0_f32, f32::max);
-                    let mut measured = vec![Measure::text("Overlapping pairs", thousands(found.len() as u64))];
+                    let mut measured = vec![Measure::text(t("Overlapping pairs"), thousands(found.len() as u64))];
                     if !found.is_empty() {
-                        measured.push(Measure::length("Deepest overlap", deepest, ""));
+                        measured.push(Measure::length(t("Deepest overlap"), deepest, ""));
                     }
                     let mut sorted = found.clone();
                     sorted.sort_by(|x, y| y.depth.total_cmp(&x.depth));
@@ -620,45 +636,48 @@ impl LitorApp {
                     }
                     Body::Ready(Ready {
                         verdict: Value::Text(if found.is_empty() {
-                            "No overlaps".to_owned()
+                            t("No overlaps").to_owned()
                         } else {
-                            plural(found.len(), "overlap", "overlaps")
+                            plural(found.len(), "{n} overlap", "{n} overlaps")
                         }),
                         tone: if found.is_empty() { Tone::Neutral } else { Tone::Bad },
                         confidence: None,
                         measured,
                         based_on: vec![
-                            Basis::new(BasisKind::Assumption, "Checked on simplified shapes; treat small overlaps as approximate"),
-                            Basis::new(BasisKind::Assumption, "The model as built, before the pose"),
+                            Basis::new(
+                                BasisKind::Assumption,
+                                t("Checked on simplified shapes; treat small overlaps as approximate"),
+                            ),
+                            Basis::new(BasisKind::Assumption, t("The model as built, before the pose")),
                         ],
                         note: (!found.is_empty())
-                            .then(|| "Overlapping parts do not hold each other; they could not be built this way.".to_owned()),
+                            .then(|| t("Overlapping parts do not hold each other; they could not be built this way.").to_owned()),
                         shown: self.settings.viewport.show_collisions,
                     })
                 }
             },
             Kind::Weight => {
                 let mut measured = vec![
-                    Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)),
-                    Measure::text("Parts", thousands(a.part_count as u64)),
-                    Measure::text("Part and colour pairs", thousands(a.distinct_batches as u64)),
+                    Measure::text(t("Total weight"), view::weight(a.total_weight_g, units.weight)),
+                    Measure::text(t("Parts"), thousands(a.part_count as u64)),
+                    Measure::text(t("Part and colour pairs"), thousands(a.distinct_batches as u64)),
                 ];
                 if let Some((min, max)) = self.model_bounds {
                     let size = max - min;
                     let span = |ldu: f32| view::length(ldu, units.length);
-                    measured.push(Measure::text("Size", format!("{} × {} × {}", span(size.x), span(size.z), span(size.y))));
+                    measured.push(Measure::text(t("Size"), format!("{} × {} × {}", span(size.x), span(size.z), span(size.y))));
                 }
                 let total: f32 = self.bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
                 if self.bodies.len() > 1 {
                     for body in self.bodies.iter().take(3) {
                         measured.push(Measure::text(
-                            format!("{} · {} parts", body.name, body.parts),
+                            tf("{name} · {n} parts", &[("name", &body.name), ("n", &body.parts)]),
                             format!("{} · {:.0}%", view::weight(body.mass_g, units.weight), body.mass_g / total * 100.0),
                         ));
                     }
                 }
                 let note = (weights.estimated > 0)
-                    .then(|| "An estimated weight comes from the part's size and its category's density.".to_owned());
+                    .then(|| t("An estimated weight comes from the part's size and its category's density.").to_owned());
                 Body::Ready(Ready {
                     verdict: Value::Text(view::weight(a.total_weight_g, units.weight)),
                     tone: Tone::Neutral,
@@ -673,31 +692,31 @@ impl LitorApp {
             Kind::CentreOfMass => {
                 let com = a.centre_of_mass;
                 let mut measured = vec![
-                    Measure::length("Height above ground", com[1], ""),
-                    Measure::signed("Across (x)", com[0], ""),
-                    Measure::signed("Depth (z)", com[2], ""),
-                    Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)),
+                    Measure::length(t("Height above ground"), com[1], ""),
+                    Measure::signed(t("Across (x)"), com[0], ""),
+                    Measure::signed(t("Depth (z)"), com[2], ""),
+                    Measure::text(t("Total weight"), view::weight(a.total_weight_g, units.weight)),
                 ];
                 if let Some(reports) = &reports
                     && reports.len() > 1
                 {
                     let most = reports.iter().map(|r| r.shift_mm).fold(0.0_f32, f32::max);
-                    measured.push(Measure::length("Moves across poses", view::ldu_of_mm(most), " at most"));
+                    measured.push(Measure::length(t("Moves across poses"), view::ldu_of_mm(most), t(" at most")));
                 }
                 let mut based_on = weights.basis();
                 if a.posed_parts > 0 {
                     based_on.push(Basis::new(
                         BasisKind::Assumption,
-                        format!("{} parts where the pose puts them", thousands(a.posed_parts as u64)),
+                        tf("{n} parts where the pose puts them", &[("n", &thousands(a.posed_parts as u64))]),
                     ));
                 }
                 Body::Ready(Ready {
-                    verdict: Value::Length { ldu: com[1], after: " up".to_owned() },
+                    verdict: Value::Length { ldu: com[1], after: t(" up").to_owned() },
                     tone: Tone::Neutral,
                     confidence: Some(weights.confidence().to_owned()),
                     measured,
                     based_on,
-                    note: Some("Where the model's weight balances. Shown over the model with its plumb line.".to_owned()),
+                    note: Some(t("Where the model's weight balances. Shown over the model with its plumb line.").to_owned()),
                     shown: self.analyze.overlay,
                 })
             }
@@ -705,35 +724,35 @@ impl LitorApp {
                 let none = a.ground_contacts == 0;
                 Body::Ready(Ready {
                     verdict: Value::Text(if none {
-                        "No ground contact".to_owned()
+                        t("No ground contact").to_owned()
                     } else {
-                        plural(a.ground_contacts, "contact", "contacts")
+                        plural(a.ground_contacts, "{n} contact", "{n} contacts")
                     }),
                     tone: if none { Tone::Warn } else { Tone::Neutral },
                     confidence: None,
                     measured: vec![
-                        Measure::text("Parts on the ground", thousands(a.ground_contacts as u64)),
-                        Measure::text("Footprint area", format!("{:.0} mm2", a.support_area_mm2)),
-                        Measure::text("Support area corners", a.support_polygon.len().to_string()),
+                        Measure::text(t("Parts on the ground"), thousands(a.ground_contacts as u64)),
+                        Measure::text(t("Footprint area"), tf("{n} mm2", &[("n", &format!("{:.0}", a.support_area_mm2))])),
+                        Measure::text(t("Support area corners"), a.support_polygon.len().to_string()),
                     ],
                     based_on: vec![Basis::new(
                         BasisKind::Assumption,
-                        "Flat and level ground; a part at or below the plate bears weight",
+                        t("Flat and level ground; a part at or below the plate bears weight"),
                     )],
                     note: Some(if none {
-                        "Nothing rests on the build plate, so the balance cannot be judged.".to_owned()
+                        t("Nothing rests on the build plate, so the balance cannot be judged.").to_owned()
                     } else {
-                        "The support area is the outline around everything resting on the plate.".to_owned()
+                        t("The support area is the outline around everything resting on the plate.").to_owned()
                     }),
                     shown: self.analyze.overlay,
                 })
             }
             Kind::Stability if a.balance == Balance::Indeterminate => Body::Insufficient {
-                why: "Most parts are placed freely, off the lattice, so what holds them up cannot be worked out."
+                why: t("Most parts are placed freely, off the lattice, so what holds them up cannot be worked out.")
                     .to_owned(),
                 missing: vec![Basis::new(
                     BasisKind::Missing,
-                    format!("{} parts not examined · imported, off the lattice", thousands(a.free_parts as u64)),
+                    tf("{n} parts not examined · imported, off the lattice", &[("n", &thousands(a.free_parts as u64))]),
                 )],
                 offers: Vec::new(),
             },
@@ -743,31 +762,39 @@ impl LitorApp {
                 let shown_margin = view::length(margin.abs(), units.length);
                 let mut measured = Vec::new();
                 if a.balance != Balance::Unknown {
-                    measured.push(Measure::signed("Margin to the support edge", margin, ""));
+                    measured.push(Measure::signed(t("Margin to the support edge"), margin, ""));
                 }
-                measured.push(Measure::length("Centre of mass height", a.centre_of_mass[1], ""));
-                measured.push(Measure::text("Ground contacts", thousands(a.ground_contacts as u64)));
-                measured.push(Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)));
+                measured.push(Measure::length(t("Centre of mass height"), a.centre_of_mass[1], ""));
+                measured.push(Measure::text(t("Ground contacts"), thousands(a.ground_contacts as u64)));
+                measured.push(Measure::text(t("Total weight"), view::weight(a.total_weight_g, units.weight)));
                 let mut based_on = weights.basis();
-                based_on.push(Basis::new(BasisKind::Assumption, "Rigid parts, no clutch slip, flat and level ground"));
+                based_on.push(Basis::new(BasisKind::Assumption, t("Rigid parts, no clutch slip, flat and level ground")));
                 let mut note = match a.balance {
-                    Balance::Stable => format!("The centre of mass sits {shown_margin} inside the edge of the support area."),
-                    Balance::Marginal => {
-                        format!("The centre of mass is within {shown_margin} of the support edge; a small push tips it.")
-                    }
-                    Balance::Unstable => format!("The centre of mass is {shown_margin} outside the support area; it tips over."),
-                    _ => "Nothing rests on the build plate, so there is nothing to stand on.".to_owned(),
+                    Balance::Stable => tf(
+                        "The centre of mass sits {margin} inside the edge of the support area.",
+                        &[("margin", &shown_margin)],
+                    ),
+                    Balance::Marginal => tf(
+                        "The centre of mass is within {margin} of the support edge; a small push tips it.",
+                        &[("margin", &shown_margin)],
+                    ),
+                    Balance::Unstable => tf(
+                        "The centre of mass is {margin} outside the support area; it tips over.",
+                        &[("margin", &shown_margin)],
+                    ),
+                    _ => t("Nothing rests on the build plate, so there is nothing to stand on.").to_owned(),
                 };
                 if !self.pose.is_empty()
                     && let Some(rest) = reports.as_ref().and_then(|r| r.first())
                 {
-                    note.push_str(&format!(
-                        " As built the margin is {}.",
-                        view::signed_length(view::ldu_of_mm(rest.margin_mm), units.length)
+                    note.push(' ');
+                    note.push_str(&tf(
+                        "As built the margin is {margin}.",
+                        &[("margin", &view::signed_length(view::ldu_of_mm(rest.margin_mm), units.length))],
                     ));
                 }
                 Body::Ready(Ready {
-                    verdict: Value::Text(a.balance.label().to_owned()),
+                    verdict: Value::Text(t(a.balance.label()).to_owned()),
                     tone: balance_tone(a.balance),
                     confidence: Some(weights.confidence().to_owned()),
                     measured,
@@ -795,7 +822,10 @@ impl LitorApp {
                         self.analyze.live = None;
                     }
                 }
-                self.status = format!("{} recomputed for {}.", kind.label(), self.analyze_rev().to_lowercase());
+                self.status = tf(
+                    "{what} recomputed for rev {n}.",
+                    &[("what", &kind.label()), ("n", &thousands(self.workspace.revision()))],
+                );
             }
             ResultAction::ShowInViewport => self.analyze_show(kind),
             // Nothing in ANALYZE runs in the background yet, so nothing can be
@@ -819,7 +849,11 @@ impl LitorApp {
                 if !ids.is_empty() {
                     self.selection.clear();
                     self.selection.extend(ids.iter().copied());
-                    self.status = format!("Selected {} not joined to the main group.", plural(ids.len(), "part", "parts"));
+                    self.status = plural(
+                        ids.len(),
+                        "Selected {n} part not joined to the main group.",
+                        "Selected {n} parts not joined to the main group.",
+                    );
                 }
             }
             _ => self.analyze.overlay = true,
@@ -833,7 +867,7 @@ impl LitorApp {
     /// Returns a finding the shell should go to itself.
     pub(super) fn analyze_findings(&mut self, ui: &mut egui::Ui, found: &[Finding]) -> Option<Finding> {
         if self.workspace.model().is_empty() {
-            crate::ui::empty_note(ui, "Nothing built yet.");
+            crate::ui::empty_note(ui, t("Nothing built yet."));
             return None;
         }
         let weights = self.analyze_weights();
@@ -854,23 +888,25 @@ impl LitorApp {
                         .iter()
                         .take(2)
                         .map(|c| {
-                            format!(
-                                "{} overlaps {} by {}",
-                                self.part_name(c.parts.0),
-                                self.part_name(c.parts.1),
-                                view::length(c.depth, units.length)
+                            tf(
+                                "{a} overlaps {b} by {depth}",
+                                &[
+                                    ("a", &self.part_name(c.parts.0)),
+                                    ("b", &self.part_name(c.parts.1)),
+                                    ("depth", &view::length(c.depth, units.length)),
+                                ],
                             )
                         })
                         .collect::<Vec<_>>()
                         .join("; ");
-                    (FindingRow { tone: Tone::Bad, title: finding.short(), detail, action: "Go to" }, Go::Result(Kind::Collision))
+                    (FindingRow { tone: Tone::Bad, title: finding.short(), detail, action: t("Go to") }, Go::Result(Kind::Collision))
                 }
                 Look::Review => (
                     FindingRow {
                         tone: Tone::Warn,
                         title: finding.long(),
-                        detail: "The rig is not sure of these joints; check them before trusting a pose".to_owned(),
-                        action: "Review",
+                        detail: t("The rig is not sure of these joints; check them before trusting a pose").to_owned(),
+                        action: t("Review"),
                     },
                     Go::Shell(*finding),
                 ),
@@ -878,8 +914,8 @@ impl LitorApp {
                     FindingRow {
                         tone: Tone::Warn,
                         title: finding.long(),
-                        detail: "Left out of weight and centre of mass".to_owned(),
-                        action: "Go to",
+                        detail: t("Left out of weight and centre of mass").to_owned(),
+                        action: t("Go to"),
                     },
                     Go::Result(Kind::Weight),
                 ),
@@ -887,8 +923,8 @@ impl LitorApp {
                     FindingRow {
                         tone: Tone::Warn,
                         title: finding.long(),
-                        detail: "Nothing joins them to the rest of the model".to_owned(),
-                        action: "Go to",
+                        detail: t("Nothing joins them to the rest of the model").to_owned(),
+                        action: t("Go to"),
                     },
                     Go::Result(Kind::Connections),
                 ),
@@ -896,20 +932,20 @@ impl LitorApp {
                     FindingRow {
                         tone: Tone::Warn,
                         title: finding.long(),
-                        detail: format!(
-                            "The largest holds {} parts",
-                            thousands(self.analysis.groups.first().map_or(0, Vec::len) as u64)
+                        detail: tf(
+                            "The largest holds {n} parts",
+                            &[("n", &thousands(self.analysis.groups.first().map_or(0, Vec::len) as u64))],
                         ),
-                        action: "Go to",
+                        action: t("Go to"),
                     },
                     Go::Result(Kind::Connections),
                 ),
                 Look::TipsOver => (
                     FindingRow {
                         tone: Tone::Bad,
-                        title: format!("Tips over in {pose}"),
-                        detail: format!("{margin} outside the support area"),
-                        action: "Go to",
+                        title: tf("Tips over in {pose}", &[("pose", &pose)]),
+                        detail: tf("{margin} outside the support area", &[("margin", &margin)]),
+                        action: t("Go to"),
                     },
                     Go::Result(Kind::Stability),
                 ),
@@ -920,9 +956,9 @@ impl LitorApp {
             rows.push((
                 FindingRow {
                     tone: Tone::Warn,
-                    title: format!("Marginal balance in {pose}"),
-                    detail: format!("{margin} from the edge of the support area"),
-                    action: "Go to",
+                    title: tf("Marginal balance in {pose}", &[("pose", &pose)]),
+                    detail: tf("{margin} from the edge of the support area", &[("margin", &margin)]),
+                    action: t("Go to"),
                 },
                 Go::Result(Kind::Stability),
             ));
@@ -931,16 +967,20 @@ impl LitorApp {
             rows.push((
                 FindingRow {
                     tone: Tone::Warn,
-                    title: format!("{} have no weight", plural(weights.missing, "part", "parts")),
-                    detail: format!("Left out of weight and centre of mass · {}", plural(weights.missing_kinds, "kind", "kinds")),
-                    action: "Go to",
+                    title: plural(weights.missing, "{n} part has no weight", "{n} parts have no weight"),
+                    detail: plural(
+                        weights.missing_kinds,
+                        "Left out of weight and centre of mass · {n} kind",
+                        "Left out of weight and centre of mass · {n} kinds",
+                    ),
+                    action: t("Go to"),
                 },
                 Go::Result(Kind::Weight),
             ));
         }
         rows.sort_by_key(|(row, _)| std::cmp::Reverse(row.tone));
         if rows.is_empty() {
-            crate::ui::empty_note(ui, "Nothing wants a look: no collisions, no joints in doubt, nothing unsupported.");
+            crate::ui::empty_note(ui, t("Nothing wants a look: no collisions, no joints in doubt, nothing unsupported."));
             return None;
         }
         let shown: Vec<FindingRow> = rows.iter().map(|(row, _)| row.clone()).collect();
@@ -959,38 +999,45 @@ impl LitorApp {
 
     /// The Pose comparison tab: every saved pose beside the model as built.
     pub(super) fn analyze_pose_comparison(&mut self, ui: &mut egui::Ui) {
-        let rev = format!("rev {}", thousands(self.workspace.revision()));
+        let rev = tf("rev {n}", &[("n", &thousands(self.workspace.revision()))]);
         let body = match self.reports_now() {
             _ if self.poses.poses.is_empty() => Body::NotAnalyzed {
-                why: "Save a pose in Pose, then compare it here with the model as built.".to_owned(),
+                why: t("Save a pose in Pose, then compare it here with the model as built.").to_owned(),
                 run: false,
             },
             None => Body::NotAnalyzed {
-                why: "Weigh the model as built and in every saved pose, side by side.".to_owned(),
+                why: t("Weigh the model as built and in every saved pose, side by side.").to_owned(),
                 run: true,
             },
-            Some(Err(at)) => Body::OutOfDate { was: format!("rev {}", thousands(at)), now: rev },
+            Some(Err(at)) => Body::OutOfDate { was: tf("rev {n}", &[("n", &thousands(at))]), now: rev },
             Some(Ok(reports)) => {
                 let units = self.settings.analyze;
                 let (current, _) = self.analyze_pose();
                 let lines: Vec<PoseLine> = reports
                     .iter()
-                    .map(|r| PoseLine {
-                        name: r.name.clone(),
-                        current: r.name == current,
+                    .enumerate()
+                    .map(|(i, r)| {
+                        // The first report is the model as built, named in
+                        // English by the engine; the rest are saved names.
+                        let name = if i == 0 { t("As built").to_owned() } else { r.name.clone() };
+                        (name, r)
+                    })
+                    .map(|(name, r)| PoseLine {
+                        current: name == current,
+                        name,
                         margin: match r.balance {
-                            Balance::Unknown | Balance::Indeterminate => r.balance.label().to_owned(),
+                            Balance::Unknown | Balance::Indeterminate => t(r.balance.label()).to_owned(),
                             _ => format!(
                                 "{} · {}",
                                 view::signed_length(view::ldu_of_mm(r.margin_mm), units.length),
-                                r.balance.label().to_lowercase()
+                                lower(r.balance.label())
                             ),
                         },
                         tone: balance_tone(r.balance),
-                        centre: format!("{} up", view::length(r.centre[1], units.length)),
+                        centre: tf("{length} up", &[("length", &view::length(r.centre[1], units.length))]),
                         moved: view::length(view::ldu_of_mm(r.shift_mm), units.length),
                         note: if r.lost > 0 {
-                            format!("{} no longer in the rig", plural(r.lost, "joint", "joints"))
+                            plural(r.lost, "{n} joint no longer in the rig", "{n} joints no longer in the rig")
                         } else {
                             String::new()
                         },
@@ -999,15 +1046,15 @@ impl LitorApp {
                 ui.horizontal(|ui| {
                     crate::ui::analyze::quiet(
                         ui,
-                        &format!(
-                            "{rev} · compared {} · joint load is not worked out yet",
-                            crate::ui::home::ago(unix_now(), self.analyze.compared)
+                        &tf(
+                            "{rev} · compared {ago} · joint load is not worked out yet",
+                            &[("rev", &rev), ("ago", &crate::ui::home::ago(unix_now(), self.analyze.compared))],
                         ),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .add(
-                                ultima_egui::Button::new("Recompute")
+                                ultima_egui::Button::new(t("Recompute"))
                                     .ghost()
                                     .size(ultima_egui::Size::Sm)
                                     .leading_icon(ultima_egui::icons::REFRESH_CW),
@@ -1099,11 +1146,13 @@ impl LitorApp {
             view::paint_com_label(
                 painter,
                 at,
-                "Centre of mass",
-                &format!(
-                    "{} up · {}",
-                    view::length(com.y, units.length),
-                    view::weight(a.total_weight_g, units.weight)
+                t("Centre of mass"),
+                &tf(
+                    "{length} up · {weight}",
+                    &[
+                        ("length", &view::length(com.y, units.length)),
+                        ("weight", &view::weight(a.total_weight_g, units.weight)),
+                    ],
                 ),
                 tone,
             );
@@ -1112,8 +1161,8 @@ impl LitorApp {
             && let Some(at) = to_screen(Vec3::new(com.x, 0.6, com.z))
         {
             let margin = view::length(view::ldu_of_mm(a.balance_margin_mm).abs(), units.length);
-            let side = if a.balance == Balance::Marginal { "from the edge" } else { "outside the edge" };
-            view::paint_edge_chip(painter, at, &format!("{margin} {side}"), tone);
+            let side = if a.balance == Balance::Marginal { "{margin} from the edge" } else { "{margin} outside the edge" };
+            view::paint_edge_chip(painter, at, &tf(side, &[("margin", &margin)]), tone);
         }
         let inset = theme::space::XL;
         view::paint_legend(painter, rect.right_bottom() - egui::vec2(inset, inset), tone);

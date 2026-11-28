@@ -11,6 +11,7 @@ pub mod demo;
 pub mod rig;
 pub mod edit;
 mod group;
+pub mod export;
 pub mod hull;
 pub mod ik;
 pub mod import;

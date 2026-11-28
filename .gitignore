@@ -8,3 +8,6 @@
 
 # Rebrickable catalogue dump — colour availability, fetched separately.
 /assets/rebrickable/
+
+# Claude Code agent worktrees
+/.claude/worktrees/

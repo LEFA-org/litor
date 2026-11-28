@@ -1,4 +1,4 @@
-//! Reading models other programs wrote.
+//! Reading models other programs wrote, and writing them back out.
 //!
 //! Studio's `.io` is a ZIP with an LDraw model inside, so both formats come
 //! down to the same parse. What makes them work is the two conversions nobody
@@ -16,8 +16,10 @@
 //! with its parts in the wrong *group*.
 
 pub mod ldr;
+pub mod write;
 
 pub use ldr::{Imported, ImportedPart, from_ldr};
+pub use write::{Assemblies, WriteOptions, to_ldr};
 
 /// Why a file could not be read.
 #[derive(Debug)]

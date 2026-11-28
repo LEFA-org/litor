@@ -9,6 +9,7 @@ use litor_model::{PartId, PartInstanceId};
 use litor_photo::stage::Stage;
 
 use super::{LitorApp, StepView};
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::photo::{Info, OutdatedAction, QueueAction, QueueRow, QueueState, ShotAction, ShotInfo, StageAction, Subject};
 
@@ -23,7 +24,7 @@ impl LitorApp {
                     self.env_image = Some(env);
                     self.env_path = Some(path);
                 }
-                Err(e) => self.status = format!("Environment picture {path} could not be read — {e}"),
+                Err(e) => self.status = tf("Environment picture {path} could not be read — {e}", &[("path", &path), ("e", &e)]),
             }
         }
         let env = self.env_image.as_ref().map(|e| (e.pixels.as_slice(), e.width, e.height));
@@ -31,14 +32,14 @@ impl LitorApp {
     }
 
     pub(super) fn pick_hdri(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Environment", &["hdr", "png", "jpg", "jpeg"]).pick_file() else {
+        let Some(path) = rfd::FileDialog::new().add_filter(t("Environment"), &["hdr", "png", "jpg", "jpeg"]).pick_file() else {
             return;
         };
         self.set_hdri(Some(path.to_string_lossy().into_owned()));
         if self.env_image.is_some() {
             self.scene.hdri.enabled = true;
             self.touched();
-            self.status = "Environment loaded — it lights and reflects; show it behind with Background.".into();
+            self.status = t("Environment loaded — it lights and reflects; show it behind with Background.").into();
         }
     }
 
@@ -147,14 +148,14 @@ impl LitorApp {
             }
             StageAction::Layout(layout) => {
                 self.stage.layout(layout, model_size);
-                self.status = format!("{} layout.", layout.label());
+                self.status = tf("{layout} layout.", &[("layout", &t(layout.label()))]);
                 self.frame_stage();
             }
             StageAction::PoseSheet => {
                 let names: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
                 self.stage.pose_sheet(&names, model_size);
                 self.photo_draft.stage_selected = 0;
-                self.status = format!("Pose sheet — {} poses.", names.len());
+                self.status = tf("Pose sheet — {poses}.", &[("poses", &plural(names.len(), "{n} pose", "{n} poses"))]);
                 self.frame_stage();
             }
             StageAction::ColorVariants => {
@@ -166,7 +167,10 @@ impl LitorApp {
                 let offered: Vec<u16> = if pinned.is_empty() { vec![4, 1, 14, 2, 0] } else { pinned.clone() };
                 self.stage.color_variants(main, &offered, model_size);
                 self.photo_draft.stage_selected = 0;
-                self.status = format!("{} colour variants of {}.", self.stage.instances.len() - 1, self.catalog.color_name(main));
+                self.status = tf(
+                    "{n} colour variants of {colour}.",
+                    &[("n", &(self.stage.instances.len() - 1)), ("colour", &self.catalog.color_name(main))],
+                );
                 self.frame_stage();
             }
             StageAction::Comparison => {
@@ -182,7 +186,8 @@ impl LitorApp {
                             inst.hidden.push(*id);
                         }
                     }
-                    self.status = format!("{} part(s) left out of {}.", ids.len(), inst.name);
+                    self.status =
+                        tf("{parts} left out of {name}.", &[("parts", &plural(ids.len(), "{n} part", "{n} parts")), ("name", &inst.name)]);
                 }
             }
             StageAction::Recolour(index, on) => {
@@ -194,7 +199,7 @@ impl LitorApp {
             }
             StageAction::Frame => {
                 if self.stage.camera_locked {
-                    self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
+                    self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
                     return;
                 }
                 let (_, bounds) = self.photo_instances(&self.stage.clone());
@@ -254,7 +259,7 @@ impl LitorApp {
     pub(super) fn start_batch(&mut self, shots: Vec<usize>) {
         let dir = self.settings.photo.resolved_directory();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.export_status = format!("Cannot write to {} — {e}", dir.display());
+            self.export_status = tf("Cannot write to {path} — {e}", &[("path", &dir.display()), ("e", &e)]);
             return;
         }
         let project = self.project_name();
@@ -280,7 +285,7 @@ impl LitorApp {
             Some(batch) => batch.rows.extend(entries),
             None => self.batch = Some(Batch { rows: entries }),
         }
-        self.export_status = format!("Rendering {added} picture(s)…");
+        self.export_status = tf("Rendering {pictures}…", &[("pictures", &plural(added, "{n} picture", "{n} pictures"))]);
     }
 
     /// "Hero · 3840 × 2160 PNG".
@@ -311,7 +316,7 @@ impl LitorApp {
                     }
                     .and_then(|()| self.render_shot(&shot, &path))
                 }
-                None => Err("the shot was deleted".to_owned()),
+                None => Err(t("the shot was deleted").to_owned()),
             };
             entry.state = match result {
                 Ok(()) => {
@@ -330,9 +335,18 @@ impl LitorApp {
         let done = batch.rows.iter().filter(|e| matches!(e.state, EntryState::Done { .. })).count();
         let failed: Vec<&str> = batch.rows.iter().filter(|e| matches!(e.state, EntryState::Failed(_))).map(|e| e.title.as_str()).collect();
         self.export_status = if failed.is_empty() {
-            format!("Rendered {done} picture(s) to {}", self.settings.photo.resolved_directory().display())
+            tf(
+                "Rendered {pictures} to {path}",
+                &[
+                    ("pictures", &plural(done, "{n} picture", "{n} pictures")),
+                    ("path", &self.settings.photo.resolved_directory().display()),
+                ],
+            )
         } else {
-            format!("Rendered {done} of {} — failed: {}", batch.rows.len(), failed.join(", "))
+            tf(
+                "Rendered {done} of {total} — failed: {list}",
+                &[("done", &done), ("total", &batch.rows.len()), ("list", &failed.join(", "))],
+            )
         };
         self.photo.finished.extend(batch.rows);
         let extra = self.photo.finished.len().saturating_sub(FINISHED_KEPT);
@@ -343,7 +357,7 @@ impl LitorApp {
         if let Some(batch) = self.batch.take() {
             let total = batch.rows.len();
             let kept: Vec<Entry> = batch.rows.into_iter().filter(|e| e.state != EntryState::Queued).collect();
-            self.export_status = format!("Stopped after {} of {total}.", kept.len());
+            self.export_status = tf("Stopped after {n} of {total}.", &[("n", &kept.len()), ("total", &total)]);
             self.photo.finished.extend(kept);
         }
     }
@@ -435,7 +449,7 @@ impl LitorApp {
             std::process::Command::new("xdg-open").arg(folder).spawn()
         };
         if let Err(e) = shown {
-            self.status = format!("Could not show the file — {e}");
+            self.status = tf("Could not show the file — {e}", &[("e", &e)]);
         }
     }
 
@@ -672,7 +686,7 @@ impl LitorApp {
         self.shots[index] = self.current_shot(name.clone());
         self.shots[index].taken = taken;
         self.touched();
-        self.status = format!("Updated {name}.");
+        self.status = tf("Updated {name}.", &[("name", &name)]);
     }
 
     /// Take photo: the view as it stands, saved under the Output tab's name
@@ -680,7 +694,7 @@ impl LitorApp {
     pub(super) fn take_shot_photo(&mut self) {
         let dir = self.settings.photo.resolved_directory();
         if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.export_status = format!("Cannot write to {} — {e}", dir.display());
+            self.export_status = tf("Cannot write to {path} — {e}", &[("path", &dir.display()), ("e", &e)]);
             return;
         }
         let current = self.photo_draft.current.filter(|i| *i < self.shots.len());
@@ -699,10 +713,10 @@ impl LitorApp {
         );
         let path = if self.settings.photo.ask_where {
             let picked = rfd::FileDialog::new()
-                .add_filter("Image", &["png", "webp"])
+                .add_filter(t("Image"), &["png", "webp"])
                 .set_directory(&dir)
                 .set_file_name(&name)
-                .set_title("Save photograph")
+                .set_title(t("Save photograph"))
                 .save_file();
             match picked {
                 Some(path) => path,
@@ -728,16 +742,16 @@ impl LitorApp {
                 if let Some(i) = current {
                     self.mark_taken(i);
                 }
-                format!("Saved {w} × {h} to {}", path.display())
+                tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &path.display())])
             }
-            Err(e) => format!("Export failed — {e}"),
+            Err(e) => tf("Export failed — {e}", &[("e", &e)]),
         };
     }
 
     /// Choose where photographs go.
     pub(super) fn pick_photo_folder(&mut self) {
         let start = self.settings.photo.resolved_directory();
-        if let Some(folder) = rfd::FileDialog::new().set_directory(&start).set_title("Save photographs to").pick_folder() {
+        if let Some(folder) = rfd::FileDialog::new().set_directory(&start).set_title(t("Save photographs to")).pick_folder() {
             self.settings.photo.directory = folder.to_string_lossy().into_owned();
         }
     }

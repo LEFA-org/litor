@@ -27,6 +27,7 @@ use litor_photo::stage::{Finish, Layout, Stage, StageInstance};
 use litor_photo::{AspectRatio, Backdrop, CameraPreset, ExportSize, ImageFormat, LightingPreset, Scene};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::kit::{self, Tip};
 
@@ -62,7 +63,7 @@ fn size_label(size: ExportSize) -> &'static str {
         ExportSize::Hd1080 => "1080",
         ExportSize::Qhd1440 => "1440",
         ExportSize::Uhd4K => "4K",
-        ExportSize::Print3000 => "Print",
+        ExportSize::Print3000 => t("Print"),
     }
 }
 
@@ -177,7 +178,7 @@ pub fn paint_frame_notes(painter: &egui::Painter, frame: Rect, shot: Option<&str
     painter.galley(pos2(x, baseline - g.size().y), g, theme::INK_MUTED);
 
     // Inside the frame, top right. No dot: nothing about it needs a look.
-    let live = note_chip(painter, frame.right_top() + vec2(-theme::space::SM, theme::space::SM), Align2::RIGHT_TOP, "Live preview · fast", theme::INK);
+    let live = note_chip(painter, frame.right_top() + vec2(-theme::space::SM, theme::space::SM), Align2::RIGHT_TOP, t("Live preview · fast"), theme::INK);
     let _ = live;
 
     // Under the frame: what the light is set to.
@@ -193,7 +194,7 @@ pub fn exposure_readouts(scene: &Scene) -> [String; 3] {
     [
         format!("EV {:+.1}", scene.exposure_ev),
         format!("{:.0} K", scene.lighting.key.temperature_k),
-        format!("Shadows {:.0}%", scene.lighting.shadow_strength * 100.0),
+        tf("Shadows {pct}%", &[("pct", &format!("{:.0}", scene.lighting.shadow_strength * 100.0))]),
     ]
 }
 
@@ -221,9 +222,11 @@ pub enum OutdatedAction {
 /// numbers to quote.
 pub fn outdated_title(name: &str, taken: Option<u64>, now: Option<u64>) -> String {
     match (taken, now) {
-        (Some(t), Some(n)) if n > t => format!("{name} was taken on rev {t} · the model is now rev {n}"),
-        (Some(t), _) => format!("{name} was taken on rev {t} · the model has changed since"),
-        _ => format!("{name} was taken before the model last changed"),
+        (Some(then), Some(n)) if n > then => {
+            tf("{name} was taken on rev {t} · the model is now rev {n}", &[("name", &name), ("t", &then), ("n", &n)])
+        }
+        (Some(then), _) => tf("{name} was taken on rev {t} · the model has changed since", &[("name", &name), ("t", &then)]),
+        _ => tf("{name} was taken before the model last changed", &[("name", &name)]),
     }
 }
 
@@ -246,23 +249,23 @@ pub fn outdated_banner(ui: &mut Ui, title: &str) -> Option<OutdatedAction> {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
                     ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
-                    ui.label(RichText::new(OUTDATED_BODY).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(t(OUTDATED_BODY)).size(theme::text::LABEL).color(theme::INK_MUTED));
                 });
                 if ui
-                    .add(ultima_egui::Button::new("Keep old image").ghost().size(ultima_egui::Size::Sm))
-                    .tip("Keep the saved image and stop marking this shot")
+                    .add(ultima_egui::Button::new(t("Keep old image")).ghost().size(ultima_egui::Size::Sm))
+                    .tip(t("Keep the saved image and stop marking this shot"))
                     .clicked()
                 {
                     picked = Some(OutdatedAction::Keep);
                 }
                 if ui
                     .add(
-                        ultima_egui::Button::new("Re-render")
+                        ultima_egui::Button::new(t("Re-render"))
                             .secondary()
                             .size(ultima_egui::Size::Sm)
                             .leading_icon(lucide::REFRESH_CW),
                     )
-                    .tip("Render the shot again from the model as it is now")
+                    .tip(t("Render the shot again from the model as it is now"))
                     .clicked()
                 {
                     picked = Some(OutdatedAction::Rerender);
@@ -373,9 +376,9 @@ impl DockTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Camera => "Camera",
-            Self::Look => "Look",
-            Self::Output => "Output",
+            Self::Camera => t("Camera"),
+            Self::Look => t("Look"),
+            Self::Output => t("Output"),
         }
     }
 }
@@ -481,8 +484,8 @@ impl LookPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Plain => "Plain",
-            Self::Real(preset) => preset.label(),
+            Self::Plain => t("Plain"),
+            Self::Real(preset) => t(preset.label()),
         }
     }
 
@@ -516,12 +519,7 @@ pub fn light_name(scene: &Scene) -> &'static str {
     LightingPreset::ALL
         .into_iter()
         .find(|p| scene.lighting.matches(*p))
-        .map_or("Own light", LightingPreset::label)
-}
-
-/// `n` things, in words.
-fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
+        .map_or(t("Own light"), |p| t(p.label()))
 }
 
 // ---------------------------------------------------------------------------
@@ -649,8 +647,9 @@ fn sub(ui: &mut Ui, text: &str) {
 }
 
 /// A part of a tab that folds away: what a dock does not need every time.
-fn fold(ui: &mut Ui, title: &str, open: bool, add: impl FnOnce(&mut Ui)) {
-    kit::collapsing(ui, ("litor.photo.section", title), title, open, add);
+fn fold(ui: &mut Ui, title: &'static str, open: bool, add: impl FnOnce(&mut Ui)) {
+    // The id stays the English title, so a fold keeps its state across languages.
+    kit::collapsing(ui, ("litor.photo.section", title), t(title), open, add);
 }
 
 /// Hide the backdrop, or put back the one that was hidden.
@@ -747,7 +746,7 @@ fn stage_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: char
         egui::Vec2::splat(theme::metric::ICON + theme::space::XS * 2.0),
     );
     let eye = ui.interact(eye_rect, ui.scope_id().with(("litor.photo.eye", id)), Sense::click());
-    let eye_name = format!("Show {name}");
+    let eye_name = tf("Show {name}", &[("name", &name)]);
     eye.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, shown, &eye_name));
 
     if ui.is_rect_visible(rect) {
@@ -795,34 +794,41 @@ fn stage_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: char
     }
     let eye_clicked = eye.clicked();
     eye.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .tip(if shown { "Hide it from the picture" } else { "Show it in the picture" });
+        .tip(if shown { t("Hide it from the picture") } else { t("Show it in the picture") });
     RowHit { clicked: response.clicked() && !eye_clicked, eye: eye_clicked }
 }
 
 /// The name a stage row shows: the model's own name for the instance that is
 /// just the model.
 fn instance_name(inst: &StageInstance, index: usize, project: &str) -> String {
-    if index == 0 && inst.name == "Main" && !project.is_empty() { project.to_owned() } else { inst.name.clone() }
+    if index == 0 && inst.name == "Main" && !project.is_empty() {
+        project.to_owned()
+    } else if inst.name == "Main" {
+        // The saved name stays "Main"; only what is shown is translated.
+        t("Main").to_owned()
+    } else {
+        inst.name.clone()
+    }
 }
 
 /// The line under an instance: its pose and its colours.
 pub fn instance_meta(inst: &StageInstance, colour: Option<&str>) -> String {
     let pose = if inst.unposed {
-        "As built".to_owned()
+        t("As built").to_owned()
     } else {
         match &inst.pose {
-            Some(name) => format!("Pose {name}"),
-            None => "Current pose".to_owned(),
+            Some(name) => tf("Pose {name}", &[("name", name)]),
+            None => t("Current pose").to_owned(),
         }
     };
     let colours = match (inst.color, colour) {
-        (Some(_), Some(name)) => format!("all {name}"),
-        (Some(_), None) => "one colour".to_owned(),
-        _ if !inst.swaps.is_empty() => count(inst.swaps.len(), "colour swapped", "colours swapped"),
-        _ => "original colours".to_owned(),
+        (Some(_), Some(name)) => tf("all {name}", &[("name", &name)]),
+        (Some(_), None) => t("one colour").to_owned(),
+        _ if !inst.swaps.is_empty() => plural(inst.swaps.len(), "{n} colour swapped", "{n} colours swapped"),
+        _ => t("original colours").to_owned(),
     };
     match inst.material {
-        Some(finish) => format!("{pose} · {colours} · {}", finish.label()),
+        Some(finish) => format!("{pose} · {colours} · {}", t(finish.label())),
         None => format!("{pose} · {colours}"),
     }
 }
@@ -830,11 +836,11 @@ pub fn instance_meta(inst: &StageInstance, colour: Option<&str>) -> String {
 /// The line under the backdrop.
 fn backdrop_meta(backdrop: &Backdrop) -> &'static str {
     match backdrop {
-        Backdrop::InfiniteWhite => "Sweep · white",
-        Backdrop::InfiniteBlack => "Sweep · black",
-        Backdrop::Gradient { .. } => "Gradient",
-        Backdrop::Solid(_) => "Solid colour",
-        Backdrop::Transparent => "Hidden · transparent",
+        Backdrop::InfiniteWhite => t("Sweep · white"),
+        Backdrop::InfiniteBlack => t("Sweep · black"),
+        Backdrop::Gradient { .. } => t("Gradient"),
+        Backdrop::Solid(_) => t("Solid colour"),
+        Backdrop::Transparent => t("Hidden · transparent"),
     }
 }
 
@@ -844,8 +850,8 @@ fn stage_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     }
     d.draft.stage_selected = d.draft.stage_selected.min(d.stage.instances.len() - 1);
 
-    section_head(ui, "Stage", |ui| {
-        let add = crate::ui::inspector::icon_action(ui, lucide::PLUS, "Add to the stage", true);
+    section_head(ui, t("Stage"), |ui| {
+        let add = crate::ui::inspector::icon_action(ui, lucide::PLUS, t("Add to the stage"), true);
         ultima_egui::dropdown_menu(&add, 240.0, |ui| add_menu(ui, d.draft, d.poses, action));
     });
 
@@ -871,7 +877,7 @@ fn stage_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     }
 
     let hidden = d.scene.backdrop == Backdrop::Transparent;
-    let hit = stage_row(ui, "backdrop", lucide::IMAGE, "Backdrop", backdrop_meta(&d.scene.backdrop), !hidden, false);
+    let hit = stage_row(ui, "backdrop", lucide::IMAGE, t("Backdrop"), backdrop_meta(&d.scene.backdrop), !hidden, false);
     if hit.eye {
         toggle_backdrop(d.scene, d.draft);
     }
@@ -880,8 +886,8 @@ fn stage_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     }
 
     let on = lights_on(&d.scene.lighting);
-    let meta = format!("{} · {}", light_name(d.scene), count(on, "light", "lights"));
-    let hit = stage_row(ui, "lights", lucide::SUN, "Lights", &meta, on > 0, false);
+    let meta = format!("{} · {}", light_name(d.scene), plural(on, "{n} light", "{n} lights"));
+    let hit = stage_row(ui, "lights", lucide::SUN, t("Lights"), &meta, on > 0, false);
     if hit.eye {
         toggle_lights(d.scene, d.draft);
     }
@@ -892,51 +898,51 @@ fn stage_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
 
 /// What the stage's "+" offers.
 fn add_menu(ui: &mut Ui, draft: &mut Draft, poses: &[String], action: &mut PanelAction) {
-    if kit::button(ui, "Another copy").tip("Another instance of the model, beside the others").clicked() {
+    if kit::button(ui, t("Another copy")).tip(t("Another instance of the model, beside the others")).clicked() {
         action.stage = Some(StageAction::Add);
         ui.close();
     }
     if ui
-        .add_enabled(!poses.is_empty(), kit::Button::new("Pose sheet"))
-        .tip("One instance per saved pose")
-        .disabled_tip("Save a pose in Pose first")
+        .add_enabled(!poses.is_empty(), kit::Button::new(t("Pose sheet")))
+        .tip(t("One instance per saved pose"))
+        .disabled_tip(t("Save a pose in Pose first"))
         .clicked()
     {
         action.stage = Some(StageAction::PoseSheet);
         ui.close();
     }
-    if kit::button(ui, "Colour variants")
-        .tip("The main colour swapped for each pinned colour, or a few standard ones")
+    if kit::button(ui, t("Colour variants"))
+        .tip(t("The main colour swapped for each pinned colour, or a few standard ones"))
         .clicked()
     {
         action.stage = Some(StageAction::ColorVariants);
         ui.close();
     }
-    kit::menu_button(ui, "Compare with", |ui| {
+    kit::menu_button(ui, t("Compare with"), |ui| {
         let choices = std::iter::once(None).chain(poses.iter().cloned().map(Some));
         for choice in choices {
-            let label = choice.clone().unwrap_or_else(|| "Current pose".into());
-            if kit::button(ui, label).tip("The model as built, beside it in this pose").clicked() {
+            let label = choice.clone().unwrap_or_else(|| t("Current pose").into());
+            if kit::button(ui, label).tip(t("The model as built, beside it in this pose")).clicked() {
                 draft.compare_pose = choice;
                 action.stage = Some(StageAction::Comparison);
                 ui.close();
             }
         }
     });
-    kit::menu_button(ui, "Layout", |ui| {
+    kit::menu_button(ui, t("Layout"), |ui| {
         for layout in Layout::ALL {
-            if kit::button(ui, layout.label()).tip("Set the instances out and re-space them").clicked() {
+            if kit::button(ui, t(layout.label())).tip(t("Set the instances out and re-space them")).clicked() {
                 action.stage = Some(StageAction::Layout(layout));
                 ui.close();
             }
         }
     });
     kit::separator(ui);
-    if kit::button(ui, "Frame all").tip("Turn the camera so every instance is in the picture").clicked() {
+    if kit::button(ui, t("Frame all")).tip(t("Turn the camera so every instance is in the picture")).clicked() {
         action.stage = Some(StageAction::Frame);
         ui.close();
     }
-    kit::checkbox(ui, &mut draft.keep_camera, "Keep camera").tip("Lay out without reframing the shot");
+    kit::checkbox(ui, &mut draft.keep_camera, t("Keep camera")).tip(t("Lay out without reframing the shot"));
 }
 
 /// How an instance is posed, as one choice.
@@ -957,9 +963,9 @@ fn instance_editor(ui: &mut Ui, d: &mut Docks<'_>, index: usize, action: &mut Pa
         .inner_margin(Margin { left: theme::space::MD as i8, right: 0, top: theme::space::XS as i8, bottom: theme::space::MD as i8 })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::space::SM;
-            field_row(ui, "Name", |ui| {
+            field_row(ui, t("Name"), |ui| {
                 let field = ui.add(kit::TextEdit::singleline(&mut inst.name).desired_width(f32::INFINITY));
-                crate::ui::name(&field, "Instance name");
+                crate::ui::name(&field, t("Instance name"));
                 changed |= field.changed();
             });
 
@@ -969,11 +975,11 @@ fn instance_editor(ui: &mut Ui, d: &mut Docks<'_>, index: usize, action: &mut Pa
                 inst.pose.clone().map_or(PoseChoice::Current, PoseChoice::Named)
             };
             let mut choice = before.clone();
-            let mut options = vec![(PoseChoice::Current, "Current pose".to_owned()), (PoseChoice::AsBuilt, "As built".to_owned())];
+            let mut options = vec![(PoseChoice::Current, t("Current pose").to_owned()), (PoseChoice::AsBuilt, t("As built").to_owned())];
             options.extend(poses.iter().map(|p| (PoseChoice::Named(p.clone()), p.clone())));
-            field_row(ui, "Pose", |ui| {
+            field_row(ui, t("Pose"), |ui| {
                 ui.add(ultima_egui::Select::new(("litor.stage.pose", index), &mut choice, options))
-                    .tip("Each instance can stand in its own saved pose");
+                    .tip(t("Each instance can stand in its own saved pose"));
             });
             if choice != before {
                 inst.unposed = choice == PoseChoice::AsBuilt;
@@ -986,11 +992,11 @@ fn instance_editor(ui: &mut Ui, d: &mut Docks<'_>, index: usize, action: &mut Pa
 
             let before = inst.material;
             let mut finish = before;
-            let options = std::iter::once((None, "Own finish".to_owned()))
-                .chain(Finish::ALL.into_iter().map(|f| (Some(f), f.label().to_owned())));
-            field_row(ui, "Finish", |ui| {
+            let options = std::iter::once((None, t("Own finish").to_owned()))
+                .chain(Finish::ALL.into_iter().map(|f| (Some(f), t(f.label()).to_owned())));
+            field_row(ui, t("Finish"), |ui| {
                 ui.add(ultima_egui::Select::new(("litor.stage.finish", index), &mut finish, options))
-                    .tip("Every part of this instance in one finish");
+                    .tip(t("Every part of this instance in one finish"));
             });
             if finish != before {
                 inst.material = finish;
@@ -998,31 +1004,31 @@ fn instance_editor(ui: &mut Ui, d: &mut Docks<'_>, index: usize, action: &mut Pa
             }
 
             changed |= ui
-                .add(kit::Slider::new(&mut inst.yaw_degrees, -180.0..=180.0).suffix("°").text("Turn"))
+                .add(kit::Slider::new(&mut inst.yaw_degrees, -180.0..=180.0).suffix("°").text(t("Turn")))
                 .changed();
 
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(theme::space::XS, theme::space::XS);
                 let small = |label: &str| ultima_egui::Button::new(label).ghost().size(ultima_egui::Size::Sm);
-                if ui.add(small("Recolour")).tip("Every part in the colour in hand").clicked() {
+                if ui.add(small(t("Recolour"))).tip(t("Every part in the colour in hand")).clicked() {
                     action.stage = Some(StageAction::Recolour(index, true));
                 }
                 if (inst.color.is_some() || !inst.swaps.is_empty())
-                    && ui.add(small("Own colours")).tip("Back to the model's own colours").clicked()
+                    && ui.add(small(t("Own colours"))).tip(t("Back to the model's own colours")).clicked()
                 {
                     action.stage = Some(StageAction::Recolour(index, false));
                 }
                 if ui
-                    .add(small("Hide selected"))
-                    .tip("Leave the parts selected in BUILD out of this instance")
+                    .add(small(t("Hide selected")))
+                    .tip(t("Leave the parts selected in BUILD out of this instance"))
                     .clicked()
                 {
                     action.stage = Some(StageAction::HideSelected(index));
                 }
                 if ui
-                    .add(small("Remove").enabled(count_on_stage > 1))
-                    .tip("Take this instance off the stage")
-                    .disabled_tip("The stage keeps at least one instance")
+                    .add(small(t("Remove")).enabled(count_on_stage > 1))
+                    .tip(t("Take this instance off the stage"))
+                    .disabled_tip(t("The stage keeps at least one instance"))
                     .clicked()
                 {
                     action.stage = Some(StageAction::Remove(index));
@@ -1030,9 +1036,9 @@ fn instance_editor(ui: &mut Ui, d: &mut Docks<'_>, index: usize, action: &mut Pa
             });
             if !inst.hidden.is_empty() {
                 ui.horizontal(|ui| {
-                    theme::label(ui, &count(inst.hidden.len(), "part left out", "parts left out"));
+                    theme::label(ui, &plural(inst.hidden.len(), "{n} part left out", "{n} parts left out"));
                     if ui
-                        .add(ultima_egui::Button::new("Show them").ghost().size(ultima_egui::Size::Sm))
+                        .add(ultima_egui::Button::new(t("Show them")).ghost().size(ultima_egui::Size::Sm))
                         .clicked()
                     {
                         inst.hidden.clear();
@@ -1050,10 +1056,10 @@ pub fn shot_meta(shot: &litor_photo::Shot) -> String {
     let head = format!("{} · {}", scene.aspect.label(), lens_label(scene.lens.focal_length_mm));
     let stage = shot.stage.as_ref().map(|s| s.instances.as_slice()).unwrap_or_default();
     let tail = match stage {
-        [_, _, ..] => Some(count(stage.len(), "copy", "copies")),
-        [only] if only.unposed => Some("As built".to_owned()),
+        [_, _, ..] => Some(plural(stage.len(), "{n} copy", "{n} copies")),
+        [only] if only.unposed => Some(t("As built").to_owned()),
         [only] if only.pose.is_some() => only.pose.clone(),
-        _ if !shot.pose.is_empty() => Some("Posed".to_owned()),
+        _ if !shot.pose.is_empty() => Some(t("Posed").to_owned()),
         _ => None,
     };
     match tail {
@@ -1075,15 +1081,15 @@ pub fn moved_to(from: usize, to: usize) -> usize {
 
 fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     let n = d.shots.len();
-    section_head(ui, &format!("Shots · {n}"), |ui| {
+    section_head(ui, &tf("Shots · {n}", &[("n", &n)]), |ui| {
         if ui
             .add(
-                ultima_egui::Button::new("From view")
+                ultima_egui::Button::new(t("From view"))
                     .ghost()
                     .size(ultima_egui::Size::Sm)
                     .leading_icon(lucide::PLUS),
             )
-            .tip("Keep the camera, light, backdrop, pose and stage as a shot")
+            .tip(t("Keep the camera, light, backdrop, pose and stage as a shot"))
             .clicked()
         {
             action.shot = Some(ShotAction::Capture);
@@ -1092,7 +1098,7 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     if n == 0 {
         crate::ui::inspector::quiet(
             ui,
-            "No shots yet. Frame the model, then From view keeps the camera, look and pose together.",
+            t("No shots yet. Frame the model, then From view keeps the camera, look and pose together."),
         );
         return;
     }
@@ -1103,10 +1109,10 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         if d.draft.renaming == Some(index) {
             let field = ui.add(
                 kit::TextEdit::singleline(&mut d.draft.shot_name)
-                    .hint_text("Shot name")
+                    .hint_text(t("Shot name"))
                     .desired_width(f32::INFINITY),
             );
-            crate::ui::name(&field, "Shot name");
+            crate::ui::name(&field, t("Shot name"));
             if std::mem::take(&mut d.draft.rename_focus) {
                 field.request_focus();
             }
@@ -1154,29 +1160,29 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
 
 /// Rename, duplicate, make a variant, render, delete.
 fn shot_menu(ui: &mut Ui, draft: &mut Draft, index: usize, name: &str, action: &mut PanelAction) {
-    if kit::button(ui, "Rename…").clicked() {
+    if kit::button(ui, t("Rename…")).clicked() {
         draft.renaming = Some(index);
         draft.shot_name = name.to_owned();
         draft.rename_focus = true;
         ui.close();
     }
-    if kit::button(ui, "Duplicate").clicked() {
+    if kit::button(ui, t("Duplicate")).clicked() {
         action.shot = Some(ShotAction::Duplicate(index));
         ui.close();
     }
-    if kit::button(ui, "Make a variant")
-        .tip("Same camera, locked, for another pose or colour")
+    if kit::button(ui, t("Make a variant"))
+        .tip(t("Same camera, locked, for another pose or colour"))
         .clicked()
     {
         action.shot = Some(ShotAction::Variant(index));
         ui.close();
     }
-    if kit::button(ui, "Render this shot").tip("Add it to the render queue").clicked() {
+    if kit::button(ui, t("Render this shot")).tip(t("Add it to the render queue")).clicked() {
         action.batch = Some(BatchAction::Start(vec![index]));
         ui.close();
     }
     kit::separator(ui);
-    if kit::button(ui, "Delete").clicked() {
+    if kit::button(ui, t("Delete")).clicked() {
         action.shot = Some(ShotAction::Delete(index));
         ui.close();
     }
@@ -1187,7 +1193,7 @@ fn shot_menu(ui: &mut Ui, draft: &mut Draft, index: usize, name: &str, action: &
 fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo, current: bool) -> (Response, Response) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), TWO_LINE + theme::space::XS), Sense::click());
     let meta = shot_meta(shot);
-    let described = if info.outdated { format!("{meta} · Outdated") } else { meta.clone() };
+    let described = if info.outdated { format!("{meta} · {}", t("Outdated")) } else { meta.clone() };
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, &shot.name));
     response.ctx.accesskit_node_builder(response.id, |node| node.set_description(described));
     let grip_rect = Rect::from_min_max(rect.min, pos2(rect.left() + theme::space::XXL, rect.bottom()));
@@ -1225,7 +1231,7 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
         let x = thumb.right() + theme::space::LG;
         let mut right = rect.right() - theme::space::MD;
         if info.outdated {
-            let g = painter.layout_no_wrap("Outdated".to_owned(), FontId::proportional(theme::text::LABEL), theme::WARN);
+            let g = painter.layout_no_wrap(t("Outdated").to_owned(), FontId::proportional(theme::text::LABEL), theme::WARN);
             let dot = 6.0;
             let size = vec2(g.size().x + dot + theme::space::XS + theme::space::SM * 2.0, g.size().y + theme::space::XS);
             let tag = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
@@ -1254,17 +1260,17 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
 
 /// The right dock's first two lines: the shot's name, and where it stands.
 pub fn header_text(current: Option<(usize, usize, &str)>, outdated: bool, locked: bool, revision: Option<u64>) -> (String, String) {
-    let camera = if locked { "camera locked" } else { "camera unlocked" };
+    let camera = if locked { t("camera locked") } else { t("camera unlocked") };
     match current {
         Some((index, total, name)) => {
             let state = match (outdated, revision) {
-                (true, Some(rev)) => format!("outdated since rev {rev}"),
-                (true, None) => "outdated".to_owned(),
+                (true, Some(rev)) => tf("outdated since rev {rev}", &[("rev", &rev)]),
+                (true, None) => t("outdated").to_owned(),
                 (false, _) => camera.to_owned(),
             };
-            (name.to_owned(), format!("Shot {} of {total} · {state}", index + 1))
+            (name.to_owned(), tf("Shot {n} of {total} · {state}", &[("n", &(index + 1)), ("total", &total), ("state", &state)]))
         }
-        None => ("Free view".to_owned(), format!("Not saved as a shot · {camera}")),
+        None => (t("Free view").to_owned(), tf("Not saved as a shot · {camera}", &[("camera", &camera)])),
     }
 }
 
@@ -1289,9 +1295,9 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
             );
             crate::ui::inspector::header(ui, &title, &meta, |ui| {
                 // Right to left: the menu at the edge, the lock beside it.
-                let more = crate::ui::inspector::icon_action(ui, lucide::ELLIPSIS, "Shot actions", true);
+                let more = crate::ui::inspector::icon_action(ui, lucide::ELLIPSIS, t("Shot actions"), true);
                 ultima_egui::dropdown_menu(&more, 220.0, |ui| {
-                    if kit::button(ui, "Save as a new shot").clicked() {
+                    if kit::button(ui, t("Save as a new shot")).clicked() {
                         action.shot = Some(ShotAction::Capture);
                         ui.close();
                     }
@@ -1299,7 +1305,7 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
                         shot_menu(ui, d.draft, index, &d.shots[index].name, &mut action);
                     }
                 });
-                let (glyph, label) = if locked { (lucide::LOCK, "Unlock camera") } else { (lucide::LOCK_OPEN, "Lock camera") };
+                let (glyph, label) = if locked { (lucide::LOCK, t("Unlock camera")) } else { (lucide::LOCK_OPEN, t("Lock camera")) };
                 if crate::ui::inspector::icon_action(ui, glyph, label, true).clicked() {
                     d.stage.camera_locked = !locked;
                     action.stage_changed = true;
@@ -1340,13 +1346,13 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
                 |ui| {
                     if ui
                         .add(
-                            ultima_egui::Button::new("Update shot")
+                            ultima_egui::Button::new(t("Update shot"))
                                 .secondary()
                                 .size(ultima_egui::Size::Sm)
                                 .enabled(current.is_some()),
                         )
-                        .tip("Keep the camera, look and stage as they are now in this shot")
-                        .disabled_tip("Not a saved shot yet: From view, on the left, keeps one")
+                        .tip(t("Keep the camera, look and stage as they are now in this shot"))
+                        .disabled_tip(t("Not a saved shot yet: From view, on the left, keeps one"))
                         .clicked()
                     {
                         action.update_shot = true;
@@ -1356,12 +1362,12 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
                     // The one primary button on the screen.
                     if ui
                         .add(
-                            ultima_egui::Button::new("Take photo")
+                            ultima_egui::Button::new(t("Take photo"))
                                 .primary()
                                 .size(ultima_egui::Size::Sm)
                                 .leading_icon(lucide::CAMERA),
                         )
-                        .tip("Save the photograph at the size and format in Output")
+                        .tip(t("Save the photograph at the size and format in Output"))
                         .clicked()
                     {
                         action.export = true;
@@ -1414,7 +1420,7 @@ enum LooksAt {
 
 fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     let locked = d.stage.camera_locked;
-    crate::ui::inspector::group_label(ui, "Framing");
+    crate::ui::inspector::group_label(ui, t("Framing"));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(theme::space::SM, theme::space::SM);
         if locked {
@@ -1422,9 +1428,9 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         }
         for preset in CameraPreset::ALL {
             let on = d.draft.framing.is_some_and(|(p, camera)| p == preset && camera == d.scene.camera);
-            if chip(ui, preset.label(), on, !locked)
-                .tip("Turn the camera to this view and frame the model")
-                .disabled_tip(CAMERA_LOCKED)
+            if chip(ui, t(preset.label()), on, !locked)
+                .tip(t("Turn the camera to this view and frame the model"))
+                .disabled_tip(t(CAMERA_LOCKED))
                 .clicked()
             {
                 action.apply_camera = Some(preset);
@@ -1438,7 +1444,7 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     ui.add_space(theme::space::XL);
     egui::Sides::new().show(
         ui,
-        |ui| theme::label(ui, "Lens"),
+        |ui| theme::label(ui, t("Lens")),
         |ui| ui.label(RichText::new(lens_label(d.scene.lens.focal_length_mm)).size(theme::text::LABEL).color(theme::INK)),
     );
     let mut focal = d.scene.lens.focal_length_mm;
@@ -1447,15 +1453,15 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             .step(1.0)
             .show_value(false)
             .width(ui.available_width())
-            .label("Lens"),
+            .label(t("Lens")),
     )
-    .tip("Wide shows more around the model; long flattens it, as product shots do");
+    .tip(t("Wide shows more around the model; long flattens it, as product shots do"));
     if focal != d.scene.lens.focal_length_mm {
         d.scene.lens.focal_length_mm = focal;
     }
     egui::Sides::new().show(ui, |ui| theme::label(ui, "14 mm"), |ui| theme::label(ui, "200 mm"));
 
-    crate::ui::inspector::group_label(ui, "Position");
+    crate::ui::inspector::group_label(ui, t("Position"));
     let centre = d.draft.info.model_centre;
     let at_centre = centre.is_some_and(|c| {
         c.iter().zip(d.scene.camera.target).all(|(a, b)| (a - b).abs() < 0.5)
@@ -1464,13 +1470,13 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     let mut looks = before;
     let mut options = Vec::new();
     if centre.is_some() {
-        options.push((LooksAt::Centre, "Centre of model"));
+        options.push((LooksAt::Centre, t("Centre of model")));
     }
-    options.push((LooksAt::Point, "A point of its own"));
-    field_row(ui, "Looks at", |ui| {
+    options.push((LooksAt::Point, t("A point of its own")));
+    field_row(ui, t("Looks at"), |ui| {
         ui.add(ultima_egui::Select::new("litor.photo.looks_at", &mut looks, options).enabled(!locked))
-            .tip("The point the camera turns about")
-            .disabled_tip(CAMERA_LOCKED);
+            .tip(t("The point the camera turns about"))
+            .disabled_tip(t(CAMERA_LOCKED));
     });
     if looks != before
         && looks == LooksAt::Centre
@@ -1484,8 +1490,8 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             three(ui, |ui, size| {
                 for (axis, value) in ["X", "Y", "Z"].into_iter().zip(camera.target.iter_mut()) {
                     ui.add_sized(size, kit::DragValue::new(value).prefix(format!("{axis} ")).max_decimals(0).speed(2.0))
-                        .tip("The point the camera turns about, in LDU (20 LDU = 1 stud)")
-                        .disabled_tip(CAMERA_LOCKED);
+                        .tip(t("The point the camera turns about, in LDU (20 LDU = 1 stud)"))
+                        .disabled_tip(t(CAMERA_LOCKED));
                 }
             });
         });
@@ -1506,9 +1512,9 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             let mut mm = camera.distance * MM_PER_LDU;
             let range = crate::camera::OrbitCamera::MIN_DISTANCE * MM_PER_LDU..=crate::camera::OrbitCamera::MAX_DISTANCE * MM_PER_LDU;
             if ui
-                .add_sized(size, kit::DragValue::new(&mut mm).prefix(word("Dist")).suffix("mm").range(range).max_decimals(0).speed(2.0))
-                .tip("How far the camera stands from what it looks at")
-                .disabled_tip(CAMERA_LOCKED)
+                .add_sized(size, kit::DragValue::new(&mut mm).prefix(word(t("Dist"))).suffix("mm").range(range).max_decimals(0).speed(2.0))
+                .tip(t("How far the camera stands from what it looks at"))
+                .disabled_tip(t(CAMERA_LOCKED))
                 .changed()
             {
                 camera.distance = mm / MM_PER_LDU;
@@ -1516,18 +1522,18 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             let size = narrow;
             let mut yaw = camera.yaw.to_degrees();
             if ui
-                .add_sized(size, kit::DragValue::new(&mut yaw).prefix(word("Turn")).suffix("°").max_decimals(0).speed(1.0))
-                .tip("Around the model, left and right")
-                .disabled_tip(CAMERA_LOCKED)
+                .add_sized(size, kit::DragValue::new(&mut yaw).prefix(word(t("Turn"))).suffix("°").max_decimals(0).speed(1.0))
+                .tip(t("Around the model, left and right"))
+                .disabled_tip(t(CAMERA_LOCKED))
                 .changed()
             {
                 camera.yaw = yaw.to_radians();
             }
             let mut pitch = camera.pitch.to_degrees();
             if ui
-                .add_sized(size, kit::DragValue::new(&mut pitch).prefix(word("Tilt")).suffix("°").max_decimals(0).speed(1.0))
-                .tip("Looking down on the model, or up at it")
-                .disabled_tip(CAMERA_LOCKED)
+                .add_sized(size, kit::DragValue::new(&mut pitch).prefix(word(t("Tilt"))).suffix("°").max_decimals(0).speed(1.0))
+                .tip(t("Looking down on the model, or up at it"))
+                .disabled_tip(t(CAMERA_LOCKED))
                 .changed()
             {
                 camera.pitch = pitch.to_radians();
@@ -1535,12 +1541,12 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         });
     });
 
-    crate::ui::inspector::group_label(ui, "Depth of field");
+    crate::ui::inspector::group_label(ui, t("Depth of field"));
     let dof = &mut d.scene.dof;
     let stop = |f: f32| (f * 10.0).round() as u32;
     let before = dof.enabled.then(|| stop(dof.f_stop));
     let mut aperture = before;
-    let mut options: Vec<(Option<u32>, String)> = vec![(None, "Off".to_owned())];
+    let mut options: Vec<(Option<u32>, String)> = vec![(None, t("Off").to_owned())];
     for f in [14, 28, 56, 110, 220] {
         options.push((Some(f), format!("f/{}", f as f32 / 10.0)));
     }
@@ -1549,9 +1555,9 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     {
         options.push((Some(f), format!("f/{}", f as f32 / 10.0)));
     }
-    field_row(ui, "Aperture", |ui| {
+    field_row(ui, t("Aperture"), |ui| {
         ui.add(ultima_egui::Select::new("litor.photo.aperture", &mut aperture, options))
-            .tip("A real lens at the model's real size: close up, very little is sharp");
+            .tip(t("A real lens at the model's real size: close up, very little is sharp"));
     });
     if aperture != before {
         match aperture {
@@ -1563,30 +1569,30 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         }
     }
     if dof.enabled {
-        field_row(ui, "Focus", |ui| {
+        field_row(ui, t("Focus"), |ui| {
             let mut mm = dof.focus * MM_PER_LDU;
             if ui
                 .add(kit::DragValue::new(&mut mm).suffix(" mm").range(8.0..=8000.0).max_decimals(0).speed(2.0))
-                .tip("How far from the camera things are sharp")
+                .tip(t("How far from the camera things are sharp"))
                 .changed()
             {
                 dof.focus = mm / MM_PER_LDU;
             }
             if ui
-                .add(ultima_egui::Button::new("On subject").ghost().size(ultima_egui::Size::Sm))
-                .tip("Focus on the middle of what is on the stage")
+                .add(ultima_egui::Button::new(t("On subject")).ghost().size(ultima_egui::Size::Sm))
+                .tip(t("Focus on the middle of what is on the stage"))
                 .clicked()
             {
                 action.focus_subject = true;
             }
         });
-        crate::ui::inspector::quiet(ui, "Or click the photograph to focus there.");
+        crate::ui::inspector::quiet(ui, t("Or click the photograph to focus there."));
     }
 
     ui.add_space(theme::space::XL);
     if ui
-        .add(ultima_egui::Switch::new(&mut d.stage.camera_locked, "Lock camera"))
-        .tip("The camera stays put: change poses, colours and what is shown in one composition")
+        .add(ultima_egui::Switch::new(&mut d.stage.camera_locked, t("Lock camera")))
+        .tip(t("The camera stays put: change poses, colours and what is shown in one composition"))
         .changed()
     {
         action.stage_changed = true;
@@ -1594,12 +1600,14 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
 
     ui.add_space(theme::space::MD);
     fold(ui, "More", false, |ui| {
-        sub(ui, "Projection");
-        ui.push_id("litor.photo.projection", |ui| theme::segmented(ui, &mut d.scene.camera.projection, &litor_photo::Projection::ALL, litor_photo::Projection::label));
-        sub(ui, "Other shapes");
+        sub(ui, t("Projection"));
+        ui.push_id("litor.photo.projection", |ui| {
+            theme::segmented(ui, &mut d.scene.camera.projection, &litor_photo::Projection::ALL, |p: litor_photo::Projection| t(p.label()))
+        });
+        sub(ui, t("Other shapes"));
         ui.horizontal_wrapped(|ui| {
             for aspect in AspectRatio::ALL.into_iter().filter(|a| !ASPECTS.contains(a)) {
-                if chip(ui, aspect.label(), d.scene.aspect == aspect, true).tip("The shape of the photograph").clicked() {
+                if chip(ui, aspect.label(), d.scene.aspect == aspect, true).tip(t("The shape of the photograph")).clicked() {
                     d.scene.aspect = aspect;
                 }
             }
@@ -1636,7 +1644,7 @@ fn look_tile(ui: &mut Ui, preset: LookPreset, width: f32, scene: &mut Scene) {
     }
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .tip("Light, backdrop and finish at once; change any of them after")
+        .tip(t("Light, backdrop and finish at once; change any of them after"))
         .clicked()
     {
         preset.apply(scene);
@@ -1686,7 +1694,7 @@ fn backdrop_kind(backdrop: &Backdrop) -> usize {
 }
 
 fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
-    crate::ui::inspector::group_label(ui, "Lighting presets");
+    crate::ui::inspector::group_label(ui, t("Lighting presets"));
     let gap = theme::space::SM;
     let width = ((ui.available_width() - gap * 2.0) / 3.0).floor();
     for row in LookPreset::all().chunks(3) {
@@ -1698,13 +1706,13 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         });
     }
 
-    crate::ui::inspector::group_label(ui, "Backdrop");
+    crate::ui::inspector::group_label(ui, t("Backdrop"));
     let before = backdrop_kind(&d.scene.backdrop);
     let mut kind = before;
-    let names = ["Infinite white", "Infinite black", "Gradient", "Solid colour", "Transparent"];
-    field_row(ui, "Type", |ui| {
+    let names = [t("Infinite white"), t("Infinite black"), t("Gradient"), t("Solid colour"), t("Transparent")];
+    field_row(ui, t("Type"), |ui| {
         ui.add(ultima_egui::Select::new("litor.photo.backdrop", &mut kind, names.into_iter().enumerate()))
-            .tip("What is behind the model");
+            .tip(t("What is behind the model"));
     });
     if kind != before {
         // Coming back to a custom backdrop returns the colours that were
@@ -1721,13 +1729,13 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     // `Backdrop` colours are **linear**; egui's picker is not.
     match &mut d.scene.backdrop {
         Backdrop::Solid(colour) => {
-            if edit_linear(ui, "Colour", colour) {
+            if edit_linear(ui, t("Colour"), colour) {
                 d.draft.solid = Some(*colour);
             }
         }
         Backdrop::Gradient { top, bottom } => {
-            let mut touched = edit_linear(ui, "Top", top);
-            touched |= edit_linear(ui, "Bottom", bottom);
+            let mut touched = edit_linear(ui, t("Top"), top);
+            touched |= edit_linear(ui, t("Bottom"), bottom);
             if touched {
                 d.draft.gradient = Some((*top, *bottom));
             }
@@ -1735,13 +1743,13 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         _ => {}
     }
 
-    crate::ui::inspector::group_label(ui, "Light");
+    crate::ui::inspector::group_label(ui, t("Light"));
     let scene = &mut *d.scene;
-    field_row(ui, "Exposure", |ui| {
+    field_row(ui, t("Exposure"), |ui| {
         ui.add(kit::DragValue::new(&mut scene.exposure_ev).prefix("EV ").range(-3.0..=3.0).max_decimals(1).speed(0.05))
-            .tip("Stops, as on a camera: each one doubles the light");
+            .tip(t("Stops, as on a camera: each one doubles the light"));
     });
-    field_row(ui, "Colour temp", |ui| {
+    field_row(ui, t("Colour temp"), |ui| {
         ui.add(
             kit::DragValue::new(&mut scene.lighting.key.temperature_k)
                 .suffix(" K")
@@ -1749,20 +1757,20 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
                 .max_decimals(0)
                 .speed(25.0),
         )
-        .tip("The key light: low is warm, high is cool");
+        .tip(t("The key light: low is warm, high is cool"));
     });
-    field_row(ui, "Shadows", |ui| {
+    field_row(ui, t("Shadows"), |ui| {
         let mut percent = scene.lighting.shadow_strength * 100.0;
         if ui
             .add(kit::DragValue::new(&mut percent).suffix(" %").range(0.0..=100.0).max_decimals(0).speed(1.0))
-            .tip("How dark the cast shadow is")
+            .tip(t("How dark the cast shadow is"))
             .changed()
         {
             scene.lighting.shadow_strength = percent / 100.0;
         }
     });
 
-    crate::ui::inspector::group_label(ui, "Material");
+    crate::ui::inspector::group_label(ui, t("Material"));
     let finishes: Vec<Option<Finish>> = d.stage.instances.iter().map(|i| i.material).collect();
     let common = finishes.first().copied().filter(|f| finishes.iter().all(|g| g == f));
     // `None` is "the instances disagree", listed only while they do.
@@ -1770,13 +1778,13 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     let mut finish = before;
     let mut options: Vec<(Option<Option<Finish>>, String)> = Vec::new();
     if common.is_none() {
-        options.push((None, "Mixed".to_owned()));
+        options.push((None, t("Mixed").to_owned()));
     }
-    options.push((Some(None), "Each part's own".to_owned()));
-    options.extend(Finish::ALL.into_iter().map(|f| (Some(Some(f)), f.label().to_owned())));
-    field_row(ui, "Finish", |ui| {
+    options.push((Some(None), t("Each part's own").to_owned()));
+    options.extend(Finish::ALL.into_iter().map(|f| (Some(Some(f)), t(f.label()).to_owned())));
+    field_row(ui, t("Finish"), |ui| {
         ui.add(ultima_egui::Select::new("litor.photo.finish", &mut finish, options))
-            .tip("One finish for everything on the stage");
+            .tip(t("One finish for everything on the stage"));
     });
     if finish != before
         && let Some(finish) = finish
@@ -1786,7 +1794,7 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         }
         action.stage_changed = true;
     }
-    crate::ui::inspector::quiet(ui, "Material class changes how plastic reflects light. It never changes part colours.");
+    crate::ui::inspector::quiet(ui, t("Material class changes how plastic reflects light. It never changes part colours."));
 
     ui.add_space(theme::space::MD);
     fold(ui, "More", false, |ui| look_more(ui, d, action));
@@ -1796,8 +1804,8 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
 /// and the looks a builder kept.
 fn look_more(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     let scene = &mut *d.scene;
-    ui.add(kit::Slider::new(&mut scene.lighting.shadow_softness, 0.25..=4.0).text("Shadow softness"));
-    sub(ui, "Key, fill and rim");
+    ui.add(kit::Slider::new(&mut scene.lighting.shadow_softness, 0.25..=4.0).text(t("Shadow softness")));
+    sub(ui, t("Key, fill and rim"));
     // Key, fill and rim have always reached the renderer; only the controls
     // were missing, so editing one meant swapping the whole preset.
     for (label, light) in [
@@ -1805,87 +1813,92 @@ fn look_more(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         ("Fill", &mut scene.lighting.fill),
         ("Rim", &mut scene.lighting.rim),
     ] {
-        kit::checkbox(ui, &mut light.enabled, format!("{label} light"));
+        let label = t(label);
+        kit::checkbox(ui, &mut light.enabled, tf("{light} light", &[("light", &label)]));
         ui.add_enabled_ui(light.enabled, |ui| {
-            ui.add(kit::Slider::new(&mut light.intensity, 0.0..=4.0).text(format!("{label} strength")));
-            ui.add(kit::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0).suffix(" K").text(format!("{label} temp")));
+            ui.add(kit::Slider::new(&mut light.intensity, 0.0..=4.0).text(tf("{light} strength", &[("light", &label)])));
+            ui.add(
+                kit::Slider::new(&mut light.temperature_k, 2000.0..=10_000.0)
+                    .suffix(" K")
+                    .text(tf("{light} temp", &[("light", &label)])),
+            );
             // Where it is, the way a photographer says it.
             let (mut azimuth, mut elevation) = light.azimuth_elevation();
             let moved = ui
-                .add(kit::Slider::new(&mut azimuth, -180.0..=180.0).suffix("°").text(format!("{label} around")))
+                .add(kit::Slider::new(&mut azimuth, -180.0..=180.0).suffix("°").text(tf("{light} around", &[("light", &label)])))
                 .changed()
-                | ui.add(kit::Slider::new(&mut elevation, -30.0..=89.0).suffix("°").text(format!("{label} height"))).changed();
+                | ui.add(kit::Slider::new(&mut elevation, -30.0..=89.0).suffix("°").text(tf("{light} height", &[("light", &label)]))).changed();
             if moved {
                 light.set_azimuth_elevation(azimuth, elevation);
             }
         });
     }
-    sub(ui, "More lights");
+    sub(ui, t("More lights"));
     for (index, extra) in scene.lighting.extra.iter_mut().enumerate() {
         ui.push_id(("litor.extra.light", index), |ui| {
             ui.horizontal(|ui| {
-                kit::checkbox(ui, &mut extra.enabled, format!("Light {}", index + 1));
+                kit::checkbox(ui, &mut extra.enabled, tf("Light {n}", &[("n", &(index + 1))]));
                 let combo = kit::ComboBox::from_id_salt("kind")
                     .width(80.0)
-                    .selected_text(extra.kind.label())
+                    .selected_text(t(extra.kind.label()))
                     .show_ui(ui, |ui| {
                         for kind in litor_photo::LightKind::ALL {
-                            kit::selectable_value(ui, &mut extra.kind, kind, kind.label());
+                            kit::selectable_value(ui, &mut extra.kind, kind, t(kind.label()));
                         }
                     });
-                crate::ui::name(&combo.response, "Light kind");
+                crate::ui::name(&combo.response, t("Light kind"));
                 let combo = kit::ComboBox::from_id_salt("role")
                     .width(80.0)
-                    .selected_text(extra.role.label())
+                    .selected_text(t(extra.role.label()))
                     .show_ui(ui, |ui| {
                         for role in litor_photo::Role::ALL {
-                            kit::selectable_value(ui, &mut extra.role, role, role.label());
+                            kit::selectable_value(ui, &mut extra.role, role, t(role.label()));
                         }
                     });
-                crate::ui::name(&combo.response, "Light role");
+                crate::ui::name(&combo.response, t("Light role"));
             });
             if extra.enabled {
-                ui.add(kit::Slider::new(&mut extra.intensity, 0.0..=4.0).text("Strength"));
-                ui.add(kit::Slider::new(&mut extra.temperature_k, 2000.0..=10_000.0).suffix(" K").text("Temp"));
-                ui.add(kit::Slider::new(&mut extra.azimuth, -180.0..=180.0).suffix("°").text("Around"));
-                ui.add(kit::Slider::new(&mut extra.elevation, -30.0..=89.0).suffix("°").text("Height"));
+                ui.add(kit::Slider::new(&mut extra.intensity, 0.0..=4.0).text(t("Strength")));
+                ui.add(kit::Slider::new(&mut extra.temperature_k, 2000.0..=10_000.0).suffix(" K").text(t("Temp")));
+                ui.add(kit::Slider::new(&mut extra.azimuth, -180.0..=180.0).suffix("°").text(t("Around")));
+                ui.add(kit::Slider::new(&mut extra.elevation, -30.0..=89.0).suffix("°").text(t("Height")));
                 if extra.kind != litor_photo::LightKind::Directional {
-                    ui.add(kit::Slider::new(&mut extra.distance, 0.5..=8.0).text("Distance (sizes)"));
+                    ui.add(kit::Slider::new(&mut extra.distance, 0.5..=8.0).text(t("Distance (sizes)")));
                 }
-                ui.add(kit::Slider::new(&mut extra.softness, 0.0..=1.0).text("Softness"));
+                ui.add(kit::Slider::new(&mut extra.softness, 0.0..=1.0).text(t("Softness")));
             }
         });
     }
-    sub(ui, "Environment");
+    sub(ui, t("Environment"));
     ui.horizontal(|ui| {
         kit::checkbox(ui, &mut scene.hdri.enabled, "HDRI")
-            .tip("Light and reflections from a panoramic photo of a real place");
-        if kit::small_button(ui, "Load…").tip("An equirectangular .hdr, PNG or JPG").clicked() {
+            .tip(t("Light and reflections from a panoramic photo of a real place"));
+        if kit::small_button(ui, t("Load…")).tip(t("An equirectangular .hdr, PNG or JPG")).clicked() {
             action.hdri = Some(HdriAction::Load);
         }
-        if kit::small_button(ui, "Clear").clicked() {
+        if kit::small_button(ui, t("Clear")).clicked() {
             action.hdri = Some(HdriAction::Clear);
         }
     });
     ui.add_enabled_ui(scene.hdri.enabled, |ui| {
-        ui.add(kit::Slider::new(&mut scene.hdri.rotation, -180.0..=180.0).suffix("°").text("Rotation"));
-        ui.add(kit::Slider::new(&mut scene.hdri.intensity, 0.0..=4.0).text("Intensity"));
-        ui.add(kit::Slider::new(&mut scene.hdri.reflection, 0.0..=1.0).text("Reflection"));
-        kit::checkbox(ui, &mut scene.hdri.background, "Show it behind the subject");
+        ui.add(kit::Slider::new(&mut scene.hdri.rotation, -180.0..=180.0).suffix("°").text(t("Rotation")));
+        ui.add(kit::Slider::new(&mut scene.hdri.intensity, 0.0..=4.0).text(t("Intensity")));
+        ui.add(kit::Slider::new(&mut scene.hdri.reflection, 0.0..=1.0).text(t("Reflection")));
+        kit::checkbox(ui, &mut scene.hdri.background, t("Show it behind the subject"));
     });
-    sub(ui, "Finish");
-    kit::checkbox(ui, &mut scene.real.enabled, "Real Photo")
-        .tip("Moulded plastic, a clear coat, a lens: a photograph rather than a render");
+    sub(ui, t("Finish"));
+    kit::checkbox(ui, &mut scene.real.enabled, t("Real Photo"))
+        .tip(t("Moulded plastic, a clear coat, a lens: a photograph rather than a render"));
     ui.add_enabled_ui(scene.real.enabled, |ui| {
         ui.horizontal(|ui| {
             for surface in litor_photo::real::Surface::ALL {
-                kit::selectable_value(ui, &mut scene.real.surface, surface, surface.label());
+                kit::selectable_value(ui, &mut scene.real.surface, surface, t(surface.label()));
             }
         });
-        ui.add(kit::Slider::new(&mut scene.real.bloom, 0.0..=0.6).text("Bloom"));
-        ui.add(kit::Slider::new(&mut scene.real.vignette, 0.0..=0.6).text("Vignette"));
-        ui.add(kit::Slider::new(&mut scene.real.grain, 0.0..=0.6).text("Grain"));
-        ui.add(kit::Slider::new(&mut scene.real.contrast, -0.4..=0.4).text("Contrast"));
+        ui.add(kit::Slider::new(&mut scene.real.bloom, 0.0..=0.6).text(t("Bloom")));
+        ui.add(kit::Slider::new(&mut scene.real.vignette, 0.0..=0.6).text(t("Vignette")));
+        ui.add(kit::Slider::new(&mut scene.real.grain, 0.0..=0.6).text(t("Grain")));
+        ui.add(kit::Slider::new(&mut scene.real.contrast, -0.4..=0.4).text(t("Contrast")));
     });
     looks_row(ui, scene, d.draft, &mut d.settings.looks);
 }
@@ -1899,7 +1912,10 @@ pub fn result_line(template: &str, project: &str, shot: &str, index: usize, date
         &litor_photo::batch::NameParts { project, shot, index, width, height, date, preset: "" },
         scene.export_format.extension(),
     );
-    format!("Result: {name} · {width} × {height} · about {}", approx_size(width, height, scene.export_format))
+    tf(
+        "Result: {name} · {w} × {h} · about {size}",
+        &[("name", &name), ("w", &width), ("h", &height), ("size", &approx_size(width, height, scene.export_format))],
+    )
 }
 
 /// Roughly how big the file will be. A render of a model on a sweep packs to
@@ -1927,7 +1943,7 @@ pub fn bytes_label(bytes: u64) -> String {
 /// A field that shows a folder and opens a chooser.
 fn folder_field(ui: &mut Ui, text: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Folder {text}")));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tf("Folder {path}", &[("path", &text)])));
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
         ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
@@ -1960,24 +1976,24 @@ fn short_path(path: &std::path::Path) -> String {
 
 fn output_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, current: Option<usize>) {
     ui.add_space(theme::space::MD);
-    field_row(ui, "Format", |ui| {
+    field_row(ui, t("Format"), |ui| {
         ui.push_id("litor.photo.format", |ui| theme::segmented(ui, &mut d.scene.export_format, &ImageFormat::ALL, ImageFormat::label));
     });
     ui.add_space(theme::space::XS);
-    field_row(ui, "Size", |ui| {
+    field_row(ui, t("Size"), |ui| {
         ui.push_id("litor.photo.size", |ui| theme::segmented(ui, &mut d.scene.export, &SIZES, size_label));
     });
     ui.add_space(theme::space::SM);
     let mut transparent = d.scene.backdrop == Backdrop::Transparent;
     if ui
-        .add(ultima_egui::Switch::new(&mut transparent, "Transparent background"))
-        .tip("The model cut out, with nothing behind it")
+        .add(ultima_egui::Switch::new(&mut transparent, t("Transparent background")))
+        .tip(t("The model cut out, with nothing behind it"))
         .changed()
     {
         toggle_backdrop(d.scene, d.draft);
     }
     ui.add_space(theme::space::SM);
-    field_row(ui, "File name", |ui| {
+    field_row(ui, t("File name"), |ui| {
         ui.add(
             kit::TextEdit::singleline(&mut d.settings.filename_template)
                 .hint_text(litor_photo::batch::DEFAULT_TEMPLATE)
@@ -1986,8 +2002,8 @@ fn output_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, current:
         .tip("{project} {shot} {index} {w} {h} {date} {preset}");
     });
     let folder = short_path(&d.settings.resolved_directory());
-    field_row(ui, "Folder", |ui| {
-        if folder_field(ui, &folder).tip("Where photographs are saved").clicked() {
+    field_row(ui, t("Folder"), |ui| {
+        if folder_field(ui, &folder).tip(t("Where photographs are saved")).clicked() {
             action.pick_folder = true;
         }
     });
@@ -2002,24 +2018,24 @@ fn output_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, current:
 
     ui.add_space(theme::space::MD);
     fold(ui, "More", false, |ui| {
-        sub(ui, "Other sizes");
+        sub(ui, t("Other sizes"));
         ui.horizontal_wrapped(|ui| {
             for size in ExportSize::ALL.into_iter().filter(|s| !SIZES.contains(s)) {
-                if chip(ui, size.label(), d.scene.export == size, true).tip("The size of the saved file").clicked() {
+                if chip(ui, t(size.label()), d.scene.export == size, true).tip(t("The size of the saved file")).clicked() {
                     d.scene.export = size;
                 }
             }
         });
-        sub(ui, "Export presets");
+        sub(ui, t("Export presets"));
         ui.horizontal_wrapped(|ui| {
             for preset in litor_photo::batch::ExportPreset::ALL {
-                if kit::small_button(ui, preset.label()).tip(preset.output().summary()).clicked() {
+                if kit::small_button(ui, t(preset.label())).tip(preset.output().summary()).clicked() {
                     preset.apply(d.scene);
                 }
             }
         });
         kept_exports(ui, d.scene, d.draft, &mut d.settings.outputs);
-        sub(ui, "Batch renders");
+        sub(ui, t("Batch renders"));
         batch_outputs(ui, d.settings);
     });
 }
@@ -2030,9 +2046,9 @@ fn batch_outputs(ui: &mut Ui, settings: &mut crate::settings::Photo) {
     let names: Vec<String> = crate::settings::Photo::all_outputs(&settings.outputs).into_iter().map(|o| o.name).collect();
     settings.batch_outputs.retain(|n| names.contains(n));
     let label = match settings.batch_outputs.len() {
-        0 => "Each shot as saved".to_owned(),
-        1 => settings.batch_outputs[0].clone(),
-        n => format!("{n} outputs per shot"),
+        0 => t("Each shot as saved").to_owned(),
+        1 => output_name(&settings.batch_outputs[0]).to_owned(),
+        n => tf("{n} outputs per shot", &[("n", &n)]),
     };
     ui.horizontal(|ui| {
         // Stays open while outputs are ticked: it is a list to choose several from.
@@ -2043,7 +2059,7 @@ fn batch_outputs(ui: &mut Ui, settings: &mut crate::settings::Photo) {
             .show_ui(ui, |ui| {
                 for name in &names {
                     let mut on = settings.batch_outputs.contains(name);
-                    if kit::checkbox(ui, &mut on, name).changed() {
+                    if kit::checkbox(ui, &mut on, output_name(name)).changed() {
                         if on {
                             settings.batch_outputs.push(name.clone());
                         } else {
@@ -2052,9 +2068,16 @@ fn batch_outputs(ui: &mut Ui, settings: &mut crate::settings::Photo) {
                     }
                 }
             });
-        crate::ui::name(&combo.response, "Batch outputs");
-        kit::checkbox(ui, &mut settings.folder_per_output, "Folders").tip("Each output in a folder of its own");
+        crate::ui::name(&combo.response, t("Batch outputs"));
+        kit::checkbox(ui, &mut settings.folder_per_output, t("Folders")).tip(t("Each output in a folder of its own"));
     });
+}
+
+/// An output's name as shown: a built-in preset's in the interface's
+/// language, a kept one as the builder typed it. The saved name stays the
+/// English one either way, since the batch list matches on it.
+fn output_name(name: &str) -> &str {
+    litor_photo::batch::ExportPreset::ALL.into_iter().find(|p| p.label() == name).map_or(name, |p| t(p.label()))
 }
 
 /// Export settings a builder kept, beside the built-in ones.
@@ -2068,7 +2091,7 @@ fn kept_exports(ui: &mut Ui, scene: &mut Scene, draft: &mut Draft, outputs: &mut
                 output.apply(scene);
             }
             r.context_menu(|ui| {
-                if kit::button(ui, "Forget").clicked() {
+                if kit::button(ui, t("Forget")).clicked() {
                     forget = Some(i);
                     ui.close();
                 }
@@ -2079,9 +2102,9 @@ fn kept_exports(ui: &mut Ui, scene: &mut Scene, draft: &mut Draft, outputs: &mut
         outputs.remove(i);
     }
     ui.horizontal(|ui| {
-        ui.add(kit::TextEdit::singleline(&mut draft.export_name).hint_text("Export name").desired_width(120.0));
-        if kit::small_button(ui, "Keep")
-            .tip("Keep this frame, size, format and Real Photo setting as an export preset")
+        ui.add(kit::TextEdit::singleline(&mut draft.export_name).hint_text(t("Export name")).desired_width(120.0));
+        if kit::small_button(ui, t("Keep"))
+            .tip(t("Keep this frame, size, format and Real Photo setting as an export preset"))
             .clicked()
         {
             keep_output(outputs, Output::capture(draft.export_name.clone(), scene));
@@ -2094,21 +2117,21 @@ fn kept_exports(ui: &mut Ui, scene: &mut Scene, draft: &mut Draft, outputs: &mut
 /// or forget it, and a name box to keep the picture's look as it stands.
 fn looks_row(ui: &mut Ui, scene: &mut Scene, draft: &mut Draft, looks: &mut Vec<litor_photo::real::Look>) {
     use litor_photo::real::{Look, keep_look};
-    sub(ui, "My looks");
+    sub(ui, t("My looks"));
     let mut forget = None;
     let mut replace = None;
     ui.horizontal_wrapped(|ui| {
         for (i, look) in looks.iter().enumerate() {
-            let r = kit::small_button(ui, &look.name).tip("Light, backdrop and finish; the camera stays");
+            let r = kit::small_button(ui, &look.name).tip(t("Light, backdrop and finish; the camera stays"));
             if r.clicked() {
                 look.apply(scene);
             }
             r.context_menu(|ui| {
-                if kit::button(ui, "Replace with the current look").clicked() {
+                if kit::button(ui, t("Replace with the current look")).clicked() {
                     replace = Some(i);
                     ui.close();
                 }
-                if kit::button(ui, "Forget").clicked() {
+                if kit::button(ui, t("Forget")).clicked() {
                     forget = Some(i);
                     ui.close();
                 }
@@ -2123,8 +2146,8 @@ fn looks_row(ui: &mut Ui, scene: &mut Scene, draft: &mut Draft, looks: &mut Vec<
         looks.remove(i);
     }
     ui.horizontal(|ui| {
-        ui.add(kit::TextEdit::singleline(&mut draft.look_name).hint_text("Look name").desired_width(120.0));
-        if kit::small_button(ui, "Keep look").tip("Keep this light, backdrop and finish to use on any shot").clicked() {
+        ui.add(kit::TextEdit::singleline(&mut draft.look_name).hint_text(t("Look name")).desired_width(120.0));
+        if kit::small_button(ui, t("Keep look")).tip(t("Keep this light, backdrop and finish to use on any shot")).clicked() {
             keep_look(looks, Look::capture(draft.look_name.clone(), scene), false);
             draft.look_name.clear();
         }
@@ -2161,7 +2184,7 @@ fn shot_card(ui: &mut Ui, name: &str, info: ShotInfo, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
     if info.outdated {
-        response.ctx.accesskit_node_builder(response.id, |node| node.set_description("Outdated".to_owned()));
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_description(t("Outdated").to_owned()));
     }
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
@@ -2189,9 +2212,9 @@ fn shot_card(ui: &mut Ui, name: &str, info: ShotInfo, on: bool) -> Response {
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(if info.outdated {
-        "Put this shot back · its saved image is of an older model"
+        t("Put this shot back · its saved image is of an older model")
     } else {
-        "Put this shot back"
+        t("Put this shot back")
     })
 }
 
@@ -2227,14 +2250,14 @@ pub enum QueueAction {
 
 /// "1st", "2nd", "3rd", "4th".
 fn ordinal(n: usize) -> String {
-    let suffix = match (n % 10, n % 100) {
-        (_, 11..=13) => "th",
-        (1, _) => "st",
-        (2, _) => "nd",
-        (3, _) => "rd",
-        _ => "th",
+    let template = match (n % 10, n % 100) {
+        (_, 11..=13) => t("{n}th"),
+        (1, _) => t("{n}st"),
+        (2, _) => t("{n}nd"),
+        (3, _) => t("{n}rd"),
+        _ => t("{n}th"),
     };
-    format!("{n}{suffix}")
+    crate::i18n::fill(template, &[("n", &n)])
 }
 
 /// The render queue: each render, where it is, and the one thing to do
@@ -2261,26 +2284,26 @@ fn queue_row(ui: &mut Ui, index: usize, row: &QueueRow) -> Option<QueueAction> {
         QueueState::Rendering { done, total } => (
             lucide::LOADER_CIRCLE,
             theme::INK_MUTED,
-            format!("Rendering · {} of {total}", (done + 1).min(*total)),
-            ("Cancel", QueueAction::Cancel, "Stop the batch after this render"),
+            tf("Rendering · {n} of {total}", &[("n", &(done + 1).min(*total)), ("total", total)]),
+            (t("Cancel"), QueueAction::Cancel, t("Stop the batch after this render")),
         ),
         QueueState::Queued { place } => (
             lucide::CLOCK,
             theme::INK_MUTED,
-            format!("Queued · {}", ordinal(*place)),
-            ("Remove", QueueAction::Remove(index), "Take it out of the queue"),
+            tf("Queued · {place}", &[("place", &ordinal(*place))]),
+            (t("Remove"), QueueAction::Remove(index), t("Take it out of the queue")),
         ),
         QueueState::Done { bytes } => (
             lucide::CIRCLE_CHECK,
             theme::INK_MUTED,
-            format!("Done · {}", bytes_label(*bytes)),
-            ("Show in Finder", QueueAction::Show(index), "Show the file in its folder"),
+            tf("Done · {size}", &[("size", &bytes_label(*bytes))]),
+            (t("Show in Finder"), QueueAction::Show(index), t("Show the file in its folder")),
         ),
         QueueState::Failed { reason } => (
             lucide::CIRCLE_X,
             theme::BAD,
-            format!("Failed · {reason}"),
-            ("Retry", QueueAction::Retry(index), "Put it back in the queue"),
+            tf("Failed · {reason}", &[("reason", reason)]),
+            (t("Retry"), QueueAction::Retry(index), t("Put it back in the queue")),
         ),
     };
     egui::Frame::NONE
@@ -2377,7 +2400,7 @@ pub fn render_photo(
     env: Option<&EnvImage>,
 ) -> Result<Vec<u8>, String> {
     let (grouped, bounds) = subject;
-    let Some(b) = bounds else { return Err("nothing to photograph".into()) };
+    let Some(b) = bounds else { return Err(t("nothing to photograph").into()) };
 
     let mut renderer = litor_render::Renderer::new(device);
     if let Some(env) = env {
@@ -2410,7 +2433,7 @@ pub fn render_photo(
     );
     queue.submit([encoder.finish()]);
 
-    renderer.read_pixels(device, queue).ok_or_else(|| "could not read the frame back".to_owned())
+    renderer.read_pixels(device, queue).ok_or_else(|| t("could not read the frame back").to_owned())
 }
 
 /// Write the photograph to a file at the scene's export resolution.

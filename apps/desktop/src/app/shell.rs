@@ -30,8 +30,14 @@ pub const STATUS_BAR: f32 = theme::metric::ROW;
 /// The bottom panel's tab row, which is all of it while it is closed.
 pub const TAB_ROW: f32 = 36.0;
 /// The logo's tile, and the mark inside it.
-const LOGO_TILE: f32 = 36.0;
-const LOGO_MARK: f32 = 22.0;
+const LOGO_TILE: f32 = 28.0;
+const LOGO_MARK: f32 = 16.0;
+/// Where the window's traffic lights start, from the left edge. They are
+/// centred on the bar's height by `crate::macos`.
+pub const TRAFFIC_LIGHTS_INSET: f32 = 20.0;
+/// What the traffic lights take up, with the gap after them: three 14 pt
+/// buttons, AppKit's 23 pt apart, then 16 pt of air before the mark.
+const TRAFFIC_LIGHTS_ROOM: f32 = TRAFFIC_LIGHTS_INSET + 2.0 * 23.0 + 14.0 + 16.0;
 /// One workspace in the rail: the mark over its name.
 const RAIL_ITEM: Vec2 = vec2(48.0, 48.0);
 /// The bottom panel when it is open, before anyone drags it.
@@ -304,7 +310,7 @@ fn name(response: &egui::Response, role: egui::Role, label: &str, on: bool) {
 pub fn logo_tile(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(LOGO_TILE), Sense::click());
     let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-    ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::ITEM, fill, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
     Icon::Logo.paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(LOGO_MARK)), theme::INK, 1.0);
     response
 }
@@ -612,7 +618,7 @@ impl LitorApp {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
             // The native macOS traffic lights occupy this part of the
             // integrated titlebar. Keep the mark and menus clear of them.
-            ui.add_space(if cfg!(target_os = "macos") { 76.0 } else { theme::space::XL });
+            ui.add_space(if cfg!(target_os = "macos") { TRAFFIC_LIGHTS_ROOM } else { theme::space::XL });
             self.mark(ui);
             ui.add_space(theme::space::SM);
             self.menu_bar(ui);

@@ -752,7 +752,7 @@ fn the_logo_is_a_button_that_answers_a_click() {
     let mut harness = themed().build_ui_state(
         |ui, clicks: &mut u32| {
             let logo = shell::logo_tile(ui);
-            logo.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Home"));
+            logo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Home"));
             if logo.clicked() {
                 *clicks += 1;
             }

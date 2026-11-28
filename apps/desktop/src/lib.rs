@@ -8,6 +8,8 @@
 //! of, and `README.md` for what is and isn't here.
 
 pub mod app;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod camera;
 pub mod diagnostics;
 pub mod i18n;

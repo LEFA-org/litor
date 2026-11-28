@@ -4242,7 +4242,20 @@ impl LitorApp {
 }
 
 impl eframe::App for LitorApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The traffic lights, centred on the top bar (`crate::macos`). In
+        // AppKit points, so the interface scale counts.
+        #[cfg(target_os = "macos")]
+        {
+            let zoom = f64::from(ui.ctx().zoom_factor());
+            crate::macos::place_traffic_lights(
+                frame,
+                f64::from(shell::TRAFFIC_LIGHTS_INSET) * zoom,
+                f64::from(theme::metric::TOP_BAR) * zoom / 2.0,
+            );
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = frame;
         // The language is a preference, read every frame so a change in
         // Preferences shows on the next one. An atomic store; System asked
         // the machine once.

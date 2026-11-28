@@ -40,3 +40,10 @@ egui_kittest = "0.37.0"
 # Blocks on the adapter and device in `examples/screens.rs`, as the
 # `litor_render` examples do.
 pollster = "0.4"
+
+# The traffic lights, moved to the middle of the 56 px top bar (`macos.rs`).
+# All three are already in the tree through winit, at these versions.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSButton", "NSControl"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry"] }
+raw-window-handle = "0.6"

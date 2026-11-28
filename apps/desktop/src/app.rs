@@ -41,6 +41,7 @@ mod p1analyze;
 mod p1steps;
 mod p1diag;
 pub mod shell;
+mod viewport_chrome;
 
 use command::Command;
 
@@ -284,15 +285,24 @@ enum StepAction {
 
 /// What a click in the viewport does.
 ///
-/// Not a toolbox. A builder does not pick up a "delete tool" — they select a
-/// brick and press Delete; they do not pick up a "paint tool" — they select a
-/// brick and choose a colour. The only state worth having is whether a part is
-/// waiting to be placed, and picking one from the browser is what says so.
+/// The strip down the left of the BUILD viewport (`app/viewport_chrome.rs`).
+/// Select is where a builder rests; Move and Rotate put the gizmo's arrows or
+/// its ring on the selection; Colour and Delete make a click paint or remove
+/// the part under it. Placing is not on the strip: picking a part in the
+/// browser is what arms it, and the strip shows Select while it waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Tool {
     /// Click to select. Esc clears the selection.
     #[default]
     Select,
+    /// Click to select; drag an arrow of the gizmo to move the selection.
+    Move,
+    /// Click to select; drag the ring or press R to turn the selection.
+    Rotate,
+    /// Click a part to paint it with the active colour.
+    Paint,
+    /// Click a part to delete it.
+    Delete,
     /// A part is armed and follows the cursor. Esc puts it down.
     Place,
 }
@@ -302,7 +312,7 @@ const WELCOME: &[(&str, &str)] = &[
     ("Modes", "Build, Pose, Analyze and Photo are down the left. Cmd+1 to 4 switch."),
     ("Build", "Pick a part on the left, click in the view to place it. Esc stops placing."),
     ("Your model", "File, Open, or drop a Studio .io, .ldr or .mpd file on the window."),
-    ("Mouse", "The line along the bottom of the view says what it does in each mode."),
+    ("Tools", "Select, Move, Rotate, Colour and Delete are down the left of the view: V, G, R, C."),
     ("Anything else", "Cmd+K finds any command. F1 lists every key."),
 ];
 
@@ -310,6 +320,10 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Self::Select => "Click a part to select it; Del removes it, a colour paints it",
+            Self::Move => "Drag an arrow to move the selection; the arrow keys nudge it",
+            Self::Rotate => "Drag the ring or press R to turn the selection",
+            Self::Paint => "Click parts to paint · Alt-click picks a colour",
+            Self::Delete => "Click a part to delete it · Esc stops",
             Self::Place => "Click to place; Esc to stop placing",
         }
     }
@@ -339,6 +353,11 @@ pub struct LitorApp {
     shell: shell::Shell,
 
     tool: Tool,
+    /// What the option bar over the viewport holds for each tool.
+    tool_options: viewport_chrome::ToolOptions,
+    /// How many connectors the part being placed would seat right now; 0
+    /// when it lands on the grid or nowhere.
+    snap_joints: usize,
     active_part: PartId,
     active_color: u16,
     active_orient: Orientation,
@@ -633,6 +652,8 @@ impl LitorApp {
             status_log: crate::status::Log::default(),
             shell: shell::Shell::default(),
             tool: Tool::Select,
+            tool_options: viewport_chrome::ToolOptions::default(),
+            snap_joints: 0,
             active_part,
             active_color: 4,
             active_orient: Orientation::IDENTITY,
@@ -1775,10 +1796,7 @@ impl LitorApp {
                 let fine = self.fine_drag;
                 quantise(now - drag.grab, if fine { 1.0 } else { step })
             }
-            Handle::Ring => {
-                let turn = std::f32::consts::FRAC_PI_2;
-                quantise(now - drag.grab, turn)
-            }
+            Handle::Ring => quantise(now - drag.grab, self.tool_options.step.drag_radians()),
         };
         let _ = g;
         if steps == drag.applied {
@@ -1829,27 +1847,13 @@ impl LitorApp {
                         }
                     }
                     Handle::Ring => {
-                        // Quarter turns about the frozen pivot, so a group
-                        // turns as a group rather than each part on its own
-                        // origin. On integers this is exact.
-                        let mut turn = Orientation::IDENTITY;
-                        let quarters = steps.rem_euclid(4);
-                        for _ in 0..quarters {
-                            turn = turn.yaw_cw();
-                        }
-                        match *was {
-                            litor_model::Placement::Grid { pos, orient } => {
-                                let rel = pos - pivot;
-                                let spun = turn.apply(glam::IVec3::new(rel.x, rel.y, rel.z));
-                                litor_model::Placement::Grid {
-                                    pos: pivot + Pos::new(spun.x, spun.y, spun.z),
-                                    orient: turn.compose(orient),
-                                }
-                            }
-                            litor_model::Placement::Free(t) => {
-                                litor_model::Placement::Free(t.rotated(turn))
-                            }
-                        }
+                        // Steps of the option bar's angle about the frozen
+                        // pivot, so a group turns as a group rather than each
+                        // part on its own origin. Whole quarter turns land
+                        // back on the grid exactly; anything finer leaves it.
+                        let angle = steps as f32 * self.tool_options.step.drag_radians();
+                        let at = Vec3::new(pivot.x as f32, pivot.y as f32, pivot.z as f32);
+                        viewport_chrome::turned(*was, at, angle)
                     }
                 };
                 (*id, to)
@@ -3028,24 +3032,27 @@ impl LitorApp {
             photo::paint_letterbox(ui.painter(), rect, frame);
             photo::paint_guides(ui.painter(), frame, &self.scene);
         }
+        // Off unless View › Mouse hints asks for it: the tools say what a
+        // click does, and a sentence always under the model is clutter.
         if self.settings.viewport.show_hints {
             ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
         }
-        self.floating_toolbar(ui.ctx(), rect);
+        self.snap_chip(ui.ctx(), frame, view_proj, placement);
+        self.viewport_chrome(ui.ctx(), rect);
         // The box being dragged around parts. Painted over the viewport
         // rather than pushed through the renderer: it is a screen rectangle,
         // it lives for one gesture, and the overlay is for things in the
-        // model.
+        // model. It is a selection being made, so it is the accent.
         if let Some((from, _)) = self.marquee
             && let Some(to) = self.last_pointer
         {
             let painter = ui.painter();
             let box_rect = egui::Rect::from_two_pos(from, to);
-            painter.rect_filled(box_rect, 0.0, Color32::from_rgba_unmultiplied(90, 160, 235, 40));
+            painter.rect_filled(box_rect, 0.0, theme::ACCENT.gamma_multiply(0.12));
             painter.rect_stroke(
                 box_rect,
                 0.0,
-                egui::Stroke::new(1.0, Color32::from_rgb(120, 190, 255)),
+                egui::Stroke::new(1.0, theme::ACCENT),
                 egui::StrokeKind::Inside,
             );
         }
@@ -3063,8 +3070,12 @@ impl LitorApp {
     fn viewport_mode(&self) -> ui::help::Viewport {
         use ui::help::Viewport;
         match self.tab {
-            Tab::Build if self.tool == Tool::Place => Viewport::BuildPlace,
-            Tab::Build => Viewport::BuildSelect,
+            Tab::Build => match self.tool {
+                Tool::Place => Viewport::BuildPlace,
+                Tool::Paint => Viewport::BuildPaint,
+                Tool::Delete => Viewport::BuildDelete,
+                Tool::Select | Tool::Move | Tool::Rotate => Viewport::BuildSelect,
+            },
             Tab::Pose if self.pose_draft.ik_armed.is_some() => Viewport::PoseReach,
             Tab::Pose => Viewport::Pose,
             Tab::Analyze => Viewport::Analyze,
@@ -3179,11 +3190,13 @@ impl LitorApp {
 
         if self.tab != Tab::Build || self.tool != Tool::Place {
             self.preview_orient = None;
+            self.snap_joints = 0;
             return None;
         }
         let found = self.placement_for(&ray);
-        self.preview_orient = found.as_ref().and_then(|(_, orient)| *orient);
-        found.map(|(p, _)| p)
+        self.preview_orient = found.as_ref().and_then(|(_, orient, _)| *orient);
+        self.snap_joints = found.as_ref().map_or(0, |(_, _, joints)| *joints);
+        found.map(|(p, _, _)| p)
     }
 
     /// What the cursor is over, tested against the parts' real geometry.
@@ -3212,7 +3225,13 @@ impl LitorApp {
     /// on the nearest surface. Snapping is tried first and the grid catches
     /// what it cannot reach — an empty table, or a part with no connector
     /// data — so building never simply stops working.
-    fn placement_for(&self, ray: &pick::Ray) -> Option<(litor_build::Placement, Option<Orientation>)> {
+    ///
+    /// The last number is how many connectors seat, for the snap chip; 0 on
+    /// the grid.
+    fn placement_for(
+        &self,
+        ray: &pick::Ray,
+    ) -> Option<(litor_build::Placement, Option<Orientation>, usize)> {
         if self.settings.build.snap {
             // The rotation the builder chose comes first. Only when nothing in
             // reach will take the part that way is it allowed to turn itself —
@@ -3234,6 +3253,7 @@ impl LitorApp {
                             supported: true,
                         },
                         Some(snap.orient),
+                        snap.joints,
                     ));
                 }
             }
@@ -3249,7 +3269,7 @@ impl LitorApp {
             self.active_part,
             self.active_orient,
         )
-        .map(|p| (p, None))
+        .map(|p| (p, None, 0))
     }
 
     /// Select everything whose box shows inside a screen rectangle.
@@ -3376,8 +3396,9 @@ impl LitorApp {
         // plain drag, and the camera moves to the secondary button. Everywhere
         // else — POSE, ANALYZE, PHOTO — nothing wants the primary drag, so it
         // stays on the camera and the habit is unbroken where it can be.
-        let marquee_here =
-            self.tab == Tab::Build && self.tool == Tool::Select && self.gizmo_hover.is_none();
+        let marquee_here = self.tab == Tab::Build
+            && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
+            && self.gizmo_hover.is_none();
 
         if marquee_here && response.drag_started_by(egui::PointerButton::Primary) {
             self.marquee = response.interact_pointer_pos().map(|p| (p, mode));
@@ -3469,7 +3490,7 @@ impl LitorApp {
         let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
         match tool {
             Tool::Place => {
-                let Some((p, snapped)) = self.placement_for(&ray) else {
+                let Some((p, snapped, _)) = self.placement_for(&ray) else {
                     self.status = "Nothing under the cursor to build on.".into();
                     return;
                 };
@@ -3511,7 +3532,11 @@ impl LitorApp {
                     Err(e) => self.status = format!("Blocked — {e}"),
                 }
             }
-            Tool::Select => {
+            Tool::Paint | Tool::Delete => {
+                // `fine_drag` is Alt, read this frame.
+                self.tool_click(tool, hit.map(|h| h.id), self.fine_drag);
+            }
+            Tool::Select | Tool::Move | Tool::Rotate => {
                 match (mode, hit) {
                     // Shift on empty space keeps what is selected. Missing is
                     // not a decision to throw forty parts away.
@@ -3533,6 +3558,10 @@ impl LitorApp {
                     1 => "Selected.".into(),
                     n => format!("{n} parts selected."),
                 };
+                // Pick: Submodel widens a click to the assembly it is in.
+                if self.tab == Tab::Build && hit.is_some() {
+                    self.widen_pick();
+                }
             }
         }
     }
@@ -3553,8 +3582,18 @@ impl LitorApp {
         }
         let (pressed, modifiers) = ui.input(|i| {
             (
-                [Key::R, Key::Escape, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown]
-                    .into_iter()
+                [
+                    Key::R,
+                    Key::Escape,
+                    Key::ArrowLeft,
+                    Key::ArrowRight,
+                    Key::ArrowUp,
+                    Key::ArrowDown,
+                    Key::V,
+                    Key::G,
+                    Key::C,
+                ]
+                .into_iter()
                     .filter(|k| i.key_pressed(*k))
                     .collect::<Vec<_>>(),
                 i.modifiers,
@@ -3576,15 +3615,24 @@ impl LitorApp {
         for key in pressed {
             match key {
                 Key::R if modifiers.command => {}
-                Key::R => self.rotate(modifiers.shift),
+                Key::R => self.rotate_key(modifiers.shift),
+                // The strip's keys, plain only: Cmd+V and Cmd+C are commands.
+                Key::V | Key::G | Key::C => {
+                    if !(modifiers.command || modifiers.ctrl || modifiers.alt || modifiers.shift) {
+                        self.tool_key(key);
+                    }
+                }
                 Key::Escape => {
                     // Whichever is in hand: the part being placed, then the
-                    // selection. One key, in the order a builder expects.
+                    // selection, then the tool. One key, in the order a
+                    // builder expects.
                     if self.tool == Tool::Place {
                         self.tool = Tool::Select;
                         self.status = "Stopped placing.".into();
-                    } else {
+                    } else if !self.selection.is_empty() {
                         self.selection.clear();
+                    } else if self.tool != Tool::Select {
+                        self.set_tool(Tool::Select);
                     }
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
@@ -4516,8 +4564,17 @@ impl LitorApp {
     /// than where it is drawn, which is a bug nobody can describe and
     /// everybody feels.
     fn gizmo(&self) -> Option<Gizmo> {
+        // Only Move and Rotate carry one: Select is for choosing, and a
+        // handle on every selection was a thing to miss-click.
+        if self.gizmo_handles() == viewport_chrome::Handles::NONE {
+            return None;
+        }
         let aabb = self.selection_bounds()?;
-        let centre = (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5;
+        // Rotate sits the ring on the pivot the option bar names.
+        let centre = match self.tool {
+            Tool::Rotate => self.turn_pivot()?,
+            _ => (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5,
+        };
         let reach = (Vec3::from(aabb.max) - Vec3::from(aabb.min)).max_element() * 0.5 + 26.0;
         Some(Gizmo { centre, reach, radius: reach * 0.72 })
     }
@@ -4533,10 +4590,11 @@ impl LitorApp {
     /// the axes start, and dragging an axis is the commoner gesture.
     fn gizmo_hit(&self, ray: &pick::Ray, viewport_height: f32) -> Option<Handle> {
         let g = self.gizmo()?;
+        let shows = self.gizmo_handles();
         let tolerance = 8.0 / self.camera.pixels_per_ldu(viewport_height).max(1e-6);
 
         for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
-            if ray_to_segment(ray, g.centre, g.centre + axis * g.reach) < tolerance {
+            if shows.axes[index] && ray_to_segment(ray, g.centre, g.centre + axis * g.reach) < tolerance {
                 return Some(Handle::Axis(index));
             }
         }
@@ -4545,7 +4603,7 @@ impl LitorApp {
         // plane, the intersection runs off to the horizon and the ring would
         // "grab" halfway across the model, so refuse rather than misbehave.
         let to_eye = (self.camera.eye() - g.centre).normalize_or(Vec3::Y);
-        if to_eye.y.abs() > 0.17 {
+        if shows.ring && to_eye.y.abs() > 0.17 {
             let hit = plane_hit(ray, g.centre, Vec3::Y)?;
             let flat = Vec3::new(hit.x - g.centre.x, 0.0, hit.z - g.centre.z);
             if (flat.length() - g.radius).abs() < tolerance {
@@ -4569,6 +4627,7 @@ impl LitorApp {
             c
         };
 
+        let shows = self.gizmo_handles();
         let mut lines = Vec::new();
         let axes = [
             (Vec3::X, [0.95, 0.35, 0.35, 0.9]),
@@ -4576,6 +4635,9 @@ impl LitorApp {
             (Vec3::Z, [0.40, 0.60, 0.95, 0.9]),
         ];
         for (index, (axis, color)) in axes.into_iter().enumerate() {
+            if !shows.axes[index] {
+                continue;
+            }
             let color = bright(lit == Some(Handle::Axis(index)), color);
             let tip = centre + axis * reach;
             lines.push(LineVertex::new(centre, color));
@@ -4588,7 +4650,10 @@ impl LitorApp {
             }
         }
 
-        // The rotation ring: quarter turns about Y are all the build grid has.
+        // The rotation ring, about Y, turning by the option bar's step.
+        if !shows.ring {
+            return lines;
+        }
         let ring = bright(lit == Some(Handle::Ring), [0.85, 0.80, 0.45, 0.55]);
         const SEGMENTS: usize = 48;
         for i in 0..SEGMENTS {
@@ -5035,119 +5100,6 @@ impl LitorApp {
         }
         if let Some(by) = grew {
             self.grow_selection(by);
-        }
-    }
-
-    /// Photo's floating bar: frame everything, lock the camera, the guides.
-    fn photo_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
-        let mut frame = false;
-        let mut lock_changed = false;
-        egui::Area::new(egui::Id::unique("litor.floating.photo"))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
-                    .corner_radius(theme::radius::CARD)
-                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            frame = kit::button(ui, "Frame all")
-                                .tip("Turn the camera so every instance is in the picture")
-                                .clicked();
-                            lock_changed = kit::checkbox(ui, &mut self.stage.camera_locked, "Camera lock")
-                                .tip("The camera stays put while poses and colours change")
-                                .changed();
-                            kit::checkbox(ui, &mut self.scene.guides.thirds, "Guides")
-                                .tip("Rule of thirds over the photograph");
-                        });
-                    });
-            });
-        if frame {
-            self.stage_action(ui::photo::StageAction::Frame);
-        }
-        if lock_changed {
-            self.stage_changed();
-        }
-    }
-
-    /// The few actions that belong to what is happening in the viewport
-    /// right now (UI_STRUCTURE §8): placing a part, or a selection. Nothing
-    /// otherwise — the fixed strip of every tool above the viewport is gone.
-    fn floating_toolbar(&mut self, ctx: &egui::Context, viewport: egui::Rect) {
-        if self.tab == Tab::Photo {
-            self.photo_toolbar(ctx, viewport);
-            return;
-        }
-        let placing = self.tool == Tool::Place;
-        if self.tab != Tab::Build || (!placing && self.selection.is_empty()) {
-            return;
-        }
-        let mut pressed = None;
-        let mut rotate = false;
-        let mut stop = false;
-        egui::Area::new(egui::Id::unique("litor.floating"))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(viewport.center_top() + egui::vec2(0.0, theme::space::MD))
-            .show(ctx, |ui| {
-                egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
-                    .corner_radius(theme::radius::CARD)
-                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if placing {
-                                let name = &self.catalog.part(self.active_part).name;
-                                ui.label(RichText::new(format!("Placing {name}")).color(theme::INK).size(theme::text::BODY));
-                                kit::separator(ui);
-                                rotate = kit::button(ui, "Rotate").tip("R · Shift+R the other way").clicked();
-                                kit::checkbox(ui, &mut self.settings.build.snap, "Snap")
-                                    .tip("Seat the part on connectors");
-                                stop = kit::button(ui, "Stop").tip("Put the part down · Esc").clicked();
-                            } else {
-                                let n = self.selection.len();
-                                ui.label(RichText::new(format!("{n} selected")).color(theme::INK).size(theme::text::BODY));
-                                kit::separator(ui);
-                                rotate = kit::button(ui, "Rotate").tip("R · Shift+R the other way").clicked();
-                                for command in [Command::Duplicate, Command::Hide] {
-                                    if self.command_button(ui, command) {
-                                        pressed = Some(command);
-                                    }
-                                }
-                                kit::menu_button(ui, "More", |ui| {
-                                    for command in [Command::Isolate, Command::Replace, Command::Delete] {
-                                        if self.command_item(ui, command) {
-                                            pressed = Some(command);
-                                            ui.close();
-                                        }
-                                    }
-                                    kit::separator(ui);
-                                    for axis in command::Axis::ALL {
-                                        for command in [Command::MirrorCopy(axis), Command::MirrorInPlace(axis)] {
-                                            if self.command_item(ui, command) {
-                                                pressed = Some(command);
-                                                ui.close();
-                                            }
-                                        }
-                                    }
-                                })
-                                .response
-                                .tip("Isolate, replace, delete, mirror");
-                            }
-                        });
-                    });
-            });
-        if rotate {
-            self.rotate(false);
-        }
-        if stop {
-            self.tool = Tool::Select;
-            self.status = "Stopped placing.".into();
-        }
-        if let Some(command) = pressed {
-            self.run(command);
         }
     }
 }
@@ -5705,6 +5657,7 @@ mod tests {
         ("app/p1steps.rs", include_str!("app/p1steps.rs")),
         ("app/shell.rs", include_str!("app/shell.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
+        ("app/viewport_chrome.rs", include_str!("app/viewport_chrome.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),
         ("ui/photo.rs", include_str!("ui/photo.rs")),

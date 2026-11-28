@@ -253,6 +253,7 @@ pub struct Viewport {
     /// Opacity of steps that have not been built yet.
     pub future_opacity: f32,
     /// The line along the bottom of the viewport saying what the mouse does.
+    /// Off by default.
     pub show_hints: bool,
     /// The panel on the left, where things are found (Cmd+[).
     pub show_context: bool,
@@ -272,7 +273,9 @@ impl Default for Viewport {
             highlight_selected: true,
             ghost_opacity: 0.55,
             future_opacity: 0.22,
-            show_hints: true,
+            // The tools say what a click does; the line is there for anyone
+            // who wants it, under View.
+            show_hints: false,
             show_context: true,
             show_inspector: true,
         }

@@ -101,6 +101,14 @@ pub mod radius {
     pub const TRACK: CornerRadius = r(fd::RADIUS_LG);
     /// A slider rail, its knob, and the round button in the title bar.
     pub const PILL: CornerRadius = CornerRadius::same(255);
+    /// A button inside something that floats over the viewport: a tool in
+    /// the strip, a segment in the option bar.
+    pub const ITEM: CornerRadius = r(fd::RADIUS_SM);
+    /// The viewport's tool strip. Concentric with the [`ITEM`]s inside it:
+    /// their 6 plus the strip's 4 of padding.
+    pub const STRIP: CornerRadius = r(fd::RADIUS_SM + super::space::XS);
+    /// A bar floating over the viewport: the option bar along the top.
+    pub const BAR: CornerRadius = r(fd::RADIUS_LG);
 }
 
 /// The spacing scale. Ultima's, plus the 2 that a hairline gap needs.
@@ -155,6 +163,10 @@ pub mod metric {
     pub const ICON_SM: f32 = 14.0;
     pub const ICON: f32 = fd::SIZE_ICON_SM;
     pub const ICON_LG: f32 = fd::SIZE_ICON_MD;
+    /// A tool in the viewport's strip.
+    pub const TOOL: f32 = fd::SIZE_CONTROL_MD;
+    /// A segment or a select inside the viewport's option bar.
+    pub const SEGMENT: f32 = fd::SIZE_CONTROL_XS;
     /// A slider's rail.
     pub const RAIL_HEIGHT: f32 = 4.0;
     pub const KNOB: f32 = 8.0;

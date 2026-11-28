@@ -466,6 +466,16 @@ impl LitorApp {
                 if command == Command::Delete && self.tool == Tool::Place {
                     continue;
                 }
+                // With nothing selected there is nothing to delete, so Del
+                // picks up the Delete tool from the strip instead.
+                if command == Command::Delete
+                    && self.selection.is_empty()
+                    && self.tab == Tab::Build
+                    && !self.palette.open
+                {
+                    self.set_tool(Tool::Delete);
+                    continue;
+                }
                 self.run(command);
             }
         }

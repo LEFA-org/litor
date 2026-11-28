@@ -331,7 +331,8 @@ Front / Side / Top 평면, Offset · Scale · Rotate · Opacity · Lock.
 
 - **흐린 컨트롤은 이유를 말한다.** 비활성 버튼 위에 올리면 "Select one or more parts first" 같은 이유가 뜬다. 명령은 `blocked()` 한 곳에서 이유를 내고, `add_enabled`가 이유 없이 쓰이면 테스트가 실패한다.
 - **자리만 있는 컨트롤은 흐리게 그린다.** "Not available yet". Status 틴트 스위치는 그대로.
-- **뷰포트 아래 마우스 안내줄** — 모드·도구마다 다르다(View ▸ Mouse hints로 끈다). 같은 표(`ui/help.rs`)가 Keyboard and mouse 창과 Preferences ▸ Input을 채운다.
+- **뷰포트 아래 마우스 안내줄** — 모드·도구마다 다르다. 기본은 꺼져 있고 View ▸ Mouse hints로 켠다. 같은 표(`ui/help.rs`)가 Keyboard and mouse 창과 Preferences ▸ Input을 채운다.
+- **뷰포트 크롬** (`app/viewport_chrome.rs`) — BUILD 왼쪽 위 세로 툴 스트립(Select V · Move G · Rotate R · Colour C · Delete Del, 그 아래 Snap · Connect · Collision 토글), 툴에 옵션이 있을 때만 위 가운데 옵션 바, 오른쪽 위 Reset view · Frame(F). 줌 버튼과 투영 선택은 뷰포트에 두지 않는다.
 - **상태줄** — 실패는 Error(빨강), 거절은 Note 태그. 누르면 최근 20개.
 - **Photo 독** — 섹션이 접히고, Take Photo는 아래에 고정. 샷 행은 `···` 메뉴, 카메라는 Looks at / Distance / Turn / Tilt.
 - **처음 실행** — Getting started 카드(Help에서 다시).

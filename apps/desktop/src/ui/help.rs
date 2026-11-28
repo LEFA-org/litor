@@ -19,6 +19,10 @@ pub enum Viewport {
     BuildSelect,
     /// Build, with a part armed to place.
     BuildPlace,
+    /// Build, with the Colour tool: a click paints.
+    BuildPaint,
+    /// Build, with the Delete tool: a click removes.
+    BuildDelete,
     Pose,
     /// Pose, with a hand or a foot armed to pull.
     PoseReach,
@@ -29,9 +33,11 @@ pub enum Viewport {
 }
 
 impl Viewport {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::BuildSelect,
         Self::BuildPlace,
+        Self::BuildPaint,
+        Self::BuildDelete,
         Self::Pose,
         Self::PoseReach,
         Self::Analyze,
@@ -43,6 +49,8 @@ impl Viewport {
         match self {
             Self::BuildSelect => "Build",
             Self::BuildPlace => "Build, placing a part",
+            Self::BuildPaint => "Build, painting",
+            Self::BuildDelete => "Build, deleting",
             Self::Pose => "Pose",
             Self::PoseReach => "Pose, pulling a hand or foot",
             Self::Analyze => "Analyze",
@@ -73,6 +81,15 @@ impl Viewport {
                 PAN,
                 ZOOM,
             ],
+            Self::BuildPaint => &[
+                ("Click", "paint"),
+                ("Alt-click", "pick up the colour"),
+                ("Drag", "orbit"),
+                PAN,
+                ZOOM,
+                ("Esc", "back to Select"),
+            ],
+            Self::BuildDelete => &[("Click", "delete"), ("Drag", "orbit"), PAN, ZOOM, ("Esc", "back to Select")],
             Self::Pose => &[("Click", "pick a part"), ("Drag", "orbit"), PAN, ZOOM, ("Right-click", "part menu")],
             Self::PoseReach => &[
                 ("Drag", "pull the hand or foot"),
@@ -99,14 +116,17 @@ impl Viewport {
 
 /// Keys the viewport reads itself, outside the command table.
 pub const KEYS: &[(&str, &str)] = &[
-    ("Rotate the part", "R / Shift+R"),
+    ("Rotate the part, or the selection by the step", "R / Shift+R"),
+    ("Select, Move, Colour", "V, G, C"),
+    ("Delete tool, with nothing selected", "Del"),
     ("Nudge the selection", "Arrow keys, Shift for up and down"),
     ("Fine drag", "Hold Alt while dragging"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];
 
-/// The strip along the bottom of the viewport.
+/// The strip along the bottom of the viewport. Off by default; View, Mouse
+/// hints turns it on.
 pub fn paint_strip(painter: &egui::Painter, viewport: egui::Rect, mode: Viewport) {
     let text = mode.strip();
     let font = egui::FontId::proportional(theme::text::LABEL);

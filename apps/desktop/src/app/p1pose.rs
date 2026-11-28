@@ -1,7 +1,8 @@
 //! POSE: constraints, the review, the pose library's P1 half, and inverse
 //! kinematics — the app side of `litor_build::rig` and `litor_build::ik`.
 
-use crate::ui::pose::PoseAction;
+use crate::i18n::{plural, t, tf};
+use crate::ui::pose::{PoseAction, effector_label};
 
 use super::LitorApp;
 
@@ -32,16 +33,16 @@ impl LitorApp {
                 if self.poses.rename(index, &name) {
                     self.pose_draft.pose_name.clear();
                     self.touched();
-                    self.status = format!("Renamed to '{name}'.");
+                    self.status = tf("Renamed to '{name}'.", &[("name", &name)]);
                 } else {
-                    self.status = format!("'{name}' is taken.");
+                    self.status = tf("'{name}' is taken.", &[("name", &name)]);
                 }
             }
             PoseAction::DuplicatePose(index) => {
                 if let Some(copy) = self.poses.duplicate(index) {
                     self.pose_draft.selected_pose = Some(copy);
                     self.touched();
-                    self.status = format!("Duplicated as '{}'.", self.poses.poses[copy].name);
+                    self.status = tf("Duplicated as '{name}'.", &[("name", &self.poses.poses[copy].name)]);
                 }
             }
             PoseAction::SetPoseNote(index) => {
@@ -60,9 +61,13 @@ impl LitorApp {
                 self.pose = pose;
                 self.refresh_pose();
                 self.status = if lost == 0 {
-                    "Mirrored left and right.".into()
+                    t("Mirrored left and right.").into()
                 } else {
-                    format!("Mirrored — {lost} joint(s) have no mirror image and were left straight.")
+                    plural(
+                        lost,
+                        "Mirrored — {n} joint has no mirror image and was left straight.",
+                        "Mirrored — {n} joints have no mirror image and were left straight.",
+                    )
                 };
             }
             PoseAction::MirrorJoint(id) => {
@@ -70,7 +75,7 @@ impl LitorApp {
                 // onto the joint at its mirror image; nothing else moves.
                 let Some(joint) = self.rig.joint(id).copied() else { return };
                 let Some(mirror) = self.mirror_of(&joint) else {
-                    self.status = "No joint stands at this one's mirror image.".into();
+                    self.status = t("No joint stands at this one's mirror image.").into();
                     return;
                 };
                 let Some((axis, plane)) = self.mirror_plane() else { return };
@@ -82,9 +87,9 @@ impl LitorApp {
                 self.refresh_pose();
                 let name = crate::ui::pose::joint_name(&self.rig, &mirror);
                 self.status = if lost == 0 {
-                    format!("Mirrored onto {name}.")
+                    tf("Mirrored onto {name}.", &[("name", &name)])
                 } else {
-                    format!("Mirrored onto {name} — its axes do not line up, so some angles were left straight.")
+                    tf("Mirrored onto {name} — its axes do not line up, so some angles were left straight.", &[("name", &name)])
                 };
             }
             PoseAction::SetLocked(joint, on) => self.tune_joint(joint, |t| t.locked = on),
@@ -108,7 +113,7 @@ impl LitorApp {
                 self.rig_edits.effectors.push(litor_build::rig::Effector { part, label: label.clone(), chain: 3, pinned: false });
                 self.pose_draft.ik_armed = Some(self.rig_edits.effectors.len() - 1);
                 self.touched();
-                self.status = format!("{label} set — drag it in the viewport.");
+                self.status = tf("{label} set — drag it in the viewport.", &[("label", &effector_label(&label))]);
             }
             PoseAction::RemoveEffector(index) => {
                 if index < self.rig_edits.effectors.len() {
@@ -127,14 +132,19 @@ impl LitorApp {
             PoseAction::TogglePin(index) => {
                 if let Some(e) = self.rig_edits.effectors.get_mut(index) {
                     e.pinned = !e.pinned;
-                    self.status = format!("{} {}.", e.label, if e.pinned { "pinned — it stays put while others move" } else { "unpinned" });
+                    let label = effector_label(&e.label);
+                    self.status = if e.pinned {
+                        tf("{label} pinned — it stays put while others move.", &[("label", &label)])
+                    } else {
+                        tf("{label} unpinned.", &[("label", &label)])
+                    };
                     self.touched();
                 }
             }
             PoseAction::Plant(index) => {
                 let Some(effector) = self.rig_edits.effectors.get(index).cloned() else { return };
                 let Some((target, _)) = self.effector_now(&effector) else {
-                    self.status = "That part is in no piece of the rig — re-rig first.".into();
+                    self.status = t("That part is in no piece of the rig — re-rig first.").into();
                     return;
                 };
                 let pins = self.pins(index);
@@ -155,7 +165,7 @@ impl LitorApp {
                 };
                 self.pose = planted.solution.pose;
                 self.refresh_pose();
-                let status = format!("{} planted on the ground", effector.label);
+                let status = tf("{label} planted on the ground", &[("label", &effector_label(&effector.label))]);
                 self.pose_draft.ik_status = status.clone();
                 self.status = status;
             }
@@ -164,7 +174,7 @@ impl LitorApp {
                 let Some((_, now)) = self.effector_now(&effector) else { return };
                 // A stud is 20 LDU, used for up as well: 1.2 is a brick.
                 let [x, y, z] = self.pose_draft.ik_nudge;
-                self.ik_reach(index, now + glam::Vec3::new(x, y, z) * 20.0, "moved");
+                self.ik_reach(index, now + glam::Vec3::new(x, y, z) * 20.0, false);
             }
             _ => {}
         }
@@ -238,7 +248,7 @@ impl LitorApp {
         }
         if self.ik_drag.is_none() && response.drag_started_by(egui::PointerButton::Primary) {
             let Some(segment) = self.rig.segment_of(effector.part) else {
-                self.status = "That part is in no piece of the rig — re-rig first.".into();
+                self.status = t("That part is in no piece of the rig — re-rig first.").into();
                 return false;
             };
             let Some(point) = self.workspace.model().get(effector.part).map(|i| i.origin()) else { return false };
@@ -259,10 +269,11 @@ impl LitorApp {
         let Some(mut drag) = self.ik_drag.take() else { return false };
         if !response.dragged_by(egui::PointerButton::Primary) {
             // Let go: the pose stays, and the panel says how it ended.
+            let label = effector_label(&effector.label);
             self.pose_draft.ik_status = if drag.reached {
-                format!("{} reached", effector.label)
+                tf("{label} reached", &[("label", &label)])
             } else {
-                format!("{} out of reach — as near as its joints allow", effector.label)
+                tf("{label} out of reach — as near as its joints allow", &[("label", &label)])
             };
             return true;
         }
@@ -276,10 +287,11 @@ impl LitorApp {
                 drag.reached = solved.reach == litor_build::ik::Reach::Reached;
                 self.pose = solved.pose;
                 self.refresh_pose();
+                let label = effector_label(&effector.label);
                 self.status = if drag.reached {
-                    format!("{} — reached", effector.label)
+                    tf("{label} — reached", &[("label", &label)])
                 } else {
-                    format!("{} — {:.0} LDU short", effector.label, solved.distance)
+                    tf("{label} — {d} LDU short", &[("label", &label), ("d", &format!("{:.0}", solved.distance))])
                 };
             }
         }
@@ -308,11 +320,12 @@ impl LitorApp {
     }
 
     /// Solve effector `index` to `goal` with the pins held, as one undoable
-    /// step, and say how it went.
-    fn ik_reach(&mut self, index: usize, goal: glam::Vec3, what: &str) {
+    /// step, and say how it went: `clicked` for a reach for a point clicked,
+    /// otherwise a move by so many studs.
+    fn ik_reach(&mut self, index: usize, goal: glam::Vec3, clicked: bool) {
         let Some(effector) = self.rig_edits.effectors.get(index).cloned() else { return };
         let Some((mut target, _)) = self.effector_now(&effector) else {
-            self.status = "That part is in no piece of the rig — re-rig first.".into();
+            self.status = t("That part is in no piece of the rig — re-rig first.").into();
             return;
         };
         target.goal = goal;
@@ -322,13 +335,17 @@ impl LitorApp {
         self.pose = solved.solution.pose;
         self.refresh_pose();
         let slipped = solved.pins.iter().filter(|d| **d > litor_build::ik::REACHED).count();
-        let mut status = if solved.solution.reach == litor_build::ik::Reach::Reached {
-            format!("{} {what}", effector.label)
-        } else {
-            format!("{} {what} — {:.0} LDU short, as near as its joints allow", effector.label, solved.solution.distance)
+        let label = effector_label(&effector.label);
+        let short = format!("{:.0}", solved.solution.distance);
+        let args: &[(&str, &dyn std::fmt::Display)] = &[("label", &label), ("d", &short)];
+        let mut status = match (solved.solution.reach == litor_build::ik::Reach::Reached, clicked) {
+            (true, false) => tf("{label} moved", args),
+            (true, true) => tf("{label} reached for it", args),
+            (false, false) => tf("{label} moved — {d} LDU short, as near as its joints allow", args),
+            (false, true) => tf("{label} reached for it — {d} LDU short, as near as its joints allow", args),
         };
         if slipped > 0 {
-            status.push_str(&format!("; {slipped} pin(s) could not hold"));
+            status.push_str(&plural(slipped, "; {n} pin could not hold", "; {n} pins could not hold"));
         }
         self.pose_draft.ik_status = status.clone();
         self.status = status;
@@ -348,11 +365,11 @@ impl LitorApp {
             |inst| Some(inst.id) != effector_part && !inst.hidden,
         );
         let Some(hit) = hit else {
-            self.status = "Nothing there to reach for.".into();
+            self.status = t("Nothing there to reach for.").into();
             return true;
         };
         self.side_edit("reach", 0);
-        self.ik_reach(index, ray.origin + ray.dir * hit.t, "reached for it");
+        self.ik_reach(index, ray.origin + ray.dir * hit.t, true);
         true
     }
 

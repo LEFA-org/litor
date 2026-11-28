@@ -12,6 +12,7 @@
 use egui::{Align2, Rect, Sense, Stroke, Ui, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::kit::{self, Tip};
 
@@ -95,39 +96,39 @@ pub fn cards(ui: &mut Ui, cards: &[PoseCard], hovered: &mut Option<usize>, renam
                     let mut note = card.note.clone();
                     ultima_egui::context_menu(&response, 260.0, |ui| {
                         ui.spacing_mut().item_spacing.y = theme::space::XS;
-                        theme::label(ui, "Name");
+                        theme::label(ui, t("Name"));
                         if rename.is_empty() {
                             rename.clone_from(&card.name);
                         }
                         let field = ui.add(kit::TextEdit::singleline(rename).desired_width(f32::INFINITY));
-                        crate::ui::name(&field, "Pose name");
+                        crate::ui::name(&field, t("Pose name"));
                         let can = !rename.trim().is_empty() && rename.trim() != card.name;
                         if ui
-                            .add(ultima_egui::MenuItem::new("Rename").icon(lucide::PENCIL).enabled(can))
-                            .disabled_tip("Type a new name first")
+                            .add(ultima_egui::MenuItem::new(t("Rename")).icon(lucide::PENCIL).enabled(can))
+                            .disabled_tip(t("Type a new name first"))
                             .clicked()
                         {
                             action = Some(LibraryAction::Rename(index, rename.trim().to_owned()));
                             rename.clear();
                             ui.close();
                         }
-                        if ui.add(ultima_egui::MenuItem::new("Duplicate").icon(lucide::COPY)).clicked() {
+                        if ui.add(ultima_egui::MenuItem::new(t("Duplicate")).icon(lucide::COPY)).clicked() {
                             action = Some(LibraryAction::Duplicate(index));
                             ui.close();
                         }
-                        if ui.add(ultima_egui::MenuItem::new("Delete").icon(lucide::TRASH_2).danger()).clicked() {
+                        if ui.add(ultima_egui::MenuItem::new(t("Delete")).icon(lucide::TRASH_2).danger()).clicked() {
                             action = Some(LibraryAction::Delete(index));
                             ui.close();
                         }
                         ultima_egui::menu_separator(ui);
-                        theme::label(ui, "Note");
+                        theme::label(ui, t("Note"));
                         let edit = ui.add(
                             kit::TextEdit::multiline(&mut note)
-                                .hint_text("A note about this pose")
+                                .hint_text(t("A note about this pose"))
                                 .desired_rows(2)
                                 .desired_width(f32::INFINITY),
                         );
-                        crate::ui::name(&edit, "Pose note");
+                        crate::ui::name(&edit, t("Pose note"));
                         if edit.lost_focus() && note != card.note {
                             action = Some(LibraryAction::Note(index, note.clone()));
                         }
@@ -136,7 +137,7 @@ pub fn cards(ui: &mut Ui, cards: &[PoseCard], hovered: &mut Option<usize>, renam
             }
             if cards.iter().all(|c| c.index.is_none()) {
                 ui.add_space(theme::space::MD);
-                crate::ui::hint(ui, "Turn a joint, then Save pose: saved poses wait here, one click away.");
+                crate::ui::hint(ui, t("Turn a joint, then Save pose: saved poses wait here, one click away."));
             }
         });
     });
@@ -187,11 +188,11 @@ fn card_ui(ui: &mut Ui, card: &PoseCard) -> egui::Response {
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
     }
-    let label = if card.dirty { format!("{} · unsaved changes", card.name) } else { card.name.clone() };
+    let label = if card.dirty { tf("{name} · unsaved changes", &[("name", &card.name)]) } else { card.name.clone() };
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, card.current, &label));
     let tip = match (card.index, card.note.is_empty()) {
-        (None, _) => "The pose the model was built in".to_owned(),
-        (Some(_), true) => "Point to preview it in the viewport · click to use it · right-click for more".to_owned(),
+        (None, _) => t("The pose the model was built in").to_owned(),
+        (Some(_), true) => t("Point to preview it in the viewport · click to use it · right-click for more").to_owned(),
         (Some(_), false) => card.note.clone(),
     };
     response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(tip)
@@ -211,40 +212,40 @@ pub fn bar(ui: &mut Ui, rect: Rect, bar: &Bar, save_as: &mut String) -> Option<L
 
     let save = ui
         .add(
-            ultima_egui::Button::new("Save pose")
+            ultima_egui::Button::new(t("Save pose"))
                 .primary()
                 .size(ultima_egui::Size::Sm)
                 .leading_icon(lucide::CHECK)
                 .enabled(bar.save_blocked.is_none()),
         )
-        .tip("Store the angles over the pose in hand. The model does not change.")
+        .tip(t("Store the angles over the pose in hand. The model does not change."))
         .disabled_tip(bar.save_blocked.unwrap_or_default());
     if save.clicked() {
         action = Some(LibraryAction::Save);
     }
 
     let save_new = ui
-        .add(ultima_egui::Button::new("Save as new…").secondary().size(ultima_egui::Size::Sm).enabled(bar.save_as_blocked.is_none()))
-        .tip("Keep the pose in hand under a new name")
+        .add(ultima_egui::Button::new(t("Save as new…")).secondary().size(ultima_egui::Size::Sm).enabled(bar.save_as_blocked.is_none()))
+        .tip(t("Keep the pose in hand under a new name"))
         .disabled_tip(bar.save_as_blocked.unwrap_or_default());
     ultima_egui::popover(&save_new, 260.0, |ui| {
-        theme::label(ui, "Name");
+        theme::label(ui, t("Name"));
         if save_as.is_empty() {
-            *save_as = format!("Pose {}", bar.names.len() + 1);
+            *save_as = tf("Pose {n}", &[("n", &(bar.names.len() + 1))]);
         }
         let field = ui.add(kit::TextEdit::singleline(save_as).desired_width(f32::INFINITY));
-        crate::ui::name(&field, "New pose name");
+        crate::ui::name(&field, t("New pose name"));
         let name = save_as.trim().to_owned();
         let why = if name.is_empty() {
-            Some("Give the pose a name first")
+            Some(t("Give the pose a name first"))
         } else if bar.names.contains(&name) {
-            Some("A pose has that name already")
+            Some(t("A pose has that name already"))
         } else {
             None
         };
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui
-            .add(ultima_egui::Button::new("Save").secondary().size(ultima_egui::Size::Sm).enabled(why.is_none()))
+            .add(ultima_egui::Button::new(t("Save")).secondary().size(ultima_egui::Size::Sm).enabled(why.is_none()))
             .disabled_tip(why.unwrap_or_default())
             .clicked()
             || (enter && why.is_none())
@@ -257,17 +258,17 @@ pub fn bar(ui: &mut Ui, rect: Rect, bar: &Bar, save_as: &mut String) -> Option<L
 
     let compare = ui
         .add(
-            ultima_egui::Button::new("Compare")
+            ultima_egui::Button::new(t("Compare"))
                 .ghost()
                 .size(ultima_egui::Size::Sm)
                 .leading_icon(lucide::GIT_COMPARE)
                 .enabled(!bar.compare.is_empty()),
         )
-        .tip("How the pose in hand differs from each saved one")
-        .disabled_tip("Save a pose first: there is nothing to compare with");
+        .tip(t("How the pose in hand differs from each saved one"))
+        .disabled_tip(t("Save a pose first: there is nothing to compare with"));
     ultima_egui::dropdown_menu(&compare, 340.0, |ui| {
         ui.spacing_mut().item_spacing.y = theme::space::SM;
-        theme::label(ui, "The pose in hand against");
+        theme::label(ui, t("The pose in hand against"));
         for row in &bar.compare {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::XXS;

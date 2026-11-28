@@ -15,6 +15,7 @@
 //! part is where it is, reaching with a hand or a foot, and editing a joint's
 //! limits — which read the rig itself and wait behind a fold or a popover.
 
+use crate::i18n::{t, tf};
 use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 use glam::Vec3;
@@ -114,6 +115,13 @@ pub enum PoseAction {
 /// What an effector can be called. The last is for anything else.
 pub const EFFECTOR_LABELS: [&str; 6] = ["Hand L", "Hand R", "Foot L", "Foot R", "Head", "Target"];
 
+/// An effector's label as the docks write it. The project keeps the English
+/// one of [`EFFECTOR_LABELS`], so a saved rig reads in whatever language the
+/// interface is in; any other label is shown as it was saved.
+pub fn effector_label(label: &str) -> &str {
+    EFFECTOR_LABELS.iter().find(|l| **l == label).map_or(label, |l| t(l))
+}
+
 /// When the rig in hand was built, for the Rig dock's meta line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Built {
@@ -193,10 +201,9 @@ pub enum Side {
 
 /// A joint's kind as the docks write it: "Ball", "Hinge", "Click hinge".
 pub fn kind_label(port: Port) -> String {
-    if port.is_ball() {
-        return "Ball".into();
-    }
-    let label = port.label();
+    // A socket's joint is a ball joint.
+    let port = if port.is_ball() { Port::Ball } else { port };
+    let label = t(port.label());
     let mut chars = label.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -212,7 +219,7 @@ pub fn body_name(rig: &Rig, id: litor_build::rig::SegmentId) -> String {
         Some(name) => name.to_owned(),
         None => {
             let index = rig.segments.iter().position(|s| s.id == id).unwrap_or(0);
-            format!("Body {}", index + 1)
+            tf("Body {n}", &[("n", &(index + 1))])
         }
     }
 }
@@ -220,7 +227,7 @@ pub fn body_name(rig: &Rig, id: litor_build::rig::SegmentId) -> String {
 /// A joint's name. The engine names bodies, not joints, so a joint is called
 /// by the body it moves.
 pub fn joint_name(rig: &Rig, joint: &Joint) -> String {
-    format!("{} joint", body_name(rig, joint.child))
+    tf("{name} joint", &[("name", &body_name(rig, joint.child))])
 }
 
 // ---------------------------------------------------------------------------
@@ -254,56 +261,55 @@ pub fn check_lines(rig: &Rig, seatable: usize, missing: &[litor_build::import::M
         let list: Vec<String> = kinds.iter().map(|(d, n)| format!("{d} ×{n}")).collect();
         line(
             true,
-            format!(
-                "{} parts are in no library on this machine — {}. The rig cannot see them.",
-                missing.len(),
-                list.join(", ")
+            tf(
+                "{n} parts are in no library on this machine — {list}. The rig cannot see them.",
+                &[("n", &missing.len()), ("list", &list.join(", "))],
             ),
         );
     }
     if check.roots > 1 {
-        line(true, format!("{} separate pieces — nothing joins them, so each holds still on its own", check.roots));
+        line(true, tf("{n} separate pieces — nothing joins them, so each holds still on its own", &[("n", &check.roots)]));
     }
     if check.islands > 0 {
-        line(true, format!("{} of those have no joint at all: {} parts move with nothing", check.islands, check.island_parts));
+        line(true, tf("{n} of those have no joint at all: {parts} parts move with nothing", &[("n", &check.islands), ("parts", &check.island_parts)]));
     }
     if check.inferred > 0 {
         line(
             true,
-            format!(
-                "{} parts are held by nothing this can confirm and ride on what they touch ({} attachments)",
-                check.inferred_parts, check.inferred
+            tf(
+                "{n} parts are held by nothing this can confirm and ride on what they touch ({attachments} attachments)",
+                &[("n", &check.inferred_parts), ("attachments", &check.inferred)],
             ),
         );
     }
     if check.rehung > 0 {
-        line(false, format!("{} struts are jointed at both ends and follow the far end — a closed loop is not solved", check.rehung));
+        line(false, tf("{n} struts are jointed at both ends and follow the far end — a closed loop is not solved", &[("n", &check.rehung)]));
     }
     if check.welded_shut > 0 {
-        line(false, format!("{} joints are held shut — both halves are fixed to the same piece", check.welded_shut));
+        line(false, tf("{n} joints are held shut — both halves are fixed to the same piece", &[("n", &check.welded_shut)]));
     }
     if check.loops > 0 {
-        line(false, format!("{} joints close a loop through three pieces or more and cannot be offered", check.loops));
+        line(false, tf("{n} joints close a loop through three pieces or more and cannot be offered", &[("n", &check.loops)]));
     }
     if check.locked > 0 {
-        line(false, format!("{} joints are also held rigidly — studs across a ball, say — so they do not move", check.locked));
+        line(false, tf("{n} joints are also held rigidly — studs across a ball, say — so they do not move", &[("n", &check.locked)]));
     }
     if check.rejected > 0 {
-        line(false, format!("{} joint parts meet a mate without going into it", check.rejected));
+        line(false, tf("{n} joint parts meet a mate without going into it", &[("n", &check.rejected)]));
     }
     if check.unseated > 0 {
-        line(false, format!("{} balls sit beside their socket and are taken as joints anyway", check.unseated));
+        line(false, tf("{n} balls sit beside their socket and are taken as joints anyway", &[("n", &check.unseated)]));
     }
     if check.doubled > 0 {
-        line(false, format!("{} joints join two pieces that are already joined — offered once", check.doubled));
+        line(false, tf("{n} joints join two pieces that are already joined — offered once", &[("n", &check.doubled)]));
     }
     // Parts dropped next to a connection without making it. The rig can only
     // guess what holds them; moving them is the answer that is not a guess.
     if seatable > 0 {
         out.push(CheckLine {
             warn: true,
-            text: format!("{seatable} parts sit just short of a connection and are held by nothing"),
-            action: Some(("Seat them", "Move each onto the connection it points at, then run auto rig", PoseAction::SeatLoose)),
+            text: tf("{n} parts sit just short of a connection and are held by nothing", &[("n", &seatable)]),
+            action: Some((t("Seat them"), t("Move each onto the connection it points at, then run auto rig"), PoseAction::SeatLoose)),
         });
     }
     out
@@ -325,17 +331,20 @@ pub fn why(
 ) -> Option<PoseAction> {
     let mut action = None;
     let links = rig.links_of(part);
-    joint::quiet(ui, &format!("{} · {} relations", name_of(part), links.len()));
+    joint::quiet(ui, &tf("{name} · {n} relations", &[("name", &name_of(part)), ("n", &links.len())]));
     // What moves this part. A builder who says "this one is fixed to the
     // body" is looking at a part, not at a joint.
     if let Some(joint) = rig.joint_of_part(part).and_then(|j| rig.joint(j)) {
         ui.horizontal_wrapped(|ui| {
             joint::quiet(
                 ui,
-                &format!("Moved by {} · {} parts go with it", joint_name(rig, joint), rig.moved_by(joint.id).len()),
+                &tf(
+                    "Moved by {joint} · {n} parts go with it",
+                    &[("joint", &joint_name(rig, joint)), ("n", &rig.moved_by(joint.id).len())],
+                ),
             );
-            if kit::small_button(ui, "Fix")
-                .tip("This does not move: weld that joint and run auto rig")
+            if kit::small_button(ui, t("Fix"))
+                .tip(t("This does not move: weld that joint and run auto rig"))
                 .clicked()
             {
                 action = Some(PoseAction::WeldPair(litor_build::rig::pair(joint.parts.0, joint.parts.1)));
@@ -343,27 +352,27 @@ pub fn why(
         });
     }
     if links.is_empty() {
-        joint::quiet(ui, "Held by nothing, touching nothing: it moves with nothing");
+        joint::quiet(ui, t("Held by nothing, touching nothing: it moves with nothing"));
     }
     egui::ScrollArea::vertical().id_salt("litor.pose.why").max_height(160.0).show(ui, |ui| {
         for link in links {
             let other = if link.parts.0 == part { link.parts.1 } else { link.parts.0 };
-            let depth = link.depth.map(|d| format!(" · {d:.1} LDU in")).unwrap_or_default();
+            let depth = link.depth.map(|d| tf(" · {d} LDU in", &[("d", &format!("{d:.1}"))])).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("{} · {} · {}{depth}", name_of(other), link.kind.label(), link.verdict.label()))
+                    RichText::new(format!("{} · {} · {}{depth}", name_of(other), link_kind_label(link.kind), t(link.verdict.label())))
                         .color(crate::theme::INK_MUTED)
                         .size(crate::theme::text::LABEL),
                 );
                 match link.verdict {
                     LinkVerdict::Joint => {
-                        if kit::small_button(ui, "Fix").tip("These two do not move against each other").clicked() {
+                        if kit::small_button(ui, t("Fix")).tip(t("These two do not move against each other")).clicked() {
                             action = Some(PoseAction::WeldPair(link.parts));
                         }
                     }
                     LinkVerdict::Shallow => {
                         if let LinkKind::Port(port) = link.kind
-                            && kit::small_button(ui, "Turn").tip("These two do move: make it a joint").clicked()
+                            && kit::small_button(ui, t("Turn")).tip(t("These two do move: make it a joint")).clicked()
                         {
                             action = Some(PoseAction::CutPair(link.parts, port));
                         }
@@ -376,6 +385,21 @@ pub fn why(
     action
 }
 
+/// What a relation was found from, as the WHY list writes it:
+/// [`LinkKind::label`] in the interface's language.
+fn link_kind_label(kind: LinkKind) -> String {
+    match kind {
+        LinkKind::Connector => t("studs / axle").into(),
+        LinkKind::Inserted => t("stud inside (measured)").into(),
+        LinkKind::Turning => t("pin").into(),
+        LinkKind::Port(p) => t(p.label()).into(),
+        LinkKind::Bond => t("held by hand").into(),
+        LinkKind::Weld => t("welded by hand").into(),
+        LinkKind::Cut(p) => tf("{kind} cut by hand", &[("kind", &t(p.label()))]),
+        LinkKind::Contact => t("contact").into(),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // reach
 // ---------------------------------------------------------------------------
@@ -384,20 +408,20 @@ pub fn why(
 /// rest.
 pub fn reach(ui: &mut Ui, draft: &mut Draft, edits: &RigEdits, has_selection: bool) -> Option<PoseAction> {
     let mut action = None;
-    joint::quiet(ui, "Pull a hand or a foot and the joints above it follow. Name the part first.");
+    joint::quiet(ui, t("Pull a hand or a foot and the joints above it follow. Name the part first."));
     ui.horizontal(|ui| {
         kit::ComboBox::from_id_salt("litor.pose.ik.label")
             .width(80.0)
-            .selected_text(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)])
+            .selected_text(t(EFFECTOR_LABELS[draft.ik_label.min(EFFECTOR_LABELS.len() - 1)]))
             .show_ui(ui, |ui| {
                 for (i, label) in EFFECTOR_LABELS.iter().enumerate() {
-                    kit::selectable_value(ui, &mut draft.ik_label, i, *label);
+                    kit::selectable_value(ui, &mut draft.ik_label, i, t(label));
                 }
             });
         if ui
-            .add_enabled(has_selection, kit::Button::new("Pull by selected"))
-            .tip("Name the selected part as a hand, a foot or a target to drag")
-            .disabled_tip(SELECT_PART)
+            .add_enabled(has_selection, kit::Button::new(t("Pull by selected")))
+            .tip(t("Name the selected part as a hand, a foot or a target to drag"))
+            .disabled_tip(t(SELECT_PART))
             .clicked()
         {
             action = Some(PoseAction::AddEffector(draft.ik_label));
@@ -407,24 +431,24 @@ pub fn reach(ui: &mut Ui, draft: &mut Draft, edits: &RigEdits, has_selection: bo
         // Wrapped: name, chain and four buttons do not fit a dock.
         ui.horizontal_wrapped(|ui| {
             let armed = draft.ik_armed == Some(index);
-            if kit::selectable_label(ui, armed, &effector.label).tip("Armed: drag it in the viewport").clicked() {
+            if kit::selectable_label(ui, armed, effector_label(&effector.label)).tip(t("Armed: drag it in the viewport")).clicked() {
                 action = Some(PoseAction::ArmIk(if armed { None } else { Some(index) }));
             }
             let mut chain = effector.chain;
             if ui
-                .add(kit::DragValue::new(&mut chain).range(1..=8).suffix(" joints"))
-                .tip("How many joints above it may turn")
+                .add(kit::DragValue::new(&mut chain).range(1..=8).suffix(t(" joints")))
+                .tip(t("How many joints above it may turn"))
                 .changed()
             {
                 action = Some(PoseAction::SetChain(index, chain));
             }
-            if kit::selectable_label(ui, effector.pinned, "Pin").tip("Held where it is while another is dragged").clicked() {
+            if kit::selectable_label(ui, effector.pinned, t("Pin")).tip(t("Held where it is while another is dragged")).clicked() {
                 action = Some(PoseAction::TogglePin(index));
             }
-            if kit::small_button(ui, "Plant").tip("Down (or up) until it stands on the ground").clicked() {
+            if kit::small_button(ui, t("Plant")).tip(t("Down (or up) until it stands on the ground")).clicked() {
                 action = Some(PoseAction::Plant(index));
             }
-            if kit::small_button(ui, "Remove").clicked() {
+            if kit::small_button(ui, t("Remove")).clicked() {
                 action = Some(PoseAction::RemoveEffector(index));
             }
         });
@@ -434,14 +458,14 @@ pub fn reach(ui: &mut Ui, draft: &mut Draft, edits: &RigEdits, has_selection: bo
             for (axis, label) in ["X ", "Y ", "Z "].iter().enumerate() {
                 ui.add(kit::DragValue::new(&mut draft.ik_nudge[axis]).speed(0.1).range(-40.0..=40.0).prefix(*label));
             }
-            if kit::small_button(ui, "Move by")
-                .tip("Move the armed effector this many studs: right, up, toward the front")
+            if kit::small_button(ui, t("Move by"))
+                .tip(t("Move the armed effector this many studs: right, up, toward the front"))
                 .clicked()
             {
                 action = Some(PoseAction::Nudge(index));
             }
         });
-        joint::quiet(ui, "Drag the armed one; Shift-click a surface to reach for it");
+        joint::quiet(ui, t("Drag the armed one; Shift-click a surface to reach for it"));
     }
     if !draft.ik_status.is_empty() {
         joint::quiet(ui, &draft.ik_status);
@@ -461,22 +485,22 @@ pub fn reach(ui: &mut Ui, draft: &mut Draft, edits: &RigEdits, has_selection: bo
 pub fn limits_editor(ui: &mut Ui, selected: &Joint) -> Option<PoseAction> {
     let mut action = None;
     if selected.is_ball() {
-        joint::quiet(ui, "The cone a ball swings in, for Tilt and Swing.");
+        joint::quiet(ui, t("The cone a ball swings in, for Tilt and Swing."));
     }
     let mut limits = selected.limits;
     let (mut lo, mut hi) = (limits.min.to_degrees(), limits.max.to_degrees());
-    let mut edited = ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Least")).changed();
-    edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Most")).changed();
+    let mut edited = ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text(t("Least"))).changed();
+    edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text(t("Most"))).changed();
 
     let mut ratchets = limits.step.is_some();
     let mut step = limits.step.unwrap_or(22.5_f32.to_radians()).to_degrees();
     ui.horizontal(|ui| {
-        edited |= kit::checkbox(ui, &mut ratchets, "Clicks every")
-            .tip("A click hinge holds sixteen positions in a turn")
+        edited |= kit::checkbox(ui, &mut ratchets, t("Clicks every"))
+            .tip(t("A click hinge holds sixteen positions in a turn"))
             .changed();
         edited |= ui
             .add_enabled(ratchets, kit::DragValue::new(&mut step).range(1.0..=90.0).suffix("°"))
-            .disabled_tip("Tick Clicks every first")
+            .disabled_tip(t("Tick Clicks every first"))
             .changed();
     });
     if edited {
@@ -486,19 +510,19 @@ pub fn limits_editor(ui: &mut Ui, selected: &Joint) -> Option<PoseAction> {
         action = Some(PoseAction::SetLimits(selected.id, limits));
     }
     ui.horizontal_wrapped(|ui| {
-        if kit::small_button(ui, format!("Usual for a {}", selected.port.label())).clicked() {
+        if kit::small_button(ui, tf("Usual for a {kind}", &[("kind", &t(selected.port.label()))])).clicked() {
             action = Some(PoseAction::SetLimits(selected.id, Limits::of(selected.port)));
         }
-        if kit::small_button(ui, "Free").tip("Turns any amount either way").clicked() {
+        if kit::small_button(ui, t("Free")).tip(t("Turns any amount either way")).clicked() {
             action = Some(PoseAction::SetLimits(selected.id, Limits::FREE));
         }
     });
     if selected.is_ball() {
         ui.horizontal_wrapped(|ui| {
-            theme_label(ui, "Hold");
+            theme_label(ui, t("Hold"));
             for (k, name) in ["Tilt", "Swing", "Twist"].into_iter().enumerate() {
                 let mut held = selected.axis_locked[k];
-                if kit::checkbox(ui, &mut held, name).changed() {
+                if kit::checkbox(ui, &mut held, t(name)).changed() {
                     action = Some(PoseAction::SetAxisLocked(selected.id, k, held));
                 }
             }
@@ -506,10 +530,10 @@ pub fn limits_editor(ui: &mut Ui, selected: &Joint) -> Option<PoseAction> {
         let mut limited = selected.twist.is_some();
         let twist = selected.twist.unwrap_or(Limits { min: -90f32.to_radians(), max: 90f32.to_radians(), step: None });
         let (mut lo, mut hi) = (twist.min.to_degrees(), twist.max.to_degrees());
-        let mut edited = kit::checkbox(ui, &mut limited, "Limit the twist").changed();
+        let mut edited = kit::checkbox(ui, &mut limited, t("Limit the twist")).changed();
         if limited {
-            edited |= ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text("Twist least")).changed();
-            edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text("Twist most")).changed();
+            edited |= ui.add(kit::Slider::new(&mut lo, -180.0..=0.0).suffix("°").text(t("Twist least"))).changed();
+            edited |= ui.add(kit::Slider::new(&mut hi, 0.0..=180.0).suffix("°").text(t("Twist most"))).changed();
         }
         if edited {
             let limits = limited.then(|| Limits { min: lo.to_radians(), max: hi.to_radians(), step: None });

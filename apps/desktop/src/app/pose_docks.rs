@@ -13,6 +13,7 @@ use litor_model::PartInstanceId;
 
 use super::LitorApp;
 use super::shell::{BottomTab, TAB_ROW};
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::pose::joint::{Control, HandEdit, JointDock, JointView, ReviewItem, Standing, Suggestion, Workings};
 use crate::ui::pose::library::{Bar, Comparison, LibraryAction, PoseCard};
@@ -74,11 +75,11 @@ fn day(secs: u64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{} {day}", MONTHS[(month as usize).clamp(1, 12) - 1])
+    tf("{month} {day}", &[("month", &t(MONTHS[(month as usize).clamp(1, 12) - 1])), ("day", &day)])
 }
 
 fn joints(n: usize) -> String {
-    if n == 1 { "1 joint".into() } else { format!("{n} joints") }
+    plural(n, "{n} joint", "{n} joints")
 }
 
 /// What a joint's controls are called.
@@ -141,8 +142,8 @@ impl LitorApp {
         let built = self.pose_draft.built.map_or_else(String::new, |b| {
             let when = crate::ui::home::ago(now(), b.at);
             match b.from_revision {
-                Some(rev) => format!("built {when} from model rev {rev}"),
-                None => format!("built {when}"),
+                Some(rev) => tf("built {when} from model rev {rev}", &[("when", &when), ("rev", &rev)]),
+                None => tf("built {when}", &[("when", &when)]),
             }
         });
         let summary = RigSummary {
@@ -247,7 +248,8 @@ impl LitorApp {
                 self.pose_draft.selected = Some(joint);
                 self.pose_action(PoseAction::SetPivot(joint, pivot));
                 self.refresh_highlight();
-                self.status = format!("Pivot moved to {:.0}, {:.0}, {:.0}.", pivot.x, pivot.y, pivot.z);
+                let at = format!("{:.0}, {:.0}, {:.0}", pivot.x, pivot.y, pivot.z);
+                self.status = tf("Pivot moved to {at}.", &[("at", &at)]);
             }
             // A click on nothing: still waiting for a part.
             None => self.pose_draft.picking = Some((joint, revision)),
@@ -263,6 +265,7 @@ impl LitorApp {
         let moves = pose::body_name(rig, joint.child);
         let carried = rig.moved_by(id).len();
         let kind = pose::kind_label(joint.port);
+        let why = t(why);
         let angles = self.pose.get(id);
         let controls: Vec<Control> = control_labels(joint)
             .iter()
@@ -280,31 +283,35 @@ impl LitorApp {
                 }
             })
             .collect();
-        let at_limit: Vec<&str> = controls.iter().filter(|c| c.at_limit()).map(|c| c.label).collect();
+        let at_limit: Vec<&str> = controls.iter().filter(|c| c.at_limit()).map(|c| t(c.label)).collect();
         let (standing, check) = if level == Confidence::Review {
-            (Standing::Unsure, format!("Auto rig is unsure: {why}"))
+            (Standing::Unsure, tf("Auto rig is unsure: {why}", &[("why", &why)]))
         } else if joint.locked {
-            (Standing::Locked, "Locked · it keeps its angle when you pose, mirror or reset".to_owned())
+            (Standing::Locked, t("Locked · it keeps its angle when you pose, mirror or reset").to_owned())
         } else if !at_limit.is_empty() {
-            (Standing::AtLimit, format!("At its limit on {} · it stops there instead of passing it", at_limit.join(" and ")))
+            let controls = at_limit.join(t(" and "));
+            (Standing::AtLimit, tf("At its limit on {controls} · it stops there instead of passing it", &[("controls", &controls)]))
         } else {
-            (Standing::Fine, format!("Turns freely inside its limits · {why}"))
+            (Standing::Fine, tf("Turns freely inside its limits · {why}", &[("why", &why)]))
         };
         let mirror = self.mirror_of(joint).map(|m| {
             let name = pose::body_name(rig, m.child).to_lowercase();
             if name.starts_with("left") {
-                "Mirror to left".to_owned()
+                t("Mirror to left").to_owned()
             } else if name.starts_with("right") {
-                "Mirror to right".to_owned()
+                t("Mirror to right").to_owned()
             } else {
-                "Mirror to other side".to_owned()
+                t("Mirror to other side").to_owned()
             }
         });
         let key = litor_build::rig::pair(joint.parts.0, joint.parts.1);
         Some(JointView {
             id,
             name: pose::joint_name(rig, joint),
-            meta: format!("{kind} joint · {fixed} · {moves} ({carried} parts)"),
+            meta: tf(
+                "{kind} joint · {fixed} · {moves} ({carried} parts)",
+                &[("kind", &kind), ("fixed", &fixed), ("moves", &moves), ("carried", &carried)],
+            ),
             confident: level != Confidence::Review,
             why: why.to_owned(),
             port: joint.port,
@@ -343,18 +350,19 @@ impl LitorApp {
             let suggestion = if why.contains("not seated") {
                 Some(if seatable > 0 {
                     Suggestion {
-                        text: format!("Seat the {seatable} loose parts, then run auto rig"),
+                        text: tf("Seat the {n} loose parts, then run auto rig", &[("n", &seatable)]),
                         action: Some(PoseAction::SeatLoose),
                     }
                 } else {
-                    Suggestion { text: "Push the ball into its socket in BUILD, then run auto rig".into(), action: None }
+                    Suggestion { text: t("Push the ball into its socket in BUILD, then run auto rig").into(), action: None }
                 })
             } else if why.contains("no joint was found") {
-                Some(Suggestion { text: "If these two bodies do not move, weld it shut".into(), action: Some(PoseAction::Weld(id)) })
+                Some(Suggestion { text: t("If these two bodies do not move, weld it shut").into(), action: Some(PoseAction::Weld(id)) })
             } else {
                 None
             };
-            let mut reason = why.to_owned();
+            // Matched above in English; shown in the interface's language.
+            let mut reason = t(why).to_owned();
             if let Some(first) = reason.get(0..1) {
                 reason.replace_range(0..1, &first.to_uppercase());
             }
@@ -432,10 +440,10 @@ impl LitorApp {
     pub(super) fn pose_status(&self) -> String {
         let hand = self.pose_in_hand();
         match hand.saved.and_then(|i| self.poses.poses.get(i)) {
-            Some(saved) if hand.dirty() => format!("{} · unsaved changes", saved.name),
-            Some(saved) => format!("{} · saved", saved.name),
-            None if hand.dirty() => format!("Unsaved pose · {} turned", joints(hand.changed)),
-            None => "Rest pose".into(),
+            Some(saved) if hand.dirty() => tf("{name} · unsaved changes", &[("name", &saved.name)]),
+            Some(saved) => tf("{name} · saved", &[("name", &saved.name)]),
+            None if hand.dirty() => tf("Unsaved pose · {joints} turned", &[("joints", &joints(hand.changed))]),
+            None => t("Rest pose").into(),
         }
     }
 
@@ -445,8 +453,8 @@ impl LitorApp {
         let thumbs = self.pose_thumb_ids();
         let hand = self.pose_in_hand();
         let mut cards = vec![PoseCard {
-            name: "Rest".into(),
-            meta: "As built".into(),
+            name: t("Rest").into(),
+            meta: t("As built").into(),
             thumb: None,
             current: hand.saved.is_none() && self.pose.is_empty(),
             dirty: false,
@@ -457,9 +465,9 @@ impl LitorApp {
             let current = hand.saved == Some(index);
             let dirty = current && hand.dirty();
             let meta = if dirty {
-                format!("Edited · {}", joints(hand.changed))
+                tf("Edited · {joints}", &[("joints", &joints(hand.changed))])
             } else if saved.created > 0 {
-                format!("Saved {}", day(saved.created))
+                tf("Saved {day}", &[("day", &day(saved.created))])
             } else {
                 joints(saved.angles.len())
             };
@@ -503,11 +511,11 @@ impl LitorApp {
         let hand = self.pose_in_hand();
         let posed = !self.pose.is_empty();
         let save_blocked = match hand.saved {
-            Some(_) if !hand.dirty() => Some("Nothing has changed since it was saved"),
-            None if !posed => Some("Turn a joint first: there is nothing to save"),
+            Some(_) if !hand.dirty() => Some(t("Nothing has changed since it was saved")),
+            None if !posed => Some(t("Turn a joint first: there is nothing to save")),
             _ => None,
         };
-        let save_as_blocked = (!posed).then_some("Turn a joint first: the pose is the rest pose");
+        let save_as_blocked = (!posed).then(|| t("Turn a joint first: the pose is the rest pose"));
         let compare = self
             .poses
             .poses
@@ -517,20 +525,23 @@ impl LitorApp {
             .filter_map(|(i, saved)| {
                 let (stored, _) = self.poses.load(i, &self.rig)?;
                 let line = match self.differing(&stored) {
-                    (0, _) => "The same angles".to_owned(),
+                    (0, _) => t("The same angles").to_owned(),
                     (n, Some((id, k, there, here))) => {
                         let joint = self.rig.joint(id)?;
-                        format!(
-                            "{} {} · widest: {} {}, {:.0}° there, {:.0}° in hand",
-                            joints(n),
-                            if n == 1 { "differs" } else { "differ" },
-                            pose::joint_name(&self.rig, joint),
-                            control_labels(joint)[k],
-                            there.to_degrees(),
-                            here.to_degrees()
-                        )
+                        let args: &[(&str, &dyn std::fmt::Display)] = &[
+                            ("joints", &joints(n)),
+                            ("name", &pose::joint_name(&self.rig, joint)),
+                            ("control", &t(control_labels(joint)[k])),
+                            ("there", &format!("{:.0}", there.to_degrees())),
+                            ("here", &format!("{:.0}", here.to_degrees())),
+                        ];
+                        if n == 1 {
+                            tf("{joints} differs · widest: {name} {control}, {there}° there, {here}° in hand", args)
+                        } else {
+                            tf("{joints} differ · widest: {name} {control}, {there}° there, {here}° in hand", args)
+                        }
                     }
-                    (n, None) => format!("{} differ", joints(n)),
+                    (n, None) => tf("{joints} differ", &[("joints", &joints(n))]),
                 };
                 Some(Comparison { name: saved.name.clone(), line })
             })
@@ -581,7 +592,7 @@ impl LitorApp {
                 let hand = self.pose_in_hand();
                 self.pose_draft.pose_name = match hand.saved.and_then(|i| self.poses.poses.get(i)) {
                     Some(saved) => saved.name.clone(),
-                    None => format!("Pose {}", self.poses.poses.len() + 1),
+                    None => tf("Pose {n}", &[("n", &(self.poses.poses.len() + 1))]),
                 };
                 self.pose_action(PoseAction::SavePose);
             }

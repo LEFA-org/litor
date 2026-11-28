@@ -60,6 +60,7 @@ pub enum BottomTab {
     Logs,
     Poses,
     Findings,
+    PoseComparison,
     Shots,
     RenderQueue,
 }
@@ -72,6 +73,7 @@ impl BottomTab {
             Self::Logs => "Logs",
             Self::Poses => "Poses",
             Self::Findings => "Findings",
+            Self::PoseComparison => "Pose comparison",
             Self::Shots => "Shots",
             Self::RenderQueue => "Render queue",
         }
@@ -84,7 +86,7 @@ pub fn tabs_for(tab: Tab) -> &'static [BottomTab] {
     match tab {
         Tab::Build => &[Steps, Revisions, Logs],
         Tab::Pose => &[Poses, Revisions, Logs],
-        Tab::Analyze => &[Findings, Logs],
+        Tab::Analyze => &[Findings, PoseComparison, Logs],
         Tab::Photo => &[Shots, RenderQueue, Logs],
     }
 }
@@ -938,8 +940,7 @@ impl LitorApp {
                 None if self.poses.poses.is_empty() => "No poses saved".into(),
                 None => plural(self.poses.poses.len(), "pose", "poses"),
             },
-            Tab::Analyze if self.shell.findings == 0 => "Nothing to look at".into(),
-            Tab::Analyze => plural(self.shell.findings, "finding", "findings"),
+            Tab::Analyze => self.analyze_summary(),
             Tab::Photo => match self.batch_progress() {
                 Some(p) => format!("Rendering {} of {}", p.done + 1, p.total),
                 None => plural(self.shots.len(), "shot", "shots"),
@@ -959,6 +960,7 @@ impl LitorApp {
             BottomTab::Logs => self.logs_tab(ui),
             BottomTab::Poses => self.poses_tab(ui),
             BottomTab::Findings => self.findings_tab(ui),
+            BottomTab::PoseComparison => self.analyze_pose_comparison(ui),
             BottomTab::Shots => self.shots_tab(ui),
             BottomTab::RenderQueue => self.render_queue_tab(ui),
         }
@@ -1076,39 +1078,11 @@ impl LitorApp {
     }
 
     /// ANALYZE's findings: each thing that wants a look, and the way to it.
+    /// The rows are drawn in `app/p1analyze.rs`; a finding whose way lies
+    /// outside ANALYZE comes back here.
     fn findings_tab(&mut self, ui: &mut egui::Ui) {
         let findings = self.findings(ui.ctx());
-        if findings.is_empty() {
-            crate::ui::empty_note(
-                ui,
-                if self.workspace.model().is_empty() {
-                    "Nothing built yet."
-                } else {
-                    "Nothing wants a look: no collisions, no joints in doubt, nothing unsupported."
-                },
-            );
-            return;
-        }
-        let mut picked = None;
-        egui::ScrollArea::vertical().id_salt("litor.bottom.findings").show(ui, |ui| {
-            for finding in &findings {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), Sense::hover());
-                    paint_dot(ui, rect.center(), theme::WARN);
-                    ui.label(RichText::new(finding.long()).size(theme::text::BODY).color(theme::INK));
-                    // In ANALYZE already, "Open in Analyze" has nowhere to go.
-                    let here = matches!(finding.look, Look::Unsupported | Look::Groups | Look::TipsOver);
-                    if !here
-                        && ui
-                            .add(ultima_egui::Button::new(finding.action()).ghost().size(ultima_egui::Size::Sm))
-                            .clicked()
-                    {
-                        picked = Some(*finding);
-                    }
-                });
-            }
-        });
-        if let Some(finding) = picked {
+        if let Some(finding) = self.analyze_findings(ui, &findings) {
             self.look_at(finding);
         }
     }

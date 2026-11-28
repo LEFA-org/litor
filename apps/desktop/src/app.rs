@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText};
 use glam::Vec3;
-use litor_build::{Balance, BuildError, Workspace, camera_ray, pick, project, resolve_placement};
+use litor_build::{BuildError, Workspace, camera_ray, pick, project, resolve_placement};
 use litor_model::{
     LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstance, PartInstanceId, Pos, StepId,
 };
@@ -544,6 +544,9 @@ pub struct LitorApp {
     pose_reports: Option<(u64, Vec<litor_build::stability::PoseReport>)>,
     /// Paint each body by its share of the weight, in ANALYZE.
     heatmap: bool,
+    /// ANALYZE's docks: the result selected, and what they keep between
+    /// frames. See `app/p1analyze.rs`.
+    analyze: p1analyze::AnalyzeView,
     /// The environment picture PHOTO lights with, and where it came from.
     env_image: Option<ui::photo::EnvImage>,
     env_path: Option<String>,
@@ -741,6 +744,7 @@ impl LitorApp {
             bodies: Vec::new(),
             pose_reports: None,
             heatmap: false,
+            analyze: p1analyze::AnalyzeView::default(),
             env_image: None,
             env_path: None,
             playback: None,
@@ -2529,6 +2533,7 @@ impl LitorApp {
             ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
+        self.analyze_overlay(ui.painter(), frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
         // The box being dragged around parts. Painted over the viewport
         // rather than pushed through the renderer: it is a screen rectangle,
@@ -3920,37 +3925,8 @@ impl LitorApp {
 
         lines.extend(self.gizmo_lines());
 
-        if !self.settings.viewport.show_centre_of_mass || self.analysis.part_count == 0 {
-            return lines;
-        }
-
-        // Support polygon on the ground.
-        let poly = &self.analysis.support_polygon;
-        if poly.len() >= 3 {
-            let c = [0.35, 0.55, 0.95, 0.8];
-            for i in 0..poly.len() {
-                let a = poly[i];
-                let b = poly[(i + 1) % poly.len()];
-                lines.push(LineVertex::new(Vec3::new(a[0], 0.6, a[1]), c));
-                lines.push(LineVertex::new(Vec3::new(b[0], 0.6, b[1]), c));
-            }
-        }
-
-        // Centre of mass: a crosshair plus its plumb line to the ground.
-        let com = Vec3::from(self.analysis.centre_of_mass);
-        let c = match self.analysis.balance {
-            Balance::Unstable => [0.95, 0.35, 0.30, 1.0],
-            Balance::Marginal => [0.95, 0.70, 0.25, 1.0],
-            _ => [0.40, 0.85, 0.55, 1.0],
-        };
-        let arm = 14.0;
-        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-            lines.push(LineVertex::new(com - axis * arm, c));
-            lines.push(LineVertex::new(com + axis * arm, c));
-        }
-        lines.push(LineVertex::new(com, [c[0], c[1], c[2], 0.9]));
-        lines.push(LineVertex::new(Vec3::new(com.x, 0.6, com.z), [c[0], c[1], c[2], 0.15]));
-
+        // The support area and the centre of mass. See `app/p1analyze.rs`.
+        lines.extend(self.balance_lines());
         lines
     }
 
@@ -4384,37 +4360,9 @@ impl LitorApp {
         self.preview_hovered_pose();
     }
 
-    /// ANALYZE's one dock: the numbers.
+    /// ANALYZE's right dock: the selected result. See `app/p1analyze.rs`.
     fn analyze_dock(&mut self, ui: &mut egui::Ui) {
-        let reports = self
-            .pose_reports
-            .as_ref()
-            .filter(|(at, _)| *at == self.workspace.revision())
-            .map(|(_, r)| r.clone());
-        let mut heatmap = self.heatmap;
-        let action = Self::dock_section(ui, |ui| {
-            self.panel_header(ui, "analyze", ui::settings::Section::Analyze);
-            ui::analyze::panel(
-                ui,
-                &self.chrome,
-                &self.analysis,
-                self.model_bounds.map(|(min, max)| (min.to_array(), max.to_array())),
-                self.settings.analyze,
-                &self.build_log,
-                &self.bodies,
-                reports.as_deref(),
-                &mut heatmap,
-            )
-        });
-        if heatmap != self.heatmap {
-            self.heatmap = heatmap;
-            self.uploaded = None;
-        }
-        match action {
-            Some(ui::analyze::AnalyzeAction::OpenRevision(revision)) => self.ask_open_revision(revision),
-            Some(ui::analyze::AnalyzeAction::ComparePoses) => self.compare_poses(),
-            None => {}
-        }
+        self.analyze_result(ui);
     }
 
     /// PHOTO's inspector.
@@ -4660,9 +4608,9 @@ impl eframe::App for LitorApp {
 
         // BUILD needs somewhere to take parts from; POSE needs somewhere to
         // keep the rig, so the right dock can be about one joint.
-        // Left finds, right edits; Analyze has nothing to find, so no left.
+        // Left finds, right edits; ANALYZE's left is the list of results.
         // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
-        if matches!(self.tab, Tab::Build | Tab::Pose | Tab::Photo) && self.settings.viewport.show_context {
+        if self.settings.viewport.show_context {
             egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -4675,7 +4623,8 @@ impl eframe::App for LitorApp {
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Left),
                     Tab::Photo => self.photo_context(ui),
-                    _ => self.left_dock(ui),
+                    Tab::Analyze => self.analyze_left(ui),
+                    Tab::Build => self.left_dock(ui),
                 }));
         }
 

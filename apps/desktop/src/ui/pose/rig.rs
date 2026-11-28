@@ -14,6 +14,7 @@ use litor_build::rig::{JointId, Rig};
 use ultima_egui::icons as lucide;
 
 use super::{Draft, PoseAction};
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::inspector as dock;
 use crate::ui::kit::Tip;
@@ -114,7 +115,7 @@ pub fn rows(rig: &Rig) -> Vec<RigRow> {
                 locked: joint.locked,
             });
         }
-        let trail = if via.is_none() { format!("root · {parts}") } else { parts.to_string() };
+        let trail = if via.is_none() { tf("root · {n}", &[("n", &parts)]) } else { parts.to_string() };
         out.push(RigRow {
             kind: RowKind::Body,
             name: super::body_name(rig, segment),
@@ -151,8 +152,8 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
             header(ui, draft, summary, menu, &mut action);
             ui.add_space(theme::space::MD);
             if summary.stale
-                && dock::warning_line(ui, "The model changed after this rig was built.", "Run auto rig")
-                    .tip("Read the joints off the model as it is now")
+                && dock::warning_line(ui, t("The model changed after this rig was built."), t("Run auto rig"))
+                    .tip(t("Read the joints off the model as it is now"))
                     .clicked()
             {
                 action = Some(PoseAction::Rebuild);
@@ -161,26 +162,26 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
                 if ui
                     .add(
-                        ultima_egui::Button::new("Run auto rig")
+                        ultima_egui::Button::new(t("Run auto rig"))
                             .secondary()
                             .size(ultima_egui::Size::Sm)
                             .leading_icon(lucide::REFRESH_CW),
                     )
-                    .tip("Find the joints in the model again. Nothing in the model changes.")
+                    .tip(t("Find the joints in the model again. Nothing in the model changes."))
                     .clicked()
                 {
                     action = Some(PoseAction::Rebuild);
                 }
                 if ui
                     .add(
-                        ultima_egui::Button::new("Reset pose")
+                        ultima_egui::Button::new(t("Reset pose"))
                             .ghost()
                             .size(ultima_egui::Size::Sm)
                             .leading_icon(lucide::ROTATE_CCW)
                             .enabled(summary.posed),
                     )
-                    .tip("Every joint back to where the model was built")
-                    .disabled_tip(super::NO_POSE)
+                    .tip(t("Every joint back to where the model was built"))
+                    .disabled_tip(t(super::NO_POSE))
                     .clicked()
                 {
                     action = Some(PoseAction::ResetAll);
@@ -189,9 +190,9 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
             ui.add_space(theme::space::MD);
             if summary.joints > 0 {
                 let labels = [
-                    (RigFilter::All, "All".to_owned()),
-                    (RigFilter::Review, format!("Review · {}", summary.review)),
-                    (RigFilter::Locked, format!("Locked · {}", summary.locked)),
+                    (RigFilter::All, t("All").to_owned()),
+                    (RigFilter::Review, tf("Review · {n}", &[("n", &summary.review)])),
+                    (RigFilter::Locked, tf("Locked · {n}", &[("n", &summary.locked)])),
                 ];
                 segments(ui, &mut draft.rig_filter, &labels);
             }
@@ -202,8 +203,7 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
         egui::Frame::NONE.inner_margin(egui::Margin::symmetric(pad, 0)).show(ui, |ui| {
             dock::quiet(
                 ui,
-                "Nothing in this model turns, or nothing auto rig can see turns. Joints come from \
-                 ball, clip, hinge, click and turntable parts that meet each other in BUILD.",
+                t("Nothing in this model turns, or nothing auto rig can see turns. Joints come from ball, clip, hinge, click and turntable parts that meet each other in BUILD."),
             );
         });
     }
@@ -214,8 +214,8 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
             dock::quiet(
                 ui,
                 match draft.rig_filter {
-                    RigFilter::Review => "Every joint is confident.",
-                    _ => "No joint is locked. Lock one in the Joint dock to keep its angle.",
+                    RigFilter::Review => t("Every joint is confident."),
+                    _ => t("No joint is locked. Lock one in the Joint dock to keep its angle."),
                 },
             );
         });
@@ -252,31 +252,37 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
 fn header(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &RigMenu, action: &mut Option<PoseAction>) {
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::FIELD);
-        ui.label(egui::RichText::new("Rig").size(theme::text::TITLE).color(theme::INK));
+        ui.label(egui::RichText::new(t("Rig")).size(theme::text::TITLE).color(theme::INK));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
-            let more = dock::icon_action(ui, lucide::ELLIPSIS, "More rig actions", true);
+            let more = dock::icon_action(ui, lucide::ELLIPSIS, t("More rig actions"), true);
             ultima_egui::popover(&more, 248.0, |ui| more_menu(ui, draft, menu, summary, action));
             if summary.review > 0 {
-                let tag = ultima_egui::Tag::new(format!("Review {}", summary.review))
+                let review = tf("Review {n}", &[("n", &summary.review)]);
+                let tag = ultima_egui::Tag::new(review.clone())
                     .color(ultima_egui::TagColor::Warning)
                     .show(ui)
                     .response;
                 let tag = ui.interact(tag.rect, tag.id.with("open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                crate::ui::name(&tag, &format!("Review {}", summary.review));
-                if tag.tip("Joints auto rig is unsure of · open them in Review").clicked() {
+                crate::ui::name(&tag, &review);
+                if tag.tip(t("Joints auto rig is unsure of · open them in Review")).clicked() {
                     draft.joint_tab = super::JointTab::Review;
                 }
             }
         });
     });
     ui.add_space(theme::space::XXS);
-    let meta = format!(
-        "{} bodies · {} joints{}",
-        crate::ui::thousands(summary.bodies as u64),
-        crate::ui::thousands(summary.joints as u64),
-        if summary.built.is_empty() { String::new() } else { format!(" · {}", summary.built) }
+    let mut meta = tf(
+        "{bodies} bodies · {joints} joints",
+        &[
+            ("bodies", &crate::ui::thousands(summary.bodies as u64)),
+            ("joints", &crate::ui::thousands(summary.joints as u64)),
+        ],
     );
+    if !summary.built.is_empty() {
+        meta.push_str(" · ");
+        meta.push_str(&summary.built);
+    }
     dock::quiet(ui, &meta);
 }
 
@@ -284,24 +290,24 @@ fn header(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &RigMenu, 
 /// viewport draws, corrections, and the pose as a whole.
 fn more_menu(ui: &mut Ui, draft: &mut Draft, menu: &RigMenu, summary: &RigSummary, action: &mut Option<PoseAction>) {
     ui.spacing_mut().item_spacing.y = theme::space::XXS;
-    theme::label(ui, "Holds still");
+    theme::label(ui, t("Holds still"));
     // Which piece the whole model hangs from. Every rule for working that out
     // is a guess, so pointing at the piece settles it.
     if ui
-        .add(ultima_egui::MenuItem::new("Hold this part still").icon(lucide::ANCHOR).enabled(menu.can_hold))
-        .tip("Anchor the model on the part selected in the viewport")
-        .disabled_tip(super::SELECT_PART)
+        .add(ultima_egui::MenuItem::new(t("Hold this part still")).icon(lucide::ANCHOR).enabled(menu.can_hold))
+        .tip(t("Anchor the model on the part selected in the viewport"))
+        .disabled_tip(t(super::SELECT_PART))
         .clicked()
     {
         *action = Some(PoseAction::HoldSelected);
         ui.close();
     }
-    if menu.held && ui.add(ultima_egui::MenuItem::new("Let auto rig choose again").icon(lucide::UNDO_2)).clicked() {
+    if menu.held && ui.add(ultima_egui::MenuItem::new(t("Let auto rig choose again")).icon(lucide::UNDO_2)).clicked() {
         *action = Some(PoseAction::ReleaseHold);
         ui.close();
     }
     ultima_egui::menu_separator(ui);
-    theme::label(ui, "Show in the viewport");
+    theme::label(ui, t("Show in the viewport"));
     // Seeing the rig, rather than inferring it from what moves.
     for (on, label) in [
         (&mut draft.show_bodies, "Each body its own colour"),
@@ -310,43 +316,43 @@ fn more_menu(ui: &mut Ui, draft: &mut Draft, menu: &RigMenu, summary: &RigSummar
         (&mut draft.show_candidates, "Near misses"),
         (&mut draft.show_links, "Connections"),
     ] {
-        if ui.add(ultima_egui::MenuItem::new(label).selected(*on)).clicked() {
+        if ui.add(ultima_egui::MenuItem::new(t(label)).selected(*on)).clicked() {
             *on = !*on;
         }
     }
     ultima_egui::menu_separator(ui);
-    theme::label(ui, "Rig and pose");
+    theme::label(ui, t("Rig and pose"));
     if menu.seatable > 0
         && ui
-            .add(ultima_egui::MenuItem::new(format!("Seat {} loose parts", menu.seatable)).icon(lucide::MAGNET))
-            .tip("Move each onto the connection it points at, then run auto rig")
+            .add(ultima_egui::MenuItem::new(tf("Seat {n} loose parts", &[("n", &menu.seatable)])).icon(lucide::MAGNET))
+            .tip(t("Move each onto the connection it points at, then run auto rig"))
             .clicked()
     {
         *action = Some(PoseAction::SeatLoose);
         ui.close();
     }
     if ui
-        .add(ultima_egui::MenuItem::new("Forget every correction").icon(lucide::ERASER).enabled(menu.corrections > 0))
-        .tip(format!("Go back to what auto rig found · {} corrections", menu.corrections))
-        .disabled_tip("Nothing has been corrected by hand")
+        .add(ultima_egui::MenuItem::new(t("Forget every correction")).icon(lucide::ERASER).enabled(menu.corrections > 0))
+        .tip(tf("Go back to what auto rig found · {n} corrections", &[("n", &menu.corrections)]))
+        .disabled_tip(t("Nothing has been corrected by hand"))
         .clicked()
     {
         *action = Some(PoseAction::ForgetAll);
         ui.close();
     }
     if ui
-        .add(ultima_egui::MenuItem::new("Mirror the whole pose").icon(lucide::FLIP_HORIZONTAL).enabled(summary.posed))
-        .tip("Each joint takes the angles of the one at its mirror image")
-        .disabled_tip(super::NO_POSE)
+        .add(ultima_egui::MenuItem::new(t("Mirror the whole pose")).icon(lucide::FLIP_HORIZONTAL).enabled(summary.posed))
+        .tip(t("Each joint takes the angles of the one at its mirror image"))
+        .disabled_tip(t(super::NO_POSE))
         .clicked()
     {
         *action = Some(PoseAction::MirrorPose);
         ui.close();
     }
     if ui
-        .add(ultima_egui::MenuItem::new("Apply the pose to the model").icon(lucide::STAMP).enabled(summary.posed))
-        .tip("Writes the pose into the parts' placements. A pose is otherwise a way of looking at the build, not a change to it.")
-        .disabled_tip(super::NO_POSE)
+        .add(ultima_egui::MenuItem::new(t("Apply the pose to the model")).icon(lucide::STAMP).enabled(summary.posed))
+        .tip(t("Writes the pose into the parts' placements. A pose is otherwise a way of looking at the build, not a change to it."))
+        .disabled_tip(t(super::NO_POSE))
         .clicked()
     {
         *action = Some(PoseAction::Bake);
@@ -451,15 +457,15 @@ fn tree_row(ui: &mut Ui, row: &RigRow, on: bool) -> egui::Response {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
     }
     let label = match (row.review, row.locked) {
-        (true, _) => format!("{} · {} · needs review", row.name, row.trail),
-        (_, true) => format!("{} · {} · locked", row.name, row.trail),
+        (true, _) => tf("{name} · {kind} · needs review", &[("name", &row.name), ("kind", &row.trail)]),
+        (_, true) => tf("{name} · {kind} · locked", &[("name", &row.name), ("kind", &row.trail)]),
         _ => format!("{} · {}", row.name, row.trail),
     };
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::TreeItem, true, on, &label));
     let tip = if row.review {
-        "Auto rig is unsure of this joint · see Review"
+        t("Auto rig is unsure of this joint · see Review")
     } else if row.locked {
-        "Locked at its built angle"
+        t("Locked at its built angle")
     } else {
         ""
     };

@@ -20,6 +20,7 @@ use litor_parts::joints::Port;
 use ultima_egui::icons as lucide;
 
 use super::{CheckLine, Draft, PoseAction};
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::inspector as dock;
 use crate::ui::kit::{self, Tip};
@@ -37,8 +38,8 @@ impl JointTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Joint => "Joint",
-            Self::Review => "Review",
+            Self::Joint => t("Joint"),
+            Self::Review => t("Review"),
         }
     }
 }
@@ -254,13 +255,13 @@ pub fn angle(ui: &mut Ui, control: &Control) -> Option<f32> {
     let at_limit = control.at_limit();
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::ROW);
-        ui.label(egui::RichText::new(control.label).size(theme::text::BODY).color(theme::INK));
+        ui.label(egui::RichText::new(t(control.label)).size(theme::text::BODY).color(theme::INK));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::space::SM;
             let ink = if at_limit { theme::WARN } else { theme::INK };
             ui.label(egui::RichText::new(degrees(control.degrees)).size(theme::text::BODY).color(ink));
             if at_limit {
-                let _ = ultima_egui::Tag::new("Limit reached").color(ultima_egui::TagColor::Warning).dot(false).show(ui);
+                let _ = ultima_egui::Tag::new(t("Limit reached")).color(ultima_egui::TagColor::Warning).dot(false).show(ui);
             }
         });
     });
@@ -313,10 +314,10 @@ pub fn angle(ui: &mut Ui, control: &Control) -> Option<f32> {
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, span, theme::radius::FIELD);
     }
-    let name = control.label;
+    let name = t(control.label);
     response.widget_info(|| egui::WidgetInfo::slider(!control.held, value as f64, name));
     let response = if control.held {
-        response.tip("Locked: unlock the joint to turn it")
+        response.tip(t("Locked: unlock the joint to turn it"))
     } else {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     };
@@ -448,32 +449,32 @@ pub fn joint_dock(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings
 /// The joint's name with a quiet tag, and the meta line.
 fn header(ui: &mut Ui, joint: Option<&JointView>, action: &mut Option<PoseAction>) {
     let Some(joint) = joint else {
-        dock::header(ui, "No joint", "Pick one in the rig, or click a part", |_| {});
+        dock::header(ui, t("No joint"), t("Pick one in the rig, or click a part"), |_| {});
         return;
     };
     dock::header(ui, &joint.name, &joint.meta, |ui| {
-        let more = dock::icon_action(ui, lucide::ELLIPSIS, "More joint actions", true);
+        let more = dock::icon_action(ui, lucide::ELLIPSIS, t("More joint actions"), true);
         ultima_egui::dropdown_menu(&more, 240.0, |ui| {
             if ui
-                .add(ultima_egui::MenuItem::new("Does not move").icon(lucide::COMBINE))
-                .tip("Weld this joint shut: the two bodies become one")
+                .add(ultima_egui::MenuItem::new(t("Does not move")).icon(lucide::COMBINE))
+                .tip(t("Weld this joint shut: the two bodies become one"))
                 .clicked()
             {
                 *action = Some(PoseAction::Weld(joint.id));
             }
             if ui
-                .add(ultima_egui::MenuItem::new("Forget my changes").icon(lucide::ERASER).enabled(joint.tuned))
-                .tip("Back to what auto rig found for this joint")
-                .disabled_tip("Nothing about this joint was changed by hand")
+                .add(ultima_egui::MenuItem::new(t("Forget my changes")).icon(lucide::ERASER).enabled(joint.tuned))
+                .tip(t("Back to what auto rig found for this joint"))
+                .disabled_tip(t("Nothing about this joint was changed by hand"))
                 .clicked()
             {
                 *action = Some(PoseAction::Forget(joint.id));
             }
         });
         let (text, colour) = if joint.confident {
-            ("Confident", ultima_egui::TagColor::Neutral)
+            (t("Confident"), ultima_egui::TagColor::Neutral)
         } else {
-            ("Needs review", ultima_egui::TagColor::Warning)
+            (t("Needs review"), ultima_egui::TagColor::Warning)
         };
         let tag = ultima_egui::Tag::new(text).color(colour).show(ui).response;
         let _ = tag.tip(&joint.why);
@@ -484,13 +485,13 @@ fn joint_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &mu
     let mut action = None;
     let Some(joint) = data.joint else {
         ui.add_space(theme::space::MD);
-        quiet(ui, "Pick a joint in the rig on the left, or click a part in the viewport to pick the joint that moves it.");
+        quiet(ui, t("Pick a joint in the rig on the left, or click a part in the viewport to pick the joint that moves it."));
         reach_fold(ui, draft, workings, &mut action);
         return action;
     };
 
-    dock::group_label(ui, "Joint");
-    dock::labelled(ui, "Type", |ui| {
+    dock::group_label(ui, t("Joint"));
+    dock::labelled(ui, t("Type"), |ui| {
         let response = kit::ComboBox::from_id_salt("litor.pose.port")
             .selected_text(super::kind_label(joint.port))
             .show_ui(ui, |ui| {
@@ -502,48 +503,52 @@ fn joint_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &mu
                 }
             })
             .response;
-        crate::ui::name(&response, "Type");
+        crate::ui::name(&response, t("Type"));
     });
     ui.add_space(theme::space::XS);
-    dock::labelled(ui, "Body A", |ui| {
-        still(ui, &format!("{} · fixed", joint.fixed), "The body that holds still. Which end holds still follows the rig's anchor: Hold this part still, in the Rig dock's More menu.");
+    dock::labelled(ui, t("Body A"), |ui| {
+        still(
+            ui,
+            &tf("{name} · fixed", &[("name", &joint.fixed)]),
+            t("The body that holds still. Which end holds still follows the rig's anchor: Hold this part still, in the Rig dock's More menu."),
+        );
     });
     ui.add_space(theme::space::XS);
-    dock::labelled(ui, "Body B", |ui| {
-        still(ui, &format!("{} · moves", joint.moves), "The body this joint turns, and everything hanging off it");
+    dock::labelled(ui, t("Body B"), |ui| {
+        still(ui, &tf("{name} · moves", &[("name", &joint.moves)]), t("The body this joint turns, and everything hanging off it"));
     });
 
     // Where it turns. Auto rig derives it from the parts' geometry, and on an
     // unusual fit it can be wrong in a way that is obvious in the viewport.
     let picking = draft.picking.is_some_and(|(id, _)| id == joint.id);
-    group_row(ui, "Pivot", |ui| {
-        let label = if picking { "Cancel" } else { "Pick on model" };
+    group_row(ui, t("Pivot"), |ui| {
+        let label = if picking { t("Cancel") } else { t("Pick on model") };
         let response = ui
             .add(ultima_egui::Button::new(label).ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::CROSSHAIR))
-            .tip("Click a part in the viewport: the pivot moves to that part's origin");
+            .tip(t("Click a part in the viewport: the pivot moves to that part's origin"));
         if response.clicked() {
             draft.picking = if picking { None } else { Some((joint.id, data.selection_revision)) };
         }
     });
     if picking {
-        quiet(ui, "Click a part in the viewport…");
+        quiet(ui, t("Click a part in the viewport…"));
     }
-    if let Some(pivot) = xyz(ui, "Pivot", joint.pivot, 0.5, 0) {
+    if let Some(pivot) = xyz(ui, t("Pivot"), joint.pivot, 0.5, 0) {
         action = Some(PoseAction::SetPivot(joint.id, pivot));
     }
     if let Some(axis) = joint.axis {
         ui.add_space(theme::space::XS);
-        if let Some(axis) = xyz(ui, "Axis", axis, 0.02, 2)
+        if let Some(axis) = xyz(ui, t("Axis"), axis, 0.02, 2)
             && axis.length_squared() > 1e-6
         {
             action = Some(PoseAction::SetAxis(joint.id, axis.normalize()));
         }
     }
 
-    group_row(ui, "Angles · limits", |ui| {
+    group_row(ui, t("Angles · limits"), |ui| {
         let edit = ui
-            .add(ultima_egui::Button::new("Edit limits").ghost().size(ultima_egui::Size::Sm))
-            .tip("How far it turns, whether it clicks, and which controls it holds");
+            .add(ultima_egui::Button::new(t("Edit limits")).ghost().size(ultima_egui::Size::Sm))
+            .tip(t("How far it turns, whether it clicks, and which controls it holds"));
         ultima_egui::popover(&edit, 280.0, |ui| {
             if let Some(done) = workings.limits(ui, joint.id) {
                 action = Some(done);
@@ -569,8 +574,8 @@ fn joint_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &mu
     ui.add_space(theme::space::XL);
     let mut locked = joint.locked;
     if ui
-        .add(ultima_egui::Switch::new(&mut locked, "Lock this joint"))
-        .tip("Held at its built angle when you pose, mirror or reset. Still a joint: unlocking gives it back.")
+        .add(ultima_egui::Switch::new(&mut locked, t("Lock this joint")))
+        .tip(t("Held at its built angle when you pose, mirror or reset. Still a joint: unlocking gives it back."))
         .changed()
     {
         action = Some(PoseAction::SetLocked(joint.id, locked));
@@ -589,7 +594,7 @@ fn joint_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &mu
 
 fn reach_fold(ui: &mut Ui, draft: &mut Draft, workings: &mut dyn Workings, action: &mut Option<PoseAction>) {
     ui.add_space(theme::space::XL);
-    kit::collapsing(ui, "litor.pose.reach", "Reach with a hand or foot", false, |ui| {
+    kit::collapsing(ui, "litor.pose.reach", t("Reach with a hand or foot"), false, |ui| {
         if let Some(done) = workings.reach(ui, draft) {
             *action = Some(done);
         }
@@ -623,16 +628,16 @@ fn joint_footer(ui: &mut Ui, joint: &JointView) -> Option<PoseAction> {
         ui,
         |ui| {
             if ui
-                .add(ultima_egui::Button::new("Reset joint").ghost().size(ultima_egui::Size::Sm).enabled(joint.turned))
-                .tip("Back to the angle it was built at")
-                .disabled_tip("Already at the angle it was built at")
+                .add(ultima_egui::Button::new(t("Reset joint")).ghost().size(ultima_egui::Size::Sm).enabled(joint.turned))
+                .tip(t("Back to the angle it was built at"))
+                .disabled_tip(t("Already at the angle it was built at"))
                 .clicked()
             {
                 reset = true;
             }
         },
         |ui| {
-            let label = joint.mirror.as_deref().unwrap_or("Mirror");
+            let label = joint.mirror.as_deref().unwrap_or(t("Mirror"));
             if ui
                 .add(
                     ultima_egui::Button::new(label)
@@ -641,8 +646,8 @@ fn joint_footer(ui: &mut Ui, joint: &JointView) -> Option<PoseAction> {
                         .leading_icon(lucide::FLIP_HORIZONTAL)
                         .enabled(joint.mirror.is_some()),
                 )
-                .tip("Give the joint at this one's mirror image the same angles, mirrored")
-                .disabled_tip("No joint stands at this one's mirror image")
+                .tip(t("Give the joint at this one's mirror image the same angles, mirrored"))
+                .disabled_tip(t("No joint stands at this one's mirror image"))
                 .clicked()
             {
                 mirror = true;
@@ -670,10 +675,10 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
             ui,
             lucide::CIRCLE_CHECK,
             theme::INK_MUTED,
-            "Every joint is confident. You can pose right away; run auto rig again after big BUILD changes.",
+            t("Every joint is confident. You can pose right away; run auto rig again after big BUILD changes."),
         );
     } else {
-        theme::label(ui, &format!("Needs review · {}", data.review.len()));
+        theme::label(ui, &tf("Needs review · {n}", &[("n", &data.review.len())]));
         ui.add_space(theme::space::XS);
         for item in data.review {
             if let Some(done) = review_card(ui, draft, item) {
@@ -691,16 +696,16 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         let merge = ui
-            .add(ultima_egui::Button::new("Merge bodies…").ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::COMBINE))
-            .tip("Two bodies that should move as one");
+            .add(ultima_egui::Button::new(t("Merge bodies…")).ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::COMBINE))
+            .tip(t("Two bodies that should move as one"));
         ultima_egui::popover(&merge, 280.0, |ui| {
             if let Some(done) = hand_edit(ui, draft, data, false) {
                 action = Some(done);
             }
         });
         let split = ui
-            .add(ultima_egui::Button::new("Split body…").ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::SCISSORS))
-            .tip("A joint where auto rig found none");
+            .add(ultima_egui::Button::new(t("Split body…")).ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::SCISSORS))
+            .tip(t("A joint where auto rig found none"));
         ultima_egui::popover(&split, 280.0, |ui| {
             if let Some(done) = hand_edit(ui, draft, data, true) {
                 action = Some(done);
@@ -710,7 +715,7 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
 
     if !data.confident.is_empty() {
         ui.add_space(theme::space::MD);
-        kit::collapsing(ui, "litor.pose.confident", &format!("Confident · {}", data.confident.len()), false, |ui| {
+        kit::collapsing(ui, "litor.pose.confident", &tf("Confident · {n}", &[("n", &data.confident.len())]), false, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (id, name, kind) in data.confident {
                 let on = draft.selected == Some(*id);
@@ -724,7 +729,7 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
     }
 
     if !data.check.is_empty() {
-        dock::group_label(ui, "Rig check");
+        dock::group_label(ui, t("Rig check"));
         for line in data.check {
             let (glyph, colour) = if line.warn { (lucide::TRIANGLE_ALERT, theme::WARN) } else { (lucide::INFO, theme::INK_MUTED) };
             iconed(ui, glyph, colour, &line.text);
@@ -739,7 +744,7 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
 
     if data.has_selection {
         ui.add_space(theme::space::MD);
-        kit::collapsing(ui, "litor.pose.why", "Why the selected part is where it is", false, |ui| {
+        kit::collapsing(ui, "litor.pose.why", t("Why the selected part is where it is"), false, |ui| {
             if let Some(done) = workings.why(ui) {
                 action = Some(done);
             }
@@ -779,7 +784,7 @@ fn review_card(ui: &mut Ui, draft: &mut Draft, item: &ReviewItem) -> Option<Pose
                             let link = ui
                                 .add(egui::Label::new(text.underline()).sense(Sense::click()).wrap())
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .tip("Do this now");
+                                .tip(t("Do this now"));
                             if link.clicked() {
                                 action = Some(done);
                             }
@@ -794,15 +799,15 @@ fn review_card(ui: &mut Ui, draft: &mut Draft, item: &ReviewItem) -> Option<Pose
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
                 if ui
-                    .add(ultima_egui::Button::new("Accept").secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::CHECK))
-                    .tip("Keep this joint as auto rig found it: it stops needing review")
+                    .add(ultima_egui::Button::new(t("Accept")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::CHECK))
+                    .tip(t("Keep this joint as auto rig found it: it stops needing review"))
                     .clicked()
                 {
                     action = Some(PoseAction::MarkChecked(item.joint, true));
                 }
                 if ui
-                    .add(ultima_egui::Button::new("Edit").ghost().size(ultima_egui::Size::Sm))
-                    .tip("Open it in the Joint tab")
+                    .add(ultima_egui::Button::new(t("Edit")).ghost().size(ultima_egui::Size::Sm))
+                    .tip(t("Open it in the Joint tab"))
                     .clicked()
                 {
                     draft.selected = Some(item.joint);
@@ -842,31 +847,31 @@ fn hand_edit(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, split: bool) 
     quiet(
         ui,
         if split {
-            "A joint where auto rig found none. Mark a part on one side, select one on the other in the viewport, and pick the kind."
+            t("A joint where auto rig found none. Mark a part on one side, select one on the other in the viewport, and pick the kind.")
         } else {
-            "Two bodies that should move as one. Mark a part in one, select a part in the other in the viewport."
+            t("Two bodies that should move as one. Mark a part in one, select a part in the other in the viewport.")
         },
     );
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         if ui
-            .add(ultima_egui::Button::new("Mark this part").secondary().size(ultima_egui::Size::Sm).enabled(data.has_selection))
-            .tip("The selected part is one end")
-            .disabled_tip(super::SELECT_PART)
+            .add(ultima_egui::Button::new(t("Mark this part")).secondary().size(ultima_egui::Size::Sm).enabled(data.has_selection))
+            .tip(t("The selected part is one end"))
+            .disabled_tip(t(super::SELECT_PART))
             .clicked()
         {
             action = Some(PoseAction::MarkPart);
         }
-        if data.hand.marked.is_some() && ui.add(ultima_egui::Button::new("Clear").ghost().size(ultima_egui::Size::Sm)).clicked() {
+        if data.hand.marked.is_some() && ui.add(ultima_egui::Button::new(t("Clear")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             action = Some(PoseAction::ClearMark);
         }
     });
-    let marked = data.hand.marked.as_deref().unwrap_or("nothing yet");
-    let selected = data.hand.selected.as_deref().unwrap_or("nothing");
-    quiet(ui, &format!("Marked: {marked} · Selected: {selected}"));
+    let marked = data.hand.marked.as_deref().unwrap_or(t("nothing yet"));
+    let selected = data.hand.selected.as_deref().unwrap_or(t("nothing"));
+    quiet(ui, &tf("Marked: {marked} · Selected: {selected}", &[("marked", &marked), ("selected", &selected)]));
     if split {
         let port = draft.cut_port.unwrap_or(Port::Hinge);
-        dock::labelled(ui, "Kind", |ui| {
+        dock::labelled(ui, t("Kind"), |ui| {
             let response = kit::ComboBox::from_id_salt("litor.pose.cutport")
                 .selected_text(super::kind_label(port))
                 .show_ui(ui, |ui| {
@@ -877,21 +882,21 @@ fn hand_edit(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, split: bool) 
                     }
                 })
                 .response;
-            crate::ui::name(&response, "Kind");
+            crate::ui::name(&response, t("Kind"));
         });
         if ui
-            .add(ultima_egui::Button::new("Split here").secondary().size(ultima_egui::Size::Sm).enabled(data.hand.ready()))
-            .tip("Make a joint between the marked part and the selected one")
-            .disabled_tip(super::MARK_THEN_SELECT)
+            .add(ultima_egui::Button::new(t("Split here")).secondary().size(ultima_egui::Size::Sm).enabled(data.hand.ready()))
+            .tip(t("Make a joint between the marked part and the selected one"))
+            .disabled_tip(t(super::MARK_THEN_SELECT))
             .clicked()
         {
             action = Some(PoseAction::Cut(port));
             ui.close();
         }
     } else if ui
-        .add(ultima_egui::Button::new("Merge").secondary().size(ultima_egui::Size::Sm).enabled(data.hand.ready()))
-        .tip("Hold the marked part and the selected one together: their bodies become one")
-        .disabled_tip(super::MARK_THEN_SELECT)
+        .add(ultima_egui::Button::new(t("Merge")).secondary().size(ultima_egui::Size::Sm).enabled(data.hand.ready()))
+        .tip(t("Hold the marked part and the selected one together: their bodies become one"))
+        .disabled_tip(t(super::MARK_THEN_SELECT))
         .clicked()
     {
         action = Some(PoseAction::Bond);

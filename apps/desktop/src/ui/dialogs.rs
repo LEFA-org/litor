@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use ultima_egui::icons as lucide;
 use ultima_egui::tokens::foundation as fd;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::kit;
 
@@ -166,7 +167,7 @@ pub fn modal<R>(
                     });
                     if frame.close
                         && ui
-                            .add(ultima_egui::IconButton::new(lucide::X, "Close").size(ultima_egui::Size::Sm))
+                            .add(ultima_egui::IconButton::new(lucide::X, t("Close")).size(ultima_egui::Size::Sm))
                             .clicked()
                     {
                         closed = true;
@@ -279,11 +280,6 @@ fn ghost(ui: &mut Ui, label: &str) -> egui::Response {
     ui.add(ultima_egui::Button::new(label).ghost().size(ultima_egui::Size::Sm))
 }
 
-/// "1 part", "3 parts".
-pub fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{} {many}", super::thousands(n as u64)) }
-}
-
 // ---------------------------------------------------------------------------
 // import preview (U01, D01 import result)
 // ---------------------------------------------------------------------------
@@ -356,7 +352,7 @@ pub fn import_preview(ctx: &egui::Context, view: &ImportView<'_>) -> Option<Impo
     let title;
     let (frame, read) = match &view.outcome {
         Outcome::Read(read) => {
-            title = format!("Import {}", view.file);
+            title = tf("Import {file}", &[("file", &view.file)]);
             let icon = read.partial().then_some((lucide::TRIANGLE_ALERT, Tint::Warn));
             (
                 Frame {
@@ -364,22 +360,22 @@ pub fn import_preview(ctx: &egui::Context, view: &ImportView<'_>) -> Option<Impo
                     width: 720.0,
                     icon,
                     title: &title,
-                    under: Some("Check what Litor read before it becomes a project"),
-                    note: Some("Nothing is saved until you open it"),
+                    under: Some(t("Check what Litor read before it becomes a project")),
+                    note: Some(t("Nothing is saved until you open it")),
                     close: true,
                 },
                 Some(read),
             )
         }
         Outcome::Failed { .. } => {
-            title = format!("Could not read {}", view.file);
+            title = tf("Could not read {file}", &[("file", &view.file)]);
             (
                 Frame {
                     id: "litor.import.preview",
                     width: 480.0,
                     icon: Some((lucide::CIRCLE_X, Tint::Bad)),
                     title: &title,
-                    under: Some("Nothing was imported and the file was not changed."),
+                    under: Some(t("Nothing was imported and the file was not changed.")),
                     note: None,
                     close: true,
                 },
@@ -410,21 +406,21 @@ pub fn import_preview(ctx: &egui::Context, view: &ImportView<'_>) -> Option<Impo
         },
         |ui| match read {
             Some(read) => {
-                if primary(ui, "Open in BUILD").clicked() {
+                if primary(ui, t("Open in BUILD")).clicked() {
                     action = Some(ImportAction::Open);
                 }
-                if secondary(ui, "Cancel").clicked() {
+                if secondary(ui, t("Cancel")).clicked() {
                     action = Some(ImportAction::Cancel);
                 }
-                if read.partial() && ghost(ui, "See report").clicked() {
+                if read.partial() && ghost(ui, t("See report")).clicked() {
                     action = Some(ImportAction::SeeReport);
                 }
             }
             None => {
-                if primary(ui, "Choose another file").clicked() {
+                if primary(ui, t("Choose another file")).clicked() {
                     action = Some(ImportAction::ChooseAnother);
                 }
-                if ghost(ui, "Copy details").clicked() {
+                if ghost(ui, t("Copy details")).clicked() {
                     action = Some(ImportAction::CopyDetails);
                 }
             }
@@ -448,15 +444,15 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::LG;
                     let each = (ui.available_width() - 2.0 * theme::space::LG) / 3.0;
-                    stat(ui, each, read.parts, "parts");
-                    stat(ui, each, read.submodels, "submodels");
-                    stat(ui, each, read.steps, "steps");
+                    stat(ui, each, read.parts, t("parts"));
+                    stat(ui, each, read.submodels, t("submodels"));
+                    stat(ui, each, read.steps, t("steps"));
                 });
-                ui.label(muted("Litor noticed"));
+                ui.label(muted(t("Litor noticed")));
                 for note in read.notes {
                     note_row(ui, note.tone, &note.title, (!note.detail.is_empty()).then_some(note.detail.as_str()));
                 }
-                if read.can_resolve && secondary(ui, "Resolve missing parts…").clicked() {
+                if read.can_resolve && secondary(ui, t("Resolve missing parts…")).clicked() {
                     *action = Some(ImportAction::Resolve);
                 }
             });
@@ -464,12 +460,12 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
     });
 
     section(ui, true, Some(theme::PANEL), |ui| {
-        ui.label(muted("Saves as a new project"));
+        ui.label(muted(t("Saves as a new project")));
         ui.horizontal(|ui| {
             let change_w = 96.0;
             let field_w = ui.available_width() - change_w - theme::space::MD;
             path_field(ui, field_w, read.target);
-            if secondary(ui, "Change…").clicked() {
+            if secondary(ui, t("Change…")).clicked() {
                 *action = Some(ImportAction::ChangeTarget);
             }
         });
@@ -477,14 +473,17 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
             ui,
             lucide::SHIELD_CHECK,
             theme::INK_MUTED,
-            &format!("{file} is not changed. Writing back to .{} is not supported yet.", read.kind),
+            &tf(
+                "{file} is not changed. Writing back to .{kind} is not supported yet.",
+                &[("file", &file), ("kind", &read.kind)],
+            ),
         );
         if read.target_exists {
             small_note(
                 ui,
                 lucide::TRIANGLE_ALERT,
                 theme::WARN,
-                "A file with this name is already there. Litor asks before replacing it.",
+                t("A file with this name is already there. Litor asks before replacing it."),
             );
         }
     });
@@ -566,10 +565,10 @@ pub enum Why {
 impl Why {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Unknown => "Unknown part",
-            Self::Substituted => "Substituted preview",
-            Self::NoGeometry => "Missing geometry",
-            Self::OddColour => "Unsupported colour",
+            Self::Unknown => t("Unknown part"),
+            Self::Substituted => t("Substituted preview"),
+            Self::NoGeometry => t("Missing geometry"),
+            Self::OddColour => t("Unsupported colour"),
         }
     }
 
@@ -626,11 +625,13 @@ const COLUMNS: [f32; 4] = [128.0, 236.0, 44.0, 168.0];
 pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut [Use]) -> Option<MissingAction> {
     let mut action = None;
     let parts: usize = view.rows.iter().map(|r| r.qty).sum();
-    let under = format!(
-        "{} · {} in {}. Nothing changes until you apply.",
-        plural(view.rows.len(), "kind", "kinds"),
-        plural(parts, "part", "parts"),
-        view.file
+    let under = tf(
+        "{kinds} · {parts} in {file}. Nothing changes until you apply.",
+        &[
+            ("kinds", &plural(view.rows.len(), "{n} kind", "{n} kinds")),
+            ("parts", &plural(parts, "{n} part", "{n} parts")),
+            ("file", &view.file),
+        ],
     );
     let shown = modal(
         ctx,
@@ -638,7 +639,7 @@ pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut 
             id: "litor.import.missing",
             width: 860.0,
             icon: None,
-            title: "Resolve missing parts",
+            title: t("Resolve missing parts"),
             under: Some(&under),
             note: Some(view.note),
             close: false,
@@ -652,12 +653,12 @@ pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut 
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
                         table_row(ui, theme::metric::ROW, |ui| {
-                            for (text, width) in ["Part", "Name", "Qty", "Why"].iter().zip(COLUMNS) {
+                            for (text, width) in [t("Part"), t("Name"), t("Qty"), t("Why")].iter().zip(COLUMNS) {
                                 cell(ui, width, |ui| {
                                     ui.label(muted(text));
                                 });
                             }
-                            ui.label(muted("Use"));
+                            ui.label(muted(t("Use")));
                         });
                         egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                             for (index, row) in view.rows.iter().enumerate() {
@@ -671,19 +672,18 @@ pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut 
                     ui,
                     lucide::INFO,
                     theme::INK_MUTED,
-                    &format!(
-                        "Placeholders keep their real part number, colour and position. \
-                         Remove from model takes them out of this project only; {} keeps them.",
-                        view.file
+                    &tf(
+                        "Placeholders keep their real part number, colour and position. Remove from model takes them out of this project only; {file} keeps them.",
+                        &[("file", &view.file)],
                     ),
                 );
             });
         },
         |ui| {
-            if primary(ui, "Apply").clicked() {
+            if primary(ui, t("Apply")).clicked() {
                 action = Some(MissingAction::Apply);
             }
-            if secondary(ui, "Cancel").clicked() {
+            if secondary(ui, t("Cancel")).clicked() {
                 action = Some(MissingAction::Cancel);
             }
         },
@@ -731,16 +731,16 @@ fn missing_row(ui: &mut Ui, index: usize, row: &MissingRow, choice: &mut Use) {
         cell(ui, COLUMNS[3], |ui| badge(ui, row.why.label(), row.why.tint()));
         let label = match choice {
             Use::Keep => row.keep.as_str(),
-            Use::Remove => "Remove from model",
+            Use::Remove => t("Remove from model"),
         };
         let combo = kit::ComboBox::from_id_salt(("litor.import.use", index))
             .width(ui.available_width())
             .selected_text(label)
             .show_ui(ui, |ui| {
                 kit::selectable_value(ui, choice, Use::Keep, row.keep.as_str());
-                kit::selectable_value(ui, choice, Use::Remove, "Remove from model");
+                kit::selectable_value(ui, choice, Use::Remove, t("Remove from model"));
             });
-        super::name(&combo.response, &format!("Use for {}", row.part));
+        super::name(&combo.response, &tf("Use for {part}", &[("part", &row.part)]));
     });
 }
 
@@ -801,14 +801,14 @@ pub fn report_text(file: &str, lines: &[ReportLine], clock: &dyn Fn(u64) -> Stri
 /// Project, Import report: what happened when the model came in.
 pub fn import_report(ctx: &egui::Context, view: &ReportView<'_>) -> Option<ReportAction> {
     let mut action = None;
-    let under = format!("Kept with the project · from {}", view.file);
+    let under = tf("Kept with the project · from {file}", &[("file", &view.file)]);
     let shown = modal(
         ctx,
         Frame {
             id: "litor.import.report",
             width: 640.0,
             icon: None,
-            title: "Import report",
+            title: t("Import report"),
             under: Some(&under),
             note: None,
             close: true,
@@ -825,7 +825,7 @@ pub fn import_report(ctx: &egui::Context, view: &ReportView<'_>) -> Option<Repor
                             ui.set_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = theme::space::SM;
                             if view.lines.is_empty() {
-                                ui.label(muted("Nothing was recorded."));
+                                ui.label(muted(t("Nothing was recorded.")));
                             }
                             for line in view.lines {
                                 ui.horizontal_top(|ui| {
@@ -840,11 +840,11 @@ pub fn import_report(ctx: &egui::Context, view: &ReportView<'_>) -> Option<Repor
             });
         },
         |ui| {
-            if primary(ui, "Done").clicked() {
+            if primary(ui, t("Done")).clicked() {
                 action = Some(ReportAction::Close);
             }
             if ui
-                .add(ultima_egui::Button::new("Copy report").secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::COPY))
+                .add(ultima_egui::Button::new(t("Copy report")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::COPY))
                 .clicked()
             {
                 action = Some(ReportAction::Copy);
@@ -884,7 +884,7 @@ pub enum SaveChoice {
 /// the one answer that must be given on purpose.
 pub fn save_changes(ctx: &egui::Context, view: &SaveChangesView<'_>) -> Option<SaveChoice> {
     let mut choice = None;
-    let title = format!("Save changes to {}?", view.name);
+    let title = tf("Save changes to {name}?", &[("name", &view.name)]);
     let under = format!("{} {}", view.changes, view.autosave);
     let shown = modal(
         ctx,
@@ -899,13 +899,13 @@ pub fn save_changes(ctx: &egui::Context, view: &SaveChangesView<'_>) -> Option<S
         },
         |_| {},
         |ui| {
-            if primary(ui, "Save").clicked() {
+            if primary(ui, t("Save")).clicked() {
                 choice = Some(SaveChoice::Save);
             }
-            if secondary(ui, "Cancel").clicked() {
+            if secondary(ui, t("Cancel")).clicked() {
                 choice = Some(SaveChoice::Cancel);
             }
-            if ghost(ui, "Don't save").clicked() {
+            if ghost(ui, t("Don't save")).clicked() {
                 choice = Some(SaveChoice::DontSave);
             }
         },
@@ -938,10 +938,13 @@ pub enum ReplaceChoice {
 /// D02, replace existing file.
 pub fn replace_file(ctx: &egui::Context, view: &ReplaceView<'_>) -> Option<ReplaceChoice> {
     let mut choice = None;
-    let title = format!("Replace \"{}\"?", view.name);
+    let title = tf("Replace \"{name}\"?", &[("name", &view.name)]);
     let under = match view.saved {
-        Some(when) => format!("A file with this name is already in {}. It was last saved {when}.", view.folder),
-        None => format!("A file with this name is already in {}.", view.folder),
+        Some(when) => tf(
+            "A file with this name is already in {folder}. It was last saved {when}.",
+            &[("folder", &view.folder), ("when", &when)],
+        ),
+        None => tf("A file with this name is already in {folder}.", &[("folder", &view.folder)]),
     };
     let shown = modal(
         ctx,
@@ -957,18 +960,23 @@ pub fn replace_file(ctx: &egui::Context, view: &ReplaceView<'_>) -> Option<Repla
         |ui| {
             section(ui, false, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::SM;
-                small_note(ui, lucide::INFO, theme::INK_MUTED, "Replace writes this model over it; its build log carries on.");
-                small_note(ui, lucide::INFO, theme::INK_MUTED, &format!("Keep both saves this one as {}.", view.alternative));
+                small_note(ui, lucide::INFO, theme::INK_MUTED, t("Replace writes this model over it; its build log carries on."));
+                small_note(
+                    ui,
+                    lucide::INFO,
+                    theme::INK_MUTED,
+                    &tf("Keep both saves this one as {name}.", &[("name", &view.alternative)]),
+                );
             });
         },
         |ui| {
-            if ui.add(ultima_egui::Button::new("Replace").danger().size(ultima_egui::Size::Sm)).clicked() {
+            if ui.add(ultima_egui::Button::new(t("Replace")).danger().size(ultima_egui::Size::Sm)).clicked() {
                 choice = Some(ReplaceChoice::Replace);
             }
-            if secondary(ui, "Keep both").clicked() {
+            if secondary(ui, t("Keep both")).clicked() {
                 choice = Some(ReplaceChoice::KeepBoth);
             }
-            if ghost(ui, "Cancel").clicked() {
+            if ghost(ui, t("Cancel")).clicked() {
                 choice = Some(ReplaceChoice::Cancel);
             }
         },
@@ -998,11 +1006,14 @@ pub enum DiskChoice {
 /// D02, file changed on disk.
 pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskChoice> {
     let mut choice = None;
-    let title = format!("{} changed on disk", view.name);
+    let title = tf("{name} changed on disk", &[("name", &view.name)]);
     let under = if view.dirty {
-        format!("Another app or a synced folder wrote to it {} while you had unsaved changes.", view.when)
+        tf(
+            "Another app or a synced folder wrote to it {when} while you had unsaved changes.",
+            &[("when", &view.when)],
+        )
     } else {
-        format!("Another app or a synced folder wrote to it {}.", view.when)
+        tf("Another app or a synced folder wrote to it {when}.", &[("when", &view.when)])
     };
     let shown = modal(
         ctx,
@@ -1018,9 +1029,9 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
         |ui| {
             section(ui, false, None, |ui| {
                 let text = if view.dirty {
-                    "Nothing is lost yet: Keep mine leaves your model open, and your next save writes it over theirs."
+                    t("Nothing is lost yet: Keep mine leaves your model open, and your next save writes it over theirs.")
                 } else {
-                    "Load from disk opens what is there now. Keep mine leaves this one open as it is."
+                    t("Load from disk opens what is there now. Keep mine leaves this one open as it is.")
                 };
                 small_note(ui, lucide::INFO, theme::INK_MUTED, text);
             });
@@ -1028,17 +1039,17 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
         |ui| {
             // One primary: the answer that loses nothing.
             if view.dirty {
-                if primary(ui, "Keep mine").clicked() {
+                if primary(ui, t("Keep mine")).clicked() {
                     choice = Some(DiskChoice::KeepMine);
                 }
-                if secondary(ui, "Load from disk").clicked() {
+                if secondary(ui, t("Load from disk")).clicked() {
                     choice = Some(DiskChoice::LoadFromDisk);
                 }
             } else {
-                if primary(ui, "Load from disk").clicked() {
+                if primary(ui, t("Load from disk")).clicked() {
                     choice = Some(DiskChoice::LoadFromDisk);
                 }
-                if secondary(ui, "Keep mine").clicked() {
+                if secondary(ui, t("Keep mine")).clicked() {
                     choice = Some(DiskChoice::KeepMine);
                 }
             }
@@ -1056,9 +1067,10 @@ mod tests {
 
     #[test]
     fn a_count_reads_in_words() {
-        assert_eq!(plural(1, "part", "parts"), "1 part");
-        assert_eq!(plural(0, "part", "parts"), "0 parts");
-        assert_eq!(plural(2_646, "part", "parts"), "2,646 parts");
+        use crate::i18n::{Lang, plural_in};
+        assert_eq!(plural_in(Lang::En, 1, "{n} part", "{n} parts"), "1 part");
+        assert_eq!(plural_in(Lang::En, 0, "{n} part", "{n} parts"), "0 parts");
+        assert_eq!(plural_in(Lang::En, 2_646, "{n} part", "{n} parts"), "2,646 parts");
     }
 
     #[test]

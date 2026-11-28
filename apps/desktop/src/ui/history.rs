@@ -11,6 +11,7 @@
 use egui::{Color32, Margin, RichText, Sense, Ui, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::kit;
 
@@ -33,12 +34,12 @@ pub struct WorkingCopy {
 impl WorkingCopy {
     /// `12 changes since rev 16 · not saved`
     pub fn line(self) -> String {
-        let changes = super::dialogs::plural(self.changes, "change", "changes");
+        let changes = plural(self.changes, "{n} change", "{n} changes");
         match (self.since, self.dirty) {
-            (Some(rev), true) => format!("{changes} since rev {rev} · not saved"),
-            (Some(rev), false) => format!("Same as rev {rev} · saved"),
-            (None, true) => format!("{changes} · not saved yet"),
-            (None, false) => "Nothing saved yet".to_owned(),
+            (Some(rev), true) => tf("{changes} since rev {rev} · not saved", &[("changes", &changes), ("rev", &rev)]),
+            (Some(rev), false) => tf("Same as rev {rev} · saved", &[("rev", &rev)]),
+            (None, true) => tf("{changes} · not saved yet", &[("changes", &changes)]),
+            (None, false) => t("Nothing saved yet").to_owned(),
         }
     }
 }
@@ -72,13 +73,18 @@ impl DiffSummary {
     /// `2,640 of 2,646 part IDs carry over · 6 new since rev 14`
     pub fn carry_line(self, revision: u64) -> String {
         let new = self.total.saturating_sub(self.carried);
-        let mut line = format!(
-            "{} of {} part IDs carry over",
-            super::thousands(self.carried as u64),
-            super::thousands(self.total as u64)
+        let mut line = tf(
+            "{carried} of {total} part IDs carry over",
+            &[
+                ("carried", &super::thousands(self.carried as u64)),
+                ("total", &super::thousands(self.total as u64)),
+            ],
         );
         if new > 0 {
-            line.push_str(&format!(" · {} new since rev {revision}", super::thousands(new as u64)));
+            line.push_str(&tf(
+                " · {n} new since rev {rev}",
+                &[("n", &super::thousands(new as u64)), ("rev", &revision)],
+            ));
         }
         line
     }
@@ -87,22 +93,22 @@ impl DiffSummary {
     pub fn chips(self) -> Vec<String> {
         let mut out = Vec::new();
         if self.added > 0 {
-            out.push(format!("+{} parts", super::thousands(self.added as u64)));
+            out.push(tf("+{n} parts", &[("n", &super::thousands(self.added as u64))]));
         }
         if self.removed > 0 {
-            out.push(format!("-{} parts", super::thousands(self.removed as u64)));
+            out.push(tf("-{n} parts", &[("n", &super::thousands(self.removed as u64))]));
         }
         if self.moved > 0 {
-            out.push(format!("{} moved", super::thousands(self.moved as u64)));
+            out.push(tf("{n} moved", &[("n", &super::thousands(self.moved as u64))]));
         }
         if self.painted > 0 {
-            out.push(format!("{} recoloured", super::thousands(self.painted as u64)));
+            out.push(tf("{n} recoloured", &[("n", &super::thousands(self.painted as u64))]));
         }
         if self.steps != 0 {
-            out.push(format!("{:+} steps", self.steps));
+            out.push(tf("{n} steps", &[("n", &format!("{:+}", self.steps))]));
         }
         if out.is_empty() {
-            out.push("Same parts as now".to_owned());
+            out.push(t("Same parts as now").to_owned());
         }
         out
     }
@@ -165,13 +171,13 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
                 ui.set_width(ui.available_width() - 36.0);
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
                 ui.label(
-                    RichText::new("History")
+                    RichText::new(t("History"))
                         .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
                         .color(theme::INK),
                 );
-                ui.label(muted(&format!("{} · revisions on this Mac", view.project)));
+                ui.label(muted(&tf("{project} · revisions on this Mac", &[("project", &view.project)])));
             });
-            if ui.add(ultima_egui::IconButton::new(lucide::X, "Close history").size(ultima_egui::Size::Sm)).clicked() {
+            if ui.add(ultima_egui::IconButton::new(lucide::X, t("Close history")).size(ultima_egui::Size::Sm)).clicked() {
                 action = Some(HistoryAction::Close);
             }
         });
@@ -181,9 +187,9 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
     if !view.has_document {
         inset(ui, PAD_X, 20.0, |ui| {
             ui.add(
-                egui::Label::new(muted(
+                egui::Label::new(muted(t(
                     "Save the model to a file to start its history. Every save then records a revision here.",
-                ))
+                )))
                 .wrap(),
             );
         });
@@ -196,7 +202,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - 150.0);
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
-                ui.label(RichText::new("Working copy").size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(t("Working copy")).size(theme::text::BODY).color(theme::INK));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
                     if view.working.dirty {
@@ -207,7 +213,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !view.writing_note
-                    && ui.add(ultima_egui::Button::new("Save checkpoint…").secondary().size(ultima_egui::Size::Sm)).clicked()
+                    && ui.add(ultima_egui::Button::new(t("Save checkpoint…")).secondary().size(ultima_egui::Size::Sm)).clicked()
                 {
                     action = Some(HistoryAction::StartCheckpoint);
                 }
@@ -219,14 +225,14 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
                 let field = ui.add(
                     kit::TextEdit::singleline(note)
-                        .hint_text("What changed")
+                        .hint_text(t("What changed"))
                         .desired_width(ui.available_width() - 150.0),
                 );
                 let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.add(ultima_egui::Button::new("Save").secondary().size(ultima_egui::Size::Sm)).clicked() || entered {
+                if ui.add(ultima_egui::Button::new(t("Save")).secondary().size(ultima_egui::Size::Sm)).clicked() || entered {
                     action = Some(HistoryAction::SaveCheckpoint);
                 }
-                if ui.add(ultima_egui::Button::new("Cancel").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                     action = Some(HistoryAction::CancelCheckpoint);
                 }
             });
@@ -245,7 +251,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
                 if view.rows.is_empty() {
                     ui.add_space(theme::space::MD);
-                    ui.add(egui::Label::new(muted("Every save records a revision here, with what changed in it.")).wrap());
+                    ui.add(egui::Label::new(muted(t("Every save records a revision here, with what changed in it."))).wrap());
                 }
                 for row in view.rows {
                     let open = view.selected == Some(row.revision);
@@ -265,7 +271,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
             ui.set_min_height(theme::metric::BUTTON);
             ui.label(muted(view.autosave));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(ultima_egui::Button::new("Settings").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Settings")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                     action = Some(HistoryAction::Settings);
                 }
             });
@@ -300,7 +306,7 @@ fn revision_row(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
                 dot(ui, if open { theme::ACCENT } else { theme::INK_MUTED });
-                ui.label(muted(&format!("Rev {}", row.revision)));
+                ui.label(muted(&tf("Rev {rev}", &[("rev", &row.revision)])));
                 ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
             });
             ui.horizontal(|ui| {
@@ -333,7 +339,12 @@ fn revision_row(
     let id = ui.make_persistent_id(("litor.history.row", row.revision));
     let response = ui.interact(head, id, Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Rev {} · {}", row.revision, row.name))
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            open,
+            tf("Rev {rev} · {name}", &[("rev", &row.revision), ("name", &row.name)]),
+        )
     });
     if response.hovered() && !open {
         ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::HOVER));
@@ -351,7 +362,8 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
         Err(why) => {
             ui.horizontal_top(|ui| {
                 lead(ui, lucide::TRIANGLE_ALERT, theme::WARN);
-                ui.add(egui::Label::new(muted(&format!("Cannot rebuild rev {} — {why}", detail.revision))).wrap());
+                let text = tf("Cannot rebuild rev {rev} — {why}", &[("rev", &detail.revision), ("why", &why)]);
+                ui.add(egui::Label::new(muted(&text)).wrap());
             });
             return None;
         }
@@ -371,9 +383,9 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
         ui.spacing_mut().item_spacing.x = theme::space::MD;
         let comparing_this = comparing == Some(detail.revision);
         let (label, next) = if comparing_this {
-            ("Exit compare", HistoryAction::ExitCompare)
+            (t("Exit compare"), HistoryAction::ExitCompare)
         } else {
-            ("Compare with current", HistoryAction::Compare(detail.revision))
+            (t("Compare with current"), HistoryAction::Compare(detail.revision))
         };
         if ui
             .add(ultima_egui::Button::new(label).secondary().leading_icon(lucide::GIT_COMPARE).size(ultima_egui::Size::Sm))
@@ -381,7 +393,7 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
         {
             action = Some(next);
         }
-        let restore = format!("Restore as rev {}", detail.restore_as);
+        let restore = tf("Restore as rev {rev}", &[("rev", &detail.restore_as)]);
         if ui
             .add(ultima_egui::Button::new(restore).primary().leading_icon(lucide::ROTATE_CCW).size(ultima_egui::Size::Sm))
             .clicked()
@@ -393,9 +405,9 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         lead(ui, lucide::INFO, theme::INK_MUTED);
         ui.add(
-            egui::Label::new(muted(&format!(
-                "Restoring adds a new revision. Rev {} and every revision after it stay exactly as they are.",
-                detail.revision
+            egui::Label::new(muted(&tf(
+                "Restoring adds a new revision. Rev {rev} and every revision after it stay exactly as they are.",
+                &[("rev", &detail.revision)],
             )))
             .wrap(),
         );
@@ -416,10 +428,10 @@ impl CompareView {
     /// The words the bar says, in order.
     pub fn words(self) -> [String; 4] {
         [
-            format!("Comparing rev {} with the working copy", self.revision),
-            format!("{} added", super::thousands(self.added as u64)),
-            format!("{} removed", super::thousands(self.removed as u64)),
-            format!("{} moved", super::thousands(self.moved as u64)),
+            tf("Comparing rev {rev} with the working copy", &[("rev", &self.revision)]),
+            tf("{n} added", &[("n", &super::thousands(self.added as u64))]),
+            tf("{n} removed", &[("n", &super::thousands(self.removed as u64))]),
+            tf("{n} moved", &[("n", &super::thousands(self.moved as u64))]),
         ]
     }
 }
@@ -449,7 +461,7 @@ pub fn compare_bar(ui: &mut Ui, view: CompareView) -> bool {
                         ui.label(RichText::new(words).size(theme::text::LABEL).color(theme::INK_MUTED));
                     });
                 }
-                if ui.add(ultima_egui::Button::new("Exit compare").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Exit compare")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                     exit = true;
                 }
             });
@@ -469,13 +481,18 @@ pub fn when(now: u64, at: u64, offset: i64) -> String {
     };
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     match today - then {
-        0 => format!("today {clock}"),
-        1 => format!("yesterday {clock}"),
+        0 => tf("today {clock}", &[("clock", &clock)]),
+        1 => tf("yesterday {clock}", &[("clock", &clock)]),
         _ => {
             let (year, month, date) = super::home::civil(then.max(0) as u64);
             let (this_year, _, _) = super::home::civil(today.max(0) as u64);
-            let month = MONTHS[(month as usize).clamp(1, 12) - 1];
-            if year == this_year { format!("{month} {date}") } else { format!("{month} {date} {year}") }
+            // The name for English, the number for a language that counts
+            // its months: `Nov 26`, `11월 26일`.
+            let number = (month as usize).clamp(1, 12);
+            let name = MONTHS[number - 1];
+            let args: [(&str, &dyn std::fmt::Display); 4] =
+                [("month", &name), ("m", &number), ("date", &date), ("year", &year)];
+            if year == this_year { tf("{month} {date}", &args) } else { tf("{month} {date} {year}", &args) }
         }
     }
 }

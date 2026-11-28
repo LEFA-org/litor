@@ -1,6 +1,7 @@
 //! History: checkpoints, old revisions reopened, and the session summary —
 //! the app side of `litor_build::revision`. PRD §44–48.
 
+use crate::i18n::{t, tf};
 use crate::ui::kit::{self, Tip};
 use litor_build::revision;
 
@@ -72,7 +73,7 @@ impl LitorApp {
         let model = match revision::reconstruct(&self.build_log, target, &snapshot, &|d| self.catalog.find(d)) {
             Ok(model) => model,
             Err(e) => {
-                self.status = format!("Cannot open revision {target} — {e}");
+                self.status = tf("Cannot open revision {rev} — {e}", &[("rev", &target), ("e", &e)]);
                 return;
             }
         };
@@ -88,9 +89,9 @@ impl LitorApp {
         self.rebuild_rig_quietly();
         self.frame_loaded();
         self.begin_session();
-        self.status = format!(
-            "{name} as it was at revision {target} — {} parts. A new model: Save asks where.",
-            self.workspace.model().len()
+        self.status = tf(
+            "{name} as it was at revision {rev} — {n} parts. A new model: Save asks where.",
+            &[("name", &name), ("rev", &target), ("n", &self.workspace.model().len())],
         );
     }
 
@@ -120,32 +121,32 @@ impl LitorApp {
         let minutes = self.session.started.elapsed().as_secs() / 60;
         let mut open = true;
         let mut sync = false;
-        egui::Window::new("Session").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(egui::RichText::new("SESSION").size(crate::theme::text::LABEL).color(crate::theme::INK_MUTED));
-            super::kv(ui, "Added", &format!("+{} parts", stats.added));
-            super::kv(ui, "Removed", &format!("-{} parts", stats.removed));
-            super::kv(ui, "Moved / painted", &format!("{} / {}", stats.moved, stats.painted));
-            super::kv(ui, "Steps", &format!("{:+}", steps_now as i64 - steps_then as i64));
-            super::kv(ui, "Time", &format!("{}h {:02}m", minutes / 60, minutes % 60));
+        let window = egui::Window::new(t("Session")).id(egui::Id::unique("litor.session"));
+        window.open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(egui::RichText::new(t("SESSION")).size(crate::theme::text::LABEL).color(crate::theme::INK_MUTED));
+            super::kv(ui, t("Added"), &tf("+{n} parts", &[("n", &stats.added)]));
+            super::kv(ui, t("Removed"), &tf("-{n} parts", &[("n", &stats.removed)]));
+            super::kv(ui, t("Moved / painted"), &format!("{} / {}", stats.moved, stats.painted));
+            super::kv(ui, t("Steps"), &format!("{:+}", steps_now as i64 - steps_then as i64));
+            super::kv(ui, t("Time"), &tf("{h}h {m}m", &[("h", &(minutes / 60)), ("m", &format!("{:02}", minutes % 60))]));
             ui.add(
                 kit::TextEdit::multiline(&mut self.session.note)
-                    .hint_text("Add a note")
+                    .hint_text(t("Add a note"))
                     .desired_rows(2)
                     .desired_width(260.0),
             );
             ui.horizontal(|ui| {
-                if kit::button(ui, "Sync progress")
-                    .tip("Save a revision with this note to the build log beside the project")
+                if kit::button(ui, t("Sync progress"))
+                    .tip(t("Save a revision with this note to the build log beside the project"))
                     .clicked()
                 {
                     sync = true;
                 }
             });
             ui.label(
-                egui::RichText::new(
-                    "Local save is not a public build log: this is kept on this machine. \
-                     There is no LEFA service to send it to yet.",
-                )
+                egui::RichText::new(t(
+                    "Local save is not a public build log: this is kept on this machine. There is no LEFA service to send it to yet.",
+                ))
                 .size(crate::theme::text::LABEL)
                 .color(crate::theme::INK_MUTED),
             );
@@ -156,7 +157,8 @@ impl LitorApp {
             self.save_project();
             if self.document.is_some() && !self.is_dirty() {
                 self.session.open = false;
-                self.status = format!("Progress recorded as revision {} — kept on this machine.", self.doc_revision_saved);
+                self.status =
+                    tf("Progress recorded as revision {rev} — kept on this machine.", &[("rev", &self.doc_revision_saved)]);
                 self.begin_session();
             }
         }

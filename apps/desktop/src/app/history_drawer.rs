@@ -17,6 +17,7 @@ use litor_model::{Model, PartId, PartInstanceId};
 use litor_render::Instance;
 
 use super::LitorApp;
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::history::{self as view, CompareView, Detail, DiffSummary, HistoryAction, HistoryView, RevisionRow, WorkingCopy};
 
@@ -96,7 +97,7 @@ impl LitorApp {
     /// Rebuild a revision from the log and its snapshots.
     pub(super) fn rebuild_revision(&self, target: u64) -> Result<Model, String> {
         let Some(document) = self.document.clone() else {
-            return Err("the model is not saved to a file".into());
+            return Err(t("the model is not saved to a file").into());
         };
         let snapshot = |name: &str| -> Result<Model, String> {
             let json = crate::storage::read_object(&document, name).map_err(|e| e.to_string())?;
@@ -148,17 +149,17 @@ impl LitorApp {
                 let name = if noted {
                     r.note.trim().to_owned()
                 } else if r.parent.is_none() {
-                    "First save".to_owned()
+                    t("First save").to_owned()
                 } else {
-                    "Saved".to_owned()
+                    t("Saved").to_owned()
                 };
                 let changes = r.delta.len();
                 let size = if changes > 0 {
-                    crate::ui::dialogs::plural(changes, "change", "changes")
+                    plural(changes, "{n} change", "{n} changes")
                 } else {
-                    crate::ui::dialogs::plural(r.stats.parts, "part", "parts")
+                    plural(r.stats.parts, "{n} part", "{n} parts")
                 };
-                let kind = if noted { "Checkpoint" } else { "Save" };
+                let kind = if noted { t("Checkpoint") } else { t("Save") };
                 RevisionRow { revision: r.revision, name, meta: format!("{kind} · {} · {size}", view::when(now, r.at, offset)) }
             })
             .collect()
@@ -226,14 +227,14 @@ impl LitorApp {
             .document
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or_else(|| "Untitled".to_owned(), |n| n.to_string_lossy().into_owned());
+            .map_or_else(|| t("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
         let autosave = if self.settings.files.autosave {
-            format!(
-                "Autosaves a recovery copy every {} min · only Save writes a revision",
-                self.settings.files.interval().as_secs() / 60
+            tf(
+                "Autosaves a recovery copy every {n} min · only Save writes a revision",
+                &[("n", &(self.settings.files.interval().as_secs() / 60))],
             )
         } else {
-            "Autosave is off · only Save writes a revision".to_owned()
+            t("Autosave is off · only Save writes a revision").to_owned()
         };
         let screen = ctx.content_rect();
         let top = screen.top() + super::shell::TOP_BAR;
@@ -297,7 +298,8 @@ impl LitorApp {
                 self.save_project();
                 if !self.is_dirty() && self.document.is_some() {
                     self.history.selected = Some(self.doc_revision_saved);
-                    self.status = format!("Checkpoint saved as rev {} · kept on this Mac.", self.doc_revision_saved);
+                    self.status =
+                        tf("Checkpoint saved as rev {rev} · kept on this Mac.", &[("rev", &self.doc_revision_saved)]);
                 }
             }
             HistoryAction::Compare(revision) => self.start_compare(revision),
@@ -313,13 +315,13 @@ impl LitorApp {
         let old = match self.history.detail.as_ref().filter(|o| o.revision == revision).map(|o| o.model.clone()) {
             Some(Ok(model)) => model,
             Some(Err(why)) => {
-                self.status = format!("Cannot compare with rev {revision} — {why}");
+                self.status = tf("Cannot compare with rev {rev} — {why}", &[("rev", &revision), ("why", &why)]);
                 return;
             }
             None => match self.rebuild_revision(revision) {
                 Ok(model) => model,
                 Err(why) => {
-                    self.status = format!("Cannot compare with rev {revision} — {why}");
+                    self.status = tf("Cannot compare with rev {rev} — {why}", &[("rev", &revision), ("why", &why)]);
                     return;
                 }
             },
@@ -400,7 +402,7 @@ impl LitorApp {
         let old = match self.rebuild_revision(target) {
             Ok(model) => model,
             Err(why) => {
-                self.status = format!("Cannot restore rev {target} — {why}");
+                self.status = tf("Cannot restore rev {rev} — {why}", &[("rev", &target), ("why", &why)]);
                 return;
             }
         };
@@ -430,11 +432,14 @@ impl LitorApp {
         self.history.selected = Some(self.doc_revision_saved);
         self.uploaded = None;
         self.status = match kept {
-            Some(kept) => format!(
-                "Rev {target} restored as rev {} · your unsaved work is rev {kept} · nothing was overwritten.",
-                self.doc_revision_saved
+            Some(kept) => tf(
+                "Rev {target} restored as rev {rev} · your unsaved work is rev {kept} · nothing was overwritten.",
+                &[("target", &target), ("rev", &self.doc_revision_saved), ("kept", &kept)],
             ),
-            None => format!("Rev {target} restored as rev {} · nothing was overwritten.", self.doc_revision_saved),
+            None => tf(
+                "Rev {target} restored as rev {rev} · nothing was overwritten.",
+                &[("target", &target), ("rev", &self.doc_revision_saved)],
+            ),
         };
     }
 }

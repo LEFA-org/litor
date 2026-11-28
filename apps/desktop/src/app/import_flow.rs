@@ -37,8 +37,9 @@ use serde::{Deserialize, Serialize};
 use super::{LitorApp, Pending};
 use crate::ui::dialogs::{
     self, DiskChoice, ImportAction, ImportView, MissingAction, MissingRow, MissingView, Note, Outcome, ReadView,
-    ReplaceChoice, ReplaceView, ReportAction, ReportLine, ReportView, SaveChangesView, Tone, Use, Why, plural,
+    ReplaceChoice, ReplaceView, ReportAction, ReportLine, ReportView, SaveChangesView, Tone, Use, Why,
 };
+use crate::i18n::{plural, t, tf};
 use crate::ui::kit::{self, Tip};
 
 /// Where an import's record rides inside the project's scene object.
@@ -296,28 +297,31 @@ fn free_name(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
 
 /// Why a file gave nothing, said so it can be acted on.
 fn failure_of(error: &litor_io::Error) -> Failure {
-    let retry = "Open it in Studio and save it again, or export .ldr from there.";
+    let retry = t("Open it in Studio and save it again, or export .ldr from there.");
     match error {
         litor_io::Error::Zip(e) => Failure {
-            reason: "The file is not a Studio .io archive".into(),
-            detail: format!("It could not be opened as one ({e}). {retry}"),
+            reason: t("The file is not a Studio .io archive").into(),
+            detail: tf("It could not be opened as one ({e}). {retry}", &[("e", e), ("retry", &retry)]),
         },
         litor_io::Error::NoModel => Failure {
-            reason: "The archive has no model in it".into(),
-            detail: format!("Litor looks for model.ldr inside a .io file and found none. {retry}"),
+            reason: t("The archive has no model in it").into(),
+            detail: tf("Litor looks for model.ldr inside a .io file and found none. {retry}", &[("retry", &retry)]),
         },
-        litor_io::Error::Io(e) => Failure { reason: "The file could not be read".into(), detail: e.to_string() },
+        litor_io::Error::Io(e) => Failure { reason: t("The file could not be read").into(), detail: e.to_string() },
     }
 }
 
 /// A file that read without an error and placed nothing is a failure too.
 fn empty_failure(skipped: usize) -> Failure {
     Failure {
-        reason: "No parts were found in the file".into(),
+        reason: t("No parts were found in the file").into(),
         detail: if skipped > 0 {
-            format!("{} could not be understood. Check that it is an LDraw model.", plural(skipped, "line", "lines"))
+            tf(
+                "{lines} could not be understood. Check that it is an LDraw model.",
+                &[("lines", &plural(skipped, "{n} line", "{n} lines"))],
+            )
         } else {
-            "It has no part lines Litor can read. Check that it is an LDraw model.".into()
+            t("It has no part lines Litor can read. Check that it is an LDraw model.").into()
         },
     }
 }
@@ -369,10 +373,10 @@ fn rows_of(catalog: &Catalog, model: &Model, missing: &[MissingPart], renamed: &
         rows.push(Row {
             view: MissingRow {
                 part: part.to_owned(),
-                name: "Not in any library".into(),
+                name: t("Not in any library").into(),
                 qty,
                 why: Why::Unknown,
-                keep: "Keep placeholder".into(),
+                keep: t("Keep placeholder").into(),
             },
             target: Target::Markers(part.to_owned()),
             log: format!("{part} × {qty} · not in any library · marked where it stands"),
@@ -388,7 +392,13 @@ fn rows_of(catalog: &Catalog, model: &Model, missing: &[MissingPart], renamed: &
         let name = catalog.find(&r.to).map_or_else(String::new, |id| catalog.description(id).to_owned());
         let qty = ids.len();
         rows.push(Row {
-            view: MissingRow { part: r.from.clone(), name, qty, why: Why::Substituted, keep: format!("Show as {}", r.to) },
+            view: MissingRow {
+                part: r.from.clone(),
+                name,
+                qty,
+                why: Why::Substituted,
+                keep: tf("Show as {part}", &[("part", &r.to)]),
+            },
             target: Target::Parts(ids),
             log: format!("{} × {qty} · renamed in the library · shown as {}", r.from, r.to),
         });
@@ -428,7 +438,7 @@ fn rows_of(catalog: &Catalog, model: &Model, missing: &[MissingPart], renamed: &
                 name: catalog.description(id).to_owned(),
                 qty,
                 why: Why::NoGeometry,
-                keep: "Keep placeholder".into(),
+                keep: t("Keep placeholder").into(),
             },
             target: Target::Parts(ids),
             log: format!("{part} × {qty} · no usable shape · {reason}"),
@@ -439,10 +449,10 @@ fn rows_of(catalog: &Catalog, model: &Model, missing: &[MissingPart], renamed: &
         rows.push(Row {
             view: MissingRow {
                 part: format!("{part} · {code}"),
-                name: format!("{} · colour {code}", catalog.description(id)),
+                name: tf("{name} · colour {code}", &[("name", &catalog.description(id)), ("code", &code)]),
                 qty,
                 why: Why::OddColour,
-                keep: format!("Keep colour {code}"),
+                keep: tf("Keep colour {code}", &[("code", &code)]),
             },
             target: Target::Parts(ids),
             log: format!("Colour {code} × {qty} on {part} · not in LDConfig · drawn grey"),
@@ -499,85 +509,116 @@ fn counts_of(report: &Report, rows: &[MissingRow]) -> Counts {
 /// then what went as it should.
 fn notes_for(c: &Counts) -> Vec<Note> {
     let note = |tone, title: String, detail: &str| Note { tone, title, detail: detail.to_owned() };
-    let kinds = |(parts, kinds): (usize, usize)| {
-        format!("{} ({})", plural(parts, "part", "parts"), plural(kinds, "kind", "kinds"))
+    // "14 parts (2 kinds) are not in the library": the sentence, said for
+    // one part or for many, with the counts put in.
+    let kinds = |(parts, kinds): (usize, usize), one: &'static str, many: &'static str| {
+        tf(
+            if parts == 1 { one } else { many },
+            &[("parts", &plural(parts, "{n} part", "{n} parts")), ("kinds", &plural(kinds, "{n} kind", "{n} kinds"))],
+        )
     };
+    let steps = |n| plural(n, "{n} step", "{n} steps");
+    let submodels = |n| plural(n, "{n} submodel", "{n} submodels");
     let mut notes = Vec::new();
     if c.unknown.0 > 0 {
-        let verb = if c.unknown.0 == 1 { "is" } else { "are" };
         notes.push(note(
             Tone::Warn,
-            format!("{} {verb} not in the library", kinds(c.unknown)),
-            "Marked where they stand with their numbers kept, listed in BUILD > In model",
+            kinds(c.unknown, "{parts} ({kinds}) is not in the library", "{parts} ({kinds}) are not in the library"),
+            t("Marked where they stand with their numbers kept, listed in BUILD > In model"),
         ));
     }
     if c.no_shape.0 > 0 {
-        let verb = if c.no_shape.0 == 1 { "has" } else { "have" };
         notes.push(note(
             Tone::Warn,
-            format!("{} {verb} no usable shape", kinds(c.no_shape)),
-            "Drawn as stand-ins with their numbers kept",
+            kinds(c.no_shape, "{parts} ({kinds}) has no usable shape", "{parts} ({kinds}) have no usable shape"),
+            t("Drawn as stand-ins with their numbers kept"),
         ));
     }
     if c.odd_colour.0 > 0 {
-        let verb = if c.odd_colour.0 == 1 { "uses" } else { "use" };
+        let template = if c.odd_colour.0 == 1 {
+            "{parts} uses a colour LDraw does not define"
+        } else {
+            "{parts} use a colour LDraw does not define"
+        };
         notes.push(note(
             Tone::Warn,
-            format!("{} {verb} a colour LDraw does not define", plural(c.odd_colour.0, "part", "parts")),
-            "Drawn grey, with the colour code kept",
+            tf(template, &[("parts", &plural(c.odd_colour.0, "{n} part", "{n} parts"))]),
+            t("Drawn grey, with the colour code kept"),
         ));
     }
     if c.direct_colours > 0 {
-        let verb = if c.direct_colours == 1 { "is" } else { "are" };
+        let template = if c.direct_colours == 1 {
+            "{colours} is not an LDraw colour code"
+        } else {
+            "{colours} are not an LDraw colour code"
+        };
         notes.push(note(
             Tone::Warn,
-            format!("{} {verb} not an LDraw colour code", plural(c.direct_colours, "colour", "colours")),
-            "Those parts take the colour of the part around them",
+            tf(template, &[("colours", &plural(c.direct_colours, "{n} colour", "{n} colours"))]),
+            t("Those parts take the colour of the part around them"),
         ));
     }
     if c.skipped > 0 {
         notes.push(note(
             Tone::Warn,
-            format!("{} could not be read", plural(c.skipped, "line", "lines")),
-            "Listed in the report",
+            tf("{lines} could not be read", &[("lines", &plural(c.skipped, "{n} line", "{n} lines"))]),
+            t("Listed in the report"),
         ));
     }
     if c.renamed.0 > 0 {
         notes.push(note(
             Tone::Info,
-            format!("{} renamed in the library", kinds(c.renamed)),
-            "Shown under their current numbers",
+            kinds(c.renamed, "{parts} ({kinds}) renamed in the library", "{parts} ({kinds}) renamed in the library"),
+            t("Shown under their current numbers"),
         ));
     }
     if c.lifted_ldu > 0.0 {
         notes.push(note(
             Tone::Info,
-            "The model sat below the ground".into(),
-            &format!("Raised by {} onto the base plate · nothing else moved", lift(c.lifted_ldu)),
+            t("The model sat below the ground").into(),
+            &tf("Raised by {lift} onto the base plate · nothing else moved", &[("lift", &lift(c.lifted_ldu))]),
         ));
     }
     if c.steps > 1 || c.submodels > 0 {
         let (title, detail) = match (c.steps > 1, c.submodels > 0) {
             (true, true) => (
-                "Steps and submodels came through",
-                format!("{} and {}, names and order kept from the file", plural(c.steps, "step", "steps"), plural(c.submodels, "submodel", "submodels")),
+                t("Steps and submodels came through"),
+                tf(
+                    "{steps} and {submodels}, names and order kept from the file",
+                    &[("steps", &steps(c.steps)), ("submodels", &submodels(c.submodels))],
+                ),
             ),
-            (true, false) => ("Steps came through", format!("{}, in the file's order", plural(c.steps, "step", "steps"))),
-            _ => ("Submodels came through", format!("{}, names kept from the file", plural(c.submodels, "submodel", "submodels"))),
+            (true, false) => {
+                (t("Steps came through"), tf("{steps}, in the file's order", &[("steps", &steps(c.steps))]))
+            }
+            _ => (
+                t("Submodels came through"),
+                tf("{submodels}, names kept from the file", &[("submodels", &submodels(c.submodels))]),
+            ),
         };
         notes.push(note(Tone::Done, title.into(), &detail));
     }
     if !notes.iter().any(|n| n.tone.needs_a_look()) {
-        notes.insert(0, note(Tone::Done, "Every part and colour was found".into(), ""));
+        notes.insert(0, note(Tone::Done, t("Every part and colour was found").into(), ""));
     }
     notes
 }
 
 /// A lift, in studs when it is at least one.
 fn lift(ldu: f32) -> String {
+    lift_in(crate::i18n::current(), ldu)
+}
+
+/// The report is kept with the project, so its lines are written in English
+/// whatever the interface is drawn in.
+fn en_plural(n: usize, one: &'static str, many: &'static str) -> String {
+    crate::i18n::plural_in(crate::i18n::Lang::En, n, one, many)
+}
+
+fn lift_in(lang: crate::i18n::Lang, ldu: f32) -> String {
     if ldu >= 20.0 {
         let studs = (ldu / 20.0).round() as usize;
-        plural(studs, "stud", "studs")
+        crate::i18n::plural_in(lang, studs, "{n} stud", "{n} studs")
     } else {
         format!("{ldu:.0} LDU")
     }
@@ -633,8 +674,8 @@ impl LitorApp {
             lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
         }
         self.status = match &read {
-            Ok(_) => format!("Read {file} — check it, then open it in BUILD."),
-            Err(failure) => format!("Could not read {file} — {}", failure.reason),
+            Ok(_) => tf("Read {file} — check it, then open it in BUILD.", &[("file", &file)]),
+            Err(failure) => tf("Could not read {file} — {reason}", &[("file", &file), ("reason", &failure.reason)]),
         };
         let target = self.import_target(path);
         self.import_flow.preview =
@@ -674,9 +715,9 @@ impl LitorApp {
             Tone::Done,
             format!(
                 "{}, {}, {}",
-                plural(imported.parts.len(), "part", "parts"),
-                plural(report.submodels, "submodel", "submodels"),
-                plural(report.steps, "step", "steps")
+                en_plural(imported.parts.len(), "{n} part", "{n} parts"),
+                en_plural(report.submodels, "{n} submodel", "{n} submodels"),
+                en_plural(report.steps, "{n} step", "{n} steps")
             ),
         ));
         for row in &rows {
@@ -694,7 +735,7 @@ impl LitorApp {
             lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
         }
         if report.lifted_ldu > 0.0 {
-            lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift(report.lifted_ldu))));
+            lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift_in(crate::i18n::Lang::En, report.lifted_ldu))));
         }
 
         let pixels = self.import_thumbnail(workspace.model());
@@ -834,7 +875,7 @@ impl LitorApp {
         }
         self.save_to(&target);
         if self.document.as_deref() == Some(target.as_path()) {
-            self.status = format!("{summary} · saved as {}", shown_path(&target));
+            self.status = tf("{summary} · saved as {path}", &[("summary", &summary), ("path", &shown_path(&target))]);
         } else if let Some(record) = &mut self.import_flow.record {
             // `save_to` said why in the status line; the model stays open,
             // unsaved, and Save asks where.
@@ -850,13 +891,13 @@ impl LitorApp {
         let renamed = self.import_flow.record.as_ref().map_or(&[][..], |r| &r.renamed[..]);
         let rows = rows_of(&self.catalog, self.workspace.model(), &self.missing_parts, renamed);
         if rows.is_empty() {
-            self.status = "Every part in this model is drawn as itself.".into();
+            self.status = t("Every part in this model is drawn as itself.").into();
             return;
         }
         let file = match (&self.import_flow.record, &self.document) {
             (Some(record), _) if !record.file.is_empty() => record.file.clone(),
             (_, Some(doc)) => file_name(doc),
-            _ => "this model".into(),
+            _ => t("this model").into(),
         };
         self.import_flow.resolve = Some(Resolve {
             views: rows.iter().map(|r| r.view.clone()).collect(),
@@ -871,7 +912,7 @@ impl LitorApp {
     fn apply_missing(&mut self, rows: &[Row], choices: &[Use]) {
         let (ids, markers) = removals(rows, choices);
         if ids.is_empty() && markers.is_empty() {
-            self.status = "Nothing changed: every part is kept as it is.".into();
+            self.status = t("Nothing changed: every part is kept as it is.").into();
             return;
         }
         let placed = self.workspace.remove_parts(&self.catalog, &ids);
@@ -889,9 +930,9 @@ impl LitorApp {
         let added = removal_lines(now(), rows, choices);
         let record = self.import_flow.record.get_or_insert_with(ImportRecord::default);
         record.lines.extend(added);
-        self.status = format!(
-            "Removed {} from this project. The model file keeps them.",
-            plural(placed + unplaced, "part", "parts")
+        self.status = tf(
+            "Removed {parts} from this project. The model file keeps them.",
+            &[("parts", &plural(placed + unplaced, "{n} part", "{n} parts"))],
         );
     }
 
@@ -906,7 +947,7 @@ impl LitorApp {
 
     /// The Project menu: the import's report and its missing parts.
     pub(super) fn project_menu(&mut self, ui: &mut egui::Ui) {
-        kit::menu_button(ui, "Project", |ui| {
+        kit::menu_button(ui, t("Project"), |ui| {
             if self.command_item(ui, super::command::Command::History) {
                 self.run(super::command::Command::History);
                 ui.close();
@@ -914,15 +955,15 @@ impl LitorApp {
             kit::separator(ui);
             let has_report = self.import_flow.record.as_ref().is_some_and(|r| !r.lines.is_empty());
             if ui
-                .add_enabled(has_report, kit::Button::new("Import report"))
-                .disabled_tip("This project was not imported from a model file")
+                .add_enabled(has_report, kit::Button::new(t("Import report")))
+                .disabled_tip(t("This project was not imported from a model file"))
                 .clicked()
             {
                 self.open_import_report();
                 ui.close();
             }
-            if kit::button(ui, "Missing parts…")
-                .tip("Parts this model cannot draw as themselves, and what to do with each")
+            if kit::button(ui, t("Missing parts…"))
+                .tip(t("Parts this model cannot draw as themselves, and what to do with each"))
                 .clicked()
             {
                 self.open_missing_parts();
@@ -981,24 +1022,26 @@ impl LitorApp {
             .document
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or_else(|| "Untitled".to_owned(), |n| n.to_string_lossy().into_owned());
+            .map_or_else(|| t("Untitled").to_owned(), |n| n.to_string_lossy().into_owned());
         let n = self.document_revision().wrapping_sub(self.saved_revision);
         let n = if n == 0 || n > 1_000_000 { 1 } else { n as usize };
-        let changes = plural(n, "change", "changes");
+        let changes = plural(n, "{n} change", "{n} changes");
         let changes = match self.document.as_deref().and_then(modified).map(secs) {
-            Some(at) if now().saturating_sub(at) < 20 * 3_600 => format!("{changes} since {}.", clock_hm(at)),
-            Some(at) => format!("{changes} since {}.", crate::ui::home::ago(now(), at)),
-            None => format!("{changes}, never saved."),
+            Some(at) if now().saturating_sub(at) < 20 * 3_600 => {
+                tf("{changes} since {time}.", &[("changes", &changes), ("time", &clock_hm(at))])
+            }
+            Some(at) => tf("{changes} since {time}.", &[("changes", &changes), ("time", &crate::ui::home::ago(now(), at))]),
+            None => tf("{changes}, never saved.", &[("changes", &changes)]),
         };
         let autosave = if !self.settings.files.autosave {
-            "Autosave is off.".to_owned()
+            t("Autosave is off.").to_owned()
         } else if self.autosaved_revision != self.saved_revision {
             let at = SystemTime::now().checked_sub(self.last_autosave.elapsed()).map_or_else(now, secs);
-            format!("An autosave from {} holds them; Don't save deletes it.", clock_hm(at))
+            tf("An autosave from {time} holds them; Don't save deletes it.", &[("time", &clock_hm(at))])
         } else {
-            "Nothing has been autosaved since.".to_owned()
+            t("Nothing has been autosaved since.").to_owned()
         };
-        [name, changes, autosave, format!("Then Litor will {}", pending.describe())]
+        [name, changes, autosave, tf("Then Litor will {what}", &[("what", &pending.describe())])]
     }
 
     /// D02's unsaved-changes dialog, for `confirm_window`.
@@ -1055,7 +1098,7 @@ impl LitorApp {
         match action {
             ImportAction::Cancel => {
                 self.import_flow.preview = None;
-                self.status = "Import cancelled. Nothing was opened or saved.".into();
+                self.status = t("Import cancelled. Nothing was opened or saved.").into();
             }
             ImportAction::Open => {
                 let target = preview.target.clone();
@@ -1068,8 +1111,8 @@ impl LitorApp {
             }
             ImportAction::ChangeTarget => {
                 let mut dialog = rfd::FileDialog::new()
-                    .add_filter("Litor project", &["litor"])
-                    .set_title("Save the project as");
+                    .add_filter(t("Litor project"), &["litor"])
+                    .set_title(t("Save the project as"));
                 if let Some(folder) = preview.target.parent().filter(|p| p.is_dir()) {
                     dialog = dialog.set_directory(folder);
                 }
@@ -1099,8 +1142,8 @@ impl LitorApp {
             ImportAction::ChooseAnother => {
                 self.import_flow.preview = None;
                 let picked = rfd::FileDialog::new()
-                    .add_filter("Models", &["io", "ldr", "mpd"])
-                    .set_title("Import a model")
+                    .add_filter(t("Models"), &["io", "ldr", "mpd"])
+                    .set_title(t("Import a model"))
                     .pick_file();
                 if let Some(path) = picked {
                     self.preview_import(&path);
@@ -1109,7 +1152,7 @@ impl LitorApp {
             ImportAction::CopyDetails => {
                 if let Err(failure) = &preview.read {
                     ctx.copy_text(format!("Could not read {}\n{}\n{}", preview.path.display(), failure.reason, failure.detail));
-                    self.status = "Copied the details.".into();
+                    self.status = t("Copied the details.").into();
                 }
             }
         }
@@ -1118,9 +1161,9 @@ impl LitorApp {
     fn resolve_dialog(&mut self, ctx: &egui::Context) {
         let Some(resolve) = self.import_flow.resolve.as_mut() else { return };
         let note = if resolve.for_preview {
-            "Applied when you open the model"
+            t("Applied when you open the model")
         } else {
-            "Placed parts removed here come back with Undo"
+            t("Placed parts removed here come back with Undo")
         };
         let view = MissingView { file: &resolve.file, rows: &resolve.views, note };
         let Some(action) = dialogs::missing_parts(ctx, &view, &mut resolve.choices) else { return };
@@ -1149,12 +1192,12 @@ impl LitorApp {
             },
             None => return,
         };
-        let file = if file.is_empty() { "this project" } else { file };
+        let file = if file.is_empty() { t("this project") } else { file };
         let action = dialogs::import_report(ctx, &ReportView { file, lines, clock: &clock });
         match action {
             Some(ReportAction::Copy) => {
                 ctx.copy_text(dialogs::report_text(file, lines, &clock));
-                self.status = "Copied the import report.".into();
+                self.status = t("Copied the import report.").into();
             }
             Some(ReportAction::Close) => self.import_flow.report = None,
             None => {}
@@ -1213,14 +1256,14 @@ impl LitorApp {
         let Some(doc) = self.document.clone() else { return };
         let Some(at) = self.import_flow.disk.changed else { return };
         let name = file_name(&doc);
-        let when = format!("at {}", clock_hm(secs(at)));
+        let when = tf("at {time}", &[("time", &clock_hm(secs(at)))]);
         let view = dialogs::DiskView { name: &name, when: &when, dirty: self.is_dirty() };
         let Some(choice) = dialogs::changed_on_disk(ctx, &view) else { return };
         self.import_flow.disk.changed = None;
         self.import_flow.disk.modified = Some(at);
         match choice {
             DiskChoice::KeepMine => {
-                self.status = format!("Kept your copy. The next save writes it over {name}.");
+                self.status = tf("Kept your copy. The next save writes it over {name}.", &[("name", &name)]);
             }
             DiskChoice::LoadFromDisk => self.open_path(&doc),
         }

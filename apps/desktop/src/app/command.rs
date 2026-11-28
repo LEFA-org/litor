@@ -301,6 +301,22 @@ impl Command {
         self.shortcuts().first().map(|s| s.label()).unwrap_or_default()
     }
 
+    /// The workspace its key is live in, for the shortcut table's conflict
+    /// check and the palette's tag. Anything not named is global.
+    pub fn scope(self) -> crate::ui::shortcuts::Scope {
+        use crate::ui::shortcuts::Scope;
+        match self {
+            Self::SelectThroughStep
+            | Self::MirrorCopy(_)
+            | Self::MirrorInPlace(_)
+            | Self::Replace => Scope::Build,
+            Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
+            Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
+            Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
+            _ => Scope::Global,
+        }
+    }
+
     /// Whether it works from anywhere, even with a text box focused.
     ///
     /// The palette and the preferences have to open from wherever the

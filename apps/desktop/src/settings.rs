@@ -380,6 +380,20 @@ pub struct Advanced {
     /// switch in the title bar, which put a developer's tool in front of every
     /// user of the app.
     pub implementation_status: bool,
+    /// Leave file paths whole in a copied diagnostics report. Off, a path
+    /// is written `~/…/name.litor`: the name says which model, the folders
+    /// say nothing anyone needs.
+    pub include_paths: bool,
+}
+
+/// Where POSE's overlays start: the switches in its Rig dock begin here, and
+/// changing one here changes it there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Pose {
+    pub show_bodies: bool,
+    pub show_joints: bool,
+    pub show_links: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -394,6 +408,7 @@ pub struct Settings {
     pub analyze: Analyze,
     pub files: Files,
     pub advanced: Advanced,
+    pub pose: Pose,
     /// Favourites, recent parts and named palettes. See `palettes.rs`.
     pub palettes: crate::palettes::Palettes,
 }
@@ -459,7 +474,7 @@ impl General {
 }
 
 /// Saving and recovery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Files {
     /// Keep a copy of the open document while it is unsaved, so a crash does
@@ -469,16 +484,32 @@ pub struct Files {
     /// How many recovery snapshots to keep when the builder chooses "keep for
     /// later" rather than recovering or discarding.
     pub keep_backups: u32,
+    /// The LDraw library to read, when not the one found by itself. Empty
+    /// means that one. Read once, at launch; `LITOR_LDRAW_PATH` still wins.
+    pub ldraw_path: String,
 }
 
 impl Default for Files {
     fn default() -> Self {
-        Self { autosave: true, interval_minutes: 2, keep_backups: 10 }
+        Self { autosave: true, interval_minutes: 5, keep_backups: 10, ldraw_path: String::new() }
     }
 }
 
 impl Files {
-    pub fn interval(self) -> std::time::Duration {
+    /// The autosave choices Preferences offers, in minutes; 0 is off.
+    pub const AUTOSAVE_MINUTES: [u32; 4] = [0, 1, 5, 15];
+
+    /// The library to open at launch: the chosen one when it holds parts,
+    /// unless the environment names one.
+    pub fn ldraw_override(&self) -> Option<std::path::PathBuf> {
+        if std::env::var_os("LITOR_LDRAW_PATH").is_some() || self.ldraw_path.trim().is_empty() {
+            return None;
+        }
+        let path = std::path::PathBuf::from(self.ldraw_path.trim());
+        path.join("parts").is_dir().then_some(path)
+    }
+
+    pub fn interval(&self) -> std::time::Duration {
         std::time::Duration::from_secs(u64::from(self.interval_minutes.clamp(1, 60)) * 60)
     }
 }

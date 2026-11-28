@@ -1009,7 +1009,9 @@ impl LitorApp {
             // POSE's Poses tab puts its own words and buttons at the row's
             // right end; every other tab shows the summary there.
             let pose_bar = self.poses_bar_shown(chosen);
-            let summary = if pose_bar { String::new() } else { self.bottom_summary() };
+            // Preview's flip control takes the row's right end the same way.
+            let flip_bar = self.manual_previewing();
+            let summary = if pose_bar || flip_bar { String::new() } else { self.bottom_summary() };
             let row_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TAB_ROW));
             let checks = if tab == Tab::Instructions { self.manual_checks().len() } else { 0 };
             let row = tab_row_labelled(ui, tabs_for(tab), chosen, open, &summary, |t| match t {
@@ -1018,6 +1020,9 @@ impl LitorApp {
             });
             if pose_bar {
                 self.poses_bar(ui, row_rect);
+            }
+            if flip_bar {
+                self.manual_flip_bar(ui, row_rect);
             }
             if let Some(picked) = row.picked {
                 self.shell.show(tab, picked);

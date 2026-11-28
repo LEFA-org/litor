@@ -23,6 +23,7 @@ pub mod history;
 pub mod home;
 pub mod inspector;
 pub mod instructions;
+pub mod instructions_print;
 pub mod kit;
 pub mod onboarding;
 pub mod parts;

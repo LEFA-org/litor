@@ -511,6 +511,7 @@ impl LitorApp {
             }
             Command::SyncProgress => self.session.open = true,
             Command::History => self.toggle_history(),
+            Command::Export if self.tab == Tab::Instructions && self.manual_is_open() => self.open_manual_export(),
             Command::Export => self.open_export(),
             Command::Diagnostics => self.diag.open = true,
             Command::KeyboardHelp => self.help_open = !self.help_open,

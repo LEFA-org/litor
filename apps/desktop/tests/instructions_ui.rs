@@ -14,6 +14,9 @@ use litor_desktop::ui::instructions::{
     ReviewAction, ReviewView, SheetView, StepProps, StepPropsAction,
 };
 use litor_model::StepId;
+use litor_build::instructions::{ArrowCurve, ArrowEnds, NoteTint, PageOrientation, Severity};
+use litor_desktop::ui::instructions_print as print;
+use litor_desktop::ui::instructions::{CanvasIn, PageTool};
 
 fn harness<State>(size: egui::Vec2, state: State, draw: impl FnMut(&mut egui::Ui, &mut State) + 'static) -> Harness<'static, State> {
     let mut harness = Harness::<State>::builder()
@@ -129,6 +132,8 @@ fn bar(mode: Mode) -> Harness<'static, Option<BarAction>> {
             template: Template::TwoPerPage,
             preset: PagePreset::default(),
             zoom: Some(2.8),
+            guides: true,
+            note: None,
         };
         if let Some(action) = view::doc_bar(ui, &shown) {
             *out = Some(action);
@@ -137,16 +142,21 @@ fn bar(mode: Mode) -> Harness<'static, Option<BarAction>> {
 }
 
 #[test]
-fn the_bar_switches_mode_and_keeps_export_for_later() {
+fn the_bar_switches_mode_and_exports() {
     let mut h = bar(Mode::Steps);
     assert!(has(&h, "Gao Icarus · Full build"));
     assert!(has(&h, "English · 64 pages · from rev 16 · saved"));
-    assert!(h.get_by_label("Export…").accesskit_node().is_disabled(), "export is the next part");
-    assert!(h.get_by_label("Preview").accesskit_node().is_disabled());
     assert!(!has(&h, "Layout template"), "the layout is a Pages control");
+    assert!(!has(&h, "Print guides"), "the guides are a Preview control");
     h.get_by_label("Pages").click();
     h.run();
     assert_eq!(*h.state(), Some(BarAction::Mode(Mode::Pages)));
+    h.get_by_label("Preview").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BarAction::Mode(Mode::Preview)));
+    h.get_by_label("Export…").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BarAction::Export));
     h.get_by_label("All documents").click();
     h.run();
     assert_eq!(*h.state(), Some(BarAction::Back));
@@ -297,8 +307,6 @@ fn the_step_shows_what_it_adds_and_goes_to_build() {
 fn sheet() -> SheetView {
     let style = BlockStyle::default();
     SheetView {
-        size_mm: (297.0, 210.0),
-        number: 10,
         blocks: vec![
             BlockView {
                 id: BlockId(1),
@@ -311,6 +319,7 @@ fn sheet() -> SheetView {
                 what: BlockWhat::Step { number: 9, style, parts: vec![(None, 8)], picture: Picture::Pending },
             },
         ],
+        ..SheetView::blank((297.0, 210.0), 10)
     }
 }
 
@@ -318,12 +327,13 @@ fn sheet() -> SheetView {
 fn a_click_on_a_block_selects_it_and_the_paper_lets_go() {
     let page = sheet();
     let mut h = harness(egui::vec2(900.0, 700.0), (None, None::<BlockId>), move |ui, s: &mut (Option<CanvasAction>, Option<BlockId>)| {
-        let (action, zoom) = view::canvas(ui, &page, s.1);
+        let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &page, selected: s.1, tool: PageTool::Select, editing: None });
         assert!(zoom > 0.0);
         if let Some(action) = action {
             s.0 = Some(action);
-            let CanvasAction::Select(block) = action;
-            s.1 = block;
+            if let CanvasAction::Select(block) = action {
+                s.1 = block;
+            }
         }
     });
     assert!(has(&h, "Step 8 block") && has(&h, "Step 9 block"));
@@ -366,16 +376,9 @@ fn a_step_blocks_properties_change_how_it_is_drawn() {
     let steps = vec![(StepId(7), "Step 8 · Upper body".to_owned()), (StepId(8), "Step 9 · Chest".to_owned())];
     let mut h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
         let props = BlockProps {
-            kind: "Step block",
-            place: "Page 10 · right".into(),
             step: Some((StepId(8), "Step 9 · Chest".into())),
-            steps: &steps,
-            view_saved: false,
-            show_parts: true,
-            show_number: true,
-            parts_at: CalloutAt::TopLeft,
             size_mm: (138.0, 170.0),
-            text: None,
+            ..BlockProps::plain("Step block", "Page 10 · right".into(), &steps)
         };
         if let Some(action) = view::block_props(ui, props) {
             *out = Some(action);
@@ -422,15 +425,408 @@ fn review_lists_the_changes_and_updates_only_when_asked() {
 }
 
 #[test]
-fn the_checks_go_to_their_step() {
-    let found = vec![view::Check { text: "Step 3 adds no parts".into(), step: Some(StepId(2)) }];
-    let mut h = harness(egui::vec2(700.0, 200.0), None, move |ui, out: &mut Option<StepId>| {
-        if let Some(step) = view::checks(ui, &found) {
-            *out = Some(step);
+fn the_validation_tab_follows_a_finding() {
+    let found = vec![
+        check(Severity::Note, "Page 23 holds one small step", Some("Show on page")),
+        check(Severity::Blocking, "Step 3 has no parts", Some("Open in Steps")),
+    ];
+    let mut h = harness(egui::vec2(900.0, 200.0), None, move |ui, out: &mut Option<usize>| {
+        if let Some(i) = view::checks(ui, &found) {
+            *out = Some(i);
         }
     });
-    assert!(has(&h, "Step 3 adds no parts"));
-    h.get_by_label("Show").click();
+    assert!(has(&h, "Step 3 has no parts"));
+    h.get_by_label("Open in Steps").click();
     h.run();
-    assert_eq!(*h.state(), Some(StepId(2)));
+    assert_eq!(*h.state(), Some(1));
+}
+
+// -- page objects (INS-07) ------------------------------------------------------------
+
+fn check(severity: Severity, title: &str, link: Option<&'static str>) -> view::Check {
+    view::Check { severity, title: title.into(), detail: "Feathers · Wings section".into(), link }
+}
+
+#[test]
+fn the_object_toolbar_offers_every_tool_and_picks_one() {
+    let mut h = harness(egui::vec2(400.0, 80.0), None, |ui, out: &mut Option<PageTool>| {
+        if let Some(t) = view::object_toolbar(ui, PageTool::Select, &[]) {
+            *out = Some(t);
+        }
+    });
+    for tool in PageTool::ALL {
+        assert!(has(&h, tool.label()), "{} is missing", tool.label());
+    }
+    assert_eq!(h.get_by_label("Select").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_label("Arrow").click();
+    h.run();
+    assert_eq!(*h.state(), Some(PageTool::Arrow));
+}
+
+#[test]
+fn a_blocked_tool_is_greyed_out() {
+    let h = harness(egui::vec2(400.0, 80.0), (), |ui, _: &mut ()| {
+        let _ = view::object_toolbar(ui, PageTool::Select, &[(PageTool::Image, "No picture to place yet")]);
+    });
+    assert!(h.get_by_label("Image").accesskit_node().is_disabled());
+}
+
+struct CanvasState {
+    sheet: SheetView,
+    selected: Option<BlockId>,
+    tool: PageTool,
+    last: Option<CanvasAction>,
+    zoom: f32,
+}
+
+fn canvas(sheet: SheetView, selected: Option<BlockId>, tool: PageTool) -> Harness<'static, CanvasState> {
+    let state = CanvasState { sheet, selected, tool, last: None, zoom: 0.0 };
+    // Short steps, so two clicks a frame apart are a double click.
+    let mut harness = Harness::<CanvasState>::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_step_dt(0.05)
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut CanvasState| {
+                let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &s.sheet, selected: s.selected, tool: s.tool, editing: None });
+                s.zoom = zoom;
+                if action.is_some() {
+                    s.last = action;
+                }
+            },
+            state,
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn a_click_with_a_tool_puts_a_block_down_where_it_was_clicked() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView { id: BlockId(1), rect: RectMm::new(100.0, 60.0, 80.0, 60.0), what: BlockWhat::Shape });
+    let mut h = canvas(sheet, None, PageTool::Callout);
+    let zoom = h.state().zoom;
+    let target = h.get_by_label("Box 1").rect();
+    h.get_by_label("Box 1").click();
+    h.run();
+    let Some(CanvasAction::Add(new)) = h.state().last else { panic!("{:?}", h.state().last) };
+    assert_eq!(new.tool, PageTool::Callout);
+    // Clicked at the box's middle: the new block's corner is there.
+    let mm = (target.width() / zoom, target.height() / zoom);
+    assert!((mm.0 - 80.0).abs() < 0.5 && (mm.1 - 60.0).abs() < 0.5, "the zoom is points per mm: {mm:?}");
+    assert!((new.rect.x - 140.0).abs() < 1.0 && (new.rect.y - 90.0).abs() < 1.0, "{new:?}");
+    assert!(new.rect.w > 10.0 && new.rect.h > 5.0, "a click gives the tool's own size");
+}
+
+#[test]
+fn a_dragged_block_snaps_to_the_margin() {
+    let style = BlockStyle::default();
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(5),
+        rect: RectMm::new(40.0, 30.0, 132.0, 100.0),
+        what: BlockWhat::Step { number: 4, style, parts: vec![(None, 2)], picture: Picture::Pending },
+    });
+    let mut h = canvas(sheet, Some(BlockId(5)), PageTool::Select);
+    let zoom = h.state().zoom;
+    let start = h.get_by_label("Step 4 block").rect().center();
+    // 27 mm to the left lands it 1 mm off the 12 mm margin.
+    let end = start - egui::vec2(27.0 * zoom, 0.0);
+    h.hover_at(start);
+    h.drag_at(start);
+    h.run();
+    for t in [0.3, 0.7, 1.0] {
+        h.hover_at(start + (end - start) * t);
+        h.run();
+    }
+    let Some(CanvasAction::Place { id, rect, .. }) = h.state().last else { panic!("{:?}", h.state().last) };
+    assert_eq!(id, BlockId(5));
+    assert!((rect.x - 12.0).abs() < 1e-3, "snapped to the margin: {rect:?}");
+    assert_eq!((rect.w, rect.h), (132.0, 100.0), "a move keeps the size");
+    h.drop_at(end);
+    h.run();
+}
+
+#[test]
+fn a_corner_handle_resizes() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView { id: BlockId(6), rect: RectMm::new(60.0, 50.0, 60.0, 40.0), what: BlockWhat::Shape });
+    let mut h = canvas(sheet, Some(BlockId(6)), PageTool::Select);
+    let zoom = h.state().zoom;
+    let corner = h.get_by_label("Box 1").rect().right_bottom();
+    let end = corner + egui::vec2(20.0 * zoom, 10.0 * zoom);
+    h.hover_at(corner);
+    h.drag_at(corner);
+    h.run();
+    for t in [0.5, 1.0] {
+        h.hover_at(corner + (end - corner) * t);
+        h.run();
+    }
+    let Some(CanvasAction::Place { rect, .. }) = h.state().last else { panic!("{:?}", h.state().last) };
+    assert_eq!((rect.x, rect.y), (60.0, 50.0), "the far corner stays");
+    assert!((rect.w - 80.0).abs() < 1.0 && (rect.h - 50.0).abs() < 1.0, "{rect:?}");
+    h.drop_at(end);
+    h.run();
+}
+
+#[test]
+fn del_takes_the_selected_block_off_and_esc_lets_go() {
+    let mut h = canvas(sheet(), Some(BlockId(2)), PageTool::Select);
+    h.key_press(egui::Key::Delete);
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::Delete(BlockId(2))));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::Select(None)));
+}
+
+#[test]
+fn words_are_edited_on_the_page_with_a_double_click() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(9),
+        rect: RectMm::new(40.0, 30.0, 80.0, 12.0),
+        what: BlockWhat::Callout { text: "Press firmly".into(), pt: 12.0 },
+    });
+    let mut h = canvas(sheet, None, PageTool::Select);
+    let at = h.get_by_label("Callout · Press firmly").rect().center();
+    h.hover_at(at);
+    h.run();
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    // One frame a click (a quarter second in the harness), so the two are a
+    // double click.
+    h.event(press(true));
+    h.event(press(false));
+    h.step();
+    assert_eq!(h.state().last, Some(CanvasAction::Select(Some(BlockId(9)))));
+    h.event(press(true));
+    h.event(press(false));
+    h.step();
+    assert_eq!(h.state().last, Some(CanvasAction::EditText(BlockId(9))));
+}
+
+#[test]
+fn an_arrows_properties_set_its_shape_and_ends() {
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let mut h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            arrow: Some(view::ArrowProps { curve: ArrowCurve::Straight, weight_pt: 3.0, ends: ArrowEnds::End }),
+            ..BlockProps::plain("Arrow", "Page 10 · points at step 8".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "Page 10 · points at step 8"));
+    assert!(has(&h, "Straight") && has(&h, "Ends"), "the shape and the ends are offered");
+    assert!(has(&h, "Document styles"));
+    h.get_by_label("Curved").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Curve(ArrowCurve::Curved)));
+    h.get_by_label("Ends").click();
+    h.run();
+    h.get_by_label("Arrow both ends").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Ends(ArrowEnds::Both)));
+    h.get_by_label("Page setup…").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::PageSetup));
+    h.get_by_label("Delete block").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Delete));
+}
+
+#[test]
+fn a_pictures_camera_can_be_its_own_and_reset() {
+    let steps = vec![(StepId(7), "Step 8 · Upper body".to_owned())];
+    let mut h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            step: Some((StepId(7), "Step 8 · Upper body".into())),
+            view: "Own view",
+            own_view: true,
+            ..BlockProps::plain("Step block", "Page 10 · left".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "Own view"));
+    h.get_by_label("Reset").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ResetCamera));
+    h.get_by_label("Adjust camera…").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::AdjustCamera));
+}
+
+// -- preview and checks (INS-08) ---------------------------------------------------------
+
+#[test]
+fn the_checks_are_grouped_and_each_goes_somewhere() {
+    let found = vec![
+        check(Severity::Blocking, "Step 14 has no parts", Some("Open in Steps")),
+        check(Severity::LookAt, "Text near the edge on page 11", Some("Show on page")),
+        check(Severity::LookAt, "Steps 15-16 pictures are from rev 14", Some("Re-render")),
+        check(Severity::Note, "Page 23 holds one small step", Some("Show on page")),
+    ];
+    let mut h = harness(egui::vec2(300.0, 900.0), None, move |ui, out: &mut Option<usize>| {
+        if let Some(i) = print::checks_dock(ui, &found) {
+            *out = Some(i);
+        }
+    });
+    for label in ["Checks", "1 blocking", "2 to look at", "1 note", "Blocks export", "Look at", "Notes", print::CHECKS_LIMIT] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    h.get_by_label("Re-render").click();
+    h.run();
+    assert_eq!(*h.state(), Some(2));
+    h.get_by_label("Open in Steps").click();
+    h.run();
+    assert_eq!(*h.state(), Some(0));
+}
+
+#[test]
+fn preview_shows_two_pages_and_flips() {
+    let left = SheetView::blank((297.0, 210.0), 10);
+    let right = SheetView::blank((297.0, 210.0), 11);
+    let mut h = harness(egui::vec2(1000.0, 600.0), None, move |ui, out: &mut Option<print::SpreadAction>| {
+        let spread = print::Spread { left: Some(&left), right: Some(&right), guides: true, zoom: 1.0, flags: &[], credit: "" };
+        if let Some(a) = print::spread(ui, &spread) {
+            *out = Some(a);
+        }
+    });
+    assert!(has(&h, "Page 10") && has(&h, "Page 11"), "both pages of the spread");
+    h.key_press(egui::Key::ArrowRight);
+    h.run();
+    assert_eq!(*h.state(), Some(print::SpreadAction::Next));
+
+    let mut bar = harness(egui::vec2(400.0, 40.0), None, |ui, out: &mut Option<print::SpreadAction>| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(a) = print::flip_bar(ui, &print::spread_label(9, 64), true, true) {
+                *out = Some(a);
+            }
+        });
+    });
+    assert!(has(&bar, "Pages 10-11 of 64"));
+    bar.get_by_label("Previous pages").click();
+    bar.run();
+    assert_eq!(*bar.state(), Some(print::SpreadAction::Previous));
+}
+
+// -- export (INS-09) ----------------------------------------------------------------------
+
+struct ExportState {
+    settings: print::ExportSettings,
+    blocking: Vec<String>,
+    asked: Option<print::ExportAction>,
+}
+
+fn export(blocking: Vec<String>, path: &str) -> Harness<'static, ExportState> {
+    let settings = print::ExportSettings { from: 1, to: 64, path: path.into(), credit: "Gao Icarus".into(), ..Default::default() };
+    harness(egui::vec2(1000.0, 800.0), ExportState { settings, blocking, asked: None }, |ui, s: &mut ExportState| {
+        let shown = print::ExportView {
+            under: "Gao Icarus · Full build · 64 pages",
+            pages: 64,
+            sections: &[],
+            blocking: &s.blocking,
+            file: "Gao Icarus - Full build.pdf",
+            size: "64 pages · about 48 MB",
+        };
+        if let Some(a) = print::export_dialog(ui.ctx(), &shown, &mut s.settings) {
+            s.asked = Some(a);
+        }
+    })
+}
+
+#[test]
+fn export_offers_format_pages_quality_credit_and_place() {
+    let mut h = export(Vec::new(), "/tmp/Gao Icarus - Full build.pdf");
+    for label in ["Export instructions", "PDF", "PNG pages", "All", "Range", "Section", "Print · 300 dpi", "Screen · 150 dpi", "Save to", "Exporting never uploads anything."] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    h.get_by_label("Screen · 150 dpi").click();
+    h.run();
+    assert_eq!(h.state().settings.quality, print::Quality::Screen);
+    h.get_by_label("PNG pages").click();
+    h.run();
+    assert_eq!(h.state().settings.format, print::ExportFormat::Png);
+    assert!(!h.get_by_label("Export").accesskit_node().is_disabled());
+    h.get_by_label("Export").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(print::ExportAction::Export));
+}
+
+#[test]
+fn a_blocking_issue_disables_export_and_points_to_steps() {
+    let mut h = export(vec!["Step 14 has no parts. Fix it in Steps, or leave the step out of the document.".into()], "/tmp/x.pdf");
+    assert!(has(&h, "1 issue blocks export"));
+    assert!(h.get_by_label("Export").accesskit_node().is_disabled(), "blocked");
+    h.get_by_label("Open in Steps").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(print::ExportAction::OpenInSteps));
+}
+
+#[test]
+fn done_and_failed_say_what_happened() {
+    let mut done = harness(egui::vec2(800.0, 500.0), None, |ui, out: &mut Option<print::DoneAction>| {
+        if let Some(a) = print::export_done(ui.ctx(), "Gao Icarus - Full build.pdf", "64 pages · 47.6 MB · ~/Documents") {
+            *out = Some(a);
+        }
+    });
+    assert!(has(&done, "Gao Icarus - Full build.pdf") && has(&done, "64 pages · 47.6 MB · ~/Documents"));
+    done.get_by_label("Show in Finder").click();
+    done.run();
+    assert_eq!(*done.state(), Some(print::DoneAction::ShowInFinder));
+
+    let mut failed = harness(egui::vec2(800.0, 500.0), None, |ui, out: &mut Option<print::FailedAction>| {
+        if let Some(a) = print::export_failed(ui.ctx(), "Export stopped at page 23", "The disk is full. Nothing was kept; try again.") {
+            *out = Some(a);
+        }
+    });
+    assert!(has(&failed, "Export stopped at page 23"));
+    failed.get_by_label("Try again").click();
+    failed.run();
+    assert_eq!(*failed.state(), Some(print::FailedAction::TryAgain));
+
+    let progress = harness(egui::vec2(800.0, 500.0), false, |ui, cancel: &mut bool| {
+        *cancel |= print::export_progress(ui.ctx(), "Exporting PDF", "Page 41 of 64 · about 20 seconds left", 0.62);
+    });
+    assert!(has(&progress, "Exporting PDF") && has(&progress, "Page 41 of 64 · about 20 seconds left"));
+}
+
+#[test]
+fn page_setup_edits_the_paper_and_the_styles() {
+    let setup = print::PageSetup { preset: PagePreset::default(), styles: Default::default() };
+    let mut h = harness(egui::vec2(900.0, 800.0), (setup, None), |ui, s: &mut (print::PageSetup, Option<print::SetupAction>)| {
+        if let Some(a) = print::page_setup(ui.ctx(), &mut s.0) {
+            s.1 = Some(a);
+        }
+    });
+    for label in ["Page setup", "A4", "Letter", "Landscape", "Arrow ends", "Note"] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    h.get_by_label("Portrait").click();
+    h.run();
+    assert_eq!(h.state().0.preset.orientation, PageOrientation::Portrait);
+    h.get_by_label("Grey").click();
+    h.run();
+    assert_eq!(h.state().0.styles.note, NoteTint::Grey);
+    h.get_by_label("Apply").click();
+    h.run();
+    assert_eq!(h.state().1, Some(print::SetupAction::Apply));
+}
+
+#[test]
+fn the_camera_dialog_saves_or_resets() {
+    let mut h = harness(egui::vec2(900.0, 700.0), None, |ui, out: &mut Option<print::CameraAction>| {
+        let shown = print::CameraView { subject: "Step 8 · Upper body", picture: None, own: false };
+        if let Some(a) = print::camera_dialog(ui.ctx(), &shown) {
+            *out = Some(a);
+        }
+    });
+    assert!(has(&h, "Adjust camera") && has(&h, "Orbit view"));
+    assert!(h.get_by_label("Reset").accesskit_node().is_disabled(), "nothing of its own to reset");
+    h.get_by_label("Save view").click();
+    h.run();
+    assert_eq!(*h.state(), Some(print::CameraAction::Save));
 }

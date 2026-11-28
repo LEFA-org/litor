@@ -94,7 +94,7 @@ impl LitorApp {
     }
 
     /// Rebuild a revision from the log and its snapshots.
-    fn rebuild_revision(&self, target: u64) -> Result<Model, String> {
+    pub(super) fn rebuild_revision(&self, target: u64) -> Result<Model, String> {
         let Some(document) = self.document.clone() else {
             return Err("the model is not saved to a file".into());
         };

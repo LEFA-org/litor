@@ -1,0 +1,943 @@
+//! INSTRUCTIONS, getting ready to print: Preview's two-page spread (INS-08),
+//! the checks, Page setup, a picture's own camera, and the export dialog
+//! with its progress, done and failed states (INS-09).
+//!
+//! As in `instructions.rs`, this file only draws: `app/instructions.rs`
+//! decides what to show and acts on what comes back.
+
+use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use litor_build::instructions::{ArrowEnds, DocStyles, NoteTint, PageOrientation, PagePreset, PageSize, SectionId, Severity};
+use ultima_egui::icons as lucide;
+
+use crate::theme::{self, paper};
+use crate::ui::dialogs;
+use crate::ui::instructions::{Check, SheetView, paint_credit, paint_guides, paint_sheet, severity_mark};
+use crate::ui::kit::Tip;
+
+/// The glyphs this file draws, for the font test.
+pub const GLYPHS: [char; 12] = [
+    lucide::CHEVRON_LEFT,
+    lucide::CHEVRON_RIGHT,
+    lucide::ARROW_RIGHT,
+    lucide::CIRCLE_X,
+    lucide::CIRCLE_CHECK,
+    lucide::DOWNLOAD,
+    lucide::FOLDER,
+    lucide::FILE_TEXT,
+    lucide::TRIANGLE_ALERT,
+    lucide::INFO,
+    lucide::ROTATE_3D,
+    lucide::SETTINGS_2,
+];
+
+/// The footer of the checks: what they cannot know.
+pub const CHECKS_LIMIT: &str =
+    "These checks cover steps and layout. They cannot tell whether the real model goes together in this order.";
+
+fn muted(text: impl Into<String>) -> RichText {
+    RichText::new(text.into()).size(theme::text::LABEL).color(theme::INK_MUTED)
+}
+
+fn body(text: impl Into<String>) -> RichText {
+    RichText::new(text.into()).size(theme::text::BODY).color(theme::INK)
+}
+
+fn sm() -> ultima_egui::Size {
+    ultima_egui::Size::Sm
+}
+
+fn glyph(ui: &Ui, glyph: char, rect: Rect, colour: Color32) {
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(rect.height()), colour);
+}
+
+fn icon(ui: &mut Ui, g: char, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, theme::metric::ICON_SM), Sense::hover());
+    glyph(ui, g, rect, colour);
+}
+
+// ---------------------------------------------------------------------------
+// the spread (INS-08)
+// ---------------------------------------------------------------------------
+
+/// The pages a spread shows, by index: the cover alone on the right, then
+/// even page numbers on the left — pages 10 and 11 face each other.
+pub fn spread_of(page: usize, count: usize) -> (Option<usize>, Option<usize>) {
+    if count == 0 {
+        return (None, None);
+    }
+    let number = page.min(count - 1) + 1;
+    let left = (number / 2) * 2;
+    let right = left + 1;
+    let index = |n: usize| (n >= 1 && n <= count).then(|| n - 1);
+    (index(left), index(right))
+}
+
+/// "Pages 10-11 of 64", "Page 1 of 64".
+pub fn spread_label(page: usize, count: usize) -> String {
+    match spread_of(page, count) {
+        (Some(a), Some(b)) => format!("Pages {}-{} of {count}", a + 1, b + 1),
+        (Some(a), None) | (None, Some(a)) => format!("Page {} of {count}", a + 1),
+        (None, None) => "No pages".into(),
+    }
+}
+
+/// The first page of the spread before or after the one `page` is on.
+pub fn flip(page: usize, count: usize, forward: bool) -> usize {
+    let (l, r) = spread_of(page, count);
+    let first = l.or(r).unwrap_or(0);
+    let last = r.or(l).unwrap_or(0);
+    if forward {
+        (last + 1).min(count.saturating_sub(1)).max(first)
+    } else {
+        first.saturating_sub(1)
+    }
+}
+
+/// A flag on a page in Preview: a block near the edge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeFlag {
+    /// 0 for the left page, 1 for the right.
+    pub side: usize,
+    pub rect: litor_build::instructions::RectMm,
+    pub text: &'static str,
+}
+
+/// What Preview shows.
+pub struct Spread<'a> {
+    pub left: Option<&'a SheetView>,
+    pub right: Option<&'a SheetView>,
+    pub guides: bool,
+    /// 1 fits the spread to the canvas.
+    pub zoom: f32,
+    pub flags: &'a [EdgeFlag],
+    /// The credit line, printed at each page's foot as it will be.
+    pub credit: &'a str,
+}
+
+/// What Preview asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SpreadAction {
+    Previous,
+    Next,
+    Zoom(f32),
+}
+
+/// INS-08's centre: the spread as it will print, on the dark canvas. Left
+/// and right arrows flip it; Cmd and the wheel zoom.
+pub fn spread(ui: &mut Ui, s: &Spread<'_>) -> Option<SpreadAction> {
+    let mut action = None;
+    let area = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(area, 0, theme::CANVAS);
+    let size = s.left.or(s.right).map_or((297.0, 210.0), |p| p.size_mm);
+    let gap_mm = 3.0;
+    let both = (size.0 * 2.0 + gap_mm, size.1);
+    let fit = crate::ui::instructions::sheet_rect(area, both, 48.0);
+    let scale = fit.width() / both.0 * s.zoom.max(1.0);
+    let content = vec2(both.0 * scale, both.1 * scale);
+    let draw = |ui: &mut Ui, origin: egui::Pos2| {
+        for (side, sheet) in [s.left, s.right].into_iter().enumerate() {
+            let Some(sheet) = sheet else { continue };
+            let x = origin.x + side as f32 * (size.0 + gap_mm) * scale;
+            let rect = Rect::from_min_size(pos2(x, origin.y), vec2(size.0 * scale, size.1 * scale));
+            ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::HAIRLINE), StrokeKind::Outside);
+            paint_sheet(ui.painter(), rect, sheet, true);
+            paint_credit(ui.painter(), rect, sheet.size_mm, s.credit);
+            if s.guides {
+                paint_guides(ui.painter(), rect, sheet);
+            }
+            for flag in s.flags.iter().filter(|f| f.side == side) {
+                let r = flag.rect;
+                let at = pos2(rect.left() + (r.x + r.w) * scale, rect.top() + (r.y + r.h) * scale);
+                edge_badge(ui, at.min(rect.right_bottom() - vec2(2.0, 2.0)), flag.text);
+            }
+            let (response_rect, label) = (rect, format!("Page {}", sheet.number));
+            let response = ui.interact(response_rect, ui.scope_id().with(("litor.manual.spread", side)), Sense::hover());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, label.clone()));
+        }
+    };
+    if s.zoom <= 1.0 {
+        let origin = fit.min;
+        draw(ui, origin);
+        ui.advance_cursor_after_rect(area);
+    } else {
+        egui::ScrollArea::both().id_salt("litor.manual.spread").auto_shrink([false, false]).show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(content + vec2(96.0, 96.0), Sense::hover());
+            draw(ui, rect.min + vec2(48.0, 48.0));
+        });
+    }
+    let (left, right, zoom) = ui.input(|i| {
+        let zoom = if i.modifiers.command && i.smooth_scroll_delta.y != 0.0 { Some(i.smooth_scroll_delta.y) } else { None };
+        (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), zoom.or((i.zoom_delta() != 1.0).then(|| (i.zoom_delta() - 1.0) * 200.0)))
+    });
+    let typing = ui.ctx().egui_wants_keyboard_input();
+    if left && !typing {
+        action = Some(SpreadAction::Previous);
+    } else if right && !typing {
+        action = Some(SpreadAction::Next);
+    }
+    if let Some(dz) = zoom
+        && ui.rect_contains_pointer(area)
+    {
+        action = Some(SpreadAction::Zoom((s.zoom * (1.0 + dz * 0.004)).clamp(1.0, 4.0)));
+    }
+    action
+}
+
+/// "Near the edge": a small amber tag with its icon, at a block's corner.
+fn edge_badge(ui: &Ui, corner: egui::Pos2, text: &str) {
+    let font = FontId::proportional(theme::text::LABEL);
+    let galley = ui.painter().layout_no_wrap(format!("{} {text}", lucide::TRIANGLE_ALERT), font, theme::CANVAS);
+    let size = galley.size() + vec2(theme::space::MD, theme::space::XXS * 2.0);
+    let rect = Rect::from_min_size(corner - size, size);
+    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::WARN);
+    ui.painter().galley(rect.min + vec2(theme::space::XS, theme::space::XXS), galley, theme::CANVAS);
+}
+
+/// The bottom panel's flip control: previous, "Pages 10-11 of 64", next.
+pub fn flip_bar(ui: &mut Ui, label: &str, can_back: bool, can_on: bool) -> Option<SpreadAction> {
+    let mut action = None;
+    ui.spacing_mut().item_spacing.x = theme::space::XS;
+    if ui.add_enabled(can_on, ultima_egui::IconButton::new(lucide::CHEVRON_RIGHT, "Next pages").size(sm())).clicked() {
+        action = Some(SpreadAction::Next);
+    }
+    ui.label(muted(label));
+    if ui.add_enabled(can_back, ultima_egui::IconButton::new(lucide::CHEVRON_LEFT, "Previous pages").size(sm())).clicked() {
+        action = Some(SpreadAction::Previous);
+    }
+    action
+}
+
+// ---------------------------------------------------------------------------
+// the checks (INS-08, right)
+// ---------------------------------------------------------------------------
+
+/// "1 blocking", "3 to look at", "2 notes".
+fn count_words(severity: Severity, n: usize) -> String {
+    match severity {
+        Severity::Blocking => format!("{n} blocking"),
+        Severity::LookAt => format!("{n} to look at"),
+        Severity::Note => {
+            if n == 1 {
+                "1 note".into()
+            } else {
+                format!("{n} notes")
+            }
+        }
+    }
+}
+
+/// INS-08's right dock: what the checks found, grouped Blocks export, Look
+/// at and Notes, each with its link; under them, what checks cannot know.
+/// Returns the index of the finding whose link was pressed.
+pub fn checks_dock(ui: &mut Ui, found: &[Check]) -> Option<usize> {
+    let mut picked = None;
+    let full = ui.available_rect_before_wrap();
+    let footer_h = 76.0;
+    let list = Rect::from_min_max(full.min, pos2(full.right(), (full.bottom() - footer_h).max(full.top())));
+    let mut top = ui.new_child(egui::UiBuilder::new().id_salt("litor.manual.checks.dock").max_rect(list));
+    crate::ui::instructions::dock_title(&mut top, "Checks", |_| {});
+    crate::ui::parts::padded(&mut top, |ui| {
+        ui.add_space(-theme::space::SM);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::XS;
+            for severity in Severity::ALL {
+                let n = found.iter().filter(|c| c.severity == severity).count();
+                let (g, ink) = severity_mark(severity);
+                icon(ui, g, if n == 0 { theme::INK_MUTED } else { ink });
+                ui.label(muted(count_words(severity, n)));
+                ui.add_space(theme::space::MD);
+            }
+        });
+    });
+    top.add_space(theme::space::MD);
+    egui::ScrollArea::vertical().id_salt("litor.manual.checks.list").auto_shrink([false, false]).show(&mut top, |ui| {
+        crate::ui::parts::padded(ui, |ui| {
+            if found.is_empty() {
+                crate::ui::empty_note(ui, "Nothing to fix: every step has parts and a page.");
+            }
+            for severity in Severity::ALL {
+                let group: Vec<(usize, &Check)> = found.iter().enumerate().filter(|(_, c)| c.severity == severity).collect();
+                if group.is_empty() {
+                    continue;
+                }
+                ui.add_space(theme::space::SM);
+                ui.label(muted(severity.heading()));
+                ui.add_space(theme::space::XS);
+                for (i, check) in group {
+                    if check_card(ui, check) {
+                        picked = Some(i);
+                    }
+                    ui.add_space(theme::space::SM);
+                }
+            }
+        });
+    });
+    let foot = Rect::from_min_max(pos2(full.left(), list.bottom()), full.max);
+    let mut f = ui.new_child(egui::UiBuilder::new().id_salt("litor.manual.checks.foot").max_rect(foot));
+    f.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    f.add_space(theme::space::XL);
+    crate::ui::parts::padded(&mut f, |ui| {
+        ui.add(egui::Label::new(muted(CHECKS_LIMIT)).wrap());
+    });
+    ui.advance_cursor_after_rect(full);
+    picked
+}
+
+/// One finding: its mark and title, its detail, its link.
+fn check_card(ui: &mut Ui, check: &Check) -> bool {
+    let mut pressed = false;
+    egui::Frame::NONE
+        .fill(theme::RAISED)
+        .corner_radius(theme::radius::CARD)
+        .inner_margin(egui::Margin::same(theme::space::LG as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                let (g, ink) = severity_mark(check.severity);
+                let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, 18.0), Sense::hover());
+                glyph(ui, g, Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), ink);
+                ui.add(egui::Label::new(body(&check.title)).wrap());
+            });
+            ui.add(egui::Label::new(muted(&check.detail)).wrap());
+            if let Some(link) = check.link {
+                let response = ui.add(ultima_egui::Button::new(link).ghost().size(sm()).trailing_icon(lucide::ARROW_RIGHT));
+                crate::ui::name(&response, link);
+                pressed = response.clicked();
+            }
+        });
+    pressed
+}
+
+// ---------------------------------------------------------------------------
+// Page setup
+// ---------------------------------------------------------------------------
+
+/// What Page setup edits: the paper and the document styles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSetup {
+    pub preset: PagePreset,
+    pub styles: DocStyles,
+}
+
+/// What Page setup asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupAction {
+    Apply,
+    Cancel,
+}
+
+fn size_label(s: PageSize) -> &'static str {
+    s.label()
+}
+
+fn orientation_label(o: PageOrientation) -> &'static str {
+    match o {
+        PageOrientation::Portrait => "Portrait",
+        PageOrientation::Landscape => "Landscape",
+    }
+}
+
+/// A row in a dialog: its label in a column, then the control.
+fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(96.0, theme::metric::ROW), Sense::hover());
+        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+        // Each row its own scope: two segmented controls side by side
+        // would otherwise share their segments' ids.
+        ui.push_id(label, add).inner
+    })
+    .inner
+}
+
+/// "Page setup": the paper, its margins, and how text, arrows and boxes
+/// look on every page.
+pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAction> {
+    let mut action = None;
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.setup",
+            width: 420.0,
+            icon: Some((lucide::SETTINGS_2, dialogs::Tint::Plain)),
+            title: "Page setup",
+            under: Some("The paper, and the styles every page shares"),
+            note: None,
+            close: true,
+        },
+        |ui| {
+            dialogs::section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::MD;
+                ui.label(muted("Paper"));
+                row(ui, "Size", |ui| {
+                    ui.set_width(200.0);
+                    theme::segmented(ui, &mut setup.preset.size, &PageSize::ALL, size_label);
+                });
+                row(ui, "Orientation", |ui| {
+                    ui.set_width(200.0);
+                    theme::segmented(ui, &mut setup.preset.orientation, &PageOrientation::ALL, orientation_label);
+                });
+                row(ui, "Margins", |ui| {
+                    ui.add(crate::ui::kit::DragValue::new(&mut setup.preset.margin_mm).range(3.0..=40.0).suffix(" mm").max_decimals(1))
+                        .tip("The same on all four sides; the safe area is inside them");
+                });
+            });
+            dialogs::section(ui, true, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::MD;
+                ui.label(muted("Document styles"));
+                row(ui, "Text", |ui| {
+                    ui.add(crate::ui::kit::DragValue::new(&mut setup.styles.text_pt).range(6.0..=48.0).suffix(" pt").max_decimals(0));
+                });
+                row(ui, "Arrow weight", |ui| {
+                    ui.add(crate::ui::kit::DragValue::new(&mut setup.styles.arrow_pt).range(0.25..=8.0).speed(0.05).suffix(" pt").max_decimals(2));
+                });
+                row(ui, "Arrow ends", |ui| {
+                    let mut ends = setup.styles.arrow_ends;
+                    let button = ui.add(ultima_egui::Button::new(ends.label()).secondary().size(sm()).trailing_icon(lucide::CHEVRON_DOWN));
+                    crate::ui::name(&button, "Arrow ends");
+                    ultima_egui::dropdown_menu(&button, 200.0, |ui| {
+                        for e in ArrowEnds::ALL {
+                            if ui.add(ultima_egui::Button::new(e.label()).ghost().full_width(true)).clicked() {
+                                ends = e;
+                                ui.close();
+                            }
+                        }
+                    });
+                    setup.styles.arrow_ends = ends;
+                });
+                row(ui, "Box edge", |ui| {
+                    ui.add(crate::ui::kit::DragValue::new(&mut setup.styles.box_pt).range(0.25..=6.0).speed(0.05).suffix(" pt").max_decimals(2));
+                });
+                row(ui, "Callouts", |ui| {
+                    ui.set_width(200.0);
+                    theme::segmented(ui, &mut setup.styles.note, &NoteTint::ALL, NoteTint::label);
+                });
+            });
+        },
+        |ui| {
+            if ui.add(ultima_egui::Button::new("Apply").primary()).clicked() {
+                action = Some(SetupAction::Apply);
+            }
+            if ui.add(ultima_egui::Button::new("Cancel").ghost()).clicked() {
+                action = Some(SetupAction::Cancel);
+            }
+        },
+    );
+    if shown.dismissed {
+        action = Some(SetupAction::Cancel);
+    }
+    action
+}
+
+// ---------------------------------------------------------------------------
+// a picture's own camera
+// ---------------------------------------------------------------------------
+
+/// What the camera dialog shows.
+pub struct CameraView<'a> {
+    /// "Step 8 · Upper body".
+    pub subject: &'a str,
+    /// The picture from the camera as it is now, when drawn.
+    pub picture: Option<(egui::TextureId, egui::Vec2)>,
+    /// The block already has a view of its own.
+    pub own: bool,
+}
+
+/// What the camera dialog asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraAction {
+    /// Dragged: turn by this many points.
+    Orbit(egui::Vec2),
+    /// Scrolled: nearer (above 1) or farther.
+    Zoom(f32),
+    Save,
+    /// Back to the step's camera.
+    Reset,
+    Cancel,
+}
+
+/// The size of the orbit view, in points.
+pub const ORBIT_VIEW: egui::Vec2 = vec2(440.0, 300.0);
+
+/// "Adjust camera": a small orbit view of this picture alone. Drag to turn,
+/// scroll to come nearer; Save keeps it for this block, Reset goes back to
+/// the step's own camera.
+pub fn camera_dialog(ctx: &egui::Context, view: &CameraView<'_>) -> Option<CameraAction> {
+    let action = std::cell::Cell::new(None);
+    let under = format!("{} · drag to turn, scroll to come nearer", view.subject);
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.camera",
+            width: ORBIT_VIEW.x,
+            icon: Some((lucide::ROTATE_3D, dialogs::Tint::Plain)),
+            title: "Adjust camera",
+            under: Some(&under),
+            note: Some("Only this picture changes"),
+            close: true,
+        },
+        |ui| {
+            dialogs::section(ui, false, None, |ui| {
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ORBIT_VIEW.y), Sense::drag());
+                ui.painter().rect_filled(rect, theme::radius::CARD, paper::SHEET);
+                match view.picture {
+                    Some((texture, size)) => {
+                        let scale = (rect.width() / size.x.max(1.0)).min(rect.height() / size.y.max(1.0));
+                        let shown = Rect::from_center_size(rect.center(), size * scale);
+                        ui.painter().image(texture, shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        ui.painter().rect_filled(rect.shrink(theme::space::XL), theme::radius::CARD, paper::PENDING);
+                    }
+                }
+                crate::ui::name(&response, "Orbit view");
+                if response.dragged() {
+                    action.set(Some(CameraAction::Orbit(response.drag_delta())));
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if response.hovered() {
+                    let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                    if scroll != 0.0 {
+                        action.set(Some(CameraAction::Zoom((scroll * 0.002).exp())));
+                    }
+                }
+            });
+        },
+        |ui| {
+            if ui.add(ultima_egui::Button::new("Save view").primary()).clicked() {
+                action.set(Some(CameraAction::Save));
+            }
+            if ui
+                .add_enabled(view.own, ultima_egui::Button::new("Reset").ghost())
+                .tip("Back to the step's own camera")
+                .disabled_tip("The picture already uses the step's camera")
+                .clicked()
+            {
+                action.set(Some(CameraAction::Reset));
+            }
+            if ui.add(ultima_egui::Button::new("Cancel").ghost()).clicked() {
+                action.set(Some(CameraAction::Cancel));
+            }
+        },
+    );
+    if shown.dismissed {
+        action.set(Some(CameraAction::Cancel));
+    }
+    action.get()
+}
+
+// ---------------------------------------------------------------------------
+// export (INS-09)
+// ---------------------------------------------------------------------------
+
+/// What the pages are written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExportFormat {
+    #[default]
+    Pdf,
+    /// One PNG file a page, in a folder.
+    Png,
+}
+
+impl ExportFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pdf => "PDF",
+            Self::Png => "PNG pages",
+        }
+    }
+}
+
+/// Which pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PageRange {
+    #[default]
+    All,
+    Range,
+    Section,
+}
+
+impl PageRange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Range => "Range",
+            Self::Section => "Section",
+        }
+    }
+}
+
+/// How fine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    #[default]
+    Print,
+    Screen,
+}
+
+impl Quality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Print => "Print · 300 dpi",
+            Self::Screen => "Screen · 150 dpi",
+        }
+    }
+
+    pub fn dpi(self) -> f32 {
+        match self {
+            Self::Print => 300.0,
+            Self::Screen => 150.0,
+        }
+    }
+}
+
+/// The export dialog's choices.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExportSettings {
+    pub format: ExportFormat,
+    pub range: PageRange,
+    /// A range's first and last page, from 1.
+    pub from: usize,
+    pub to: usize,
+    pub section: Option<SectionId>,
+    pub quality: Quality,
+    /// Printed at the foot of every page.
+    pub credit: String,
+    /// Where it goes: the PDF, or the folder the PNG pages go in.
+    pub path: String,
+}
+
+/// What the export dialog shows besides the choices.
+pub struct ExportView<'a> {
+    /// "Gao Icarus · Full build · 64 pages".
+    pub under: &'a str,
+    pub pages: usize,
+    /// The document's sections, to export one.
+    pub sections: &'a [(SectionId, String)],
+    /// What stops the export, one line each.
+    pub blocking: &'a [String],
+    /// "Gao Icarus - Full build.pdf".
+    pub file: &'a str,
+    /// "64 pages · about 48 MB".
+    pub size: &'a str,
+}
+
+/// What the export dialog asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportAction {
+    Export,
+    Cancel,
+    /// Go and fix what blocks it.
+    OpenInSteps,
+    /// Choose where it goes.
+    ChoosePath,
+}
+
+/// "Export instructions": format, pages, quality, credit line and where to,
+/// what blocks it, and Export. Exporting writes to this Mac only.
+pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportSettings) -> Option<ExportAction> {
+    let action = std::cell::Cell::new(None);
+    let blocked = !view.blocking.is_empty();
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.export",
+            width: 552.0,
+            icon: None,
+            title: "Export instructions",
+            under: Some(view.under),
+            note: Some("Exporting never uploads anything."),
+            close: true,
+        },
+        |ui| {
+            dialogs::section(ui, true, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::MD;
+                row(ui, "Format", |ui| {
+                    ui.set_width(200.0);
+                    theme::segmented(ui, &mut s.format, &[ExportFormat::Pdf, ExportFormat::Png], ExportFormat::label);
+                });
+                row(ui, "Pages", |ui| {
+                    ui.scope(|ui| {
+                        ui.set_width(220.0);
+                        theme::segmented(ui, &mut s.range, &[PageRange::All, PageRange::Range, PageRange::Section], PageRange::label);
+                    });
+                    match s.range {
+                        PageRange::All => {}
+                        PageRange::Range => {
+                            let n = view.pages.max(1);
+                            ui.add(crate::ui::kit::DragValue::new(&mut s.from).range(1..=n).prefix("From "));
+                            ui.add(crate::ui::kit::DragValue::new(&mut s.to).range(1..=n).prefix("to "));
+                            if s.to < s.from {
+                                s.to = s.from;
+                            }
+                        }
+                        PageRange::Section => {
+                            let current = s
+                                .section
+                                .and_then(|id| view.sections.iter().find(|(i, _)| *i == id))
+                                .map_or("Choose a section", |(_, n)| n.as_str());
+                            let button = ui.add(ultima_egui::Button::new(current).secondary().size(sm()).trailing_icon(lucide::CHEVRON_DOWN));
+                            crate::ui::name(&button, "Section");
+                            ultima_egui::dropdown_menu(&button, 220.0, |ui| {
+                                for (id, name) in view.sections {
+                                    if ui.add(ultima_egui::Button::new(name).ghost().full_width(true)).clicked() {
+                                        s.section = Some(*id);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+                row(ui, "Quality", |ui| {
+                    ui.set_width(260.0);
+                    theme::segmented(ui, &mut s.quality, &[Quality::Print, Quality::Screen], Quality::label);
+                });
+                row(ui, "Credit line", |ui| {
+                    ui.add(ultima_egui::TextInput::new(&mut s.credit).hint("Printed at the foot of every page").id_salt("litor.manual.credit"));
+                });
+                row(ui, "Save to", |ui| {
+                    let shown = if s.path.is_empty() { "Choose where…".to_owned() } else { short_path(&s.path, 52) };
+                    let button = ui.add(ultima_egui::Button::new(shown).secondary().size(sm()).leading_icon(lucide::FOLDER).trailing_icon(lucide::CHEVRON_DOWN));
+                    crate::ui::name(&button, "Save to");
+                    if button.clicked() {
+                        action.set(Some(ExportAction::ChoosePath));
+                    }
+                });
+                if blocked {
+                    egui::Frame::NONE
+                        .fill(theme::BAD.gamma_multiply(0.22))
+                        .corner_radius(theme::radius::CARD)
+                        .inner_margin(egui::Margin::same(theme::space::LG as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::Sides::new().shrink_left().show(
+                                ui,
+                                |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::space::MD;
+                                        icon(ui, lucide::CIRCLE_X, theme::BAD);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                                            let n = view.blocking.len();
+                                            ui.label(body(if n == 1 { "1 issue blocks export".to_owned() } else { format!("{n} issues block export") }));
+                                            for line in view.blocking.iter().take(3) {
+                                                ui.add(egui::Label::new(muted(line)).wrap());
+                                            }
+                                            if n > 3 {
+                                                ui.label(muted(format!("and {} more · see Checks", n - 3)));
+                                            }
+                                        });
+                                    });
+                                },
+                                |ui| {
+                                    if ui.add(ultima_egui::Button::new("Open in Steps").secondary().size(sm())).clicked() {
+                                        action.set(Some(ExportAction::OpenInSteps));
+                                    }
+                                },
+                            );
+                        });
+                }
+                egui::Frame::NONE
+                    .fill(theme::GROUP)
+                    .corner_radius(theme::radius::CARD)
+                    .inner_margin(egui::Margin::same(theme::space::LG as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        egui::Sides::new().shrink_left().show(
+                            ui,
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    icon(ui, lucide::FILE_TEXT, theme::INK_MUTED);
+                                    ui.label(body(view.file));
+                                });
+                            },
+                            |ui| {
+                                ui.label(muted(view.size));
+                            },
+                        );
+                    });
+            });
+        },
+        |ui| {
+            let ready = !blocked && !s.path.trim().is_empty();
+            let why = if blocked { "Fix what blocks export first" } else { "Choose where to save it" };
+            if ui
+                .add_enabled(ready, ultima_egui::Button::new("Export").primary().leading_icon(lucide::DOWNLOAD))
+                .disabled_tip(why)
+                .clicked()
+            {
+                action.set(Some(ExportAction::Export));
+            }
+            if ui.add(ultima_egui::Button::new("Cancel").ghost()).clicked() {
+                action.set(Some(ExportAction::Cancel));
+            }
+        },
+    );
+    if shown.dismissed {
+        action.set(Some(ExportAction::Cancel));
+    }
+    action.get()
+}
+
+/// A path as a button shows it: the home folder as `~`, and a long one cut
+/// at the front so the file's name stays in view.
+pub fn short_path(path: &str, most: usize) -> String {
+    let path = tilde(path);
+    let n = path.chars().count();
+    if n <= most {
+        path
+    } else {
+        let tail: String = path.chars().skip(n - (most - 1)).collect();
+        format!("…{tail}")
+    }
+}
+
+/// A path with the home folder as `~`.
+pub fn tilde(path: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if !home.is_empty() && path.starts_with(&home) => format!("~{}", &path[home.len()..]),
+        _ => path.to_owned(),
+    }
+}
+
+/// "Exporting PDF": which page, and how long is left. Returns whether Cancel
+/// was pressed.
+pub fn export_progress(ctx: &egui::Context, title: &str, line: &str, fraction: f32) -> bool {
+    let mut cancel = false;
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.exporting",
+            width: 400.0,
+            icon: Some((lucide::DOWNLOAD, dialogs::Tint::Plain)),
+            title,
+            under: Some(line),
+            note: None,
+            close: false,
+        },
+        |ui| {
+            dialogs::section(ui, false, None, |ui| {
+                crate::ui::kit::progress(ui, fraction);
+            });
+        },
+        |ui| {
+            if ui.add(ultima_egui::Button::new("Cancel").ghost()).clicked() {
+                cancel = true;
+            }
+        },
+    );
+    cancel || shown.dismissed
+}
+
+/// What the done dialog asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoneAction {
+    ShowInFinder,
+    Open,
+    Close,
+}
+
+/// The export is written: its name, its size and where, Show in Finder and
+/// Open.
+pub fn export_done(ctx: &egui::Context, file: &str, line: &str) -> Option<DoneAction> {
+    let mut action = None;
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.exported",
+            width: 400.0,
+            icon: Some((lucide::CIRCLE_CHECK, dialogs::Tint::Plain)),
+            title: file,
+            under: Some(line),
+            note: None,
+            close: true,
+        },
+        |_| {},
+        |ui| {
+            if ui.add(ultima_egui::Button::new("Open").primary()).clicked() {
+                action = Some(DoneAction::Open);
+            }
+            if ui.add(ultima_egui::Button::new("Show in Finder").ghost()).clicked() {
+                action = Some(DoneAction::ShowInFinder);
+            }
+        },
+    );
+    if shown.dismissed {
+        action = Some(DoneAction::Close);
+    }
+    action
+}
+
+/// What the failed dialog asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedAction {
+    TryAgain,
+    Close,
+}
+
+/// The export stopped: where, and why; Try again.
+pub fn export_failed(ctx: &egui::Context, title: &str, reason: &str) -> Option<FailedAction> {
+    let mut action = None;
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.manual.export_failed",
+            width: 400.0,
+            icon: Some((lucide::CIRCLE_X, dialogs::Tint::Bad)),
+            title,
+            under: Some(reason),
+            note: None,
+            close: true,
+        },
+        |_| {},
+        |ui| {
+            if ui.add(ultima_egui::Button::new("Try again").primary()).clicked() {
+                action = Some(FailedAction::TryAgain);
+            }
+            if ui.add(ultima_egui::Button::new("Close").ghost()).clicked() {
+                action = Some(FailedAction::Close);
+            }
+        },
+    );
+    if shown.dismissed {
+        action = Some(FailedAction::Close);
+    }
+    action
+}
+
+/// "47.6 MB", "820 KB".
+pub fn bytes(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1} MB", n as f64 / 1_000_000.0)
+    } else {
+        format!("{} KB", (n / 1000).max(1))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spreads_pair_even_pages_with_the_next_and_the_cover_stands_alone() {
+        assert_eq!(spread_of(0, 64), (None, Some(0)), "the cover is a right-hand page");
+        assert_eq!(spread_of(9, 64), (Some(9), Some(10)), "pages 10 and 11");
+        assert_eq!(spread_of(10, 64), (Some(9), Some(10)));
+        assert_eq!(spread_of(63, 64), (Some(63), None), "the last page alone");
+        assert_eq!(spread_label(9, 64), "Pages 10-11 of 64");
+        assert_eq!(spread_label(0, 64), "Page 1 of 64");
+        assert_eq!(flip(9, 64, true), 11);
+        assert_eq!(flip(9, 64, false), 8);
+        assert_eq!(flip(0, 64, false), 0);
+        assert_eq!(flip(63, 64, true), 63);
+    }
+
+    #[test]
+    fn sizes_read_in_megabytes() {
+        assert_eq!(bytes(47_600_000), "47.6 MB");
+        assert_eq!(bytes(820_000), "820 KB");
+        assert_eq!(short_path("/a/very/long/folder/name/that/goes/on/Gao Icarus - Full build.pdf", 30).chars().count(), 30);
+        assert!(short_path("/a/very/long/folder/name/that/goes/on/Gao Icarus - Full build.pdf", 30).ends_with("Full build.pdf"));
+    }
+}

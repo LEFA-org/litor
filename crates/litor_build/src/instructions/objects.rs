@@ -1,0 +1,380 @@
+//! Page objects: putting blocks on a page, moving and resizing them, and the
+//! snapping that keeps them lined up.
+//!
+//! Everything here is plain geometry over millimetres on the sheet, so the
+//! page designer's drag and a test can share it: the view asks
+//! [`drag_rect`] where a grabbed block lands, draws the [`Guide`]s it
+//! snapped to, and hands the rectangle back as one undoable change.
+
+use super::{
+    BlockId, BlockKind, BlockStyle, DocStyles, InstructionDocument, InstructionPage, PageBlock, PageId, PagePreset,
+    RectMm, FOOTER_MM,
+};
+
+/// How close, in millimetres, an edge has to come to a line to snap to it.
+pub const SNAP_MM: f32 = 2.5;
+/// The smallest a block can be made.
+pub const MIN_MM: f32 = 4.0;
+
+/// What a drag holds on to: the block itself, one of its eight handles, or
+/// an arrow's start or end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Grip {
+    Move,
+    N,
+    S,
+    E,
+    W,
+    NE,
+    NW,
+    SE,
+    SW,
+    /// An arrow's tail.
+    Start,
+    /// An arrow's head.
+    End,
+}
+
+impl Grip {
+    /// The handles round a box, corners first.
+    pub const HANDLES: [Self; 8] = [Self::NW, Self::NE, Self::SW, Self::SE, Self::N, Self::S, Self::W, Self::E];
+
+    /// Which edges a drag of this grip moves: left, right, top, bottom.
+    fn edges(self) -> [bool; 4] {
+        match self {
+            Self::Move => [true, true, true, true],
+            Self::N => [false, false, true, false],
+            Self::S => [false, false, false, true],
+            Self::E => [false, true, false, false],
+            Self::W => [true, false, false, false],
+            Self::NE => [false, true, true, false],
+            Self::NW => [true, false, true, false],
+            Self::SE => [false, true, false, true],
+            Self::SW => [true, false, false, true],
+            Self::Start | Self::End => [false; 4],
+        }
+    }
+
+    /// Where the handle sits on a rectangle, as shares of its width and
+    /// height from the top left.
+    pub fn anchor(self) -> [f32; 2] {
+        match self {
+            Self::N => [0.5, 0.0],
+            Self::S => [0.5, 1.0],
+            Self::E => [1.0, 0.5],
+            Self::W => [0.0, 0.5],
+            Self::NE => [1.0, 0.0],
+            Self::NW => [0.0, 0.0],
+            Self::SE => [1.0, 1.0],
+            Self::SW => [0.0, 1.0],
+            Self::Move | Self::Start | Self::End => [0.5, 0.5],
+        }
+    }
+}
+
+/// A line something snapped to: `x = at` when vertical, `y = at` otherwise.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guide {
+    pub vertical: bool,
+    pub at: f32,
+}
+
+/// Where a dragged block lands, and the lines it snapped to on the way.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snapped {
+    pub rect: RectMm,
+    pub guides: Vec<Guide>,
+}
+
+/// The lines things on a page snap to: the margins, the middle of the
+/// sheet, the foot of the content area, and the edges and middles of every
+/// other block. Vertical lines (x) first, then horizontal (y).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SnapLines {
+    pub xs: Vec<f32>,
+    pub ys: Vec<f32>,
+}
+
+impl SnapLines {
+    pub fn of(preset: &PagePreset, page: &InstructionPage, except: Option<BlockId>) -> Self {
+        let rects: Vec<RectMm> = page.blocks.iter().filter(|b| Some(b.id) != except).map(|b| b.rect).collect();
+        Self::around(preset, &rects)
+    }
+
+    /// The same over plain rectangles, for a view that has only those.
+    pub fn around(preset: &PagePreset, others: &[RectMm]) -> Self {
+        Self::within(preset.dimensions_mm(), safe_area(preset), others)
+    }
+
+    /// The same from a sheet's size and its safe area.
+    pub fn within((w, h): (f32, f32), safe: RectMm, others: &[RectMm]) -> Self {
+        let mut xs = vec![safe.x, safe.x + safe.w, w / 2.0];
+        let mut ys = vec![safe.y, safe.y + safe.h, safe.y + safe.h - FOOTER_MM, h / 2.0];
+        for r in others {
+            xs.extend([r.x, r.x + r.w / 2.0, r.x + r.w]);
+            ys.extend([r.y, r.y + r.h / 2.0, r.y + r.h]);
+        }
+        Self { xs, ys }
+    }
+}
+
+/// The nearest line to any of `edges`, within `tol`: how far to shift, and
+/// the line.
+fn nearest(edges: &[f32], lines: &[f32], tol: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32)> = None;
+    for e in edges {
+        for l in lines {
+            let d = l - e;
+            if d.abs() <= tol && best.is_none_or(|(b, _)| d.abs() < b.abs()) {
+                best = Some((d, *l));
+            }
+        }
+    }
+    best
+}
+
+/// The paper inside the margins: what must hold everything that has to
+/// survive the trim.
+pub fn safe_area(preset: &PagePreset) -> RectMm {
+    let (w, h) = preset.dimensions_mm();
+    let m = preset.margin_mm.clamp(0.0, w.min(h) / 4.0);
+    RectMm::new(m, m, w - 2.0 * m, h - 2.0 * m)
+}
+
+/// A rectangle grabbed by `grip` and dragged by `delta` millimetres, snapped
+/// to `lines` within `tol`. Resizing never makes it smaller than
+/// [`MIN_MM`] nor turns it inside out.
+pub fn drag_rect(start: RectMm, grip: Grip, delta: [f32; 2], lines: &SnapLines, tol: f32) -> Snapped {
+    let [left, right, top, bottom] = grip.edges();
+    let mut guides = Vec::new();
+    if grip == Grip::Move {
+        let mut r = RectMm { x: start.x + delta[0], y: start.y + delta[1], ..start };
+        if let Some((d, at)) = nearest(&[r.x, r.x + r.w / 2.0, r.x + r.w], &lines.xs, tol) {
+            r.x += d;
+            guides.push(Guide { vertical: true, at });
+        }
+        if let Some((d, at)) = nearest(&[r.y, r.y + r.h / 2.0, r.y + r.h], &lines.ys, tol) {
+            r.y += d;
+            guides.push(Guide { vertical: false, at });
+        }
+        return Snapped { rect: r, guides };
+    }
+    let (mut x0, mut x1) = (start.x, start.x + start.w);
+    let (mut y0, mut y1) = (start.y, start.y + start.h);
+    let snap = |v: &mut f32, moving: bool, d: f32, lines: &[f32], vertical: bool, guides: &mut Vec<Guide>| {
+        if !moving {
+            return;
+        }
+        *v += d;
+        if let Some((s, at)) = nearest(&[*v], lines, tol) {
+            *v += s;
+            guides.push(Guide { vertical, at });
+        }
+    };
+    snap(&mut x0, left, delta[0], &lines.xs, true, &mut guides);
+    snap(&mut x1, right, delta[0], &lines.xs, true, &mut guides);
+    snap(&mut y0, top, delta[1], &lines.ys, false, &mut guides);
+    snap(&mut y1, bottom, delta[1], &lines.ys, false, &mut guides);
+    if left {
+        x0 = x0.min(x1 - MIN_MM);
+    } else {
+        x1 = x1.max(x0 + MIN_MM);
+    }
+    if top {
+        y0 = y0.min(y1 - MIN_MM);
+    } else {
+        y1 = y1.max(y0 + MIN_MM);
+    }
+    Snapped { rect: RectMm::new(x0, y0, x1 - x0, y1 - y0), guides }
+}
+
+/// A point snapped to the lines, each axis on its own.
+pub fn snap_point(p: [f32; 2], lines: &SnapLines, tol: f32) -> ([f32; 2], Vec<Guide>) {
+    let mut out = p;
+    let mut guides = Vec::new();
+    if let Some((d, at)) = nearest(&[p[0]], &lines.xs, tol) {
+        out[0] += d;
+        guides.push(Guide { vertical: true, at });
+    }
+    if let Some((d, at)) = nearest(&[p[1]], &lines.ys, tol) {
+        out[1] += d;
+        guides.push(Guide { vertical: false, at });
+    }
+    (out, guides)
+}
+
+/// The box round an arrow: what it is selected, checked and snapped by.
+pub fn arrow_rect(from: [f32; 2], to: [f32; 2]) -> RectMm {
+    let x = from[0].min(to[0]);
+    let y = from[1].min(to[1]);
+    RectMm::new(x, y, (from[0] - to[0]).abs(), (from[1] - to[1]).abs())
+}
+
+/// Where the bow of a curved arrow pulls towards: off the middle, to the
+/// left of the way it points, by a fifth of its length.
+pub fn arrow_bend(from: [f32; 2], to: [f32; 2]) -> [f32; 2] {
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    let mid = [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0];
+    [mid[0] + dy * 0.4, mid[1] - dx * 0.4]
+}
+
+impl InstructionDocument {
+    /// The paper inside this document's margins.
+    pub fn safe_area(&self) -> RectMm {
+        safe_area(&self.preset)
+    }
+
+    /// The index of the page a block is on.
+    pub fn page_of_block(&self, id: BlockId) -> Option<usize> {
+        self.pages.iter().position(|p| p.block(id).is_some())
+    }
+
+    /// Put a new block on a page. Words take the document's text size; an
+    /// arrow's box is worked out from its ends.
+    pub fn add_block(&mut self, page: PageId, kind: BlockKind, rect: RectMm) -> Option<BlockId> {
+        self.page(page)?;
+        let style = BlockStyle { text_pt: self.styles.text_pt, ..BlockStyle::default() };
+        let rect = match &kind {
+            BlockKind::Arrow { from, to } => arrow_rect(*from, *to),
+            _ => RectMm { w: rect.w.max(MIN_MM), h: rect.h.max(MIN_MM), ..rect },
+        };
+        let id = self.block_id();
+        self.page_mut(page)?.blocks.push(PageBlock { id, kind, rect, style });
+        Some(id)
+    }
+
+    /// Take a block off its page.
+    pub fn remove_block(&mut self, id: BlockId) -> Option<PageBlock> {
+        let page = self.pages.iter_mut().find(|p| p.block(id).is_some())?;
+        let at = page.blocks.iter().position(|b| b.id == id)?;
+        Some(page.blocks.remove(at))
+    }
+
+    /// Move or resize a block. An arrow's ends go with its box.
+    pub fn place_block(&mut self, id: BlockId, rect: RectMm) -> bool {
+        let Some(block) = self.block_mut(id) else { return false };
+        let was = block.rect;
+        if let BlockKind::Arrow { from, to } = &mut block.kind {
+            let carry = |p: &mut [f32; 2]| {
+                let sx = if was.w > 1e-3 { (p[0] - was.x) / was.w } else { 0.0 };
+                let sy = if was.h > 1e-3 { (p[1] - was.y) / was.h } else { 0.0 };
+                *p = [rect.x + sx * rect.w, rect.y + sy * rect.h];
+            };
+            carry(from);
+            carry(to);
+            block.rect = arrow_rect(*from, *to);
+        } else {
+            block.rect = rect;
+        }
+        true
+    }
+
+    /// Set an arrow's ends.
+    pub fn set_arrow(&mut self, id: BlockId, start: [f32; 2], end: [f32; 2]) -> bool {
+        let Some(block) = self.block_mut(id) else { return false };
+        let BlockKind::Arrow { from, to } = &mut block.kind else { return false };
+        *from = start;
+        *to = end;
+        block.rect = arrow_rect(start, end);
+        true
+    }
+
+    /// Take new document styles. Text blocks still at the old text size
+    /// follow it, so a change in Page setup reaches every page; a heading
+    /// given its own size keeps it.
+    pub fn set_styles(&mut self, styles: DocStyles) {
+        let old = self.styles.text_pt;
+        for block in self.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()) {
+            if block.kind.text().is_some() && (block.style.text_pt - old).abs() < 1e-3 {
+                block.style.text_pt = styles.text_pt;
+            }
+        }
+        self.styles = styles;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instructions::{create_from_steps, Template};
+    use litor_model::{Model, Orientation, PartId, PartInstance, Pos, StepId};
+
+    fn model(steps: usize) -> Model {
+        let mut m = Model::new();
+        for s in 0..steps {
+            let step = if s == 0 { StepId::FIRST } else { m.add_step(format!("Step {}", s + 1)) };
+            let id = m.allocate_id();
+            m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::from_cells(s as i32 * 4, 0, 0), Orientation::IDENTITY, step));
+        }
+        m
+    }
+
+    #[test]
+    fn a_move_snaps_to_the_margin_and_says_where() {
+        let preset = PagePreset::default();
+        let lines = SnapLines::around(&preset, &[]);
+        let start = RectMm::new(40.0, 40.0, 50.0, 30.0);
+        // Dragged to 1.4 mm from the left margin (12 mm).
+        let landed = drag_rect(start, Grip::Move, [-26.6, 0.0], &lines, SNAP_MM);
+        assert!((landed.rect.x - 12.0).abs() < 1e-4, "{:?}", landed.rect);
+        assert!(landed.guides.contains(&Guide { vertical: true, at: 12.0 }));
+        assert_eq!((landed.rect.w, landed.rect.h), (50.0, 30.0), "a move keeps the size");
+        // Far from everything: no snap and no guide.
+        let free = drag_rect(start, Grip::Move, [7.3, 9.1], &lines, SNAP_MM);
+        assert!(free.guides.is_empty(), "{:?}", free.guides);
+        assert_eq!(free.rect, RectMm::new(47.3, 49.1, 50.0, 30.0));
+    }
+
+    #[test]
+    fn a_resize_snaps_to_another_blocks_edge_and_never_turns_inside_out() {
+        let preset = PagePreset::default();
+        let other = RectMm::new(150.0, 20.0, 60.0, 80.0);
+        let lines = SnapLines::around(&preset, &[other]);
+        let start = RectMm::new(40.0, 20.0, 50.0, 30.0);
+        // The right edge dragged to 149.5 snaps to the other block, 150 -- not the middle of the sheet, 148.5.
+        let landed = drag_rect(start, Grip::E, [59.5, 0.0], &lines, SNAP_MM);
+        assert!((landed.rect.x + landed.rect.w - 150.0).abs() < 1e-4, "{:?}", landed.rect);
+        assert_eq!(landed.rect.x, 40.0, "the left edge stays");
+        // Dragged past its own left edge: held at the smallest size.
+        let squashed = drag_rect(start, Grip::E, [-200.0, 0.0], &lines, 0.0);
+        assert!((squashed.rect.w - MIN_MM).abs() < 1e-4);
+        let corner = drag_rect(start, Grip::NW, [5.0, 5.0], &lines, 0.0);
+        assert_eq!(corner.rect, RectMm::new(45.0, 25.0, 45.0, 25.0));
+    }
+
+    #[test]
+    fn blocks_are_added_moved_and_removed() {
+        let m = model(3);
+        let mut doc = create_from_steps(&m, Template::TwoPerPage);
+        let page = doc.pages[2].id;
+        let text = doc.add_block(page, BlockKind::Text { text: "Hello".into() }, RectMm::new(20.0, 150.0, 60.0, 10.0)).unwrap();
+        let arrow = doc.add_block(page, BlockKind::Arrow { from: [50.0, 40.0], to: [80.0, 90.0] }, RectMm::default()).unwrap();
+        assert_eq!(doc.page_of_block(text), Some(2));
+        assert_eq!(doc.pages[2].block(arrow).unwrap().rect, RectMm::new(50.0, 40.0, 30.0, 50.0), "an arrow is boxed by its ends");
+
+        assert!(doc.place_block(arrow, RectMm::new(60.0, 40.0, 30.0, 50.0)));
+        let BlockKind::Arrow { from, to } = doc.pages[2].block(arrow).unwrap().kind else { panic!() };
+        assert_eq!((from, to), ([60.0, 40.0], [90.0, 90.0]), "the ends go with the box");
+
+        assert!(doc.remove_block(text).is_some());
+        assert!(doc.page_of_block(text).is_none());
+        // Ids are never reused.
+        let again = doc.add_block(page, BlockKind::Shape, RectMm::new(10.0, 10.0, 1.0, 1.0)).unwrap();
+        assert_ne!(again, text);
+        assert_eq!(doc.pages[2].block(again).unwrap().rect.w, MIN_MM, "a box is never smaller than the least");
+    }
+
+    #[test]
+    fn document_styles_reach_text_at_the_old_size() {
+        let m = model(2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let page = doc.pages[2].id;
+        let note = doc.add_block(page, BlockKind::Callout { text: "Press".into() }, RectMm::new(20.0, 20.0, 40.0, 10.0)).unwrap();
+        let styles = DocStyles { text_pt: 14.0, ..doc.styles };
+        doc.set_styles(styles);
+        assert_eq!(doc.pages[2].block(note).unwrap().style.text_pt, 14.0);
+        // The cover title has its own size and keeps it.
+        let title = doc.pages[0].blocks.iter().find(|b| b.kind.text().is_some()).unwrap();
+        assert_eq!(title.style.text_pt, 28.0);
+    }
+}

@@ -82,6 +82,60 @@ impl LitorApp {
         self.manual_pick(page, block);
     }
 
+    /// INSTRUCTIONS: choose a tool, then put a block on the `page`th page as
+    /// a drag from `from` to `to` (millimetres) would; words are typed in.
+    pub fn headless_manual_put(
+        &mut self,
+        page: usize,
+        tool: crate::ui::instructions::PageTool,
+        from: [f32; 2],
+        to: [f32; 2],
+        words: Option<&str>,
+    ) {
+        self.manual_tool(tool);
+        let rect = litor_build::instructions::RectMm::new(
+            from[0].min(to[0]),
+            from[1].min(to[1]),
+            (from[0] - to[0]).abs(),
+            (from[1] - to[1]).abs(),
+        );
+        self.manual_put(page, tool, rect, from, to);
+        if let Some(words) = words {
+            self.manual_type(words);
+        }
+    }
+
+    /// Save the project to `path`, as Save As does after its dialog.
+    pub fn headless_save_to(&mut self, path: &Path) {
+        self.save_to(path);
+    }
+
+    /// INSTRUCTIONS: open Page setup.
+    pub fn headless_manual_setup(&mut self) {
+        self.manual_open_setup();
+    }
+
+    /// INSTRUCTIONS: open a picture's orbit view.
+    pub fn headless_manual_camera(&mut self, page: usize, block: usize) {
+        self.manual_open_camera(page, block);
+    }
+
+    /// INSTRUCTIONS: open the export dialog with its file going to `path`.
+    pub fn headless_manual_export(
+        &mut self,
+        path: &Path,
+        format: crate::ui::instructions_print::ExportFormat,
+        quality: crate::ui::instructions_print::Quality,
+        pages: Option<(usize, usize)>,
+    ) {
+        self.manual_export_to(path, format, quality, pages);
+    }
+
+    /// INSTRUCTIONS: run the export dialog's Export to the end.
+    pub fn headless_manual_export_run(&mut self) -> Result<std::path::PathBuf, String> {
+        self.manual_export_run()
+    }
+
     /// Move a step to another place in the build, as dragging it does.
     pub fn headless_move_step(&mut self, from: usize, to: usize) {
         if let Some(id) = self.workspace.model().steps().get(from).map(|s| s.id) {

@@ -101,6 +101,16 @@ impl UndoLog {
         }
         self.done.push(Entry::Side { label, key, state: Box::new(before) });
     }
+
+    /// Take the newest side entry off, as an undo would, and give back the
+    /// state it restores.
+    #[cfg(test)]
+    pub fn pop_done(&mut self) -> Option<SideState> {
+        match self.done.pop()? {
+            Entry::Side { state, .. } => Some(*state),
+            Entry::Model => None,
+        }
+    }
 }
 
 impl LitorApp {

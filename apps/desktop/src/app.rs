@@ -4409,7 +4409,7 @@ impl eframe::App for LitorApp {
         // INSTRUCTIONS' documents page is the whole centre: no docks, no
         // bottom panel, until a document is open.
         let docked = !(self.tab == Tab::Instructions && !self.manual_is_open());
-        if !playing && docked && self.settings.viewport.show_context {
+        if !playing && docked && self.settings.viewport.show_context && (self.tab != Tab::Instructions || self.manual_wants_left()) {
             let shown = egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes

@@ -28,7 +28,8 @@ use litor_desktop::app::shell::BottomTab;
 use litor_desktop::app::{LitorApp, Tab};
 use litor_desktop::ui::build::LeftTab;
 use litor_desktop::ui::inspector::Tab as DockTab;
-use litor_desktop::ui::instructions::{BarAction, DocsAction, Mode};
+use litor_desktop::ui::instructions::{BarAction, DocsAction, Mode, PageTool};
+use litor_desktop::ui::instructions_print::{ExportFormat, Quality};
 use litor_build::instructions::{DocumentId, Template};
 
 /// The window, in points.
@@ -141,6 +142,90 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        file: "instructions_objects.png",
+        setup: |app| {
+            objects(app);
+            // The arrow, selected: its two ends and its properties.
+            app.headless_manual_pick(OBJECTS_PAGE, Some(2));
+        },
+    },
+    Scenario {
+        file: "instructions_setup.png",
+        setup: |app| {
+            objects(app);
+            app.headless_manual_pick(OBJECTS_PAGE, Some(3));
+            app.headless_manual_setup();
+        },
+    },
+    Scenario {
+        file: "instructions_camera.png",
+        setup: |app| {
+            objects(app);
+            app.headless_manual_pick(OBJECTS_PAGE, Some(0));
+            app.headless_manual_camera(OBJECTS_PAGE, 0);
+        },
+    },
+    Scenario {
+        file: "instructions_preview.png",
+        setup: |app| {
+            objects(app);
+            app.headless_manual_bar(BarAction::Mode(Mode::Preview));
+            app.headless_manual_pick(OBJECTS_PAGE, None);
+        },
+    },
+    Scenario {
+        file: "instructions_export.png",
+        setup: |app| {
+            objects(app);
+            app.headless_manual_bar(BarAction::Mode(Mode::Preview));
+            app.headless_manual_pick(OBJECTS_PAGE, None);
+            let to = out_dir().join("exports").join("Gao Icarus - Full build.pdf");
+            app.headless_manual_export(&to, ExportFormat::Pdf, Quality::Print, None);
+        },
+    },
+    Scenario {
+        file: "instructions_exported.png",
+        setup: |app| {
+            objects(app);
+            app.headless_manual_bar(BarAction::Mode(Mode::Preview));
+            app.headless_manual_pick(OBJECTS_PAGE, None);
+            let dir = out_dir().join("exports");
+            // One page as PNG, then the whole manual as a PDF; the dialog
+            // left on the screen is the PDF's Done.
+            let png = dir.join("Gao Icarus - Full build pages");
+            app.headless_manual_export(&png, ExportFormat::Png, Quality::Print, Some((OBJECTS_PAGE + 1, OBJECTS_PAGE + 1)));
+            match app.headless_manual_export_run() {
+                Ok(path) => eprintln!("exported {}", path.display()),
+                Err(e) => eprintln!("PNG export failed: {e}"),
+            }
+            let pdf = dir.join("Gao Icarus - Full build.pdf");
+            app.headless_manual_export(&pdf, ExportFormat::Pdf, Quality::Print, None);
+            match app.headless_manual_export_run() {
+                Ok(path) => eprintln!("exported {}", path.display()),
+                Err(e) => eprintln!("PDF export failed: {e}"),
+            }
+        },
+    },
+    Scenario {
+        file: "instructions_frozen.png",
+        setup: |app| {
+            // Saved, a document made, then step 9 split and saved again: the
+            // document still shows rev 1, its pictures rebuilt from the log.
+            sample(app);
+            let dir = out_dir().join("frozen");
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+            let file = dir.join("Gao Icarus.litor");
+            app.headless_save_to(&file);
+            app.headless_command(Command::Mode(Tab::Instructions));
+            app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+            app.headless_split_step(8);
+            app.headless_save_to(&file);
+            app.headless_manual_bar(BarAction::Mode(Mode::Preview));
+            app.headless_manual_pick(OBJECTS_PAGE, None);
+        },
+    },
+    Scenario {
         file: "import.png",
         setup: |app| app.headless_preview_import(&workspace_root().join(IMPORT_SAMPLE)),
     },
@@ -148,6 +233,28 @@ const SCENARIOS: &[Scenario] = &[
 
 /// Which part the selection scenarios pick: one well inside the model.
 const SELECTED_PART: usize = 40;
+
+/// The page the page-object scenarios work on: two steps side by side.
+const OBJECTS_PAGE: usize = 7;
+
+/// Where the screens go, for the scenarios that write files.
+static OUT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn out_dir() -> PathBuf {
+    OUT.get().cloned().unwrap_or_else(|| PathBuf::from("screens"))
+}
+
+/// A manual with an arrow into a step's picture, a callout under it, and a
+/// text block too near the edge.
+fn objects(app: &mut LitorApp) {
+    sample(app);
+    app.headless_command(Command::Mode(Tab::Instructions));
+    app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+    app.headless_manual_pick(OBJECTS_PAGE, None);
+    app.headless_manual_put(OBJECTS_PAGE, PageTool::Arrow, [40.0, 76.0], [62.0, 112.0], None);
+    app.headless_manual_put(OBJECTS_PAGE, PageTool::Callout, [86.0, 166.0], [142.0, 177.0], Some("Press firmly until it clicks"));
+    app.headless_manual_put(OBJECTS_PAGE, PageTool::Text, [190.0, 188.0], [288.0, 197.0], Some("Turn the wing over"));
+}
 
 /// The sample model open in BUILD, with the guidance already seen.
 fn sample(app: &mut LitorApp) {
@@ -164,6 +271,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let out = PathBuf::from(args.next().unwrap_or_else(|| "screens".into()));
     let scale: f32 = args.next().and_then(|s| s.parse().ok()).unwrap_or(1.0);
     std::fs::create_dir_all(&out)?;
+    let _ = OUT.set(out.canonicalize().unwrap_or_else(|_| out.clone()));
 
     // Before any thread exists: environment changes are only sound then.
     let home = std::env::temp_dir().join(format!("litor-screens-{}", std::process::id()));

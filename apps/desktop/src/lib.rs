@@ -12,6 +12,7 @@ pub mod camera;
 pub mod diagnostics;
 pub mod icon;
 pub mod palettes;
+pub mod print;
 pub mod reference;
 pub mod selection;
 pub mod settings;

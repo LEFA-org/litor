@@ -22,6 +22,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use litor_model::{Model, PartId, StepId, SubmodelId};
 use serde::{Deserialize, Serialize};
 
+pub mod checks;
+pub mod objects;
+
+pub use checks::{Finding, Severity, Target};
+pub use objects::{Grip, Guide, Snapped};
+
 // ---------------------------------------------------------------------------
 // ids
 // ---------------------------------------------------------------------------
@@ -261,6 +267,10 @@ pub enum BlockKind {
     },
     /// An arrow from one point to another, in millimetres on the page.
     Arrow { from: [f32; 2], to: [f32; 2] },
+    /// A note in a tinted box: "Press firmly until it clicks".
+    Callout { text: String },
+    /// A plain box, to frame or group things on the page.
+    Shape,
 }
 
 impl BlockKind {
@@ -269,7 +279,7 @@ impl BlockKind {
         match self {
             Self::Step { step } => Some(*step),
             Self::PartsList { step } | Self::Image { step } => *step,
-            Self::Text { .. } | Self::Arrow { .. } => None,
+            Self::Text { .. } | Self::Arrow { .. } | Self::Callout { .. } | Self::Shape => None,
         }
     }
 
@@ -280,6 +290,16 @@ impl BlockKind {
             Self::PartsList { .. } => "Parts list",
             Self::Image { .. } => "Picture",
             Self::Arrow { .. } => "Arrow",
+            Self::Callout { .. } => "Callout",
+            Self::Shape => "Box",
+        }
+    }
+
+    /// The words it carries, for a block that carries words.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } | Self::Callout { text } => Some(text),
+            _ => None,
         }
     }
 }
@@ -332,11 +352,138 @@ pub struct BlockStyle {
     /// Text size, in points.
     #[serde(default = "twelve")]
     pub text_pt: f32,
+    /// An arrow: straight, or bowed to one side.
+    #[serde(default, skip_serializing_if = "ArrowCurve::is_straight")]
+    pub curve: ArrowCurve,
+    /// An arrow's line weight in points, when it is not the document's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_pt: Option<f32>,
+    /// An arrow's heads, when they are not the document's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<ArrowEnds>,
 }
 
 impl Default for BlockStyle {
     fn default() -> Self {
-        Self { show_number: true, show_parts: true, parts_at: CalloutAt::TopLeft, camera: None, text_pt: 12.0 }
+        Self {
+            show_number: true,
+            show_parts: true,
+            parts_at: CalloutAt::TopLeft,
+            camera: None,
+            text_pt: 12.0,
+            curve: ArrowCurve::Straight,
+            weight_pt: None,
+            ends: None,
+        }
+    }
+}
+
+/// An arrow's line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ArrowCurve {
+    #[default]
+    Straight,
+    /// Bowed to the left of the way it points, a fifth of its length.
+    Curved,
+}
+
+impl ArrowCurve {
+    pub const ALL: [Self; 2] = [Self::Straight, Self::Curved];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Straight => "Straight",
+            Self::Curved => "Curved",
+        }
+    }
+
+    fn is_straight(&self) -> bool {
+        *self == Self::Straight
+    }
+}
+
+/// Which ends of an arrow carry a head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ArrowEnds {
+    /// A line, no heads.
+    Plain,
+    /// A head where it points.
+    #[default]
+    End,
+    /// A head at both ends.
+    Both,
+}
+
+impl ArrowEnds {
+    pub const ALL: [Self; 3] = [Self::Plain, Self::End, Self::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Plain => "Plain line",
+            Self::End => "Plain to arrow",
+            Self::Both => "Arrow both ends",
+        }
+    }
+}
+
+/// How a callout's box is tinted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NoteTint {
+    /// Pale yellow, as a sticky note.
+    #[default]
+    Note,
+    /// The parts box's light grey.
+    Grey,
+}
+
+impl NoteTint {
+    pub const ALL: [Self; 2] = [Self::Note, Self::Grey];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Note => "Note",
+            Self::Grey => "Grey",
+        }
+    }
+}
+
+fn two() -> f32 {
+    2.0
+}
+
+fn three_quarters() -> f32 {
+    0.75
+}
+
+/// The document's styles: what text, arrows and boxes look like unless a
+/// block says otherwise. Changed once in Page setup, so every page matches.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DocStyles {
+    /// A text block's size, in points.
+    #[serde(default = "twelve")]
+    pub text_pt: f32,
+    /// An arrow's line weight, in points.
+    #[serde(default = "two")]
+    pub arrow_pt: f32,
+    #[serde(default)]
+    pub arrow_ends: ArrowEnds,
+    /// The edge of a box or a callout, in points.
+    #[serde(default = "three_quarters")]
+    pub box_pt: f32,
+    #[serde(default)]
+    pub note: NoteTint,
+}
+
+impl Default for DocStyles {
+    fn default() -> Self {
+        Self { text_pt: 12.0, arrow_pt: 2.0, arrow_ends: ArrowEnds::End, box_pt: 0.75, note: NoteTint::Note }
+    }
+}
+
+impl DocStyles {
+    /// An arrow's weight and heads: its own, or the document's.
+    pub fn arrow(&self, style: &BlockStyle) -> (f32, ArrowEnds) {
+        (style.weight_pt.unwrap_or(self.arrow_pt), style.ends.unwrap_or(self.arrow_ends))
     }
 }
 
@@ -441,6 +588,16 @@ impl Source {
     pub fn matches(&self, model: &Model) -> bool {
         let now = Self::of(model, self.revision);
         now.steps == self.steps
+    }
+
+    /// One number for the revision and every step's parts: what a picture
+    /// frozen at this source is filed under. Never 0.
+    pub fn fingerprint(&self) -> u64 {
+        let mut words = vec![self.revision];
+        for s in &self.steps {
+            words.extend([u64::from(s.id.0), u64::from(s.parts), s.digest]);
+        }
+        digest(&words).max(1)
     }
 }
 
@@ -547,6 +704,9 @@ pub struct InstructionDocument {
     /// When a PDF was last made from it, Unix seconds. Written by export.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exported: Option<u64>,
+    /// How text, arrows and boxes look unless a block says otherwise.
+    #[serde(default)]
+    pub styles: DocStyles,
 }
 
 impl InstructionDocument {
@@ -566,6 +726,7 @@ impl InstructionDocument {
             dim_earlier: true,
             highlight_new: true,
             exported: None,
+            styles: DocStyles::default(),
         };
         doc.sections = doc.derive_sections(model);
         let id = doc.page_id();
@@ -917,10 +1078,11 @@ impl InstructionDocument {
             for block in &mut page.blocks {
                 block.rect = block.rect.rescaled(from, to);
                 if let BlockKind::Arrow { from: a, to: b } = &mut block.kind {
-                    for p in [a, b] {
+                    for p in [&mut *a, &mut *b] {
                         let r = RectMm::new(p[0], p[1], 0.0, 0.0).rescaled(from, to);
                         *p = [r.x, r.y];
                     }
+                    block.rect = objects::arrow_rect(*a, *b);
                 }
             }
         }

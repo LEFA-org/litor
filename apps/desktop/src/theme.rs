@@ -105,6 +105,13 @@ pub mod paper {
     pub const PENDING: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf4);
     /// The ground a part's picture sits on inside the parts box.
     pub const PART_TILE: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3e);
+    /// A callout's box: a pale note.
+    pub const NOTE: Color32 = Color32::from_rgb(0xfd, 0xf3, 0xc7);
+    /// Its edge.
+    pub const NOTE_EDGE: Color32 = Color32::from_rgb(0xe9, 0xd8, 0x8f);
+    /// A light line on the page: a snap guide, the trim and the safe area in
+    /// Preview, a block being drawn out.
+    pub const GUIDE: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xaa);
 }
 
 // ---------------------------------------------------------------------------

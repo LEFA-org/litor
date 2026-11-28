@@ -1,64 +1,128 @@
-//! INSTRUCTIONS — the app side of `ui::instructions`.
+//! INSTRUCTIONS — the app side of `ui::instructions` and
+//! `ui::instructions_print`.
 //!
 //! A manual is a document made from the build's steps (IA V1.1). The steps
 //! stay the model's: reordering, splitting or merging them here goes through
 //! the same step edits BUILD uses, and Page Designer never edits the model at
 //! all — "Edit in BUILD" is the way there. The documents live in
 //! `LitorApp::manuals`, are saved with the project, and change through the
-//! side undo like poses do.
+//! side undo like poses do: every block added, moved, resized, restyled or
+//! deleted is one `manual_edit`.
 //!
 //! **A model change never rewrites a document.** A card says the model has
 //! moved on; Review changes says how, and only "Update document" brings the
-//! pages back in line.
+//! pages back in line. Until then a document's pictures keep showing the
+//! revision it was made from: that revision is rebuilt from the build log,
+//! and its pictures are kept as PNGs beside the log, filed under the
+//! document's source fingerprint. When the revision cannot be rebuilt (a
+//! model never saved, or changed before its first save) the pictures show
+//! the model as it is, and the document bar says so.
 //!
-//! The seams for the next part: `ui::instructions::BlockWhat` already draws
-//! text, arrows and pictures, so adding them is a toolbar and a drag;
-//! Preview and Export… are drawn greyed with their reason; the pictures here
-//! are made one a frame by `manual_pictures`, which is the place a PDF
-//! export would ask for them at print resolution.
+//! Export draws each page on the CPU (`print.rs`) with its pictures rendered
+//! offscreen at print resolution, a page a frame so the progress dialog
+//! keeps moving, and writes PNG files or a PDF. Nothing is uploaded.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use egui::{Align2, vec2};
 use litor_build::instructions::{
-    self as ins, BlockId, BlockKind, Change, DocumentId, InstructionDocument, PageId, PageLayout, RectMm, SectionId,
+    self as ins, BlockId, BlockKind, Change, DocumentId, Finding, InstructionDocument, PageId, PageLayout, PartsLine,
+    RectMm, SectionId, Target,
 };
-use litor_model::{PartId, StepId};
+use litor_model::{Model, PartId, StepId};
 
 use super::shell::BottomTab;
 use super::steps_panel::StepAction;
 use super::{LitorApp, Tab};
+use crate::print::{PagePainter, PdfWriter};
 use crate::theme;
 use crate::ui::instructions::{
-    self as view, BarAction, BlockAction, BlockWhat, CanvasAction, DocsAction, Mode, OutlineAction, Picture,
+    self as view, BarAction, BlockAction, BlockWhat, CanvasAction, DocsAction, Mode, OutlineAction, PageTool, Picture,
     ReviewAction, StepPropsAction,
+};
+use crate::ui::instructions_print::{
+    self as print_view, CameraAction, DoneAction, ExportAction, ExportFormat, ExportSettings, FailedAction, PageRange,
+    PageSetup, SetupAction, SpreadAction,
 };
 
 /// A page picture's resolution: pixels per millimetre of paper. About 76
-/// dpi — enough for the screen; a PDF would ask for more.
+/// dpi — enough for the screen; export asks for more.
 const PICTURE_PX_PER_MM: f32 = 3.0;
-/// The largest side of a page picture, in pixels.
+/// The largest side of a page picture on screen, in pixels.
 const PICTURE_MAX: f32 = 960.0;
-/// A step adding more than this is worth splitting.
-const BIG_STEP: usize = 60;
+/// The largest side of a picture in an export.
+const PRINT_PICTURE_MAX: f32 = 3200.0;
+/// A part's picture in an exported parts box, in pixels.
+const PRINT_PART: u32 = 160;
 /// The cover picture on a document's card.
 const COVER: (u32, u32) = (600, 340);
 /// How much an earlier step's parts are pushed back in Steps.
 const DIM: f32 = 0.55;
+/// A frozen picture is never out of date: it is of a revision, not of the
+/// model as it moves.
+const FROZEN: u64 = u64::MAX;
+/// The orbit view's picture, in pixels.
+const ORBIT_PX: (u32, u32) = (660, 450);
+/// A JPEG page's quality in a PDF.
+const JPEG_QUALITY: u8 = 90;
 
 /// Which picture: of the model through a step (or finished), from a view,
-/// at a size.
+/// at a size, of the live model (`source` 0) or of a document's source
+/// revision (its fingerprint).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PictureKey {
     step: Option<StepId>,
     camera: Option<[u32; 6]>,
     size: (u32, u32),
+    source: u64,
 }
 
 /// A picture made, and the model revision it was made at.
 struct Made {
     revision: u64,
     texture: egui::TextureHandle,
+}
+
+/// A picture's own camera being turned in the orbit view.
+struct CameraEdit {
+    block: BlockId,
+    subject: String,
+    step: Option<StepId>,
+    camera: crate::camera::OrbitCamera,
+    own: bool,
+    texture: Option<egui::TextureHandle>,
+    dirty: bool,
+}
+
+/// An export under way: the pages left, and what is written so far.
+struct ExportJob {
+    doc: DocumentId,
+    settings: ExportSettings,
+    /// The pages to write, by index, and how many are written.
+    pages: Vec<usize>,
+    done: usize,
+    painter: PagePainter,
+    /// Parts boxes' pictures, drawn once an export.
+    parts: HashMap<(PartId, u16), egui::ColorImage>,
+    pdf: Option<PdfWriter<std::io::BufWriter<std::fs::File>>>,
+    /// Where it is written while it is being written, and where it goes.
+    temp: PathBuf,
+    target: PathBuf,
+    started: Instant,
+}
+
+/// Where Export is.
+#[derive(Default)]
+enum ExportState {
+    #[default]
+    Closed,
+    Settings(ExportSettings),
+    Running(Box<ExportJob>),
+    Done { target: PathBuf, line: String },
+    Failed { title: String, reason: String, settings: ExportSettings },
 }
 
 /// INSTRUCTIONS' own state.
@@ -88,6 +152,22 @@ pub struct ManualView {
     /// A text block's own text, and its block.
     text: String,
     text_for: Option<BlockId>,
+    /// The tool the object toolbar has chosen.
+    tool: PageTool,
+    /// Words being edited on the page, and their block.
+    editing: Option<(BlockId, String)>,
+    /// Page setup, open over a document.
+    setup: Option<(DocumentId, PageSetup)>,
+    camera: Option<CameraEdit>,
+    /// Preview: a page on the spread shown, how far it is zoomed in (1 fits),
+    /// and whether the print guides are hidden.
+    spread: usize,
+    spread_zoom: f32,
+    no_guides: bool,
+    export: ExportState,
+    /// Source revisions rebuilt from the log, by fingerprint; `None` for one
+    /// that could not be.
+    frozen: HashMap<u64, Option<Arc<Model>>>,
 }
 
 impl ManualView {
@@ -97,6 +177,8 @@ impl ManualView {
         self.mode = mode;
         self.page = None;
         self.block = None;
+        self.editing = None;
+        self.tool = PageTool::Select;
     }
 }
 
@@ -108,6 +190,25 @@ pub fn dimmed(c: [f32; 4]) -> [f32; 4] {
 
 fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {
     c.map(|c| c.map(f32::to_bits))
+}
+
+/// What a block resolves to before its pictures are asked for: everything
+/// read from the model, nothing yet drawn.
+enum Want {
+    Step { number: usize, style: ins::BlockStyle, parts: Vec<PartsLine>, picture: RectMm, camera: Option<[f32; 6]>, step: StepId },
+    Image { step: Option<StepId>, camera: Option<[f32; 6]>, rect: RectMm },
+    PartsList(Vec<PartsLine>),
+    Ready(BlockWhat),
+}
+
+/// "Gao Icarus - Full build".
+fn file_stem(model: &str, doc: &str) -> String {
+    let clean = |s: &str| s.chars().map(|c| if matches!(c, '/' | ':' | '\\') { '-' } else { c }).collect::<String>();
+    format!("{} - {}", clean(model.trim()), clean(doc.trim()))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 impl LitorApp {
@@ -125,6 +226,11 @@ impl LitorApp {
     /// A document is open, rather than the documents page.
     pub(super) fn manual_is_open(&self) -> bool {
         self.manual_index().is_some()
+    }
+
+    /// Preview is showing, with its flip control in the bottom panel.
+    pub(super) fn manual_previewing(&self) -> bool {
+        self.tab == Tab::Instructions && self.manual_is_open() && self.manual.mode == Mode::Preview
     }
 
     /// Steps: what the step adds is marked.
@@ -268,12 +374,38 @@ impl LitorApp {
         (round(w), round(h))
     }
 
+    /// The revision a document's pictures are drawn from, when it is not the
+    /// model as it is: its fingerprint and the model rebuilt at it.
+    ///
+    /// A document in step with the model, or one made before the model was
+    /// ever saved, draws the live model. Otherwise its source revision is
+    /// rebuilt from the build log once, and kept only if its steps are what
+    /// the document was made from.
+    fn frozen_source(&mut self, doc: &InstructionDocument) -> Option<(u64, Arc<Model>)> {
+        if doc.source.revision == 0 || self.document.is_none() || doc.is_current(self.workspace.model()) {
+            return None;
+        }
+        let fp = doc.source.fingerprint();
+        if let Some(found) = self.manual.frozen.get(&fp) {
+            return found.clone().map(|m| (fp, m));
+        }
+        let rebuilt = self.rebuild_revision(doc.source.revision).ok().filter(|m| doc.source.matches(m)).map(Arc::new);
+        self.manual.frozen.insert(fp, rebuilt.clone());
+        rebuilt.map(|m| (fp, m))
+    }
+
+    /// Whether a document's pictures show the model as it is although its
+    /// steps have moved on: the note the document bar carries.
+    fn pictures_follow_model(&mut self, doc: &InstructionDocument) -> bool {
+        !doc.is_current(self.workspace.model()) && self.frozen_source(doc).is_none()
+    }
+
     /// A picture of the model through `step` (finished, with `None`), from
     /// a view or framed to fit. Asked for this frame; one that is out of date
     /// is shown until its new one is made.
-    fn manual_picture(&mut self, step: Option<StepId>, camera: Option<[f32; 6]>, size: (u32, u32), first: bool) -> Picture {
-        let key = PictureKey { step, camera: camera_bits(camera), size };
-        let revision = self.workspace.revision();
+    fn manual_picture(&mut self, step: Option<StepId>, camera: Option<[f32; 6]>, size: (u32, u32), source: u64, first: bool) -> Picture {
+        let key = PictureKey { step, camera: camera_bits(camera), size, source };
+        let revision = if source != 0 { FROZEN } else { self.workspace.revision() };
         let made = self.manual.pictures.get(&key);
         let fresh = made.is_some_and(|m| m.revision == revision);
         if !fresh && !self.manual.failed.contains(&(key, revision)) && !self.manual.wanted.contains(&key) {
@@ -289,13 +421,47 @@ impl LitorApp {
         }
     }
 
+    /// Where a frozen picture is kept: beside the build log, under the
+    /// source fingerprint.
+    fn picture_file(&self, key: PictureKey) -> Option<PathBuf> {
+        if key.source == 0 {
+            return None;
+        }
+        let dir = crate::storage::log_dir(self.document.as_ref()?)?;
+        let camera = key.camera.map_or(0, |c| {
+            c.iter().fold(0xcbf2_9ce4_u32, |h, v| (h ^ v).wrapping_mul(0x0100_0193))
+        });
+        let step = key.step.map_or_else(|| "model".to_owned(), |s| format!("step{}", s.0));
+        Some(dir.join("instructions").join(format!("{:016x}", key.source)).join(format!(
+            "{step}-{}x{}-{camera:08x}.png",
+            key.size.0, key.size.1
+        )))
+    }
+
+    /// A frozen picture read back from its file, if it was kept.
+    fn read_kept_picture(&self, key: PictureKey) -> Option<Vec<u8>> {
+        let path = self.picture_file(key)?;
+        let image = image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8();
+        (image.dimensions() == key.size).then(|| image.into_raw())
+    }
+
     /// Make the most wanted picture, one a frame, and ask for another frame
     /// while any are left.
     fn manual_pictures(&mut self, ctx: &egui::Context) {
         let wanted = std::mem::take(&mut self.manual.wanted);
         let Some(key) = wanted.first().copied() else { return };
-        let revision = self.workspace.revision();
-        match self.render_manual_picture(key) {
+        let revision = if key.source != 0 { FROZEN } else { self.workspace.revision() };
+        let pixels = self.read_kept_picture(key).or_else(|| {
+            let made = self.render_manual_picture(key)?;
+            if let Some(path) = self.picture_file(key)
+                && let Ok(png) = crate::ui::photo::encode_png(&made, key.size.0, key.size.1)
+            {
+                let _ = path.parent().map(std::fs::create_dir_all);
+                let _ = std::fs::write(path, png);
+            }
+            Some(made)
+        });
+        match pixels {
             Some(pixels) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied([key.size.0 as usize, key.size.1 as usize], &pixels);
                 let name = format!("litor.manual.{:?}.{}x{}", key.step.map(|s| s.0), key.size.0, key.size.1);
@@ -304,11 +470,12 @@ impl LitorApp {
                 // Pictures of a model that has moved on, at sizes no block
                 // has any more, are let go once there are many.
                 if self.manual.pictures.len() > 160 {
-                    self.manual.pictures.retain(|_, m| m.revision == revision);
+                    let now = self.workspace.revision();
+                    self.manual.pictures.retain(|_, m| m.revision == now || m.revision == FROZEN);
                 }
             }
             None => {
-                self.manual.failed.retain(|(_, at)| *at == revision);
+                self.manual.failed.retain(|(_, at)| *at == revision || *at == FROZEN);
                 self.manual.failed.insert((key, revision));
             }
         }
@@ -317,11 +484,19 @@ impl LitorApp {
         }
     }
 
-    /// Render one picture: the model as built through the step, unposed and
-    /// every part shown, cut out of its background.
-    fn render_manual_picture(&self, key: PictureKey) -> Option<Vec<u8>> {
-        let model = self.workspace.model();
-        let last = match key.step {
+    /// The model a picture is of: a document's source revision, or the
+    /// model as it is.
+    fn picture_model(&self, source: u64) -> Option<Arc<Model>> {
+        if source == 0 {
+            return None;
+        }
+        self.manual.frozen.get(&source).cloned().flatten()
+    }
+
+    /// The parts built through a step (or all of them), grouped for the
+    /// renderer, and their bounds.
+    fn picture_subject(&self, model: &Model, step: Option<StepId>) -> Option<crate::ui::photo::Subject> {
+        let last = match step {
             Some(step) => Some(model.step_index(step)?),
             None => None,
         };
@@ -342,24 +517,63 @@ impl LitorApp {
                     .with_material(litor_render::material_of(colour.material)),
             );
         }
-        let bounds = bounds?;
+        Some((grouped, Some(bounds?)))
+    }
+
+    /// The camera a picture is taken from: the saved view, or framed on what
+    /// it shows.
+    fn picture_camera(scene: &litor_photo::Scene, camera: Option<[f32; 6]>, bounds: litor_model::Aabb, aspect: f32) -> crate::camera::OrbitCamera {
+        let mut orbit = crate::camera::OrbitCamera { fov_y: scene.lens.vertical_fov(), ..Default::default() };
+        match camera {
+            Some(c) => {
+                orbit.target = glam::Vec3::new(c[0], c[1], c[2]);
+                orbit.yaw = c[3];
+                orbit.pitch = c[4];
+                orbit.distance = c[5];
+            }
+            None => orbit.frame(glam::Vec3::from(bounds.min), glam::Vec3::from(bounds.max), aspect),
+        }
+        orbit
+    }
+
+    /// Render one picture: the model as built through the step, unposed and
+    /// every part shown, cut out of its background.
+    fn render_manual_picture(&self, key: PictureKey) -> Option<Vec<u8>> {
+        let frozen = self.picture_model(key.source);
+        if key.source != 0 && frozen.is_none() {
+            return None;
+        }
+        let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
+        let subject = self.picture_subject(model, key.step)?;
+        let bounds = subject.1?;
         let mut scene = litor_photo::Scene::default();
         // Cut out, so the picture is printed on the page's own white.
         scene.backdrop = litor_photo::Backdrop::Transparent;
-        let mut camera = crate::camera::OrbitCamera { fov_y: scene.lens.vertical_fov(), ..Default::default() };
-        match key.camera {
-            Some(bits) => {
-                let c = bits.map(f32::from_bits);
-                camera.target = glam::Vec3::new(c[0], c[1], c[2]);
-                camera.yaw = c[3];
-                camera.pitch = c[4];
-                camera.distance = c[5];
-            }
-            None => {
-                let aspect = key.size.0 as f32 / key.size.1.max(1) as f32;
-                camera.frame(glam::Vec3::from(bounds.min), glam::Vec3::from(bounds.max), aspect);
-            }
-        }
+        let aspect = key.size.0 as f32 / key.size.1.max(1) as f32;
+        let camera = Self::picture_camera(&scene, key.camera.map(|b| b.map(f32::from_bits)), bounds, aspect);
+        crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &camera, key.size, None).ok()
+    }
+
+    /// One part in its colour, for an exported parts box.
+    fn render_part_picture(&self, part: PartId, colour: u16) -> Option<Vec<u8>> {
+        let extent = self.catalog.size(part).extent();
+        let inst = litor_model::PartInstance::on_grid(
+            litor_model::PartInstanceId(0),
+            part,
+            colour,
+            litor_model::Pos::new(0, 0, 0),
+            litor_model::Orientation::IDENTITY,
+            StepId::FIRST,
+        );
+        let c = self.catalog.color(colour);
+        let grouped = HashMap::from([(
+            part,
+            vec![litor_render::Instance::new(inst.model_matrix(extent), c.linear(), 0).with_material(litor_render::material_of(c.material))],
+        )]);
+        let bounds = inst.aabb(extent);
+        let mut scene = litor_photo::Scene::default();
+        scene.backdrop = litor_photo::Backdrop::Transparent;
+        let camera = Self::picture_camera(&scene, None, bounds, 1.0);
         crate::ui::photo::render_photo(
             &self.device,
             &self.queue,
@@ -367,7 +581,7 @@ impl LitorApp {
             &(grouped, Some(bounds)),
             &scene,
             &camera,
-            key.size,
+            (PRINT_PART, PRINT_PART),
             None,
         )
         .ok()
@@ -382,42 +596,100 @@ impl LitorApp {
         texture
     }
 
-    fn callout(&mut self, step: Option<StepId>) -> view::Callout {
-        let lines = ins::parts_list(self.workspace.model(), step);
-        lines.into_iter().map(|l| (self.part_picture(l.part), l.count)).collect()
+    /// A page read against a model: everything but its pictures.
+    fn plan_sheet(&self, doc: &InstructionDocument, index: usize, model: &Model) -> Vec<(BlockId, RectMm, Want)> {
+        let page = &doc.pages[index];
+        let editing = self.manual.editing.as_ref().map(|(id, _)| *id);
+        page.blocks
+            .iter()
+            .map(|block| {
+                let want = match &block.kind {
+                    BlockKind::Step { step } => match model.step_index(*step) {
+                        None => Want::Ready(BlockWhat::Missing),
+                        Some(i) => {
+                            let parts = ins::parts_list(model, Some(*step));
+                            let layout = view::step_layout(block.rect, &block.style, i + 1, parts.len());
+                            let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
+                            Want::Step { number: i + 1, style: block.style, parts, picture: layout.picture, camera, step: *step }
+                        }
+                    },
+                    BlockKind::Text { text } => Want::Ready(BlockWhat::Text {
+                        text: if editing == Some(block.id) { String::new() } else { text.clone() },
+                        pt: block.style.text_pt,
+                    }),
+                    BlockKind::Callout { text } => Want::Ready(BlockWhat::Callout {
+                        text: if editing == Some(block.id) { String::new() } else { text.clone() },
+                        pt: block.style.text_pt,
+                    }),
+                    BlockKind::PartsList { step } => Want::PartsList(ins::parts_list(model, *step)),
+                    BlockKind::Image { step } => {
+                        if step.is_some_and(|s| model.step_index(s).is_none()) {
+                            Want::Ready(BlockWhat::Missing)
+                        } else {
+                            let camera = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
+                            Want::Image { step: *step, camera, rect: block.rect }
+                        }
+                    }
+                    BlockKind::Arrow { from, to } => {
+                        let (weight_pt, ends) = doc.styles.arrow(&block.style);
+                        Want::Ready(BlockWhat::Arrow { from: *from, to: *to, curve: block.style.curve, weight_pt, ends })
+                    }
+                    BlockKind::Shape => Want::Ready(BlockWhat::Shape),
+                };
+                (block.id, block.rect, want)
+            })
+            .collect()
     }
 
-    /// A page, resolved against the model: numbers, parts and pictures.
-    fn sheet_view(&mut self, doc: &InstructionDocument, index: usize, first: bool) -> view::SheetView {
-        let page = &doc.pages[index];
+    /// A planned page made into a sheet, its pictures and parts asked of
+    /// `picture` and `part`.
+    fn sheet_from_plan(
+        &mut self,
+        doc: &InstructionDocument,
+        index: usize,
+        plan: Vec<(BlockId, RectMm, Want)>,
+        picture: &mut dyn FnMut(&mut Self, Option<StepId>, Option<[f32; 6]>, RectMm) -> Picture,
+        part: &mut dyn FnMut(&mut Self, PartsLine) -> Option<egui::TextureId>,
+    ) -> view::SheetView {
         let mut blocks = Vec::new();
-        for block in &page.blocks {
-            let what = match &block.kind {
-                BlockKind::Step { step } => match self.step_number(*step) {
-                    None => BlockWhat::Missing,
-                    Some(number) => {
-                        let parts = self.callout(Some(*step));
-                        let layout = view::step_layout(block.rect, &block.style, number, parts.len());
-                        let camera = block.style.camera.or_else(|| self.workspace.model().step(*step).and_then(|s| s.camera));
-                        let picture = self.manual_picture(Some(*step), camera, Self::picture_size(layout.picture), first);
-                        BlockWhat::Step { number, style: block.style, parts, picture }
-                    }
-                },
-                BlockKind::Text { text } => BlockWhat::Text { text: text.clone(), pt: block.style.text_pt },
-                BlockKind::PartsList { step } => BlockWhat::PartsList { parts: self.callout(*step) },
-                BlockKind::Image { step } => {
-                    if step.is_some_and(|s| self.step_number(s).is_none()) {
-                        BlockWhat::Missing
-                    } else {
-                        let picture = self.manual_picture(*step, block.style.camera, Self::picture_size(block.rect), first);
-                        BlockWhat::Image { picture }
-                    }
+        for (id, rect, want) in plan {
+            let what = match want {
+                Want::Ready(what) => what,
+                Want::Step { number, style, parts, picture: area, camera, step } => {
+                    let parts = parts.into_iter().map(|l| (part(self, l), l.count)).collect();
+                    let picture = picture(self, Some(step), camera, area);
+                    BlockWhat::Step { number, style, parts, picture }
                 }
-                BlockKind::Arrow { from, to } => BlockWhat::Arrow { from: *from, to: *to },
+                Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect) },
+                Want::PartsList(lines) => BlockWhat::PartsList { parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect() },
             };
-            blocks.push(view::BlockView { id: block.id, rect: block.rect, what });
+            blocks.push(view::BlockView { id, rect, what });
         }
-        view::SheetView { size_mm: doc.preset.dimensions_mm(), number: index + 1, blocks }
+        view::SheetView {
+            size_mm: doc.preset.dimensions_mm(),
+            number: index + 1,
+            blocks,
+            safe: doc.safe_area(),
+            styles: doc.styles,
+        }
+    }
+
+    /// A page, resolved for the screen: numbers, parts and pictures, from
+    /// the document's source revision while it is kept.
+    fn sheet_view(&mut self, doc: &InstructionDocument, index: usize, first: bool) -> view::SheetView {
+        let frozen = self.frozen_source(doc);
+        let source = frozen.as_ref().map_or(0, |(fp, _)| *fp);
+        let plan = {
+            let model: &Model = frozen.as_ref().map_or(self.workspace.model(), |(_, m)| m);
+            self.plan_sheet(doc, index, model)
+        };
+        self.sheet_from_plan(
+            doc,
+            index,
+            plan,
+            &mut |app, step, camera, rect| app.manual_picture(step, camera, Self::picture_size(rect), source, first),
+            &mut |app, line| app.part_picture(line.part),
+        )
     }
 
     /// "Cover", "Parts list", "Steps 8-9", "Step 10".
@@ -451,8 +723,8 @@ impl LitorApp {
 
     // -- the centre ------------------------------------------------------------
 
-    /// The centre: the documents page, or the document bar over Steps' model
-    /// or Pages' sheet.
+    /// The centre: the documents page, or the document bar over Steps' model,
+    /// Pages' sheet or Preview's spread.
     pub(super) fn manual_centre(&mut self, ui: &mut egui::Ui) {
         ui.painter().rect_filled(ui.max_rect(), 0, theme::CANVAS);
         if self.manual.open.is_some() && !self.manual_is_open() {
@@ -467,6 +739,7 @@ impl LitorApp {
         let Some(doc) = self.manual_doc().cloned() else { return };
         let title = format!("{} · {}", self.model_name(), doc.title);
         let meta = view::meta(&doc.language, doc.page_count(), doc.source.revision, Some(!self.is_dirty()));
+        let note = self.pictures_follow_model(&doc).then_some(view::CURRENT_MODEL_NOTE);
         let bar = view::Bar {
             title: &title,
             meta: &meta,
@@ -474,13 +747,16 @@ impl LitorApp {
             template: doc.template,
             preset: doc.preset,
             zoom: (self.manual.mode == Mode::Pages).then_some(self.manual.zoom).flatten(),
+            guides: !self.manual.no_guides,
+            note,
         };
         if let Some(action) = view::doc_bar(ui, &bar) {
             self.bar_action(action);
         }
         match self.manual.mode {
-            Mode::Steps | Mode::Preview => self.manual_steps_centre(ui),
+            Mode::Steps => self.manual_steps_centre(ui),
             Mode::Pages => self.manual_pages_centre(ui, &doc),
+            Mode::Preview => self.manual_preview_centre(ui, &doc),
         }
         if self.thumbnails.process(&self.device, &self.queue, &self.catalog) {
             ui.ctx().request_repaint();
@@ -493,15 +769,18 @@ impl LitorApp {
             BarAction::Back => {
                 self.manual.open = None;
                 self.manual.block = None;
+                self.manual.editing = None;
             }
             BarAction::Mode(mode) => {
+                self.manual.editing = None;
+                let page = self.manual_doc().and_then(|d| self.current_page(d));
+                if mode == Mode::Preview {
+                    self.manual.spread = page.unwrap_or(0);
+                }
                 self.manual.mode = mode;
                 if mode == Mode::Steps {
                     // The step of the page being looked at.
-                    let step = self
-                        .manual_doc()
-                        .and_then(|d| self.current_page(d).map(|i| &d.pages[i]))
-                        .and_then(|p| p.steps().next());
+                    let step = self.manual_doc().and_then(|d| page.map(|i| &d.pages[i])).and_then(|p| p.steps().next());
                     if let Some(step) = step {
                         self.manual_go_to_step(step);
                     }
@@ -518,6 +797,8 @@ impl LitorApp {
                 self.manual_edit("Change page size", 0, |doc, model| doc.set_preset(model, preset));
                 self.status = format!("Pages on {}.", preset.label());
             }
+            BarAction::Export => self.open_manual_export(),
+            BarAction::Guides(on) => self.manual.no_guides = !on,
         }
     }
 
@@ -526,6 +807,8 @@ impl LitorApp {
         view::documents_bar(ui, self.manuals.len());
         let model = self.workspace.model();
         let needs_steps = (model.steps().len() < 2).then_some(model.len());
+        let now = now_secs();
+        let offset = super::import_flow::utc_offset();
         let cards: Vec<view::DocCard> = self
             .manuals
             .clone()
@@ -543,14 +826,17 @@ impl LitorApp {
                         .sum();
                     view::stale_line(self.doc_revision_saved, doc.source.revision, changed as usize)
                 });
-                let cover = match self.manual_picture(None, None, COVER, false) {
+                let cover = match self.manual_picture(None, None, COVER, 0, false) {
                     Picture::Ready(texture, size) => Some((texture, size)),
                     Picture::Pending => None,
                 };
                 view::DocCard {
                     id: doc.id,
                     title: doc.title.clone(),
-                    tag: if doc.exported.is_some() { "Exported".into() } else { "Draft".into() },
+                    tag: match doc.exported {
+                        Some(at) => format!("PDF exported {}", crate::ui::history::when(now, at, offset)),
+                        None => "Draft".into(),
+                    },
                     meta: view::meta(&doc.language, doc.page_count(), doc.source.revision, None),
                     stale,
                     cover,
@@ -593,19 +879,194 @@ impl LitorApp {
             .show(ui.ctx(), |ui| view::chip(ui, &text));
     }
 
-    /// INS-06's centre: the page on the canvas.
+    /// INS-06 and INS-07's centre: the page on the canvas, and the object
+    /// toolbar over it.
     fn manual_pages_centre(&mut self, ui: &mut egui::Ui, doc: &InstructionDocument) {
         let Some(index) = self.current_page(doc) else {
             crate::ui::empty_note(ui, "This document has no pages.");
             return;
         };
+        let area = ui.available_rect_before_wrap();
         let sheet = self.sheet_view(doc, index, true);
         let selected = self.manual.block.filter(|b| doc.pages[index].block(*b).is_some());
-        let (action, zoom) = view::canvas(ui, &sheet, selected);
+        let tool = self.manual.tool;
+        let mut editing = self.manual.editing.take();
+        let editing_in = editing.as_mut().filter(|(id, _)| doc.pages[index].block(*id).is_some()).map(|(id, text)| (*id, text));
+        let (action, zoom) = view::canvas(ui, view::CanvasIn { sheet: &sheet, selected, tool, editing: editing_in });
+        self.manual.editing = editing;
         self.manual.zoom = Some(zoom);
-        if let Some(CanvasAction::Select(block)) = action {
-            self.manual.block = block;
-            self.manual.page = Some(doc.pages[index].id);
+        let page = doc.pages[index].id;
+        if let Some(action) = action {
+            self.canvas_action(page, action);
+        }
+        // The toolbar floats over the top of the canvas, clear of the sheet.
+        let picked = egui::Area::new(egui::Id::unique("litor.manual.objects"))
+            .pivot(Align2::CENTER_TOP)
+            .fixed_pos(area.center_top() + vec2(0.0, theme::space::XL))
+            .order(egui::Order::Middle)
+            .show(ui.ctx(), |ui| view::object_toolbar(ui, self.manual.tool, &[]))
+            .inner;
+        if let Some(tool) = picked {
+            self.manual.tool = tool;
+            self.manual.editing = None;
+        }
+    }
+
+    /// What the page's canvas asked for, done to the open document.
+    fn canvas_action(&mut self, page: PageId, action: CanvasAction) {
+        match action {
+            CanvasAction::Select(block) => {
+                self.commit_editing();
+                self.manual.block = block;
+                self.manual.page = Some(page);
+            }
+            CanvasAction::Add(new) => self.add_block(page, new),
+            CanvasAction::Place { id, rect, drag } => {
+                self.manual.block = Some(id);
+                self.manual_edit("Move block", drag.wrapping_mul(31).wrapping_add(u64::from(id.0)) | 1, |doc, _| {
+                    doc.place_block(id, rect);
+                });
+            }
+            CanvasAction::Arrow { id, from, to, drag } => {
+                self.manual.block = Some(id);
+                self.manual_edit("Move arrow", drag.wrapping_mul(31).wrapping_add(u64::from(id.0)) | 1, |doc, _| {
+                    doc.set_arrow(id, from, to);
+                });
+            }
+            CanvasAction::Delete(id) => self.delete_block(id),
+            CanvasAction::EditText(id) => {
+                let text = self
+                    .manual_doc()
+                    .and_then(|d| d.pages.iter().find_map(|p| p.block(id)))
+                    .and_then(|b| b.kind.text().map(str::to_owned));
+                if let Some(text) = text {
+                    self.manual.block = Some(id);
+                    self.manual.editing = Some((id, text));
+                }
+            }
+            CanvasAction::TextDone => self.commit_editing(),
+        }
+    }
+
+    /// Keep the words edited on the page, as one change.
+    fn commit_editing(&mut self) {
+        let Some((id, text)) = self.manual.editing.take() else { return };
+        let same = self
+            .manual_doc()
+            .and_then(|d| d.pages.iter().find_map(|p| p.block(id)))
+            .is_some_and(|b| b.kind.text() == Some(text.as_str()));
+        if same {
+            return;
+        }
+        self.manual_edit("Text", 0, |doc, _| {
+            if let Some(block) = doc.block_mut(id)
+                && let BlockKind::Text { text: t } | BlockKind::Callout { text: t } = &mut block.kind
+            {
+                *t = text;
+            }
+        });
+        self.manual.text_for = None;
+    }
+
+    /// A block put down by the object toolbar's tool, selected, the tool
+    /// back to Select; words are edited straight away.
+    fn add_block(&mut self, page: PageId, new: view::NewBlock) {
+        let Some(doc) = self.manual_doc() else { return };
+        let step = doc.page(page).and_then(|p| p.steps().next());
+        let kind = match new.tool {
+            PageTool::Select => return,
+            PageTool::Text => BlockKind::Text { text: "Text".into() },
+            PageTool::Callout => BlockKind::Callout { text: "Note".into() },
+            PageTool::Arrow => BlockKind::Arrow { from: new.from, to: new.to },
+            PageTool::Image => BlockKind::Image { step },
+            PageTool::Shape => BlockKind::Shape,
+        };
+        let words = kind.text().map(str::to_owned);
+        let mut made = None;
+        self.manual_edit("Add block", 0, |doc, _| made = doc.add_block(page, kind, new.rect));
+        if let Some(id) = made {
+            self.manual.block = Some(id);
+            self.manual.page = Some(page);
+            self.manual.tool = PageTool::Select;
+            if let Some(text) = words {
+                self.manual.editing = Some((id, text));
+            }
+            self.status = format!("{} added · Del takes it off.", new.tool.label());
+        }
+    }
+
+    fn delete_block(&mut self, id: BlockId) {
+        self.manual.editing = None;
+        let mut gone = None;
+        self.manual_edit("Delete block", 0, |doc, _| gone = doc.remove_block(id));
+        if let Some(block) = gone {
+            self.manual.block = None;
+            self.status = format!("{} deleted · Cmd+Z brings it back.", block.kind.label());
+        }
+    }
+
+    /// INS-08's centre: the spread as it prints.
+    fn manual_preview_centre(&mut self, ui: &mut egui::Ui, doc: &InstructionDocument) {
+        let count = doc.page_count();
+        self.manual.spread = self.manual.spread.min(count.saturating_sub(1));
+        let (left, right) = print_view::spread_of(self.manual.spread, count);
+        let left_sheet = left.map(|i| self.sheet_view(doc, i, true));
+        let right_sheet = right.map(|i| self.sheet_view(doc, i, true));
+        // Blocks near the edge, flagged where they are.
+        let found = doc.checks(self.workspace.model(), true);
+        let flags: Vec<print_view::EdgeFlag> = found
+            .iter()
+            .filter_map(|f| match f.target {
+                Some(Target::Block { page, block }) if f.severity == ins::Severity::LookAt => {
+                    let index = doc.pages.iter().position(|p| p.id == page)?;
+                    let side = if Some(index) == left { 0 } else if Some(index) == right { 1 } else { return None };
+                    let rect = doc.pages[index].block(block)?.rect;
+                    Some(print_view::EdgeFlag { side, rect, text: "Near the edge" })
+                }
+                _ => None,
+            })
+            .collect();
+        let zoom = if self.manual.spread_zoom < 1.0 { 1.0 } else { self.manual.spread_zoom };
+        let spread = print_view::Spread {
+            left: left_sheet.as_ref(),
+            right: right_sheet.as_ref(),
+            guides: !self.manual.no_guides,
+            zoom,
+            flags: &flags,
+            credit: "",
+        };
+        if let Some(action) = print_view::spread(ui, &spread) {
+            self.spread_action(action);
+        }
+    }
+
+    fn spread_action(&mut self, action: SpreadAction) {
+        let Some(count) = self.manual_doc().map(InstructionDocument::page_count) else { return };
+        match action {
+            SpreadAction::Previous => self.manual.spread = print_view::flip(self.manual.spread, count, false),
+            SpreadAction::Next => self.manual.spread = print_view::flip(self.manual.spread, count, true),
+            SpreadAction::Zoom(z) => self.manual.spread_zoom = z,
+        }
+    }
+
+    /// The bottom panel's flip control in Preview, at the right of its tab
+    /// row.
+    pub(super) fn manual_flip_bar(&mut self, ui: &mut egui::Ui, row: egui::Rect) {
+        let Some(count) = self.manual_doc().map(InstructionDocument::page_count) else { return };
+        let right = row.right() - theme::space::MD * 2.0 - theme::metric::ROW;
+        let rect = egui::Rect::from_min_max(egui::pos2(right - 260.0, row.top()), egui::pos2(right, row.top() + super::shell::TAB_ROW));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("litor.manual.flip")
+                .max_rect(rect)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let (l, r) = print_view::spread_of(self.manual.spread, count);
+        let label = print_view::spread_label(self.manual.spread, count);
+        let can_back = l.or(r).is_some_and(|i| i > 0);
+        let can_on = r.or(l).is_some_and(|i| i + 1 < count);
+        if let Some(action) = print_view::flip_bar(&mut child, &label, can_back, can_on) {
+            self.spread_action(action);
         }
     }
 
@@ -616,6 +1077,11 @@ impl LitorApp {
             Mode::Steps | Mode::Preview => self.manual_outline(ui),
             Mode::Pages => self.manual_page_list(ui),
         }
+    }
+
+    /// Whether the left dock is shown: Preview is the pages and the checks.
+    pub(super) fn manual_wants_left(&self) -> bool {
+        !(self.manual_is_open() && self.manual.mode == Mode::Preview)
     }
 
     fn manual_outline(&mut self, ui: &mut egui::Ui) {
@@ -753,6 +1219,7 @@ impl LitorApp {
             }
         }
         if let Some(id) = view::page_list(ui, doc.page_count(), &groups) {
+            self.commit_editing();
             self.manual.page = Some(id);
             self.manual.block = None;
         }
@@ -762,8 +1229,9 @@ impl LitorApp {
 
     pub(super) fn manual_right(&mut self, ui: &mut egui::Ui) {
         match self.manual.mode {
-            Mode::Steps | Mode::Preview => self.manual_step_props(ui),
+            Mode::Steps => self.manual_step_props(ui),
             Mode::Pages => self.manual_block_props(ui),
+            Mode::Preview => self.manual_checks_dock(ui),
         }
     }
 
@@ -850,19 +1318,21 @@ impl LitorApp {
                 }
                 PageLayout::Blank => "A page of your own".to_owned(),
             };
-            view::page_props(ui, &format!("Page {caption}"), &layout, page.blocks.len());
+            if view::page_props(ui, &format!("Page {caption}"), &layout, page.blocks.len()) {
+                self.open_page_setup();
+            }
             return;
         };
         let (width, _) = doc.preset.dimensions_mm();
         let middle = block.rect.x + block.rect.w / 2.0;
         let place = if block.rect.w > width * 0.6 {
-            "whole page"
+            "whole page".to_owned()
         } else if middle < width / 3.0 {
-            "left"
+            "left".to_owned()
         } else if middle > width * 2.0 / 3.0 {
-            "right"
+            "right".to_owned()
         } else {
-            "middle"
+            "middle".to_owned()
         };
         let model = self.workspace.model();
         let steps: Vec<(StepId, String)> = model
@@ -875,16 +1345,42 @@ impl LitorApp {
             let i = model.step_index(s)?;
             Some((s, view::step_title(i + 1, &model.steps()[i].name)))
         });
-        let view_saved = block.style.camera.is_some()
-            || block.kind.step().and_then(|s| model.step(s)).is_some_and(|s| s.camera.is_some());
-        let is_step = matches!(block.kind, BlockKind::Step { .. });
-        if let BlockKind::Text { text } = &block.kind
+        let step_view = block.kind.step().and_then(|s| model.step(s)).is_some_and(|s| s.camera.is_some());
+        let own_view = block.style.camera.is_some();
+        let view_words = if own_view {
+            "Own view"
+        } else if step_view {
+            "Step view"
+        } else {
+            "Framed to fit"
+        };
+        let place = match &block.kind {
+            BlockKind::Arrow { to, .. } => page
+                .blocks
+                .iter()
+                .filter(|b| matches!(b.kind, BlockKind::Step { .. }))
+                .find(|b| to[0] >= b.rect.x && to[0] <= b.rect.x + b.rect.w && to[1] >= b.rect.y && to[1] <= b.rect.y + b.rect.h)
+                .and_then(|b| b.kind.step())
+                .and_then(|s| self.step_number(s))
+                .map_or(place, |n| format!("points at step {n}")),
+            _ => place,
+        };
+        if let Some(text) = block.kind.text()
             && self.manual.text_for != Some(block.id)
         {
             self.manual.text_for = Some(block.id);
-            self.manual.text = text.clone();
+            self.manual.text = text.to_owned();
         }
-        let is_text = matches!(block.kind, BlockKind::Text { .. });
+        let is_step = matches!(block.kind, BlockKind::Step { .. });
+        let has_words = block.kind.text().is_some();
+        let arrow = matches!(block.kind, BlockKind::Arrow { .. }).then(|| {
+            let (weight_pt, ends) = doc.styles.arrow(&block.style);
+            view::ArrowProps { curve: block.style.curve, weight_pt, ends }
+        });
+        let image = match block.kind {
+            BlockKind::Image { step } => Some(step),
+            _ => None,
+        };
         let mut text = std::mem::take(&mut self.manual.text);
         let action = view::block_props(
             ui,
@@ -893,12 +1389,16 @@ impl LitorApp {
                 place: format!("Page {} · {place}", index + 1),
                 step: if is_step { step.clone() } else { None },
                 steps: &steps,
-                view_saved,
+                view: view_words,
+                own_view,
                 show_parts: block.style.show_parts,
                 show_number: block.style.show_number,
                 parts_at: block.style.parts_at,
                 size_mm: (block.rect.w, block.rect.h),
-                text: is_text.then_some(&mut text),
+                text: has_words.then_some(&mut text),
+                text_pt: has_words.then_some(block.style.text_pt),
+                arrow,
+                image,
             },
         );
         self.manual.text = text;
@@ -913,37 +1413,522 @@ impl LitorApp {
         };
         match action {
             Some(BlockAction::Step(step)) => edit(self, "Change step", &|b| b.kind = BlockKind::Step { step }),
-            Some(BlockAction::AdjustCamera) => {
-                if let Some((step, _)) = step {
-                    self.manual.mode = Mode::Steps;
-                    self.manual_go_to_step(step);
-                    self.uploaded = None;
-                    self.status = "Turn the model, then Camera > Save this view.".into();
-                }
+            Some(BlockAction::AdjustCamera) => self.open_camera(id),
+            Some(BlockAction::ResetCamera) => {
+                edit(self, "Picture camera", &|b| b.style.camera = None);
+                self.status = "The picture uses the step's view again.".into();
             }
             Some(BlockAction::ShowParts(on)) => edit(self, "Parts box", &|b| b.style.show_parts = on),
             Some(BlockAction::ShowNumber(on)) => edit(self, "Step number", &|b| b.style.show_number = on),
             Some(BlockAction::PartsAt(at)) => edit(self, "Parts box", &|b| b.style.parts_at = at),
-            Some(BlockAction::Size(w, h)) => edit(self, "Block size", &|b| {
-                b.rect.w = w;
-                b.rect.h = h;
-            }),
+            Some(BlockAction::Size(w, h)) => {
+                let rect = RectMm { w, h, ..block.rect };
+                self.manual_edit("Block size", key, |doc, _| {
+                    doc.place_block(id, rect);
+                });
+            }
             Some(BlockAction::Text) => {
                 let text = self.manual.text.clone();
                 edit(self, "Text", &|b| {
-                    if let BlockKind::Text { text: t } = &mut b.kind {
+                    if let BlockKind::Text { text: t } | BlockKind::Callout { text: t } = &mut b.kind {
                         t.clone_from(&text);
                     }
                 });
             }
+            Some(BlockAction::TextSize(pt)) => edit(self, "Text size", &|b| b.style.text_pt = pt),
+            Some(BlockAction::Curve(curve)) => edit(self, "Arrow shape", &|b| b.style.curve = curve),
+            Some(BlockAction::Weight(w)) => edit(self, "Arrow weight", &|b| b.style.weight_pt = Some(w)),
+            Some(BlockAction::Ends(e)) => edit(self, "Arrow ends", &|b| b.style.ends = Some(e)),
+            Some(BlockAction::ImageStep(step)) => edit(self, "Picture", &|b| b.kind = BlockKind::Image { step }),
+            Some(BlockAction::Delete) => self.delete_block(id),
+            Some(BlockAction::PageSetup) => self.open_page_setup(),
             None => {}
+        }
+    }
+
+    /// INS-08's right dock: the checks.
+    fn manual_checks_dock(&mut self, ui: &mut egui::Ui) {
+        let found = self.manual_findings();
+        let shown: Vec<view::Check> = found.iter().map(view::Check::of).collect();
+        if let Some(i) = print_view::checks_dock(ui, &shown)
+            && let Some(target) = found[i].target
+        {
+            self.go_to_target(target);
+        }
+    }
+
+    /// Follow a finding's link: the block selected on its page, the step
+    /// open in Steps, or Review changes.
+    fn go_to_target(&mut self, target: Target) {
+        match target {
+            Target::Step(step) => {
+                self.manual.mode = Mode::Steps;
+                self.manual_go_to_step(step);
+                self.uploaded = None;
+            }
+            Target::Block { page, block } => {
+                self.manual.mode = Mode::Pages;
+                self.manual.page = Some(page);
+                self.manual.block = Some(block);
+                self.manual.tool = PageTool::Select;
+            }
+            Target::Page(page) => {
+                self.manual.mode = Mode::Pages;
+                self.manual.page = Some(page);
+                self.manual.block = None;
+            }
+            Target::StepsPanel => self.docs_action(DocsAction::OpenSteps),
+            Target::Review => self.manual.review = self.manual.open,
+        }
+    }
+
+    // -- Page setup and a picture's camera -------------------------------------
+
+    fn open_page_setup(&mut self) {
+        let Some(doc) = self.manual_doc() else { return };
+        self.manual.setup = Some((doc.id, PageSetup { preset: doc.preset, styles: doc.styles }));
+    }
+
+    /// The orbit view over a step block or a picture, from the camera it
+    /// uses now.
+    fn open_camera(&mut self, id: BlockId) {
+        let Some(doc) = self.manual_doc() else { return };
+        let Some(block) = doc.pages.iter().find_map(|p| p.block(id)).cloned() else { return };
+        let model = self.workspace.model();
+        let step = match block.kind {
+            BlockKind::Step { step } => Some(step),
+            BlockKind::Image { step } => step,
+            _ => return,
+        };
+        let subject = match step.and_then(|s| model.step_index(s)) {
+            Some(i) => view::step_title(i + 1, &model.steps()[i].name),
+            None => "Finished model".to_owned(),
+        };
+        let saved = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
+        let Some(subject_parts) = self.picture_subject(model, step) else { return };
+        let Some(bounds) = subject_parts.1 else { return };
+        let scene = litor_photo::Scene::default();
+        let camera = Self::picture_camera(&scene, saved, bounds, ORBIT_PX.0 as f32 / ORBIT_PX.1 as f32);
+        self.manual.camera = Some(CameraEdit { block: id, subject, step, camera, own: block.style.camera.is_some(), texture: None, dirty: true });
+    }
+
+    /// Draw the orbit view's picture again when its camera has moved.
+    fn camera_picture(&mut self, ctx: &egui::Context) {
+        let Some(edit) = &self.manual.camera else { return };
+        if !edit.dirty {
+            return;
+        }
+        let model = self.workspace.model();
+        let Some(subject) = self.picture_subject(model, edit.step) else { return };
+        let mut scene = litor_photo::Scene::default();
+        scene.backdrop = litor_photo::Backdrop::Transparent;
+        let mut camera = edit.camera;
+        camera.fov_y = scene.lens.vertical_fov();
+        let pixels = crate::ui::photo::render_photo(&self.device, &self.queue, &self.catalog, &subject, &scene, &camera, ORBIT_PX, None);
+        let Some(edit) = &mut self.manual.camera else { return };
+        edit.dirty = false;
+        if let Ok(pixels) = pixels {
+            let image = egui::ColorImage::from_rgba_unmultiplied([ORBIT_PX.0 as usize, ORBIT_PX.1 as usize], &pixels);
+            match &mut edit.texture {
+                Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+                None => edit.texture = Some(ctx.load_texture("litor.manual.orbit", image, egui::TextureOptions::LINEAR)),
+            }
+        }
+    }
+
+    // -- export ----------------------------------------------------------------
+
+    /// Export…: the dialog, with the last choices or sensible ones.
+    pub(super) fn open_manual_export(&mut self) {
+        let Some(doc) = self.manual_doc() else { return };
+        let name = file_stem(&self.model_name(), &doc.title);
+        let dir = std::env::var_os("HOME").map(PathBuf::from).map(|h| h.join("Documents")).unwrap_or_default();
+        let settings = ExportSettings {
+            from: 1,
+            to: doc.page_count(),
+            credit: self.model_name(),
+            path: dir.join(format!("{name}.pdf")).display().to_string(),
+            ..ExportSettings::default()
+        };
+        self.manual.export = ExportState::Settings(settings);
+    }
+
+    /// The pages an export writes, by index.
+    fn export_pages(&self, doc: &InstructionDocument, s: &ExportSettings) -> Vec<usize> {
+        let n = doc.page_count();
+        match s.range {
+            PageRange::All => (0..n).collect(),
+            PageRange::Range => {
+                let from = s.from.clamp(1, n.max(1));
+                let to = s.to.clamp(from, n.max(1));
+                (from - 1..to).filter(|i| *i < n).collect()
+            }
+            PageRange::Section => s.section.map_or_else(Vec::new, |id| doc.pages_of_section(self.workspace.model(), id)),
+        }
+    }
+
+    /// The checks of the open document, with how its pictures are drawn.
+    fn manual_findings(&mut self) -> Vec<Finding> {
+        let Some(doc) = self.manual_doc().cloned() else { return Vec::new() };
+        let frozen = self.frozen_source(&doc).is_some();
+        doc.checks(self.workspace.model(), frozen)
+    }
+
+    /// Start writing: the file opened, the first page next frame.
+    fn start_export(&mut self, settings: ExportSettings) {
+        let Some(doc) = self.manual_doc().cloned() else { return };
+        let pages = self.export_pages(&doc, &settings);
+        if pages.is_empty() {
+            self.manual.export = ExportState::Failed {
+                title: "Nothing to export".into(),
+                reason: "No pages are in the range chosen.".into(),
+                settings,
+            };
+            return;
+        }
+        let mut target = PathBuf::from(settings.path.trim());
+        if settings.format == ExportFormat::Pdf && target.extension().is_none_or(|e| !e.eq_ignore_ascii_case("pdf")) {
+            target.set_extension("pdf");
+        }
+        if settings.format == ExportFormat::Png && target.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
+            target.set_extension("");
+        }
+        let temp = target.with_extension(match settings.format {
+            ExportFormat::Pdf => "pdf.part",
+            ExportFormat::Png => "part",
+        });
+        let open = || -> std::io::Result<Option<PdfWriter<std::io::BufWriter<std::fs::File>>>> {
+            if let Some(parent) = temp.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            match settings.format {
+                ExportFormat::Pdf => {
+                    let file = std::io::BufWriter::new(std::fs::File::create(&temp)?);
+                    Ok(Some(PdfWriter::new(file, pages.len(), &format!("{} · {}", self.model_name(), doc.title))?))
+                }
+                ExportFormat::Png => {
+                    std::fs::create_dir_all(&temp)?;
+                    Ok(None)
+                }
+            }
+        };
+        match open() {
+            Ok(pdf) => {
+                self.manual.export = ExportState::Running(Box::new(ExportJob {
+                    doc: doc.id,
+                    settings,
+                    pages,
+                    done: 0,
+                    painter: PagePainter::new(),
+                    parts: HashMap::new(),
+                    pdf,
+                    temp,
+                    target,
+                    started: Instant::now(),
+                }));
+            }
+            Err(e) => {
+                self.manual.export = ExportState::Failed {
+                    title: "Export could not start".into(),
+                    reason: format!("{} could not be written: {e}", print_view::tilde(&temp.display().to_string())),
+                    settings,
+                };
+            }
+        }
+    }
+
+    /// Draw one page for an export, at its resolution.
+    fn export_page(&mut self, job: &mut ExportJob, doc: &InstructionDocument, index: usize) -> crate::print::Raster {
+        let dpi = job.settings.quality.dpi();
+        let px_per_mm = dpi / 25.4;
+        let frozen = self.frozen_source(doc);
+        let source = frozen.as_ref().map_or(0, |(fp, _)| *fp);
+        let plan = {
+            let model: &Model = frozen.as_ref().map_or(self.workspace.model(), |(_, m)| m);
+            self.plan_sheet(doc, index, model)
+        };
+        job.painter.forget_pictures();
+        let painter = std::cell::RefCell::new(&mut job.painter);
+        let parts = std::cell::RefCell::new(&mut job.parts);
+        let sheet = self.sheet_from_plan(
+            doc,
+            index,
+            plan,
+            &mut |app, step, camera, rect| {
+                let (w, h) = (rect.w * px_per_mm, rect.h * px_per_mm);
+                let shrink = (PRINT_PICTURE_MAX / w.max(h).max(1.0)).min(1.0);
+                let size = (((w * shrink).round() as u32).max(16), ((h * shrink).round() as u32).max(16));
+                let key = PictureKey { step, camera: camera_bits(camera), size, source };
+                match app.render_manual_picture(key) {
+                    Some(pixels) => {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
+                        Picture::Ready(painter.borrow_mut().picture(&image), vec2(size.0 as f32, size.1 as f32))
+                    }
+                    None => Picture::Pending,
+                }
+            },
+            &mut |app, line| {
+                let key = (line.part, line.color);
+                if !parts.borrow().contains_key(&key) {
+                    let image = app
+                        .render_part_picture(line.part, line.color)
+                        .map(|px| egui::ColorImage::from_rgba_unmultiplied([PRINT_PART as usize, PRINT_PART as usize], &px))?;
+                    parts.borrow_mut().insert(key, image);
+                }
+                let image = parts.borrow().get(&key).cloned()?;
+                Some(painter.borrow_mut().picture(&image))
+            },
+        );
+        let size_px = crate::print::page_px(sheet.size_mm, dpi);
+        let credit = job.settings.credit.clone();
+        job.painter.draw(size_px, |p, rect| {
+            view::paint_sheet(p, rect, &sheet, true);
+            view::paint_credit(p, rect, sheet.size_mm, &credit);
+        })
+    }
+
+    /// One page of a running export, written; the file finished after the
+    /// last.
+    fn export_step(&mut self) {
+        let ExportState::Running(mut job) = std::mem::take(&mut self.manual.export) else { return };
+        let Some(doc) = self.manuals.iter().find(|d| d.id == job.doc).cloned() else {
+            let _ = remove(&job.temp);
+            return;
+        };
+        let at = job.done;
+        let index = job.pages[at];
+        let raster = self.export_page(&mut job, &doc, index);
+        let written = match job.settings.format {
+            ExportFormat::Pdf => crate::print::jpeg(&raster, JPEG_QUALITY).and_then(|jpeg| {
+                let pt = crate::print::page_pt(doc.preset.dimensions_mm());
+                job.pdf
+                    .as_mut()
+                    .ok_or_else(|| "the PDF was not open".to_owned())?
+                    .page(at, pt, &jpeg, (raster.w, raster.h))
+                    .map_err(|e| e.to_string())
+            }),
+            ExportFormat::Png => crate::print::png(&raster)
+                .and_then(|png| std::fs::write(job.temp.join(format!("page-{:03}.png", index + 1)), png).map_err(|e| e.to_string())),
+        };
+        if let Err(reason) = written {
+            let _ = remove(&job.temp);
+            self.manual.export = ExportState::Failed {
+                title: format!("Export stopped at page {}", index + 1),
+                reason: format!("{reason}. Nothing was kept; try again."),
+                settings: job.settings,
+            };
+            return;
+        }
+        job.done += 1;
+        if job.done < job.pages.len() {
+            self.manual.export = ExportState::Running(job);
+            return;
+        }
+        // The last page: finish the file and put it where it goes.
+        let finished = match job.pdf.take() {
+            Some(pdf) => pdf.finish().map(|_| ()).map_err(|e| e.to_string()),
+            None => Ok(()),
+        }
+        .and_then(|()| {
+            if job.target.exists() {
+                remove(&job.target).map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&job.temp, &job.target).map_err(|e| e.to_string())
+        });
+        match finished {
+            Ok(()) => {
+                let size = size_on_disk(&job.target);
+                let place = job.target.parent().map(|p| print_view::tilde(&p.display().to_string())).unwrap_or_default();
+                let line = format!("{} · {} · {place}", view::pages(job.pages.len()), print_view::bytes(size));
+                if job.settings.format == ExportFormat::Pdf
+                    && let Some(d) = self.manuals.iter_mut().find(|d| d.id == job.doc)
+                {
+                    d.exported = Some(now_secs());
+                    self.side_revision += 1;
+                }
+                self.status = format!("Exported {}.", job.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                self.manual.export = ExportState::Done { target: job.target, line };
+            }
+            Err(reason) => {
+                let _ = remove(&job.temp);
+                self.manual.export = ExportState::Failed {
+                    title: "Export could not be finished".into(),
+                    reason,
+                    settings: job.settings,
+                };
+            }
+        }
+    }
+
+    /// The export's dialog, whichever it is now, and a page of work.
+    fn export_dialogs(&mut self, ctx: &egui::Context) {
+        match std::mem::take(&mut self.manual.export) {
+            ExportState::Closed => {}
+            ExportState::Settings(mut settings) => {
+                let Some(doc) = self.manual_doc().cloned() else { return };
+                let found = self.manual_findings();
+                let blocking: Vec<String> = found
+                    .iter()
+                    .filter(|f| f.severity == ins::Severity::Blocking)
+                    .map(|f| format!("{}. Fix it in Steps, or leave the step out of the document.", f.title))
+                    .collect();
+                let sections: Vec<(SectionId, String)> = doc.outline(self.workspace.model()).iter().map(|(s, _)| (s.id, s.name.clone())).collect();
+                let pages = self.export_pages(&doc, &settings).len();
+                let (w, h) = crate::print::page_px(doc.preset.dimensions_mm(), settings.quality.dpi());
+                // About a sixth of a byte a pixel as JPEG, two as PNG.
+                let per_page = match settings.format {
+                    ExportFormat::Pdf => f64::from(w * h) * 0.16,
+                    ExportFormat::Png => f64::from(w * h) * 0.5,
+                };
+                let size = format!("{} · about {}", view::pages(pages), print_view::bytes((per_page * pages as f64) as u64));
+                let file = Path::new(settings.path.trim())
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| file_stem(&self.model_name(), &doc.title));
+                let file = match settings.format {
+                    ExportFormat::Pdf => file,
+                    ExportFormat::Png => format!("{} (folder of PNG pages)", file.trim_end_matches(".pdf")),
+                };
+                let under = format!("{} · {} · {}", self.model_name(), doc.title, view::pages(doc.page_count()));
+                let shown = print_view::ExportView { under: &under, pages: doc.page_count(), sections: &sections, blocking: &blocking, file: &file, size: &size };
+                match print_view::export_dialog(ctx, &shown, &mut settings) {
+                    Some(ExportAction::Export) => self.start_export(settings),
+                    Some(ExportAction::Cancel) => {}
+                    Some(ExportAction::OpenInSteps) => {
+                        if let Some(target) = found.iter().find(|f| f.severity == ins::Severity::Blocking).and_then(|f| f.target) {
+                            self.go_to_target(target);
+                        }
+                    }
+                    Some(ExportAction::ChoosePath) => {
+                        let path = Path::new(&settings.path);
+                        let mut dialog = rfd::FileDialog::new();
+                        if let Some(dir) = path.parent() {
+                            dialog = dialog.set_directory(dir);
+                        }
+                        let picked = match settings.format {
+                            ExportFormat::Pdf => dialog
+                                .add_filter("PDF", &["pdf"])
+                                .set_file_name(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+                                .save_file(),
+                            ExportFormat::Png => dialog.pick_folder().map(|d| d.join(path.file_stem().unwrap_or_default())),
+                        };
+                        if let Some(p) = picked {
+                            settings.path = p.display().to_string();
+                        }
+                        self.manual.export = ExportState::Settings(settings);
+                    }
+                    None => self.manual.export = ExportState::Settings(settings),
+                }
+            }
+            ExportState::Running(job) => {
+                let what = match job.settings.format {
+                    ExportFormat::Pdf => "Exporting PDF",
+                    ExportFormat::Png => "Exporting PNG pages",
+                };
+                let total = job.pages.len();
+                let left = if job.done == 0 {
+                    String::new()
+                } else {
+                    let each = job.started.elapsed().as_secs_f32() / job.done as f32;
+                    let secs = (each * (total - job.done) as f32).round() as u64;
+                    if secs < 60 { format!(" · about {} seconds left", secs.max(1)) } else { format!(" · about {} minutes left", secs.div_ceil(60)) }
+                };
+                let line = format!("Page {} of {total}{left}", (job.done + 1).min(total));
+                let cancel = print_view::export_progress(ctx, what, &line, job.done as f32 / total.max(1) as f32);
+                if cancel {
+                    let _ = remove(&job.temp);
+                    self.status = "Export cancelled · nothing was kept.".into();
+                } else {
+                    self.manual.export = ExportState::Running(job);
+                    self.export_step();
+                    ctx.request_repaint();
+                }
+            }
+            ExportState::Done { target, line } => {
+                let file = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                match print_view::export_done(ctx, &file, &line) {
+                    Some(DoneAction::ShowInFinder) => {
+                        let _ = std::process::Command::new("open").arg("-R").arg(&target).spawn();
+                    }
+                    Some(DoneAction::Open) => {
+                        let _ = std::process::Command::new("open").arg(&target).spawn();
+                    }
+                    Some(DoneAction::Close) => {}
+                    None => self.manual.export = ExportState::Done { target, line },
+                }
+            }
+            ExportState::Failed { title, reason, settings } => match print_view::export_failed(ctx, &title, &reason) {
+                Some(FailedAction::TryAgain) => self.manual.export = ExportState::Settings(settings),
+                Some(FailedAction::Close) => {}
+                None => self.manual.export = ExportState::Failed { title, reason, settings },
+            },
         }
     }
 
     // -- dialogs, the bottom panel and the status bar -----------------------------
 
-    /// Review changes, over everything.
+    /// Review changes, Page setup, a picture's camera and export, over
+    /// everything.
     pub(super) fn manual_dialogs(&mut self, ctx: &egui::Context) {
+        self.export_dialogs(ctx);
+        if let Some((id, mut setup)) = self.manual.setup.take() {
+            match print_view::page_setup(ctx, &mut setup) {
+                Some(SetupAction::Apply) => {
+                    if self.manual.open == Some(id) {
+                        self.manual_edit("Page setup", 0, |doc, model| {
+                            if doc.preset != setup.preset {
+                                doc.set_preset(model, setup.preset);
+                            }
+                            doc.set_styles(setup.styles);
+                        });
+                        self.status = format!("Pages on {} · styles updated.", setup.preset.label());
+                    }
+                }
+                Some(SetupAction::Cancel) => {}
+                None => self.manual.setup = Some((id, setup)),
+            }
+        }
+        if self.manual.camera.is_some() {
+            self.camera_picture(ctx);
+        }
+        if let Some(mut edit) = self.manual.camera.take() {
+            let picture = edit.texture.as_ref().map(|t| (t.id(), vec2(ORBIT_PX.0 as f32, ORBIT_PX.1 as f32)));
+            let shown = print_view::CameraView { subject: &edit.subject, picture, own: edit.own };
+            match print_view::camera_dialog(ctx, &shown) {
+                Some(CameraAction::Orbit(d)) => {
+                    edit.camera.orbit(d.x, d.y);
+                    edit.dirty = true;
+                    self.manual.camera = Some(edit);
+                }
+                Some(CameraAction::Zoom(f)) => {
+                    edit.camera.distance = (edit.camera.distance / f).clamp(20.0, 200_000.0);
+                    edit.dirty = true;
+                    self.manual.camera = Some(edit);
+                }
+                Some(CameraAction::Save) => {
+                    let c = edit.camera;
+                    let saved = [c.target.x, c.target.y, c.target.z, c.yaw, c.pitch, c.distance];
+                    let id = edit.block;
+                    self.manual_edit("Picture camera", 0, |doc, _| {
+                        if let Some(b) = doc.block_mut(id) {
+                            b.style.camera = Some(saved);
+                        }
+                    });
+                    self.status = "This picture keeps its own view.".into();
+                }
+                Some(CameraAction::Reset) => {
+                    let id = edit.block;
+                    self.manual_edit("Picture camera", 0, |doc, _| {
+                        if let Some(b) = doc.block_mut(id) {
+                            b.style.camera = None;
+                        }
+                    });
+                    self.status = "The picture uses the step's view again.".into();
+                }
+                Some(CameraAction::Cancel) => {}
+                None => self.manual.camera = Some(edit),
+            }
+        }
         let Some(id) = self.manual.review else { return };
         let Some(doc) = self.manuals.iter().find(|d| d.id == id).cloned() else {
             self.manual.review = None;
@@ -977,57 +1962,26 @@ impl LitorApp {
                 self.side_edit("Update instructions", 0);
                 self.manuals[index].relink(self.workspace.model(), revision);
                 self.touched();
-                self.status = format!("{} now follows the model's steps.", doc.title);
+                self.status = format!("{} now follows the model's steps · its pictures are drawn again.", doc.title);
             }
             Some(ReviewAction::Keep) => self.manual.review = None,
             None => {}
         }
     }
 
-    /// What the checks find in the open document.
-    pub(super) fn manual_checks(&self) -> Vec<view::Check> {
-        let Some(doc) = self.manual_doc() else { return Vec::new() };
-        let model = self.workspace.model();
-        let mut out = Vec::new();
-        if !doc.is_current(model) {
-            out.push(view::Check {
-                text: format!("The steps changed since the document was made {} · review the changes", view::from_rev(doc.source.revision)),
-                step: None,
-            });
-        }
-        let mut counts: HashMap<StepId, usize> = HashMap::new();
-        for inst in model.iter() {
-            *counts.entry(inst.step).or_default() += 1;
-        }
-        for (i, step) in model.steps().iter().enumerate() {
-            let n = counts.get(&step.id).copied().unwrap_or(0);
-            if n == 0 {
-                out.push(view::Check { text: format!("Step {} adds no parts", i + 1), step: Some(step.id) });
-            } else if n > BIG_STEP {
-                out.push(view::Check {
-                    text: format!("Step {} adds {} · consider splitting it", i + 1, crate::ui::steps::parts(n)),
-                    step: Some(step.id),
-                });
-            }
-            if doc.page_of_step(step.id).is_none() && !doc.pages.iter().all(|p| !p.layout.is_steps()) {
-                out.push(view::Check { text: format!("Step {} is on no page", i + 1), step: Some(step.id) });
-            }
-        }
-        for (i, page) in doc.pages.iter().enumerate() {
-            if page.blocks.iter().any(|b| b.kind.step().is_some_and(|s| model.step_index(s).is_none())) {
-                out.push(view::Check { text: format!("Page {} shows a step the model no longer has", i + 1), step: None });
-            }
-        }
-        out
+    /// What the checks find in the open document, as the lists show it.
+    pub(super) fn manual_checks(&mut self) -> Vec<view::Check> {
+        self.manual_findings().iter().map(view::Check::of).collect()
     }
 
     /// The Validation tab.
     pub(super) fn manual_validation_tab(&mut self, ui: &mut egui::Ui) {
-        let found = self.manual_checks();
-        if let Some(step) = view::checks(ui, &found) {
-            self.manual.mode = Mode::Steps;
-            self.manual_go_to_step(step);
-            self.uploaded = None;
+        let found = self.manual_findings();
+        let shown: Vec<view::Check> = found.iter().map(view::Check::of).collect();
+        if let Some(i) = view::checks(ui, &shown)
+            && let Some(target) = found[i].target
+        {
+            self.go_to_target(target);
         }
     }
 
@@ -1039,7 +1993,8 @@ impl LitorApp {
                 Some(i) => format!("Page {} of {}", i + 1, doc.page_count()),
                 None => String::new(),
             },
-            _ => {
+            Mode::Preview => String::new(),
+            Mode::Steps => {
                 let model = self.workspace.model();
                 model.step_index(self.current_step).map_or_else(String::new, |i| format!("Step {} of {}", i + 1, model.steps().len()))
             }
@@ -1076,8 +2031,73 @@ impl LitorApp {
         let Some(page) = doc.pages.get(page) else { return };
         let id = page.id;
         let block = block.and_then(|b| page.blocks.get(b)).map(|b| b.id);
+        let spread = doc.pages.iter().position(|p| p.id == id).unwrap_or(0);
         self.manual.page = Some(id);
         self.manual.block = block;
+        self.manual.spread = spread;
+    }
+
+    /// Put a block on the `page`th page with a tool, as a drag would.
+    pub(super) fn manual_put(&mut self, page: usize, tool: PageTool, rect: RectMm, from: [f32; 2], to: [f32; 2]) {
+        let Some(id) = self.manual_doc().and_then(|d| d.pages.get(page)).map(|p| p.id) else { return };
+        self.add_block(id, view::NewBlock { tool, rect, from, to });
+    }
+
+    /// Change the selected block's text, as typing in it would.
+    pub(super) fn manual_type(&mut self, text: &str) {
+        if let Some((_, t)) = &mut self.manual.editing {
+            *t = text.to_owned();
+        }
+        self.commit_editing();
+    }
+
+    /// Choose a tool on the object toolbar.
+    pub(super) fn manual_tool(&mut self, tool: PageTool) {
+        self.manual.tool = tool;
+    }
+
+    /// Open the export dialog, with the file going to `path`, and with
+    /// `pages` a range of pages from 1.
+    pub(super) fn manual_export_to(&mut self, path: &Path, format: ExportFormat, quality: print_view::Quality, pages: Option<(usize, usize)>) {
+        self.open_manual_export();
+        if let ExportState::Settings(s) = &mut self.manual.export {
+            s.path = path.display().to_string();
+            s.format = format;
+            s.quality = quality;
+            if let Some((from, to)) = pages {
+                s.range = PageRange::Range;
+                s.from = from;
+                s.to = to;
+            }
+        }
+    }
+
+    /// Run the export to its end, a page at a time as the frames would.
+    pub(super) fn manual_export_run(&mut self) -> Result<PathBuf, String> {
+        if let ExportState::Settings(s) = std::mem::take(&mut self.manual.export) {
+            self.start_export(s);
+        }
+        while matches!(self.manual.export, ExportState::Running(_)) {
+            self.export_step();
+        }
+        match &self.manual.export {
+            ExportState::Done { target, .. } => Ok(target.clone()),
+            ExportState::Failed { reason, .. } => Err(reason.clone()),
+            _ => Err("the export did not run".into()),
+        }
+    }
+
+    /// Open Page setup, as its button does.
+    pub(super) fn manual_open_setup(&mut self) {
+        self.open_page_setup();
+    }
+
+    /// Open the orbit view on the `page`th page's `block`th block.
+    pub(super) fn manual_open_camera(&mut self, page: usize, block: usize) {
+        let id = self.manual_doc().and_then(|d| d.pages.get(page)).and_then(|p| p.blocks.get(block)).map(|b| b.id);
+        if let Some(id) = id {
+            self.open_camera(id);
+        }
     }
 
     /// Just before a save writes revision `next`: a document made before the
@@ -1094,5 +2114,83 @@ impl LitorApp {
     /// The outline's Split, for headless screenshots.
     pub(super) fn manual_split(&mut self) {
         self.split_current_step();
+    }
+}
+
+/// Remove a file or a folder of pages.
+fn remove(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }
+}
+
+/// A file's size, or a folder's files' together.
+fn size_on_disk(path: &Path) -> u64 {
+    if path.is_dir() {
+        std::fs::read_dir(path)
+            .map(|d| d.filter_map(Result::ok).filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum())
+            .unwrap_or(0)
+    } else {
+        std::fs::metadata(path).map_or(0, |m| m.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::undo::{SideState, UndoLog};
+    use litor_build::rig::{NamedPose, PoseLibrary, RigEdits};
+    use litor_model::{Orientation, PartInstance, Pos};
+
+    fn side(manuals: Vec<InstructionDocument>) -> SideState {
+        SideState {
+            rig_edits: RigEdits::default(),
+            held: None,
+            pose: NamedPose { name: String::new(), angles: Vec::new(), note: String::new(), created: 0 },
+            library: PoseLibrary::default(),
+            manuals,
+        }
+    }
+
+    /// A block dragged and then resized is two undo steps however many
+    /// frames each drag took, and undoing puts the block back each time —
+    /// the keys `canvas_action` gives each drag.
+    #[test]
+    fn a_drag_is_one_undo_and_undo_puts_the_block_back() {
+        let mut m = Model::new();
+        for s in 0..2 {
+            let step = if s == 0 { StepId::FIRST } else { m.add_step("Step 2") };
+            let id = m.allocate_id();
+            m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::from_cells(s * 4, 0, 0), Orientation::IDENTITY, step));
+        }
+        let mut doc = ins::create_from_steps(&m, ins::Template::TwoPerPage);
+        let page = doc.pages[2].id;
+        let block = doc.add_block(page, BlockKind::Shape, RectMm::new(20.0, 20.0, 40.0, 30.0)).unwrap();
+        let start = doc.clone();
+        let mut log = UndoLog::default();
+        let key = |drag: u64| drag.wrapping_mul(31).wrapping_add(u64::from(block.0)) | 1;
+
+        // A move over three frames of one drag.
+        for (frame, x) in [(10, 22.0), (10, 30.0), (10, 41.0)] {
+            log.record_side("Move block", key(frame), side(vec![doc.clone()]));
+            doc.place_block(block, RectMm::new(x, 20.0, 40.0, 30.0));
+        }
+        let moved = doc.clone();
+        // A resize by another drag of the same block.
+        for (frame, w) in [(52, 45.0), (52, 60.0)] {
+            log.record_side("Move block", key(frame), side(vec![doc.clone()]));
+            doc.place_block(block, RectMm::new(41.0, 20.0, w, 30.0));
+        }
+        assert_eq!(doc.pages[2].block(block).unwrap().rect, RectMm::new(41.0, 20.0, 60.0, 30.0));
+
+        let undone = log.pop_done().expect("the resize is one entry");
+        assert_eq!(undone.manuals, vec![moved.clone()], "undo takes the resize back whole");
+        let undone = log.pop_done().expect("the move is one entry");
+        assert_eq!(undone.manuals, vec![start], "and then the move");
+        assert!(log.pop_done().is_none(), "two drags, two entries");
+    }
+
+    #[test]
+    fn a_file_is_named_after_the_model_and_the_document() {
+        assert_eq!(file_stem("Gao Icarus", "Full build"), "Gao Icarus - Full build");
+        assert_eq!(file_stem("A/B", "C:D"), "A-B - C-D");
     }
 }

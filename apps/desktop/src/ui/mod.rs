@@ -25,6 +25,7 @@ pub mod photo;
 pub mod structure;
 pub mod settings;
 pub mod pose;
+pub mod steps;
 
 // The palette is `theme.rs`, read off the exported design. These are the
 // names the panels already used.

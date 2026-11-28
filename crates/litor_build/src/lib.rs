@@ -15,6 +15,7 @@ pub mod export;
 pub mod hull;
 pub mod ik;
 pub mod import;
+pub mod instructions;
 mod link;
 pub mod occupancy;
 pub mod pivot;
@@ -792,6 +793,33 @@ impl Workspace {
         true
     }
 
+    /// Split a step: `moving` — parts of it — go to a new step right after
+    /// it. One edit, so one undo puts the step back whole. Refused unless
+    /// some but not all of the step's parts move: a split that leaves either
+    /// side empty is an empty step, not a split.
+    pub fn split_step(&mut self, id: StepId, moving: &[PartInstanceId], name: impl Into<String>) -> Option<StepId> {
+        let at = self.model.step_index(id)?;
+        let in_step = self.model.parts_in_step(id).count();
+        let moving: Vec<PartInstanceId> =
+            moving.iter().copied().filter(|p| self.model.get(*p).is_some_and(|i| i.step == id)).collect();
+        if moving.is_empty() || moving.len() >= in_step {
+            return None;
+        }
+        let new = StepId(self.model.next_step_id());
+        let mut edits = vec![Edit::AddStep {
+            step: litor_model::Step { id: new, name: name.into(), note: String::new(), camera: None },
+            at: at + 1,
+        }];
+        edits.extend(moving.into_iter().map(|p| Edit::SetPartStep { id: p, from: id, to: new }));
+        // Each applied as itself, so the journal holds the plain edits and
+        // not a batch on top of them; the history holds the one gesture.
+        for edit in edits.clone() {
+            self.apply_structural(edit);
+        }
+        self.history.record(Edit::Batch(edits));
+        Some(new)
+    }
+
     /// Apply an edit that has already happened somewhere else.
     ///
     /// For replaying a delta: the edit is a record of a change that was
@@ -1338,6 +1366,29 @@ mod tests {
         let catalog = Catalog::new();
         let brick = catalog.find("3001").unwrap();
         (Workspace::new(), catalog, brick)
+    }
+
+    #[test]
+    fn a_split_step_is_one_undo() {
+        let (mut ws, catalog, brick) = setup();
+        let ids: Vec<PartInstanceId> = (0..4)
+            .map(|i| {
+                ws.add_part(&catalog, brick, 4, Pos::new(i * 80, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+                    .expect("room")
+            })
+            .collect();
+        let second = ws.add_step("Step 2");
+        assert!(ws.split_step(StepId::FIRST, &ids, "All").is_none(), "moving everything is not a split");
+        assert!(ws.split_step(StepId::FIRST, &[], "None").is_none());
+        let new = ws.split_step(StepId::FIRST, &ids[2..], "Step 1b").expect("splits");
+        let order: Vec<StepId> = ws.model().steps().iter().map(|s| s.id).collect();
+        assert_eq!(order, vec![StepId::FIRST, new, second], "right after the step it came from");
+        assert_eq!(ws.model().parts_in_step(new).count(), 2);
+        assert!(ws.undo(&catalog));
+        assert_eq!(ws.model().steps().len(), 2);
+        assert_eq!(ws.model().parts_in_step(StepId::FIRST).count(), 4);
+        assert!(ws.redo(&catalog));
+        assert_eq!(ws.model().parts_in_step(new).count(), 2);
     }
 
     /// The step every test builds into unless it says otherwise.

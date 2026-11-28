@@ -217,7 +217,7 @@ impl LitorApp {
     }
 
     /// What the model is called, as the document tab says it.
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         self.document_name().unwrap_or_else(|| "Untitled model".to_owned())
     }
 

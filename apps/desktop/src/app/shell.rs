@@ -65,6 +65,8 @@ pub enum BottomTab {
     PoseComparison,
     Shots,
     RenderQueue,
+    /// INSTRUCTIONS: what the checks found in the document.
+    Validation,
 }
 
 impl BottomTab {
@@ -78,6 +80,7 @@ impl BottomTab {
             Self::PoseComparison => "Pose comparison",
             Self::Shots => "Shots",
             Self::RenderQueue => "Render queue",
+            Self::Validation => "Validation",
         }
     }
 }
@@ -90,6 +93,7 @@ pub fn tabs_for(tab: Tab) -> &'static [BottomTab] {
         Tab::Pose => &[Poses, Revisions, Logs],
         Tab::Analyze => &[Findings, PoseComparison, Logs],
         Tab::Photo => &[Shots, RenderQueue, Logs],
+        Tab::Instructions => &[Validation, Logs],
     }
 }
 
@@ -105,6 +109,7 @@ fn slot(tab: Tab) -> usize {
         Tab::Pose => 1,
         Tab::Analyze => 2,
         Tab::Photo => 3,
+        Tab::Instructions => 4,
     }
 }
 
@@ -112,8 +117,8 @@ fn slot(tab: Tab) -> usize {
 /// bottom panel is open and which tab it shows.
 #[derive(Debug)]
 pub struct Shell {
-    open: [bool; 4],
-    chosen: [BottomTab; 4],
+    open: [bool; 5],
+    chosen: [BottomTab; 5],
     /// The last save failed and nothing has been saved since.
     save_failed: bool,
     /// The model revision last seen, and since when it has not changed.
@@ -464,6 +469,19 @@ pub struct TabRow {
 /// The bottom panel's tab row: the tabs at the left, the chosen one
 /// underlined in orange; a one-line summary and the chevron at the right.
 pub fn tab_row(ui: &mut egui::Ui, tabs: &[BottomTab], chosen: BottomTab, open: bool, summary: &str) -> TabRow {
+    tab_row_labelled(ui, tabs, chosen, open, summary, |t| t.label().to_owned())
+}
+
+/// The same, with each tab's words given — "Validation · 3" carries a count
+/// its plain label does not.
+pub fn tab_row_labelled(
+    ui: &mut egui::Ui,
+    tabs: &[BottomTab],
+    chosen: BottomTab,
+    open: bool,
+    summary: &str,
+    label: impl Fn(BottomTab) -> String,
+) -> TabRow {
     let mut out = TabRow::default();
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), TAB_ROW), Sense::hover());
     let font = egui::FontId::proportional(theme::text::LABEL);
@@ -471,7 +489,8 @@ pub fn tab_row(ui: &mut egui::Ui, tabs: &[BottomTab], chosen: BottomTab, open: b
 
     let mut x = row.left() + theme::space::XS;
     for (index, tab) in tabs.iter().enumerate() {
-        let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), font.clone(), theme::INK);
+        let words = label(*tab);
+        let galley = ui.painter().layout_no_wrap(words.clone(), font.clone(), theme::INK);
         let rect = Rect::from_min_size(egui::pos2(x, row.top()), vec2(pad * 2.0 + galley.size().x, row.height()));
         x = rect.right();
         let response = ui.interact(rect, ui.scope_id().with(("litor.bottom.tab", index)), Sense::click());
@@ -492,7 +511,7 @@ pub fn tab_row(ui: &mut egui::Ui, tabs: &[BottomTab], chosen: BottomTab, open: b
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect.shrink(2.0), theme::radius::FIELD);
         }
-        name(&response, egui::Role::Tab, tab.label(), on);
+        name(&response, egui::Role::Tab, &words, on);
         if response.clicked() {
             out.picked = Some(*tab);
         }
@@ -754,7 +773,7 @@ impl LitorApp {
                     let glyph = tab.icon().glyph().unwrap_or(lucide::SQUARE);
                     let shortcut = Command::Mode(tab).shortcut_label();
                     let tip = format!("{} · {shortcut} — {}", tab.label(), tab.purpose());
-                    if rail_item(ui, glyph, tab.label(), current == tab).tip(tip).clicked() {
+                    if rail_item(ui, glyph, tab.rail_label(), current == tab).tip(tip).clicked() {
                         tab_pressed = Some(tab);
                     }
                 }
@@ -865,6 +884,7 @@ impl LitorApp {
             Tab::Pose => counts.push(plural(self.rig.joints.len(), "joint", "joints")),
             Tab::Analyze => counts.push(crate::ui::analyze::weight(self.analysis.total_weight_g, self.settings.analyze.weight)),
             Tab::Photo => counts.push(plural(self.shots.len(), "shot", "shots")),
+            Tab::Instructions => counts = self.manual_counts(),
         }
         if self.settings.advanced.diagnostics {
             let stats = self.renderer.stats();
@@ -991,7 +1011,11 @@ impl LitorApp {
             let pose_bar = self.poses_bar_shown(chosen);
             let summary = if pose_bar { String::new() } else { self.bottom_summary() };
             let row_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), TAB_ROW));
-            let row = tab_row(ui, tabs_for(tab), chosen, open, &summary);
+            let checks = if tab == Tab::Instructions { self.manual_checks().len() } else { 0 };
+            let row = tab_row_labelled(ui, tabs_for(tab), chosen, open, &summary, |t| match t {
+                BottomTab::Validation => format!("{} · {checks}", t.label()),
+                _ => t.label().to_owned(),
+            });
             if pose_bar {
                 self.poses_bar(ui, row_rect);
             }
@@ -1043,6 +1067,7 @@ impl LitorApp {
                 Some(p) => format!("Rendering {} of {}", p.done + 1, p.total),
                 None => plural(self.shots.len(), "shot", "shots"),
             },
+            Tab::Instructions => self.manual_summary(),
         }
     }
 
@@ -1056,6 +1081,7 @@ impl LitorApp {
             BottomTab::PoseComparison => self.analyze_pose_comparison(ui),
             BottomTab::Shots => self.shots_tab(ui),
             BottomTab::RenderQueue => self.render_queue_tab(ui),
+            BottomTab::Validation => self.manual_validation_tab(ui),
         }
     }
 

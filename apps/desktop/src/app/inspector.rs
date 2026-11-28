@@ -573,12 +573,24 @@ impl LitorApp {
             if let Some(by) = grow {
                 self.grow_selection(by);
             }
-        } else {
+        }
+        if n > 1 {
             dock::group_label(ui, "Together");
-            if kit::button(ui, "Make submodel")
-                .tip("Put these parts in a new submodel of their own")
-                .clicked()
-            {
+            let mut group = false;
+            let mut submodel = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                group = kit::button(ui, "Group")
+                    .tip("Name these parts as a group · Cmd+G")
+                    .clicked();
+                submodel = kit::button(ui, "Make submodel")
+                    .tip("Put these parts in a new submodel of their own")
+                    .clicked();
+            });
+            if group {
+                self.group_selection();
+            }
+            if submodel {
                 self.make_submodel();
             }
         }

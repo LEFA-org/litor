@@ -2779,9 +2779,11 @@ impl LitorApp {
                     1 => "Selected.".into(),
                     n => format!("{n} parts selected."),
                 };
-                // Pick: Submodel widens a click to the assembly it is in.
-                if self.tab == Tab::Build && hit.is_some() {
-                    self.widen_pick();
+                // Pick: Submodel and Group widen a click to what it is in.
+                if self.tab == Tab::Build
+                    && let Some(h) = hit
+                {
+                    self.widen_pick(h.id);
                 }
             }
         }

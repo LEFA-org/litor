@@ -677,7 +677,67 @@ impl LitorApp {
                 self.focus_submodel(Some(id));
                 self.submodel_action(SubmodelAction::SelectInstance);
             }
+            StructureAction::GroupSelection => self.group_selection(),
+            StructureAction::SelectGroup { id, add } => {
+                let ids = self.workspace.model().group_parts(id);
+                if !add {
+                    self.selection.clear();
+                }
+                self.selection.extend(ids.iter().copied());
+                self.status = format!("{} parts selected.", self.selection.len());
+            }
+            StructureAction::IsolateGroup(id) => {
+                let ids = self.workspace.model().group_parts(id);
+                self.selection.clear();
+                self.selection.extend(ids);
+                self.isolate_selection();
+            }
+            StructureAction::RenameGroup(id, name) => {
+                if self.workspace.rename_group(id, &name) {
+                    self.status = format!("Renamed to '{name}'.");
+                }
+            }
+            StructureAction::Ungroup(id) => {
+                if self.workspace.ungroup(id) {
+                    self.status = "Ungrouped. The parts stay where they are.".into();
+                }
+            }
             StructureAction::OpenReference => self.build_draft.references_open = true,
+        }
+    }
+
+    /// Group the selection: Cmd+G, the inspector's Group, the tree's menus.
+    pub(super) fn group_selection(&mut self) {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let Some(id) = self.workspace.group_parts(&ids, None) else { return };
+        let model = self.workspace.model();
+        let Some(group) = model.group(id) else { return };
+        let name = group.name.clone();
+        let n = model.group_parts(id).len();
+        // Show where it went: its submodel and the groups around it open.
+        let tree = &mut self.build_draft.tree;
+        let mut at = Some(group.submodel);
+        while let Some(sub) = at {
+            tree.expanded.insert(sub);
+            at = model.submodel(sub).and_then(|s| s.parent);
+        }
+        let mut up = group.parent;
+        while let Some(g) = up {
+            if !tree.expanded_groups.insert(g) {
+                break;
+            }
+            up = model.group(g).and_then(|g| g.parent);
+        }
+        self.status = format!("Grouped {n} part(s) as '{name}'.");
+    }
+
+    /// Take apart the groups the selection names: Shift+Cmd+G.
+    pub(super) fn ungroup_selection(&mut self) {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let groups = self.workspace.groups_of_selection(&ids);
+        let n = self.workspace.ungroup_many(&groups);
+        if n > 0 {
+            self.status = format!("Ungrouped {n} group(s). The parts stay where they are.");
         }
     }
 }

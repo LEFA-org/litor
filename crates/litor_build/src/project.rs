@@ -10,6 +10,9 @@ use litor_model::{
 use litor_parts::joints::Port;
 use serde::{Deserialize, Serialize};
 
+/// Version 10 stores groups: named sets of parts inside a submodel. Absent
+/// when there are none, so a model without groups writes what 9 wrote.
+/// Version 9 stores linked submodels and the rig's root and effectors.
 /// Version 8 records which parts the builder put out of the way, and carries
 /// the slots the rest of P0 fills in: a stable id per part, the document's own
 /// identity and revision, the working scene and any saved shots. Every one of
@@ -23,7 +26,7 @@ use serde::{Deserialize, Serialize};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -37,6 +40,9 @@ pub struct ProjectFile {
     /// assembly — which is what those files meant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub submodels: Vec<SavedSubmodel>,
+    /// Groups. Version 10 on; absent before, and then there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<SavedGroup>,
     /// Named poses. Version 6 on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub poses: Vec<SavedPose>,
@@ -207,6 +213,21 @@ pub struct SavedSubmodel {
     pub link: Option<litor_model::Link>,
 }
 
+/// A group. Members are named by part id, as the rig's corrections are.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedGroup {
+    pub id: u32,
+    pub name: String,
+    /// The submodel it sits in. Absent for the model itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submodel: Option<u32>,
+    /// The group it sits inside, when nested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u32>,
+    #[serde(default)]
+    pub members: Vec<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedStep {
     pub id: u32,
@@ -346,6 +367,32 @@ pub fn to_json_full(
                 .collect()
         } else {
             Vec::new()
+        },
+        // Only parts still in the model, and only groups still holding one —
+        // a file never names a part it does not have.
+        groups: {
+            let stale: std::collections::HashSet<litor_model::PartInstanceId> = model
+                .groups()
+                .iter()
+                .flat_map(|g| g.members.iter().copied())
+                .filter(|p| model.get(*p).is_none())
+                .collect();
+            let mut pruned = model.groups_without(&stale);
+            pruned.sort_by_key(|g| g.id);
+            pruned
+                .into_iter()
+                .map(|g| SavedGroup {
+                    id: g.id.0,
+                    name: g.name,
+                    submodel: (g.submodel != SubmodelId::ROOT).then_some(g.submodel.0),
+                    parent: g.parent.map(|p| p.0),
+                    members: {
+                        let mut m: Vec<u64> = g.members.iter().map(|p| p.0).collect();
+                        m.sort_unstable();
+                        m
+                    },
+                })
+                .collect()
         },
         poses: poses
             .poses
@@ -579,6 +626,11 @@ pub fn from_json(
             ..PartInstance::on_grid(id, part, saved.color, pos, orient, step)
         });
     }
+    if !file.groups.is_empty() {
+        model.set_groups(groups_from(&file.groups, &model, &known));
+        // Groups left holding nothing go, as they would have on deletion.
+        model.prune_groups();
+    }
     // Restore the allocators, so a part that was deleted before the save does
     // not have its id handed out again. See `Model::next_instance_id`.
     if let Some(next) = file.next_part_id {
@@ -588,6 +640,52 @@ pub fn from_json(
         model.set_next_step_id(next);
     }
     Ok((model, file.name))
+}
+
+/// The saved groups, made safe to use.
+///
+/// A hand-edited or truncated file can name parts that are not there, put one
+/// part in two groups, repeat a group id or make groups each other's parents.
+/// Each is dropped or cut rather than refused: losing a grouping is a small
+/// thing beside losing the model.
+fn groups_from(saved: &[SavedGroup], model: &Model, known: &[SubmodelId]) -> Vec<litor_model::Group> {
+    use litor_model::{Group, GroupId, PartInstanceId};
+    let mut seen_parts = std::collections::HashSet::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut groups: Vec<Group> = Vec::new();
+    for g in saved {
+        if !seen_ids.insert(g.id) {
+            continue;
+        }
+        let members = g
+            .members
+            .iter()
+            .map(|p| PartInstanceId(*p))
+            .filter(|p| model.get(*p).is_some() && seen_parts.insert(*p))
+            .collect();
+        groups.push(Group {
+            id: GroupId(g.id),
+            name: g.name.clone(),
+            submodel: g.submodel.map(SubmodelId).filter(|s| known.contains(s)).unwrap_or(SubmodelId::ROOT),
+            parent: g.parent.map(GroupId),
+            members,
+        });
+    }
+    // A parent chain that comes back round on itself is cut where it closes.
+    for i in 0..groups.len() {
+        let mut at = groups[i].parent;
+        for _ in 0..=groups.len() {
+            match at {
+                Some(p) if p == groups[i].id => {
+                    groups[i].parent = None;
+                    break;
+                }
+                Some(p) => at = groups.iter().find(|g| g.id == p).and_then(|g| g.parent),
+                None => break,
+            }
+        }
+    }
+    groups
 }
 
 /// What each saved part's id is.
@@ -762,6 +860,73 @@ mod tests {
         assert_eq!(back.link_members(group), vec![arm, copy]);
         assert_eq!(back.submodel(copy).unwrap().link.unwrap().frame, shift);
         assert!(back.iter().all(|i| i.slot == Some(0)));
+    }
+
+    #[test]
+    fn groups_survive_a_round_trip() {
+        let mut m = model();
+        let id = m.allocate_id();
+        m.insert(PartInstance::on_grid(id, PartId(0), 1, Pos::from_cells(8, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        let wing = m.add_submodel("wing", None);
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        m.set_part_submodel(&ids, wing);
+        let inner = m.create_group("Tip", &ids[..1]).unwrap();
+        let outer = m.create_group("Edge", &ids[..2]).unwrap();
+
+        let json = to_json(&m, "grouped", |_| "3001".into());
+        assert!(json.contains("\"schema_version\": 10"), "{json}");
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.groups(), m.groups());
+        assert_eq!(back.group(inner).unwrap().parent, Some(outer));
+        assert_eq!(back.group(outer).unwrap().submodel, wing);
+        assert_eq!(back.innermost_group_parts(ids[1]), ids[..2].to_vec());
+        // A group made after the load does not take a saved one's id.
+        let mut back = back;
+        assert!(back.create_group("New", &ids[2..]).unwrap() > outer);
+    }
+
+    #[test]
+    fn a_file_from_before_groups_loads_with_none() {
+        // Schema 9 knew nothing about groups.
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 10", "\"schema_version\": 9");
+        assert!(json.contains("\"schema_version\": 9"));
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert!(back.groups().is_empty());
+        assert_eq!(back.len(), 2);
+    }
+
+    #[test]
+    fn a_model_without_groups_writes_nothing_about_them() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("groups"), "{json}");
+    }
+
+    #[test]
+    fn a_saved_group_naming_missing_parts_keeps_only_what_is_there() {
+        // A group of part 7 and part 77, neither of which the file has, and
+        // a group of part 0 that claims itself as its parent.
+        let json = to_json(&model(), "bad", |_| "3001".into()).replace(
+            "\"parts\": [",
+            "\"groups\": [{\"id\": 0, \"name\": \"Ghost\", \"members\": [7, 77]},\
+             {\"id\": 1, \"name\": \"Real\", \"parent\": 1, \"members\": [0, 0]}],\n  \"parts\": [",
+        );
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.groups().len(), 1, "{:?}", back.groups());
+        let real = &back.groups()[0];
+        assert_eq!(real.name, "Real");
+        assert_eq!(real.parent, None);
+        assert_eq!(real.members, vec![litor_model::PartInstanceId(0)]);
+    }
+
+    #[test]
+    fn deleted_parts_are_not_written_into_groups() {
+        let mut m = model();
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        m.create_group("Pair", &ids).unwrap();
+        m.remove(ids[0]);
+        let json = to_json(&m, "gap", |_| "3001".into());
+        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.groups()[0].members, vec![ids[1]]);
     }
 
     #[test]

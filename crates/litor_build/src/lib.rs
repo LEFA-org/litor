@@ -10,6 +10,7 @@ pub mod decisions;
 pub mod demo;
 pub mod rig;
 pub mod edit;
+mod group;
 pub mod hull;
 pub mod ik;
 pub mod import;
@@ -848,6 +849,9 @@ impl Workspace {
             Edit::SetLink { submodel, to, .. } => {
                 self.model.set_submodel_link(submodel, to);
             }
+            Edit::SetGroups { to, .. } => {
+                self.model.set_groups(to);
+            }
             Edit::Batch(edits) => {
                 for e in edits {
                     self.apply_structural(e);
@@ -1262,6 +1266,7 @@ impl Workspace {
                 | Edit::AddSubmodel(_)
                 | Edit::RemoveSubmodel(_)
                 | Edit::SetLink { .. }
+                | Edit::SetGroups { .. }
         ) {
             self.note(&edit);
         }
@@ -1306,7 +1311,8 @@ impl Workspace {
             | Edit::SetStepCamera { .. }
             | Edit::AddSubmodel(_)
             | Edit::RemoveSubmodel(_)
-            | Edit::SetLink { .. }) => {
+            | Edit::SetLink { .. }
+            | Edit::SetGroups { .. }) => {
                 self.apply_structural(e);
                 // `apply_structural` already counted it.
                 self.revision -= 1;

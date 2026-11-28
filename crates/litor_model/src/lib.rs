@@ -98,6 +98,32 @@ pub struct Link {
     pub frame: Transform,
 }
 
+/// Stable group id. Like the other ids, never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct GroupId(pub u32);
+
+/// A named set of parts inside a submodel or the model itself.
+///
+/// Lighter than a [`Submodel`]: a group is not reusable, cannot be linked and
+/// changes no part's transform or owner. It is a handle for picking, hiding
+/// and naming "the hips" without making them an assembly of their own.
+///
+/// A part is **directly** in at most one group, so the group it is directly
+/// in is always the innermost one that holds it. Groups nest through
+/// `parent`; a group holds its own members and those of the groups inside it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: GroupId,
+    pub name: String,
+    /// Where it sits: the nearest submodel holding every one of its parts.
+    pub submodel: SubmodelId,
+    /// The group it sits inside, when it is nested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<GroupId>,
+    /// The parts directly in it, not counting the groups inside it.
+    pub members: Vec<PartInstanceId>,
+}
+
 /// One step of the build.
 ///
 /// A step is not an instruction page — it is the state of the model at a point
@@ -755,6 +781,11 @@ pub struct Model {
     next_id: u64,
     next_step: u32,
     next_submodel: u32,
+    /// Named sets of parts. See [`Group`].
+    #[serde(default)]
+    groups: Vec<Group>,
+    #[serde(default)]
+    next_group: u32,
 }
 
 impl Default for Model {
@@ -777,6 +808,8 @@ impl Model {
             next_id: 0,
             next_step: 1,
             next_submodel: 1,
+            groups: Vec::new(),
+            next_group: 0,
         }
     }
 
@@ -986,6 +1019,242 @@ impl Model {
             }
         }
         out
+    }
+
+    // -- groups -------------------------------------------------------------
+
+    /// Every group, in the order they were made.
+    pub fn groups(&self) -> &[Group] {
+        &self.groups
+    }
+
+    pub fn group(&self, id: GroupId) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+
+    /// Replace the whole set: loading a project, or undoing a group edit.
+    /// The id counter never goes back, so a group made after an undo cannot
+    /// take an id a redo still wants.
+    pub fn set_groups(&mut self, groups: Vec<Group>) {
+        self.next_group = groups.iter().map(|g| g.id.0 + 1).max().unwrap_or(0).max(self.next_group);
+        self.groups = groups;
+    }
+
+    /// The group a part is directly in, which is its innermost one.
+    pub fn group_of(&self, part: PartInstanceId) -> Option<GroupId> {
+        self.groups.iter().find(|g| g.members.contains(&part)).map(|g| g.id)
+    }
+
+    /// The groups directly inside `id`.
+    pub fn group_children(&self, id: GroupId) -> impl Iterator<Item = &Group> {
+        self.groups.iter().filter(move |g| g.parent == Some(id))
+    }
+
+    /// Whether `id` is `ancestor` or sits anywhere inside it. Bounded, like
+    /// [`Model::submodel_contains`], so a malformed chain cannot hang.
+    pub fn group_contains(&self, ancestor: GroupId, id: GroupId) -> bool {
+        let mut current = id;
+        for _ in 0..64 {
+            if current == ancestor {
+                return true;
+            }
+            match self.group(current).and_then(|g| g.parent) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    /// Every part in a group and in the groups inside it that is still in
+    /// the model.
+    pub fn group_parts(&self, id: GroupId) -> Vec<PartInstanceId> {
+        let present: std::collections::HashSet<PartInstanceId> =
+            self.instances.iter().map(|i| i.id).collect();
+        let mut out = Vec::new();
+        for g in self.groups.iter().filter(|g| self.group_contains(id, g.id)) {
+            out.extend(g.members.iter().copied().filter(|p| present.contains(p)));
+        }
+        out
+    }
+
+    /// Every part in the innermost group `part` is in, or just `part` when it
+    /// is in none. What a click means under "Pick: Group".
+    pub fn innermost_group_parts(&self, part: PartInstanceId) -> Vec<PartInstanceId> {
+        match self.group_of(part) {
+            Some(g) => self.group_parts(g),
+            None => vec![part],
+        }
+    }
+
+    /// Make a group of `parts` and return its id; `None` when none of them
+    /// is in the model.
+    ///
+    /// Groups wholly inside the selection go into the new group whole, so
+    /// grouping two groups nests them rather than flattening them. The other
+    /// parts leave whatever group they were directly in. The new group sits
+    /// inside the group all of that came from, when they agree on one.
+    pub fn create_group(&mut self, name: impl Into<String>, parts: &[PartInstanceId]) -> Option<GroupId> {
+        let mut wanted: Vec<PartInstanceId> = Vec::new();
+        for p in parts {
+            if self.get(*p).is_some() && !wanted.contains(p) {
+                wanted.push(*p);
+            }
+        }
+        if wanted.is_empty() {
+            return None;
+        }
+        let set: std::collections::HashSet<PartInstanceId> = wanted.iter().copied().collect();
+        let covered: Vec<GroupId> = self
+            .groups
+            .iter()
+            .map(|g| g.id)
+            .filter(|g| {
+                let held = self.group_parts(*g);
+                !held.is_empty() && held.iter().all(|p| set.contains(p))
+            })
+            .collect();
+        let whole: Vec<GroupId> = covered
+            .iter()
+            .copied()
+            .filter(|g| self.group(*g).and_then(|g| g.parent).is_none_or(|p| !covered.contains(&p)))
+            .collect();
+        let carried: std::collections::HashSet<PartInstanceId> =
+            whole.iter().flat_map(|g| self.group_parts(*g)).collect();
+        let loose: Vec<PartInstanceId> = wanted.iter().copied().filter(|p| !carried.contains(p)).collect();
+
+        // The group every item comes from, when they agree on one.
+        let mut from = whole
+            .iter()
+            .map(|g| self.group(*g).and_then(|g| g.parent))
+            .chain(loose.iter().map(|p| self.group_of(*p)));
+        let first = from.next().flatten();
+        let parent = if from.all(|g| g == first) { first } else { None };
+        let submodel = match parent.and_then(|p| self.group(p)) {
+            Some(p) => p.submodel,
+            None => self.common_submodel(&wanted),
+        };
+
+        let id = GroupId(self.next_group);
+        self.next_group += 1;
+        for g in &mut self.groups {
+            g.members.retain(|p| !loose.contains(p));
+            if whole.contains(&g.id) {
+                g.parent = Some(id);
+            }
+        }
+        self.groups.push(Group { id, name: name.into(), submodel, parent, members: loose });
+        self.prune_groups();
+        Some(id)
+    }
+
+    /// The deepest submodel every one of `parts` sits in.
+    fn common_submodel(&self, parts: &[PartInstanceId]) -> SubmodelId {
+        let chain = |s: SubmodelId| -> Vec<SubmodelId> {
+            let mut out = vec![s];
+            let mut current = s;
+            while let Some(parent) = self.submodel(current).and_then(|x| x.parent) {
+                if out.len() > 64 {
+                    break;
+                }
+                out.push(parent);
+                current = parent;
+            }
+            out
+        };
+        let mut common: Option<Vec<SubmodelId>> = None;
+        for p in parts {
+            let Some(inst) = self.get(*p) else { continue };
+            let up = chain(inst.submodel);
+            common = Some(match common {
+                None => up,
+                Some(c) => c.into_iter().filter(|s| up.contains(s)).collect(),
+            });
+        }
+        common.and_then(|c| c.first().copied()).unwrap_or(SubmodelId::ROOT)
+    }
+
+    pub fn rename_group(&mut self, id: GroupId, name: impl Into<String>) -> bool {
+        match self.groups.iter_mut().find(|g| g.id == id) {
+            Some(g) => {
+                g.name = name.into();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Take a group apart. Its parts and the groups inside it go to the group
+    /// it sat in, or out of groups altogether.
+    pub fn ungroup(&mut self, id: GroupId) -> bool {
+        let Some(at) = self.groups.iter().position(|g| g.id == id) else { return false };
+        let gone = self.groups.remove(at);
+        for g in &mut self.groups {
+            if g.parent == Some(id) {
+                g.parent = gone.parent;
+            }
+        }
+        if let Some(parent) = gone.parent.and_then(|p| self.groups.iter_mut().find(|g| g.id == p)) {
+            parent.members.extend(gone.members);
+        }
+        self.prune_groups();
+        true
+    }
+
+    /// Put parts directly into a group, out of whatever group they were in.
+    /// Returns how many joined.
+    pub fn add_to_group(&mut self, id: GroupId, parts: &[PartInstanceId]) -> usize {
+        if self.group(id).is_none() {
+            return 0;
+        }
+        let mut joining: Vec<PartInstanceId> = Vec::new();
+        for p in parts {
+            if self.get(*p).is_some() && self.group_of(*p) != Some(id) && !joining.contains(p) {
+                joining.push(*p);
+            }
+        }
+        for g in &mut self.groups {
+            g.members.retain(|p| !joining.contains(p));
+        }
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == id) {
+            g.members.extend(joining.iter().copied());
+        }
+        self.prune_groups();
+        joining.len()
+    }
+
+    /// Take parts out of every group. Returns how many were in one.
+    pub fn remove_from_groups(&mut self, parts: &[PartInstanceId]) -> usize {
+        let mut n = 0;
+        for g in &mut self.groups {
+            let before = g.members.len();
+            g.members.retain(|p| !parts.contains(p));
+            n += before - g.members.len();
+        }
+        self.prune_groups();
+        n
+    }
+
+    /// The groups as they would be once `gone` are deleted: those parts
+    /// dropped, and any group left holding nothing dropped with them.
+    pub fn groups_without(&self, gone: &std::collections::HashSet<PartInstanceId>) -> Vec<Group> {
+        let mut groups = self.groups.clone();
+        for g in &mut groups {
+            g.members.retain(|p| !gone.contains(p));
+        }
+        prune_empty(&mut groups);
+        groups
+    }
+
+    /// Forget parts that are no longer in the model, and groups that hold
+    /// nothing. A group goes away with its last part.
+    pub fn prune_groups(&mut self) {
+        let present: std::collections::HashSet<PartInstanceId> =
+            self.instances.iter().map(|i| i.id).collect();
+        for g in &mut self.groups {
+            g.members.retain(|p| present.contains(p));
+        }
+        prune_empty(&mut self.groups);
     }
 
     // -- steps --------------------------------------------------------------
@@ -1205,9 +1474,137 @@ impl Model {
     }
 }
 
+/// Drop every group with no parts in it or in any group inside it. A group
+/// whose parent is gone (a malformed file) is left at the top.
+fn prune_empty(groups: &mut Vec<Group>) {
+    while let Some(at) =
+        groups.iter().position(|g| g.members.is_empty() && !groups.iter().any(|c| c.parent == Some(g.id)))
+    {
+        groups.remove(at);
+    }
+    let ids: std::collections::HashSet<GroupId> = groups.iter().map(|g| g.id).collect();
+    for g in groups.iter_mut() {
+        if g.parent.is_some_and(|p| p == g.id || !ids.contains(&p)) {
+            g.parent = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grouped_model() -> (Model, Vec<PartInstanceId>) {
+        let mut m = Model::new();
+        let ids: Vec<_> = (0..5)
+            .map(|x| {
+                let id = m.allocate_id();
+                m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::from_cells(x * 4, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+                id
+            })
+            .collect();
+        (m, ids)
+    }
+
+    #[test]
+    fn a_group_is_made_from_parts_and_changes_nothing_about_them() {
+        let (mut m, ids) = grouped_model();
+        let before: Vec<PartInstance> = m.iter().cloned().collect();
+        let g = m.create_group("Hips", &ids[..2]).expect("made");
+        assert_eq!(m.group(g).map(|g| g.name.as_str()), Some("Hips"));
+        assert_eq!(m.group(g).map(|g| g.submodel), Some(SubmodelId::ROOT));
+        assert_eq!(m.group_parts(g), ids[..2].to_vec());
+        assert_eq!(m.group_of(ids[0]), Some(g));
+        assert_eq!(m.group_of(ids[3]), None);
+        assert_eq!(m.iter().cloned().collect::<Vec<_>>(), before, "no transform or owner moved");
+        assert!(m.create_group("Nothing", &[PartInstanceId(999)]).is_none());
+    }
+
+    #[test]
+    fn a_group_sits_in_the_submodel_that_holds_all_its_parts() {
+        let (mut m, ids) = grouped_model();
+        let body = m.add_submodel("Body", None);
+        let chest = m.add_submodel("Chest", Some(body));
+        let arm = m.add_submodel("Arm", Some(body));
+        m.set_part_submodel(&ids[..1], chest);
+        m.set_part_submodel(&ids[1..2], arm);
+        let g = m.create_group("Front", &ids[..2]).unwrap();
+        assert_eq!(m.group(g).unwrap().submodel, body);
+    }
+
+    #[test]
+    fn grouping_groups_nests_them_and_a_click_finds_the_innermost() {
+        let (mut m, ids) = grouped_model();
+        let left = m.create_group("Left", &ids[..2]).unwrap();
+        let right = m.create_group("Right", &ids[2..4]).unwrap();
+        let both = m.create_group("Legs", &ids[..4]).unwrap();
+        assert_eq!(m.group(left).unwrap().parent, Some(both));
+        assert_eq!(m.group(right).unwrap().parent, Some(both));
+        assert!(m.group(both).unwrap().members.is_empty(), "the parts stay in their own groups");
+        assert_eq!(m.group_parts(both).len(), 4);
+        assert_eq!(m.innermost_group_parts(ids[0]), ids[..2].to_vec());
+        assert_eq!(m.innermost_group_parts(ids[4]), vec![ids[4]], "an ungrouped part is itself");
+
+        // A part of a group grouped again goes one level deeper.
+        let foot = m.create_group("Foot", &ids[..1]).unwrap();
+        assert_eq!(m.group(foot).unwrap().parent, Some(left));
+        assert_eq!(m.innermost_group_parts(ids[0]), vec![ids[0]]);
+    }
+
+    #[test]
+    fn ungrouping_hands_everything_to_the_group_above() {
+        let (mut m, ids) = grouped_model();
+        let left = m.create_group("Left", &ids[..2]).unwrap();
+        let legs = m.create_group("Legs", &ids[..3]).unwrap();
+        assert!(m.ungroup(left));
+        assert!(m.group(left).is_none());
+        assert_eq!(m.group_of(ids[0]), Some(legs));
+        assert!(m.ungroup(legs));
+        assert!(m.groups().is_empty());
+        assert_eq!(m.len(), 5, "ungrouping deletes no part");
+        assert!(!m.ungroup(legs), "twice is nothing");
+    }
+
+    #[test]
+    fn a_deleted_part_leaves_its_group_and_an_empty_group_goes() {
+        let (mut m, ids) = grouped_model();
+        let g = m.create_group("Pair", &ids[..2]).unwrap();
+        m.remove(ids[0]);
+        m.prune_groups();
+        assert_eq!(m.group(g).unwrap().members, vec![ids[1]]);
+        let gone: std::collections::HashSet<_> = [ids[1]].into();
+        assert!(m.groups_without(&gone).is_empty(), "the last part takes the group with it");
+        m.remove(ids[1]);
+        m.prune_groups();
+        assert!(m.groups().is_empty());
+    }
+
+    #[test]
+    fn members_join_and_leave() {
+        let (mut m, ids) = grouped_model();
+        let a = m.create_group("A", &ids[..2]).unwrap();
+        let b = m.create_group("B", &ids[2..3]).unwrap();
+        assert_eq!(m.add_to_group(a, &ids[2..4]), 2);
+        assert_eq!(m.group_of(ids[2]), Some(a));
+        assert!(m.group(b).is_none(), "B lost its only part");
+        assert_eq!(m.remove_from_groups(&ids[..1]), 1);
+        assert_eq!(m.group_parts(a), vec![ids[1], ids[2], ids[3]]);
+        assert!(m.rename_group(a, "Arm"));
+        assert_eq!(m.group(a).unwrap().name, "Arm");
+    }
+
+    #[test]
+    fn group_ids_are_never_reused() {
+        let (mut m, ids) = grouped_model();
+        let a = m.create_group("A", &ids[..1]).unwrap();
+        let saved = m.groups().to_vec();
+        m.ungroup(a);
+        m.set_groups(Vec::new());
+        let b = m.create_group("B", &ids[..1]).unwrap();
+        assert_ne!(a, b);
+        m.set_groups(saved);
+        assert!(m.create_group("C", &ids[1..2]).unwrap().0 > b.0);
+    }
 
     #[test]
     fn clearing_forgets_assemblies_and_steps_but_not_ids() {

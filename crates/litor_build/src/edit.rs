@@ -7,7 +7,7 @@
 //! Every variant addresses parts by [`PartInstanceId`], never by index — see
 //! v0.2 §9.1 for why that matters for undo.
 
-use litor_model::{Link, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
+use litor_model::{Group, Link, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -89,6 +89,13 @@ pub enum Edit {
         from: Option<Link>,
         to: Option<Link>,
     },
+    /// The groups before and after: made, renamed, taken apart, or a part
+    /// joining or leaving one. The whole set, because groups are small and
+    /// one edit often touches several (grouping groups re-parents them).
+    SetGroups {
+        from: Vec<Group>,
+        to: Vec<Group>,
+    },
     /// Several edits that happened as one gesture and must come back as one.
     ///
     /// Dragging twenty parts is twenty [`Edit::Transform`]s, and a builder who
@@ -115,6 +122,7 @@ impl Edit {
             Self::AddSubmodel(_) => "Add submodel",
             Self::RemoveSubmodel(_) => "Remove submodel",
             Self::SetLink { .. } => "Link submodel",
+            Self::SetGroups { .. } => "Group parts",
             // Named for what it is made of. A batch is one gesture, and the
             // gesture is whatever its edits were.
             Self::Batch(edits) => edits.first().map_or("Edit", Self::label),
@@ -151,6 +159,7 @@ impl Edit {
             Self::AddSubmodel(s) => Self::RemoveSubmodel(s),
             Self::RemoveSubmodel(s) => Self::AddSubmodel(s),
             Self::SetLink { submodel, from, to } => Self::SetLink { submodel, from: to, to: from },
+            Self::SetGroups { from, to } => Self::SetGroups { from: to, to: from },
             // **Reversed**, not merely inverted one by one. Adding a part and
             // then moving it undoes as "move it back, then take it away"; the
             // other order tries to move a part that is no longer there.

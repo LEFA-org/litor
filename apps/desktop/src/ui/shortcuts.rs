@@ -9,6 +9,7 @@
 use egui::{Color32, Sense, Ui, vec2};
 
 use crate::app::command::Command;
+use crate::i18n::t;
 use crate::theme;
 
 /// Where a shortcut works: everywhere, or in one workspace.
@@ -27,11 +28,11 @@ impl Scope {
     /// How a table column writes it.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Global => "Global",
-            Self::Build => "Build",
-            Self::Pose => "Pose",
-            Self::Analyze => "Analyze",
-            Self::Photo => "Photo",
+            Self::Global => t("Global"),
+            Self::Build => t("Build"),
+            Self::Pose => t("Pose"),
+            Self::Analyze => t("Analyze"),
+            Self::Photo => t("Photo"),
         }
     }
 
@@ -40,10 +41,10 @@ impl Scope {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Global => "",
-            Self::Build => "BUILD",
-            Self::Pose => "POSE",
-            Self::Analyze => "ANALYZE",
-            Self::Photo => "PHOTO",
+            Self::Build => t("BUILD"),
+            Self::Pose => t("POSE"),
+            Self::Analyze => t("ANALYZE"),
+            Self::Photo => t("PHOTO"),
         }
     }
 

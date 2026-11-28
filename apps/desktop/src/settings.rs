@@ -35,9 +35,9 @@ impl Collision {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Prevent => "Prevent placement",
-            Self::Warn => "Show warning",
-            Self::Allow => "Allow",
+            Self::Prevent => crate::i18n::t("Prevent placement"),
+            Self::Warn => crate::i18n::t("Show warning"),
+            Self::Allow => crate::i18n::t("Allow"),
         }
     }
 }
@@ -57,8 +57,8 @@ impl UnknownColors {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ShowAll => "Show all colours",
-            Self::Hide => "Hide the palette",
+            Self::ShowAll => crate::i18n::t("Show all colours"),
+            Self::Hide => crate::i18n::t("Hide the palette"),
         }
     }
 }
@@ -78,8 +78,8 @@ impl ColorGrouping {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::LdrawGroups => "LDConfig groups",
-            Self::None => "No grouping",
+            Self::LdrawGroups => crate::i18n::t("LDConfig groups"),
+            Self::None => crate::i18n::t("No grouping"),
         }
     }
 }
@@ -97,8 +97,8 @@ impl FutureSteps {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Ghost => "Ghost",
-            Self::Hidden => "Hidden",
+            Self::Ghost => crate::i18n::t("Ghost"),
+            Self::Hidden => crate::i18n::t("Hidden"),
         }
     }
 }
@@ -116,8 +116,8 @@ impl AddTo {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::CurrentStep => "Add to current step",
-            Self::LastStep => "Add to last step",
+            Self::CurrentStep => crate::i18n::t("Add to current step"),
+            Self::LastStep => crate::i18n::t("Add to last step"),
         }
     }
 }
@@ -136,10 +136,10 @@ impl Length {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stud => "Studs",
-            Self::Millimetre => "Millimetres",
-            Self::Centimetre => "Centimetres",
-            Self::Inch => "Inches",
+            Self::Stud => crate::i18n::t("Studs"),
+            Self::Millimetre => crate::i18n::t("Millimetres"),
+            Self::Centimetre => crate::i18n::t("Centimetres"),
+            Self::Inch => crate::i18n::t("Inches"),
         }
     }
 
@@ -166,8 +166,8 @@ impl Weight {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Gram => "Grams",
-            Self::Kilogram => "Kilograms",
+            Self::Gram => crate::i18n::t("Grams"),
+            Self::Kilogram => crate::i18n::t("Kilograms"),
         }
     }
 }

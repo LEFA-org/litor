@@ -15,6 +15,7 @@
 use egui::{Align2, Id, Order, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{t, tf};
 use crate::settings::Tips;
 use crate::theme;
 
@@ -99,11 +100,11 @@ impl Concept {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Connections => "Three ways parts can meet",
-            Self::Rig => "A rig is how the model moves",
-            Self::Analyze => "Numbers for reference",
-            Self::Steps => "Steps are the build order",
-            Self::Sharing => "Three different things",
+            Self::Connections => t("Three ways parts can meet"),
+            Self::Rig => t("A rig is how the model moves"),
+            Self::Analyze => t("Numbers for reference"),
+            Self::Steps => t("Steps are the build order"),
+            Self::Sharing => t("Three different things"),
         }
     }
 
@@ -469,20 +470,20 @@ fn tour_card(ui: &mut Ui, step: usize) -> Option<TourPick> {
     let last = step + 1 == TOUR.len();
     ui.spacing_mut().item_spacing.y = theme::space::SM;
     ui.label(
-        RichText::new(format!("{} of {}", step + 1, TOUR.len()))
+        RichText::new(tf("{n} of {total}", &[("n", &(step + 1)), ("total", &TOUR.len())]))
             .size(theme::text::LABEL)
             .color(theme::INK_MUTED),
     );
-    title(ui, mark.title);
-    ui.add(egui::Label::new(RichText::new(mark.body).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+    title(ui, t(mark.title));
+    ui.add(egui::Label::new(RichText::new(t(mark.body)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
     ui.add_space(theme::space::XS);
     let mut pick = None;
     ui.horizontal(|ui| {
-        if ui.add(ultima_egui::Button::new("Skip tour").ghost().size(ultima_egui::Size::Sm)).clicked() {
+        if ui.add(ultima_egui::Button::new(t("Skip tour")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             pick = Some(TourPick::Skip);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let next = if last { "Done" } else { "Next" };
+            let next = if last { t("Done") } else { t("Next") };
             if ui.add(ultima_egui::Button::new(next).primary().size(ultima_egui::Size::Sm)).clicked() {
                 pick = Some(TourPick::Next);
             }
@@ -532,18 +533,18 @@ fn concept_card(ui: &mut Ui, concept: Concept) -> Option<CardPick> {
     ui.add_space(theme::space::XS);
     let mut pick = None;
     ui.horizontal(|ui| {
-        if ui.add(ultima_egui::Button::new("Learn more").ghost().size(ultima_egui::Size::Sm)).clicked() {
+        if ui.add(ultima_egui::Button::new(t("Learn more")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             pick = Some(CardPick::LearnMore);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if concept == Concept::Rig {
-                if ui.add(ultima_egui::Button::new("Run auto rig").primary().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Run auto rig")).primary().size(ultima_egui::Size::Sm)).clicked() {
                     pick = Some(CardPick::RunAutoRig);
                 }
-                if ui.add(ultima_egui::Button::new("Later").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                if ui.add(ultima_egui::Button::new(t("Later")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                     pick = Some(CardPick::Later);
                 }
-            } else if ui.add(ultima_egui::Button::new("Got it").primary().size(ultima_egui::Size::Sm)).clicked() {
+            } else if ui.add(ultima_egui::Button::new(t("Got it")).primary().size(ultima_egui::Size::Sm)).clicked() {
                 pick = Some(CardPick::GotIt);
             }
         });
@@ -567,11 +568,11 @@ fn icon_row(ui: &mut Ui, row: Row) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
             ui.label(
-                RichText::new(row.term)
+                RichText::new(t(row.term))
                     .font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500)))
                     .color(theme::INK),
             );
-            ui.add(egui::Label::new(RichText::new(row.line).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(t(row.line)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
         });
     });
 }
@@ -580,7 +581,8 @@ fn icon_row(ui: &mut Ui, row: Row) {
 /// Returns whether Show tips again was clicked.
 pub fn concepts_window(ctx: &egui::Context, open: &mut bool) -> bool {
     let mut again = false;
-    egui::Window::new("Concepts")
+    egui::Window::new(t("Concepts"))
+        .id(Id::unique("litor.concepts"))
         .open(open)
         .collapsible(false)
         .resizable(false)
@@ -601,17 +603,17 @@ pub fn concepts(ui: &mut Ui) -> bool {
             ui.add_space(theme::space::MD);
         }
         ui.label(
-            RichText::new(*term)
+            RichText::new(t(*term))
                 .font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500)))
                 .color(theme::INK),
         );
-        ui.add(egui::Label::new(RichText::new(*line).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+        ui.add(egui::Label::new(RichText::new(t(*line)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
     }
     ui.add_space(theme::space::XL);
     let mut again = false;
     ui.horizontal(|ui| {
         again = show_tips_again_button(ui).clicked();
-        ui.label(RichText::new("Also in Preferences > General").size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(t("Also in Preferences > General")).size(theme::text::LABEL).color(theme::INK_MUTED));
     });
     again
 }
@@ -619,8 +621,8 @@ pub fn concepts(ui: &mut Ui) -> bool {
 /// The button that brings the tour and the cards back.
 pub fn show_tips_again_button(ui: &mut Ui) -> egui::Response {
     use crate::ui::kit::Tip;
-    ui.add(ultima_egui::Button::new("Show tips again").secondary().size(ultima_egui::Size::Sm))
-        .tip("The welcome tour and every concept card, once more")
+    ui.add(ultima_egui::Button::new(t("Show tips again")).secondary().size(ultima_egui::Size::Sm))
+        .tip(t("The welcome tour and every concept card, once more"))
 }
 
 #[cfg(test)]

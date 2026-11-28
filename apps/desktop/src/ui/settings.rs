@@ -15,6 +15,7 @@ use ultima_egui::icons as lucide;
 use ultima_egui::tokens::foundation as fd;
 
 use super::kit::{self, Tip};
+use crate::i18n::{plural, t, tf};
 use super::shortcuts::{self, Scope, ShortcutRow};
 use crate::settings::{AddTo, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
 use crate::theme;
@@ -59,17 +60,17 @@ impl Section {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::General => "General",
-            Self::Build => "Build",
-            Self::Parts => "Parts & Colors",
-            Self::Viewport => "Viewport",
-            Self::Pose => "Pose",
-            Self::Steps => "Steps",
-            Self::Photo => "Photo",
-            Self::Input => "Input",
-            Self::Files => "Files",
-            Self::Integrations => "Integrations",
-            Self::Advanced => "Advanced",
+            Self::General => t("General"),
+            Self::Build => t("Build"),
+            Self::Parts => t("Parts & Colors"),
+            Self::Viewport => t("Viewport"),
+            Self::Pose => t("Pose"),
+            Self::Steps => t("Steps"),
+            Self::Photo => t("Photo"),
+            Self::Input => t("Input"),
+            Self::Files => t("Files"),
+            Self::Integrations => t("Integrations"),
+            Self::Advanced => t("Advanced"),
         }
     }
 }
@@ -207,9 +208,9 @@ fn header(ui: &mut Ui) -> bool {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            ui.label(RichText::new("Preferences").font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK));
+            ui.label(RichText::new(t("Preferences")).font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = ui.add(ultima_egui::IconButton::new(lucide::X, "Close").size(ultima_egui::Size::Sm)).clicked();
+                close = ui.add(ultima_egui::IconButton::new(lucide::X, t("Close")).size(ultima_egui::Size::Sm)).clicked();
             });
         });
     });
@@ -373,7 +374,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
     setting(ui, crate::i18n::t("Language"), crate::i18n::t("System follows the language macOS is set to"), |ui| {
         segments(ui, &mut g.language, Language::ALL.map(|l| (l, l.label().to_owned())));
     });
-    setting(ui, "Interface size", "Everything larger or smaller: text, controls and panels", |ui| {
+    setting(ui, t("Interface size"), t("Everything larger or smaller: text, controls and panels"), |ui| {
         let mut percent = (g.ui_scale() * 100.0).round() as u32;
         segments(ui, &mut percent, General::UI_SCALES.map(|p| (p, format!("{p}%"))));
         if percent != (g.ui_scale() * 100.0).round() as u32 {
@@ -381,13 +382,13 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
         }
     });
     let a = &mut settings.analyze;
-    setting(ui, "Length", "How ANALYZE writes sizes. Balance margin is always in millimetres.", |ui| {
+    setting(ui, t("Length"), t("How ANALYZE writes sizes. Balance margin is always in millimetres."), |ui| {
         segments(ui, &mut a.length, Length::ALL.map(|u| (u, u.label().to_owned())));
     });
-    setting(ui, "Weight", "How ANALYZE writes weights", |ui| {
+    setting(ui, t("Weight"), t("How ANALYZE writes weights"), |ui| {
         segments(ui, &mut a.weight, Weight::ALL.map(|u| (u, u.label().to_owned())));
     });
-    setting(ui, "Tips", "The welcome tour and each concept card, as on the first day. Help > Concepts keeps the words.", |ui| {
+    setting(ui, t("Tips"), t("The welcome tour and each concept card, as on the first day. Help > Concepts keeps the words."), |ui| {
         if super::onboarding::show_tips_again_button(ui).clicked() {
             settings.general.tips = crate::settings::Tips::default();
         }
@@ -396,15 +397,15 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
 
 fn build(ui: &mut Ui, settings: &mut Settings) {
     let b = &mut settings.build;
-    switch_row(ui, &mut b.snap, "Snap parts to connectors", "Seat a part on the nearest connector rather than the grid");
+    switch_row(ui, &mut b.snap, t("Snap parts to connectors"), t("Seat a part on the nearest connector rather than the grid"));
     switch_row(
         ui,
         &mut b.rotate_to_connector,
-        "Turn the part to meet a connector",
-        "Off, a part is only placed where the rotation you chose already fits. On, it may turn itself — the only way a pin enters a sideways hole.",
+        t("Turn the part to meet a connector"),
+        t("Off, a part is only placed where the rotation you chose already fits. On, it may turn itself — the only way a pin enters a sideways hole."),
     );
-    switch_row(ui, &mut b.fallback_to_grid, "Fall back to the grid", "When no connector is in reach");
-    setting(ui, "Horizontal step", "One press of an arrow key moves the selection this far", |ui| {
+    switch_row(ui, &mut b.fallback_to_grid, t("Fall back to the grid"), t("When no connector is in reach"));
+    setting(ui, t("Horizontal step"), t("One press of an arrow key moves the selection this far"), |ui| {
         let steps = [0.25f32, 0.5, 1.0, 2.0, 4.0, 8.0];
         let mut at = steps.iter().position(|s| (b.grid_studs - s).abs() < 0.001).unwrap_or(2);
         let before = at;
@@ -417,77 +418,77 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
             b.grid_studs = steps[at];
         }
     });
-    setting(ui, "Vertical step", "Up and down, in plates", |ui| {
-        segments(ui, &mut b.grid_plates, [(1, "1 plate".to_owned()), (3, "1 brick".to_owned())]);
+    setting(ui, t("Vertical step"), t("Up and down, in plates"), |ui| {
+        segments(ui, &mut b.grid_plates, [(1, t("1 plate").to_owned()), (3, t("1 brick").to_owned())]);
     });
-    setting(ui, "When parts collide", "What placing a part where another already is does", |ui| {
+    setting(ui, t("When parts collide"), t("What placing a part where another already is does"), |ui| {
         segments(ui, &mut b.collision, Collision::ALL.map(|c| (c, c.label().to_owned())));
     });
     setting(
         ui,
-        "Rotation step",
-        "Quarter turns only: the model stores one of the 24 lattice rotations, which is what keeps placement exact",
+        t("Rotation step"),
+        t("Quarter turns only: the model stores one of the 24 lattice rotations, which is what keeps placement exact"),
         |ui| fixed(ui, "90°"),
     );
     note(
         ui,
-        "Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it a quarter at a time. Hold Alt for single LDU. Esc puts it back.",
+        t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it a quarter at a time. Hold Alt for single LDU. Esc puts it back."),
     );
 }
 
 fn parts(ui: &mut Ui, settings: &mut Settings) {
     let p = &mut settings.parts;
-    switch_row(ui, &mut p.only_part_colors, "Only colours the part was made in", "For the selected part, when the library knows");
-    switch_row(ui, &mut p.prioritise_model_colors, "Colours in the model first", "Put the colours already used at the front");
-    setting(ui, "Group colours", "How the colour picker arranges what it offers", |ui| {
+    switch_row(ui, &mut p.only_part_colors, t("Only colours the part was made in"), t("For the selected part, when the library knows"));
+    switch_row(ui, &mut p.prioritise_model_colors, t("Colours in the model first"), t("Put the colours already used at the front"));
+    setting(ui, t("Group colours"), t("How the colour picker arranges what it offers"), |ui| {
         segments(ui, &mut p.grouping, ColorGrouping::ALL.map(|g| (g, g.label().to_owned())));
     });
     setting(
         ui,
-        "When availability is unknown",
-        "About half the plain parts have colour data; printed and sticker parts have none",
+        t("When availability is unknown"),
+        t("About half the plain parts have colour data; printed and sticker parts have none"),
         |ui| segments(ui, &mut p.unknown_colors, UnknownColors::ALL.map(|u| (u, u.label().to_owned()))),
     );
-    group(ui, "Results");
-    switch_row(ui, &mut p.show_thumbnail, "Thumbnail", "A picture of each part in the browser");
-    switch_row(ui, &mut p.show_number, "Part number", "");
-    switch_row(ui, &mut p.show_name, "Name", "");
-    note(ui, "The browser lists every match. There is no cap to raise: only the rows on screen are drawn.");
+    group(ui, t("Results"));
+    switch_row(ui, &mut p.show_thumbnail, t("Thumbnail"), t("A picture of each part in the browser"));
+    switch_row(ui, &mut p.show_number, t("Part number"), "");
+    switch_row(ui, &mut p.show_name, t("Name"), "");
+    note(ui, t("The browser lists every match. There is no cap to raise: only the rows on screen are drawn."));
 }
 
 fn viewport(ui: &mut Ui, settings: &mut Settings) {
     let v = &mut settings.viewport;
-    switch_row(ui, &mut v.show_grid, "Show grid", "The View menu toggles these as you work; this is where they start");
-    switch_row(ui, &mut v.show_edges, "Show part outlines", "");
-    switch_row(ui, &mut v.show_centre_of_mass, "Show centre of mass", "And the support polygon under it");
-    switch_row(ui, &mut v.show_collisions, "Outline colliding parts", "");
-    switch_row(ui, &mut v.show_hints, "Mouse hints", "A line along the bottom of the viewport saying what the mouse does");
-    group(ui, "Selection");
-    switch_row(ui, &mut v.highlight_hovered, "Highlight the part under the cursor", "");
-    switch_row(ui, &mut v.highlight_selected, "Highlight the selected part", "");
-    group(ui, "Ghosts");
-    setting(ui, "Placement preview", "How solid the part following the cursor is", |ui| {
+    switch_row(ui, &mut v.show_grid, t("Show grid"), t("The View menu toggles these as you work; this is where they start"));
+    switch_row(ui, &mut v.show_edges, t("Show part outlines"), "");
+    switch_row(ui, &mut v.show_centre_of_mass, t("Show centre of mass"), t("And the support polygon under it"));
+    switch_row(ui, &mut v.show_collisions, t("Outline colliding parts"), "");
+    switch_row(ui, &mut v.show_hints, t("Mouse hints"), t("A line along the bottom of the viewport saying what the mouse does"));
+    group(ui, t("Selection"));
+    switch_row(ui, &mut v.highlight_hovered, t("Highlight the part under the cursor"), "");
+    switch_row(ui, &mut v.highlight_selected, t("Highlight the selected part"), "");
+    group(ui, t("Ghosts"));
+    setting(ui, t("Placement preview"), t("How solid the part following the cursor is"), |ui| {
         slider(ui, &mut v.ghost_opacity, 0.1..=1.0, "");
     });
-    setting(ui, "Future steps", "How solid the steps not built yet are", |ui| {
+    setting(ui, t("Future steps"), t("How solid the steps not built yet are"), |ui| {
         slider(ui, &mut v.future_opacity, 0.05..=0.6, "");
     });
-    group(ui, "Performance");
+    group(ui, t("Performance"));
     switch_row(
         ui,
         &mut v.dynamic_resolution,
-        "Lower the resolution while frames are slow",
-        "Parts out of view are never drawn, and far ones with less detail",
+        t("Lower the resolution while frames are slow"),
+        t("Parts out of view are never drawn, and far ones with less detail"),
     );
 }
 
 fn pose(ui: &mut Ui, settings: &mut Settings) {
     let p = &mut settings.pose;
-    switch_row(ui, &mut p.show_bodies, "Show bodies", "Tint each rigid body of the rig. POSE's Rig dock has the same switch.");
-    switch_row(ui, &mut p.show_joints, "Show joints", "Mark where the rig bends");
-    switch_row(ui, &mut p.show_links, "Show links", "Draw the line from each joint to the bodies it joins");
-    setting(ui, "Rig card", "What bodies, joints and review are, shown once on the first visit", |ui| {
-        if button(ui, "Show again").clicked() {
+    switch_row(ui, &mut p.show_bodies, t("Show bodies"), t("Tint each rigid body of the rig. POSE's Rig dock has the same switch."));
+    switch_row(ui, &mut p.show_joints, t("Show joints"), t("Mark where the rig bends"));
+    switch_row(ui, &mut p.show_links, t("Show links"), t("Draw the line from each joint to the bodies it joins"));
+    setting(ui, t("Rig card"), t("What bodies, joints and review are, shown once on the first visit"), |ui| {
+        if button(ui, t("Show again")).clicked() {
             settings.general.tips.rig = false;
         }
     });
@@ -495,42 +496,42 @@ fn pose(ui: &mut Ui, settings: &mut Settings) {
 
 fn steps(ui: &mut Ui, settings: &mut Settings) {
     let s = &mut settings.steps;
-    setting(ui, "Future steps", "How the parts after the step being reviewed are drawn", |ui| {
+    setting(ui, t("Future steps"), t("How the parts after the step being reviewed are drawn"), |ui| {
         segments(ui, &mut s.future, FutureSteps::ALL.map(|f| (f, f.label().to_owned())));
     });
-    setting(ui, "New parts join", "The step a placed part goes into", |ui| {
+    setting(ui, t("New parts join"), t("The step a placed part goes into"), |ui| {
         segments(ui, &mut s.add_to, AddTo::ALL.map(|a| (a, a.label().to_owned())));
     });
-    switch_row(ui, &mut s.highlight_new, "Highlight what each step adds", "");
-    setting(ui, "Playback", "Seconds each step is shown for", |ui| {
+    switch_row(ui, &mut s.highlight_new, t("Highlight what each step adds"), "");
+    setting(ui, t("Playback"), t("Seconds each step is shown for"), |ui| {
         slider(ui, &mut s.playback_seconds, 0.2..=5.0, " s");
     });
-    switch_row(ui, &mut s.playback_loop, "Loop playback", "Start again from the first step at the end");
-    group(ui, "Information");
-    switch_row(ui, &mut s.show_part_count, "Part count per step", "");
-    switch_row(ui, &mut s.show_cumulative, "Parts and weight so far", "");
+    switch_row(ui, &mut s.playback_loop, t("Loop playback"), t("Start again from the first step at the end"));
+    group(ui, t("Information"));
+    switch_row(ui, &mut s.show_part_count, t("Part count per step"), "");
+    switch_row(ui, &mut s.show_cumulative, t("Parts and weight so far"), "");
 }
 
 fn photo(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     let p = &mut settings.photo;
     let shown = p.resolved_directory().display().to_string();
-    setting(ui, "Save photos to", &format!("Now {shown}"), |ui| {
-        if path_field(ui, &mut p.directory, "~/Pictures/Litor", "Choose…") {
+    setting(ui, t("Save photos to"), &tf("Now {path}", &[("path", &shown)]), |ui| {
+        if path_field(ui, &mut p.directory, "~/Pictures/Litor", t("Choose…")) {
             actions.push(Action::ChoosePhotoFolder);
         }
     });
-    switch_row(ui, &mut p.ask_where, "Ask where to save every photo", "Off, the generated name goes into the folder above");
+    switch_row(ui, &mut p.ask_where, t("Ask where to save every photo"), t("Off, the generated name goes into the folder above"));
     note(
         ui,
-        "The format belongs to the photograph, not to the preferences: it is in PHOTO's Output panel, so a saved shot remembers it.",
+        t("The format belongs to the photograph, not to the preferences: it is in PHOTO's Output panel, so a saved shot remembers it."),
     );
 }
 
 fn input(ui: &mut Ui, window: &mut Window, rows: &[ShortcutRow]) {
     ui.horizontal(|ui| {
-        ui.add(kit::TextEdit::singleline(&mut window.query).hint_text("Search actions or keys").desired_width(260.0));
+        ui.add(kit::TextEdit::singleline(&mut window.query).hint_text(t("Search actions or keys")).desired_width(260.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let mut options = vec![(None, "All".to_owned())];
+            let mut options = vec![(None, t("All").to_owned())];
             options.extend(Scope::ALL.map(|s| (Some(s), s.label().to_owned())));
             segments(ui, &mut window.scope, options);
         });
@@ -551,7 +552,7 @@ fn input(ui: &mut Ui, window: &mut Window, rows: &[ShortcutRow]) {
         ui.set_width(ui.available_width());
         if shown.is_empty() {
             egui::Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
-                ui.label(muted("No shortcut matches"));
+                ui.label(muted(t("No shortcut matches")));
             });
         }
         for (n, index) in shown.iter().enumerate() {
@@ -564,10 +565,10 @@ fn input(ui: &mut Ui, window: &mut Window, rows: &[ShortcutRow]) {
 
     ui.add_space(theme::space::XL);
     ui.horizontal(|ui| {
-        ui.add_enabled(false, ultima_egui::Button::new("Reset all to defaults").ghost().size(ultima_egui::Size::Sm))
-            .disabled_tip("Shortcuts cannot be changed yet, so they are all the defaults");
+        ui.add_enabled(false, ultima_egui::Button::new(t("Reset all to defaults")).ghost().size(ultima_egui::Size::Sm))
+            .disabled_tip(t("Shortcuts cannot be changed yet, so they are all the defaults"));
         ui.add_space(theme::space::MD);
-        ui.label(muted("Shortcuts cannot be changed yet. Every key Litor answers to is listed here."));
+        ui.label(muted(t("Shortcuts cannot be changed yet. Every key Litor answers to is listed here.")));
     });
 }
 
@@ -586,16 +587,18 @@ fn conflict_banner(ui: &mut Ui, count: usize, first: &shortcuts::Conflict, rows:
                 ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON)).color(theme::WARN));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                    let title = if count == 1 { "1 shortcut conflict".to_owned() } else { format!("{count} shortcut conflicts") };
+                    let title = plural(count, "{n} shortcut conflict", "{n} shortcut conflicts");
                     ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
                     ui.add(
-                        egui::Label::new(muted(&format!(
-                            "{} is {} in {} and {} in {}.",
-                            first.key,
-                            a.action,
-                            a.scope.label(),
-                            b.action,
-                            b.scope.label()
+                        egui::Label::new(muted(&tf(
+                            "{key} is {first} in {first_scope} and {second} in {second_scope}.",
+                            &[
+                                ("key", &first.key),
+                                ("first", &a.action),
+                                ("first_scope", &a.scope.label()),
+                                ("second", &b.action),
+                                ("second_scope", &b.scope.label()),
+                            ],
                         )))
                         .wrap(),
                     );
@@ -623,7 +626,7 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool) {
                 }
                 if conflict {
                     ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN))
-                        .tip("Another command answers to this key here too");
+                        .tip(t("Another command answers to this key here too"));
                 }
             });
         });
@@ -632,19 +635,19 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool) {
 
 fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Action>) {
     let shown = settings.general.resolved_directory().display().to_string();
-    setting(ui, "Projects folder", &format!("Where Save As starts looking · now {shown}"), |ui| {
-        if path_field(ui, &mut settings.general.project_directory, "~/Documents", "Choose…") {
+    setting(ui, t("Projects folder"), &tf("Where Save As starts looking · now {path}", &[("path", &shown)]), |ui| {
+        if path_field(ui, &mut settings.general.project_directory, "~/Documents", t("Choose…")) {
             actions.push(Action::ChooseProjectsFolder);
         }
     });
     let f = &mut settings.files;
-    setting(ui, "Autosave", "Keeps a recovery copy; never writes over your saved file", |ui| {
+    setting(ui, t("Autosave"), t("Keeps a recovery copy; never writes over your saved file"), |ui| {
         let mut minutes = if f.autosave { f.interval_minutes } else { 0 };
         let before = minutes;
         segments(
             ui,
             &mut minutes,
-            Files::AUTOSAVE_MINUTES.map(|m| (m, if m == 0 { "Off".to_owned() } else { format!("{m} min") })),
+            Files::AUTOSAVE_MINUTES.map(|m| (m, if m == 0 { t("Off").to_owned() } else { tf("{m} min", &[("m", &m)]) })),
         );
         if minutes != before {
             f.autosave = minutes > 0;
@@ -653,34 +656,34 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
             }
         }
     });
-    setting(ui, "Recovery copies kept", "Sessions set aside with Keep for later, the oldest dropped first", |ui| {
+    setting(ui, t("Recovery copies kept"), t("Sessions set aside with Keep for later, the oldest dropped first"), |ui| {
         let field = ui.add(kit::DragValue::new(&mut f.keep_backups).range(1..=100));
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "Recovery copies kept"));
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t("Recovery copies kept")));
     });
-    setting(ui, "Keep revisions for", "Checkpoints you save by hand are always kept", |ui| {
+    setting(ui, t("Keep revisions for"), t("Checkpoints you save by hand are always kept"), |ui| {
         let mut keep = 2usize;
         ui.add_enabled(
             false,
-            ultima_egui::SegmentedControl::new(&mut keep, [(0usize, "7 days"), (1, "30 days"), (2, "Forever")]).size(ultima_egui::Size::Sm),
+            ultima_egui::SegmentedControl::new(&mut keep, [(0usize, t("7 days")), (1, t("30 days")), (2, t("Forever"))]).size(ultima_egui::Size::Sm),
         )
-        .disabled_tip("Every revision is kept for now; letting old ones go is not built yet");
+        .disabled_tip(t("Every revision is kept for now; letting old ones go is not built yet"));
     });
-    setting(ui, "Scene and thumbnail cache", &view.cache, |ui| {
-        if button(ui, "Clear cache").clicked() {
+    setting(ui, t("Scene and thumbnail cache"), &view.cache, |ui| {
+        if button(ui, t("Clear cache")).clicked() {
             actions.push(Action::ClearCache);
         }
     });
     let library = match &view.ldraw {
         Some(path) => format!("{path} · {}", view.library),
-        None => "No LDraw library found · the built-in stand-in parts are in use".to_owned(),
+        None => t("No LDraw library found · the built-in stand-in parts are in use").to_owned(),
     };
     let chosen = !f.ldraw_path.trim().is_empty();
-    let description = if chosen { format!("{library}\nNext launch reads {}", f.ldraw_path.trim()) } else { library };
-    setting(ui, "LDraw library", &description, |ui| {
-        if button(ui, "Change…").clicked() {
+    let description = if chosen { format!("{library}\n{}", tf("Next launch reads {path}", &[("path", &f.ldraw_path.trim())])) } else { library };
+    setting(ui, t("LDraw library"), &description, |ui| {
+        if button(ui, t("Change…")).clicked() {
             actions.push(Action::ChooseLdraw);
         }
-        if chosen && button(ui, "Use default").clicked() {
+        if chosen && button(ui, t("Use default")).clicked() {
             actions.push(Action::DefaultLdraw);
         }
     });
@@ -689,18 +692,18 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
 fn integrations(ui: &mut Ui) {
     setting(
         ui,
-        "LEFA · Not connected",
-        "Coming soon. Saving stays on this Mac; Sync and Publish will be separate steps.",
+        t("LEFA · Not connected"),
+        t("Coming soon. Saving stays on this Mac; Sync and Publish will be separate steps."),
         |ui| {
-            ui.add_enabled(false, ultima_egui::Button::new("Connect").secondary().size(ultima_egui::Size::Sm))
-                .disabled_tip("Coming soon");
+            ui.add_enabled(false, ultima_egui::Button::new(t("Connect")).secondary().size(ultima_egui::Size::Sm))
+                .disabled_tip(t("Coming soon"));
         },
     );
 }
 
 fn advanced(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Action>) {
     let a = &mut settings.advanced;
-    switch_row(ui, &mut a.diagnostics, "Show diagnostics in the status bar", "Draw calls, triangles and loading after the work info");
+    switch_row(ui, &mut a.diagnostics, t("Show diagnostics in the status bar"), t("Draw calls, triangles and loading after the work info"));
     ui.add_space(theme::space::XXL);
     if let Some(diagnostics) = &view.diagnostics
         && diagnostics_card(ui, diagnostics)
@@ -708,19 +711,19 @@ fn advanced(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec
         actions.push(Action::CopyDiagnostics);
     }
 
-    group(ui, "Error reports");
-    switch_row(ui, &mut a.include_paths, "Include file paths", "Paths are replaced with ~/…/name.litor when off");
-    setting(ui, "Include model files", "Models, renders and LEFA tokens are never attached", |ui| fixed(ui, "Never"));
+    group(ui, t("Error reports"));
+    switch_row(ui, &mut a.include_paths, t("Include file paths"), t("Paths are replaced with ~/…/name.litor when off"));
+    setting(ui, t("Include model files"), t("Models, renders and LEFA tokens are never attached"), |ui| fixed(ui, t("Never")));
 
-    group(ui, "Developer");
+    group(ui, t("Developer"));
     switch_row(
         ui,
         &mut a.implementation_status,
-        "Mark unfinished controls",
-        "Underline each control by whether it is wired up: green working; red, amber and grey are P0, P1 and P2",
+        t("Mark unfinished controls"),
+        t("Underline each control by whether it is wired up: green working; red, amber and grey are P0, P1 and P2"),
     );
-    setting(ui, "Libraries", &view.tables, |_| ());
-    note(ui, "Set LITOR_LDRAW_EXTRA to change or disable the extra libraries.");
+    setting(ui, t("Libraries"), &view.tables, |_| ());
+    note(ui, t("Set LITOR_LDRAW_EXTRA to change or disable the extra libraries."));
 }
 
 /// The card. Returns whether Copy was pressed.
@@ -733,11 +736,11 @@ fn diagnostics_card(ui: &mut Ui, card: &Diagnostics) -> bool {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(muted(&format!("Diagnostics · {}", card.title)));
+                ui.label(muted(&tf("Diagnostics · {title}", &[("title", &card.title)])));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     copy = ui
-                        .add(ultima_egui::Button::new("Copy").ghost().leading_icon(lucide::COPY).size(ultima_egui::Size::Sm))
-                        .tip("As text, to paste into an issue")
+                        .add(ultima_egui::Button::new(t("Copy")).ghost().leading_icon(lucide::COPY).size(ultima_egui::Size::Sm))
+                        .tip(t("As text, to paste into an issue"))
                         .clicked();
                 });
             });

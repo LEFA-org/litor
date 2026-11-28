@@ -10,6 +10,7 @@ use egui::{Align, Align2, CornerRadius, FontId, Id, Key, Layout, Margin, Modifie
 use ultima_egui::icons as lucide;
 
 use super::shortcuts::keycap;
+use crate::i18n::t;
 use crate::theme;
 
 /// The palette's width, from the board.
@@ -39,10 +40,10 @@ impl Kind {
     /// The group's heading.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Action => "Actions",
-            Self::Model => "In this model",
-            Self::Part => "Parts to add",
-            Self::GoTo => "Go to",
+            Self::Action => t("Actions"),
+            Self::Model => t("In this model"),
+            Self::Part => t("Parts to add"),
+            Self::GoTo => t("Go to"),
         }
     }
 
@@ -195,9 +196,9 @@ pub fn show(ctx: &egui::Context, state: &mut State, entries: &[Entry]) -> Option
                     }
                 }
                 if shown.is_empty() {
-                    ultima_egui::EmptyState::new("Nothing matches")
+                    ultima_egui::EmptyState::new(t("Nothing matches"))
                         .icon(lucide::SEARCH_X)
-                        .description("Try fewer letters, or Tab to look in another kind")
+                        .description(t("Try fewer letters, or Tab to look in another kind"))
                         .show(ui);
                 }
             });
@@ -229,7 +230,7 @@ fn search_row(ui: &mut Ui, state: &mut State) {
                     .frame(egui::Frame::NONE)
                     .font(FontId::proportional(theme::text::TITLE))
                     .text_color(theme::INK)
-                    .hint_text(RichText::new("Search actions, parts and places").color(theme::INK_MUTED))
+                    .hint_text(RichText::new(t("Search actions, parts and places")).color(theme::INK_MUTED))
                     .desired_width(room)
                     .lock_focus(true)
                     .return_key(None),
@@ -316,9 +317,9 @@ fn footer(ui: &mut Ui, filter: Option<Kind>) {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let hint = |text: &str| RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED);
-            ui.label(hint("Up and Down to move · Enter to run · Tab to filter by kind"));
+            ui.label(hint(t("Up and Down to move · Enter to run · Tab to filter by kind")));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let shown = filter.map_or("All kinds", Kind::title);
+                let shown = filter.map_or(t("All kinds"), Kind::title);
                 let colour = if filter.is_some() { theme::INK } else { theme::INK_MUTED };
                 ui.label(RichText::new(shown).size(theme::text::LABEL).color(colour));
             });

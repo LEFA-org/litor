@@ -1009,6 +1009,17 @@ impl LitorApp {
         if record.clicked() {
             self.session.open = true;
         }
+        let history = ui
+            .add(
+                ultima_egui::Button::new("History…")
+                    .secondary()
+                    .leading_icon(lucide::HISTORY)
+                    .size(ultima_egui::Size::Sm),
+            )
+            .tip("Every revision, what changed since, compare and restore · Cmd+Y");
+        if history.clicked() {
+            self.open_history();
+        }
         if self.document.is_none() {
             crate::ui::empty_note(ui, "Save the model to a file to start its history. Every save then writes a revision here.");
             return;

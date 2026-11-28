@@ -787,7 +787,7 @@ pub fn ago(now: u64, then: u64) -> String {
 
 /// Days since the epoch as a calendar date (UTC), after Howard Hinnant's
 /// `civil_from_days`.
-fn civil(days: u64) -> (i64, u32, u32) {
+pub(crate) fn civil(days: u64) -> (i64, u32, u32) {
     let z = days as i64 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

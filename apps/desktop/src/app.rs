@@ -35,6 +35,8 @@ mod p1build;
 mod p1pose;
 mod p1photo;
 mod p1history;
+mod history_drawer;
+mod export_center;
 mod p1palette;
 mod p1reference;
 mod p1analyze;
@@ -526,6 +528,10 @@ pub struct LitorApp {
     sink: litor_build::revision::LocalSink,
     /// This sitting: when it began and what the model was then.
     session: p1history::Session,
+    /// The History drawer (U02) and its compare mode.
+    history: history_drawer::HistoryDrawer,
+    /// The export center (U07).
+    export: export_center::ExportCenter,
     /// A small picture of each saved pose, and what it was drawn from.
     pose_thumbs: HashMap<String, ((u64, String), egui::TextureHandle)>,
     /// Reference images on planes, saved with the document.
@@ -735,6 +741,8 @@ impl LitorApp {
             last_side_digest: None,
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
+            history: history_drawer::HistoryDrawer::default(),
+            export: export_center::ExportCenter::default(),
             pose_thumbs: HashMap::new(),
             references: crate::reference::References::default(),
             bodies: Vec::new(),
@@ -979,31 +987,14 @@ impl LitorApp {
                     }
                 });
             });
-            // §23. `.litor` is Save; the rest are conversions.
-            kit::menu_button(ui, "Export", |ui| {
-                // A photograph is taken in PHOTO, where the camera and the
-                // light are — an Export menu item for it would be a second
-                // door onto the same room with none of the controls in it.
-                chrome.live(ui, |ui| {
-                    if kit::button(ui, "Photograph…")
-                        .tip("PNG or WebP, from the PHOTO tab's camera")
-                        .clicked()
-                    {
-                        self.tab = Tab::Photo;
-                        self.take_photo();
-                        ui.close();
-                    }
-                });
-                chrome.planned(ui, Tier::P0, |ui| {
-                    for label in [".ldr", ".mpd"] {
-                        let _ = kit::button(ui, label);
-                    }
-                });
-                chrome.planned(ui, Tier::P1, |ui| {
-                    for label in ["Wanted List XML", "CSV", "glTF"] {
-                        let _ = kit::button(ui, label);
-                    }
-                });
+            // §23. `.litor` is Save; the rest are conversions, all in the
+            // export center. A photograph is still taken in PHOTO, where
+            // the camera and the light are.
+            chrome.live(ui, |ui| {
+                if self.command_item(ui, Command::Export) {
+                    self.run(Command::Export);
+                    ui.close();
+                }
             });
             kit::separator(ui);
             // A save with something to say about it. The note goes into the
@@ -1242,6 +1233,9 @@ impl LitorApp {
         // What changed beside the model: markers, so the history says so.
         // Restoring them is the snapshot's job.
         let mut delta = delta;
+        // A restore from History is a whole snapshot, so the revision after
+        // it rebuilds exactly — steps and assemblies included.
+        delta.extend(self.history_restore_marker());
         let side = self.side_digest();
         if let Some(before) = &self.last_side_digest {
             use litor_build::revision::DeltaOp;
@@ -3386,6 +3380,10 @@ impl LitorApp {
                 {
                     // What this step adds.
                     flags |= litor_render::FLAG_NEW;
+                } else if self.compare_added(inst.id) {
+                    // History's compare: what the working copy added since
+                    // the revision being compared.
+                    flags |= litor_render::FLAG_NEW;
                 } else if self.posing.contains(&inst.id) {
                     // What this joint moves. A joint is a place, not a part,
                     // and the only way to see which one you have hold of is to
@@ -3448,6 +3446,7 @@ impl LitorApp {
         let mut ghosts = self.future.clone();
         ghosts.extend(ghost);
         ghosts.extend(self.preview_ghosts());
+        ghosts.extend_from_slice(self.compare_ghosts());
         self.renderer
             .set_ghosts(&self.device, &self.queue, &self.catalog, &ghosts);
 
@@ -4128,6 +4127,7 @@ impl eframe::App for LitorApp {
         }
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
+        self.export_dialog(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
         //
@@ -4296,7 +4296,9 @@ impl eframe::App for LitorApp {
             self.bottom_panel(ui);
         }
 
-        egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
+        let viewport = egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui)).response.rect;
+        // Over the workspace: the History drawer and the compare bar.
+        self.history_overlays(ui.ctx(), viewport);
 
         // Over everything: the welcome tour, a concept card, Concepts.
         self.guidance(ui.ctx());
@@ -4689,6 +4691,10 @@ mod tests {
         ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
         ("app/import_flow.rs", include_str!("app/import_flow.rs")),
         ("ui/dialogs.rs", include_str!("ui/dialogs.rs")),
+        ("ui/history.rs", include_str!("ui/history.rs")),
+        ("ui/export.rs", include_str!("ui/export.rs")),
+        ("app/history_drawer.rs", include_str!("app/history_drawer.rs")),
+        ("app/export_center.rs", include_str!("app/export_center.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];

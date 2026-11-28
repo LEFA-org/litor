@@ -127,6 +127,10 @@ pub enum Command {
     RenderShots,
     /// What this sitting did, and a revision to keep it.
     SyncProgress,
+    /// The History drawer: every revision, compare and restore.
+    History,
+    /// The export center.
+    Export,
     /// Frame times, timings, GPU memory and a report to copy.
     Diagnostics,
     /// What the mouse and the keys do, in every mode.
@@ -164,6 +168,8 @@ impl Command {
             Self::Import,
             Self::Save,
             Self::SaveAs,
+            Self::Export,
+            Self::History,
             Self::Preferences,
             Self::FindParts,
         ]);
@@ -224,6 +230,8 @@ impl Command {
             Self::TakePhoto => "Take photo".into(),
             Self::RenderShots => "Render selected shots".into(),
             Self::SyncProgress => "Sync progress".into(),
+            Self::History => "History…".into(),
+            Self::Export => "Export…".into(),
             Self::Diagnostics => "Diagnostics…".into(),
             Self::KeyboardHelp => "Keyboard and mouse…".into(),
             Self::ToggleContext => "Toggle context panel".into(),
@@ -235,7 +243,8 @@ impl Command {
     pub fn shortcuts(self) -> &'static [Shortcut] {
         use egui::Key;
         const UNDO: [Shortcut; 1] = [Shortcut::cmd(Key::Z)];
-        const REDO: [Shortcut; 2] = [Shortcut::cmd_shift(Key::Z), Shortcut::cmd(Key::Y)];
+        // Cmd+Y is History, as it is in a browser; redo is Shift+Cmd+Z only.
+        const REDO: [Shortcut; 1] = [Shortcut::cmd_shift(Key::Z)];
         const CUT: [Shortcut; 1] = [Shortcut::cmd(Key::X)];
         const COPY: [Shortcut; 1] = [Shortcut::cmd(Key::C)];
         const PASTE: [Shortcut; 1] = [Shortcut::cmd(Key::V)];
@@ -249,6 +258,8 @@ impl Command {
         const NEW: [Shortcut; 1] = [Shortcut::cmd(Key::N)];
         const IMPORT: [Shortcut; 1] = [Shortcut::cmd(Key::I)];
         const PREFS: [Shortcut; 1] = [Shortcut::cmd(Key::Comma)];
+        const HISTORY: [Shortcut; 1] = [Shortcut::cmd(Key::Y)];
+        const EXPORT: [Shortcut; 1] = [Shortcut::cmd(Key::E)];
         const PALETTE: [Shortcut; 1] = [Shortcut::cmd(Key::K)];
         const FIND: [Shortcut; 1] = [Shortcut::cmd(Key::F)];
         const CONNECTED: [Shortcut; 1] = [Shortcut::cmd_shift(Key::C)];
@@ -279,6 +290,8 @@ impl Command {
             Self::NewDocument => &NEW,
             Self::Import => &IMPORT,
             Self::Preferences => &PREFS,
+            Self::History => &HISTORY,
+            Self::Export => &EXPORT,
             Self::Palette => &PALETTE,
             Self::FindParts => &FIND,
             Self::Select(SelectBy::Connected) => &CONNECTED,
@@ -437,6 +450,8 @@ impl LitorApp {
                 self.shot_action(crate::ui::photo::ShotAction::Capture);
             }
             Command::SyncProgress => self.session.open = true,
+            Command::History => self.toggle_history(),
+            Command::Export => self.open_export(),
             Command::Diagnostics => self.diag.open = true,
             Command::KeyboardHelp => self.help_open = !self.help_open,
             Command::ToggleContext => {

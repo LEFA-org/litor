@@ -9,6 +9,7 @@ pub mod connect;
 pub mod demo;
 pub mod rig;
 pub mod edit;
+pub mod export;
 pub mod hull;
 pub mod ik;
 pub mod import;

@@ -214,7 +214,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
 ///
 /// Nothing in the dependency tree knows the time zone, and a report that
 /// says 09:02 for something that happened at 18:02 is worse than none.
-fn utc_offset() -> i64 {
+pub(super) fn utc_offset() -> i64 {
     static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *OFFSET.get_or_init(|| {
         std::process::Command::new("date")
@@ -905,6 +905,11 @@ impl LitorApp {
     /// The Project menu: the import's report and its missing parts.
     pub(super) fn project_menu(&mut self, ui: &mut egui::Ui) {
         kit::menu_button(ui, "Project", |ui| {
+            if self.command_item(ui, super::command::Command::History) {
+                self.run(super::command::Command::History);
+                ui.close();
+            }
+            kit::separator(ui);
             let has_report = self.import_flow.record.as_ref().is_some_and(|r| !r.lines.is_empty());
             if ui
                 .add_enabled(has_report, kit::Button::new("Import report"))

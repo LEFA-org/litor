@@ -1,0 +1,212 @@
+//! Sending a model out as an LDraw file — the inverse of [`crate::import`].
+//!
+//! [`litor_io::write`] writes LDraw text from the reader's own shape; this
+//! turns a [`Model`] into that shape. Each part goes back to LDraw space with
+//! its own origin put back where the library has it, its colour code as it
+//! is, its step as an index into the build order and its assembly as an
+//! index into a list that starts with the model itself.
+//!
+//! Placeholders — parts no library here had, kept as markers where they stood
+//! — go out under the numbers they came in with, so the tool that does have
+//! them can draw them. A marker knows its place but not its turn, so it is
+//! written upright, and in the last step, since it has no step of its own.
+
+use std::collections::HashMap;
+
+use litor_io::ldr::{Imported, ImportedPart, ImportedSubmodel};
+use litor_model::{Model, SubmodelId, Transform};
+use litor_parts::Catalog;
+
+use crate::import::MissingPart;
+
+/// The model in the reader's shape, ready for [`litor_io::to_ldr`].
+///
+/// `placeholders` are written after the parts; pass none to leave them out.
+pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name: &str) -> Imported {
+    // The assemblies depth-first, so a parent always comes before its
+    // children and the model itself is index 0.
+    let tree = model.submodel_tree();
+    let index: HashMap<SubmodelId, usize> = tree.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+    let submodels: Vec<ImportedSubmodel> = tree
+        .iter()
+        .map(|(id, _)| {
+            let sub = model.submodel(*id);
+            ImportedSubmodel {
+                name: if *id == SubmodelId::ROOT {
+                    name.to_owned()
+                } else {
+                    sub.map_or_else(String::new, |s| s.name.clone())
+                },
+                parent: sub.and_then(|s| s.parent).and_then(|p| index.get(&p).copied()),
+            }
+        })
+        .collect();
+    let at = |id: SubmodelId| index.get(&id).copied().unwrap_or(0);
+
+    let steps = model.steps().len().max(1);
+    let mut placed: Vec<(usize, u64, ImportedPart)> = model
+        .iter()
+        .map(|inst| {
+            let step = model.part_step_index(inst).unwrap_or(0);
+            let part = ImportedPart {
+                designation: catalog.designation(inst.part).to_owned(),
+                color: inst.color,
+                transform: litor_io::write::from_litor(&inst.transform(), catalog.origin_offset(inst.part)),
+                step,
+                submodel: at(inst.submodel),
+            };
+            (step, inst.id.0, part)
+        })
+        .collect();
+    // Build order, then the order the parts were placed in: the same model
+    // always writes the same file.
+    placed.sort_by_key(|(step, id, _)| (*step, *id));
+    let mut parts: Vec<ImportedPart> = placed.into_iter().map(|(_, _, p)| p).collect();
+
+    for marker in placeholders {
+        let mut place = Transform::translation_of(marker.at);
+        place.cols[0] = [1.0, 0.0, 0.0];
+        place.cols[1] = [0.0, 1.0, 0.0];
+        place.cols[2] = [0.0, 0.0, 1.0];
+        parts.push(ImportedPart {
+            designation: marker.designation.clone(),
+            color: marker.color,
+            transform: litor_io::write::from_litor(&place, [0.0; 3]),
+            step: steps - 1,
+            submodel: at(marker.submodel),
+        });
+    }
+
+    Imported {
+        name: name.to_owned(),
+        source: String::new(),
+        parts,
+        steps,
+        submodels,
+        skipped: Vec::new(),
+        unknown_colors: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Workspace;
+    use litor_io::{Assemblies, WriteOptions, from_ldr, to_ldr};
+
+    fn catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
+        c.has_ldraw().then_some(c)
+    }
+
+    /// Three assemblies deep, five steps, a tilted part and a turned one.
+    const BUILD: &str = "\
+0 FILE main.ldr
+1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 STEP
+1 15 0 -48 0 0 0 1 0 1 0 -1 0 0 3001.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 wing.ldr
+0 STEP
+0 STEP
+1 2 60 -80 0 1 0 0 0 0.92388 -0.38268 0 0.38268 0.92388 3023.dat
+0 STEP
+0 FILE wing.ldr
+1 14 40 -56 0 1 0 0 0 1 0 0 0 1 3023.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 tip.ldr
+0 FILE tip.ldr
+1 1 40 -64 20 1 0 0 0 1 0 0 0 1 3024.dat";
+
+    fn import(text: &str, catalog: &Catalog) -> (Workspace, crate::import::Report) {
+        let mut w = Workspace::new();
+        let report = crate::import::into_workspace(&mut w, catalog, &from_ldr(text));
+        (w, report)
+    }
+
+    /// Each part as something two models can be compared by: its number,
+    /// colour, step, the path of assembly names down to it, and where it is.
+    fn fingerprint(model: &Model, catalog: &Catalog) -> Vec<(String, u16, usize, Vec<String>, [i64; 12])> {
+        let path = |mut id: SubmodelId| {
+            let mut names = Vec::new();
+            while id != SubmodelId::ROOT {
+                let Some(s) = model.submodel(id) else { break };
+                names.push(s.name.clone());
+                id = s.parent.unwrap_or(SubmodelId::ROOT);
+            }
+            names
+        };
+        let mut out: Vec<_> = model
+            .iter()
+            .map(|inst| {
+                let t = inst.transform();
+                let mut cells = [0i64; 12];
+                for (i, v) in t.cols.iter().flatten().enumerate() {
+                    cells[i] = (v * 1_000.0).round() as i64;
+                }
+                (
+                    catalog.designation(inst.part).to_owned(),
+                    inst.color,
+                    model.part_step_index(inst).unwrap_or(0),
+                    path(inst.submodel),
+                    cells,
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn round_trip(assemblies: Assemblies) {
+        let Some(catalog) = catalog() else { return };
+        let (first, report) = import(BUILD, catalog);
+        assert!(report.unknown_parts.is_empty(), "{report:?}");
+        let options = WriteOptions { name: "Round trip".into(), assemblies, steps: true };
+        let text = to_ldr(&to_exchange(first.model(), catalog, &[], "Round trip"), &options);
+        let (second, again) = import(&text, catalog);
+        assert!(again.skipped.is_empty(), "{:?}", again.skipped);
+        assert_eq!(again.lifted_ldu, 0.0, "already on the plate, so nothing moves");
+        assert_eq!(first.model().len(), second.model().len());
+        assert_eq!(first.model().steps().len(), second.model().steps().len(), "{text}");
+
+        let mut a = fingerprint(first.model(), catalog);
+        let mut b = fingerprint(second.model(), catalog);
+        if assemblies == Assemblies::Flatten {
+            for p in a.iter_mut().chain(b.iter_mut()) {
+                p.3.clear();
+            }
+            a.sort();
+            b.sort();
+        }
+        assert_eq!(a, b, "{text}");
+    }
+
+    #[test]
+    fn an_exported_ldr_imports_as_the_same_parts_and_steps() {
+        round_trip(Assemblies::Flatten);
+    }
+
+    #[test]
+    fn an_exported_mpd_imports_as_the_same_parts_steps_and_assemblies() {
+        round_trip(Assemblies::Keep);
+    }
+
+    #[test]
+    fn a_placeholder_goes_out_under_its_own_number_and_comes_back_a_placeholder() {
+        let Some(catalog) = catalog() else { return };
+        let text = "1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat\n1 7 100 -24 0 1 0 0 0 1 0 0 0 1 99999zz.dat";
+        let (first, report) = import(text, catalog);
+        assert_eq!(report.missing_at.len(), 1);
+
+        let exchange = to_exchange(first.model(), catalog, &report.missing_at, "m");
+        let out = to_ldr(&exchange, &WriteOptions::default());
+        assert!(out.contains(" 99999zz.dat"), "{out}");
+        let (_, again) = import(&out, catalog);
+        assert_eq!(again.missing_at.len(), 1);
+        assert_eq!(again.missing_at[0].designation, "99999zz");
+        assert_eq!(again.missing_at[0].color, 7);
+        assert!((again.missing_at[0].at - report.missing_at[0].at).length() < 1e-3);
+
+        // And left out, it is gone.
+        let left = to_ldr(&to_exchange(first.model(), catalog, &[], "m"), &WriteOptions::default());
+        assert!(!left.contains("99999zz"));
+    }
+}

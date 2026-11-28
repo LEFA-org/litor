@@ -1,0 +1,546 @@
+//! The History drawer (U02), and the bar the viewport shows while comparing.
+//!
+//! Drawn here, decided in `app/history_drawer.rs`: the drawer takes what it
+//! shows and returns what was pressed, so a test can open a revision, compare
+//! it and restore it without a window.
+//!
+//! Grey chrome; orange only on the dot of the revision that is selected.
+//! Restoring never writes over anything — it records the old model as a new
+//! revision — and the drawer says so under the button.
+
+use egui::{Color32, Margin, RichText, Sense, Ui, vec2};
+use ultima_egui::icons as lucide;
+
+use crate::theme;
+use crate::ui::kit;
+
+/// The drawer's width.
+pub const WIDTH: f32 = 440.0;
+/// Inset of the drawer's header, card and footer.
+const PAD_X: f32 = 24.0;
+/// The footer: one line and a button.
+const FOOTER_H: f32 = 52.0;
+
+/// The working copy: what has changed since the last revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WorkingCopy {
+    pub changes: usize,
+    /// The revision the changes are counted from; `None` before the first.
+    pub since: Option<u64>,
+    pub dirty: bool,
+}
+
+impl WorkingCopy {
+    /// `12 changes since rev 16 · not saved`
+    pub fn line(self) -> String {
+        let changes = super::dialogs::plural(self.changes, "change", "changes");
+        match (self.since, self.dirty) {
+            (Some(rev), true) => format!("{changes} since rev {rev} · not saved"),
+            (Some(rev), false) => format!("Same as rev {rev} · saved"),
+            (None, true) => format!("{changes} · not saved yet"),
+            (None, false) => "Nothing saved yet".to_owned(),
+        }
+    }
+}
+
+/// One revision in the list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RevisionRow {
+    pub revision: u64,
+    /// The note it was saved with, or what kind of save it was.
+    pub name: String,
+    /// `Checkpoint · today 17:52 · 46 changes`
+    pub meta: String,
+}
+
+/// A revision against the working copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiffSummary {
+    pub added: usize,
+    pub removed: usize,
+    pub moved: usize,
+    pub painted: usize,
+    /// Steps now, less steps then.
+    pub steps: i64,
+    /// Parts in the working copy whose id the revision has too.
+    pub carried: usize,
+    /// Parts in the working copy.
+    pub total: usize,
+}
+
+impl DiffSummary {
+    /// `2,640 of 2,646 part IDs carry over · 6 new since rev 14`
+    pub fn carry_line(self, revision: u64) -> String {
+        let new = self.total.saturating_sub(self.carried);
+        let mut line = format!(
+            "{} of {} part IDs carry over",
+            super::thousands(self.carried as u64),
+            super::thousands(self.total as u64)
+        );
+        if new > 0 {
+            line.push_str(&format!(" · {} new since rev {revision}", super::thousands(new as u64)));
+        }
+        line
+    }
+
+    /// The chips: `+142 parts`, `-18 parts`, `23 moved`, `+3 steps`.
+    pub fn chips(self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.added > 0 {
+            out.push(format!("+{} parts", super::thousands(self.added as u64)));
+        }
+        if self.removed > 0 {
+            out.push(format!("-{} parts", super::thousands(self.removed as u64)));
+        }
+        if self.moved > 0 {
+            out.push(format!("{} moved", super::thousands(self.moved as u64)));
+        }
+        if self.painted > 0 {
+            out.push(format!("{} recoloured", super::thousands(self.painted as u64)));
+        }
+        if self.steps != 0 {
+            out.push(format!("{:+} steps", self.steps));
+        }
+        if out.is_empty() {
+            out.push("Same parts as now".to_owned());
+        }
+        out
+    }
+}
+
+/// The selected revision, opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detail {
+    pub revision: u64,
+    /// The comparison, or why the revision could not be rebuilt.
+    pub diff: Result<DiffSummary, String>,
+    /// The number a restore would be saved as.
+    pub restore_as: u64,
+}
+
+/// Everything the drawer shows.
+pub struct HistoryView<'a> {
+    /// The project's name.
+    pub project: &'a str,
+    /// Whether the model is saved to a file, and so has a history at all.
+    pub has_document: bool,
+    pub working: WorkingCopy,
+    /// Newest first.
+    pub rows: &'a [RevisionRow],
+    pub selected: Option<u64>,
+    pub detail: Option<&'a Detail>,
+    /// The note field under the working copy is open.
+    pub writing_note: bool,
+    /// The revision the viewport is comparing with, if any.
+    pub comparing: Option<u64>,
+    /// `Autosaves a recovery copy every 2 minutes · only Save writes a revision`
+    pub autosave: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryAction {
+    Close,
+    /// Open a row, or close it when it is the one open.
+    Select(u64),
+    /// Open the note field.
+    StartCheckpoint,
+    /// Save with the note.
+    SaveCheckpoint,
+    CancelCheckpoint,
+    Compare(u64),
+    ExitCompare,
+    Restore(u64),
+    Settings,
+}
+
+/// The drawer's contents, filling `ui`.
+pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<HistoryAction> {
+    let mut action = None;
+    ui.spacing_mut().item_spacing = vec2(theme::space::MD, 0.0);
+
+    // Header.
+    inset(ui, PAD_X, 20.0, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width() - 36.0);
+                ui.spacing_mut().item_spacing.y = theme::space::XS;
+                ui.label(
+                    RichText::new("History")
+                        .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
+                        .color(theme::INK),
+                );
+                ui.label(muted(&format!("{} · revisions on this Mac", view.project)));
+            });
+            if ui.add(ultima_egui::IconButton::new(lucide::X, "Close history").size(ultima_egui::Size::Sm)).clicked() {
+                action = Some(HistoryAction::Close);
+            }
+        });
+    });
+    theme::hairline(ui);
+
+    if !view.has_document {
+        inset(ui, PAD_X, 20.0, |ui| {
+            ui.add(
+                egui::Label::new(muted(
+                    "Save the model to a file to start its history. Every save then records a revision here.",
+                ))
+                .wrap(),
+            );
+        });
+        return action;
+    }
+
+    // The working copy.
+    inset(ui, PAD_X, 14.0, |ui| {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width() - 150.0);
+                ui.spacing_mut().item_spacing.y = theme::space::XS;
+                ui.label(RichText::new("Working copy").size(theme::text::BODY).color(theme::INK));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::space::SM;
+                    if view.working.dirty {
+                        dot(ui, theme::WARN);
+                    }
+                    ui.label(muted(&view.working.line()));
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !view.writing_note
+                    && ui.add(ultima_egui::Button::new("Save checkpoint…").secondary().size(ultima_egui::Size::Sm)).clicked()
+                {
+                    action = Some(HistoryAction::StartCheckpoint);
+                }
+            });
+        });
+        if view.writing_note {
+            ui.add_space(theme::space::LG);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::MD;
+                let field = ui.add(
+                    kit::TextEdit::singleline(note)
+                        .hint_text("What changed")
+                        .desired_width(ui.available_width() - 150.0),
+                );
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add(ultima_egui::Button::new("Save").secondary().size(ultima_egui::Size::Sm)).clicked() || entered {
+                    action = Some(HistoryAction::SaveCheckpoint);
+                }
+                if ui.add(ultima_egui::Button::new("Cancel").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                    action = Some(HistoryAction::CancelCheckpoint);
+                }
+            });
+        }
+    });
+    theme::hairline(ui);
+
+    // The revisions, leaving the footer its room.
+    let list_h = (ui.available_height() - FOOTER_H - 1.0).max(80.0);
+    egui::ScrollArea::vertical().id_salt("litor.history.list").max_height(list_h).min_scrolled_height(list_h).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(list_h);
+            inset(ui, 12.0, 8.0, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::XS;
+                if view.rows.is_empty() {
+                    ui.add_space(theme::space::MD);
+                    ui.add(egui::Label::new(muted("Every save records a revision here, with what changed in it.")).wrap());
+                }
+                for row in view.rows {
+                    let open = view.selected == Some(row.revision);
+                    let detail = view.detail.filter(|d| open && d.revision == row.revision);
+                    if let Some(a) = revision_row(ui, row, open, detail, view.comparing) {
+                        action = Some(a);
+                    }
+                }
+            });
+        },
+    );
+
+    // Footer.
+    theme::hairline(ui);
+    inset(ui, PAD_X, 12.0, |ui| {
+        ui.horizontal(|ui| {
+            ui.set_min_height(theme::metric::BUTTON);
+            ui.label(muted(view.autosave));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(ultima_egui::Button::new("Settings").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                    action = Some(HistoryAction::Settings);
+                }
+            });
+        });
+    });
+    action
+}
+
+/// One revision: a dot, its number and name, a line under it, and — when it
+/// is the one open — what it is against now and what can be done with it.
+fn revision_row(
+    ui: &mut Ui,
+    row: &RevisionRow,
+    open: bool,
+    detail: Option<&Detail>,
+    comparing: Option<u64>,
+) -> Option<HistoryAction> {
+    let mut action = None;
+    let fill = if open { theme::GROUP } else { Color32::TRANSPARENT };
+    // Behind the row, for the pointer: known only once the row is drawn.
+    let hover_bg = ui.painter().add(egui::Shape::Noop);
+    let mut header_bottom = 0.0;
+    let framed = egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(theme::radius::CARD)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = theme::space::XS;
+            // Two lines of text, not two rows of controls.
+            let row_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 0.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::MD;
+                dot(ui, if open { theme::ACCENT } else { theme::INK_MUTED });
+                ui.label(muted(&format!("Rev {}", row.revision)));
+                ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(theme::space::MD + 8.0);
+                ui.label(muted(&row.meta));
+            });
+            header_bottom = ui.min_rect().bottom();
+            ui.spacing_mut().interact_size.y = row_height;
+            if let Some(detail) = detail {
+                ui.add_space(theme::space::SM);
+                ui.horizontal(|ui| {
+                    ui.add_space(theme::space::MD + 8.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = theme::space::MD;
+                        if let Some(a) = detail_body(ui, detail, comparing) {
+                            action = Some(a);
+                        }
+                    });
+                });
+            }
+        });
+    // The row's head is the click target: number, name and the line under
+    // them. The buttons below it are their own.
+    let whole = framed.response.rect;
+    let head = if detail.is_some() {
+        egui::Rect::from_min_max(whole.min, egui::pos2(whole.right(), header_bottom + 4.0))
+    } else {
+        whole
+    };
+    let id = ui.make_persistent_id(("litor.history.row", row.revision));
+    let response = ui.interact(head, id, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, open, format!("Rev {} · {}", row.revision, row.name))
+    });
+    if response.hovered() && !open {
+        ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::HOVER));
+    }
+    if response.clicked() && action.is_none() {
+        action = Some(HistoryAction::Select(row.revision));
+    }
+    action
+}
+
+fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<HistoryAction> {
+    let mut action = None;
+    let diff = match &detail.diff {
+        Ok(diff) => *diff,
+        Err(why) => {
+            ui.horizontal_top(|ui| {
+                lead(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                ui.add(egui::Label::new(muted(&format!("Cannot rebuild rev {} — {why}", detail.revision))).wrap());
+            });
+            return None;
+        }
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::space::SM, theme::space::SM);
+        for chip in diff.chips() {
+            chip_label(ui, &chip);
+        }
+    });
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::SM;
+        lead(ui, lucide::CIRCLE_CHECK, theme::INK_MUTED);
+        ui.add(egui::Label::new(muted(&diff.carry_line(detail.revision))).wrap());
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::MD;
+        let comparing_this = comparing == Some(detail.revision);
+        let (label, next) = if comparing_this {
+            ("Exit compare", HistoryAction::ExitCompare)
+        } else {
+            ("Compare with current", HistoryAction::Compare(detail.revision))
+        };
+        if ui
+            .add(ultima_egui::Button::new(label).secondary().leading_icon(lucide::GIT_COMPARE).size(ultima_egui::Size::Sm))
+            .clicked()
+        {
+            action = Some(next);
+        }
+        let restore = format!("Restore as rev {}", detail.restore_as);
+        if ui
+            .add(ultima_egui::Button::new(restore).primary().leading_icon(lucide::ROTATE_CCW).size(ultima_egui::Size::Sm))
+            .clicked()
+        {
+            action = Some(HistoryAction::Restore(detail.revision));
+        }
+    });
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::SM;
+        lead(ui, lucide::INFO, theme::INK_MUTED);
+        ui.add(
+            egui::Label::new(muted(&format!(
+                "Restoring adds a new revision. Rev {} and every revision after it stay exactly as they are.",
+                detail.revision
+            )))
+            .wrap(),
+        );
+    });
+    action
+}
+
+/// The comparison, in numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompareView {
+    pub revision: u64,
+    pub added: usize,
+    pub removed: usize,
+    pub moved: usize,
+}
+
+impl CompareView {
+    /// The words the bar says, in order.
+    pub fn words(self) -> [String; 4] {
+        [
+            format!("Comparing rev {} with the working copy", self.revision),
+            format!("{} added", super::thousands(self.added as u64)),
+            format!("{} removed", super::thousands(self.removed as u64)),
+            format!("{} moved", super::thousands(self.moved as u64)),
+        ]
+    }
+}
+
+/// The bar over the viewport while comparing. The dots are the viewport's
+/// legend: added parts carry the warm edge, removed ones are ghosts.
+/// Returns whether Exit compare was pressed.
+pub fn compare_bar(ui: &mut Ui, view: CompareView) -> bool {
+    let mut exit = false;
+    egui::Frame::NONE
+        .fill(theme::RAISED)
+        .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+        .corner_radius(theme::radius::BAR)
+        .inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 })
+        .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S300))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::LG;
+                let [what, added, removed, moved] = view.words();
+                ui.label(RichText::new(what).size(theme::text::BODY).color(theme::INK));
+                for (words, colour) in
+                    [(added, theme::WARN), (removed, theme::INK_MUTED), (moved, theme::INK)]
+                {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::SM;
+                        dot(ui, colour);
+                        ui.label(RichText::new(words).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    });
+                }
+                if ui.add(ultima_egui::Button::new("Exit compare").ghost().size(ultima_egui::Size::Sm)).clicked() {
+                    exit = true;
+                }
+            });
+        });
+    exit
+}
+
+/// `today 17:52`, `yesterday 09:10`, `Nov 26`, `Nov 26 2025` — `at` and
+/// `now` are seconds since the epoch, `offset` the zone's from UTC.
+pub fn when(now: u64, at: u64, offset: i64) -> String {
+    let local = |t: u64| t as i64 + offset;
+    let day = |t: u64| local(t).div_euclid(86_400);
+    let (today, then) = (day(now), day(at));
+    let clock = {
+        let s = local(at).rem_euclid(86_400);
+        format!("{:02}:{:02}", s / 3_600, s % 3_600 / 60)
+    };
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    match today - then {
+        0 => format!("today {clock}"),
+        1 => format!("yesterday {clock}"),
+        _ => {
+            let (year, month, date) = super::home::civil(then.max(0) as u64);
+            let (this_year, _, _) = super::home::civil(today.max(0) as u64);
+            let month = MONTHS[(month as usize).clamp(1, 12) - 1];
+            if year == this_year { format!("{month} {date}") } else { format!("{month} {date} {year}") }
+        }
+    }
+}
+
+fn inset<R>(ui: &mut Ui, x: f32, y: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::NONE
+        .inner_margin(Margin::symmetric(x as i8, y as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner
+}
+
+fn muted(text: &str) -> RichText {
+    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+}
+
+fn dot(ui: &mut Ui, colour: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
+    ui.painter().circle_filled(rect.center(), 3.5, colour);
+}
+
+fn lead(ui: &mut Ui, icon: char, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, 16.0), Sense::hover());
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON_SM), ink);
+}
+
+fn chip_label(ui: &mut Ui, text: &str) {
+    egui::Frame::NONE
+        .fill(theme::SLOT)
+        .corner_radius(theme::radius::ITEM)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_reads_as_today_yesterday_or_a_date() {
+        let now = 1_795_871_244; // 2026-11-28, 13:07 UTC
+        assert_eq!(when(now, now - 60, 0), "today 13:06");
+        assert_eq!(when(now, now - 86_400, 0), "yesterday 13:07");
+        assert_eq!(when(now, now - 2 * 86_400, 0), "Nov 26");
+        assert_eq!(when(now, now - 400 * 86_400, 0), "Oct 24 2025");
+        // Nine hours east, 13:07 UTC is 22:07 the same day.
+        assert_eq!(when(now, now, 9 * 3_600), "today 22:07");
+    }
+
+    #[test]
+    fn the_working_copy_says_how_far_it_is_from_the_last_save() {
+        let w = WorkingCopy { changes: 12, since: Some(16), dirty: true };
+        assert_eq!(w.line(), "12 changes since rev 16 · not saved");
+        assert_eq!(WorkingCopy { changes: 0, since: Some(16), dirty: false }.line(), "Same as rev 16 · saved");
+    }
+
+    #[test]
+    fn the_diff_says_what_moved_and_what_carried_over() {
+        let d = DiffSummary { added: 142, removed: 18, moved: 23, painted: 0, steps: 3, carried: 2_640, total: 2_646 };
+        assert_eq!(d.chips(), ["+142 parts", "-18 parts", "23 moved", "+3 steps"]);
+        assert_eq!(d.carry_line(14), "2,640 of 2,646 part IDs carry over · 6 new since rev 14");
+        assert_eq!(DiffSummary::default().chips(), ["Same parts as now"]);
+    }
+}

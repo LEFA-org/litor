@@ -1,12 +1,172 @@
-//! ANALYZE: weight by body and poses side by side — the app side of
-//! `litor_build::stability`.
+//! ANALYZE — the app side of `ui::analyze`.
+//!
+//! What the docks, the Findings tab and the viewport overlay show is read here
+//! from the analysis `litor_build` keeps current (`analyze`, `stability`,
+//! `posed`), the rig, the inspection and the catalog's weight data. What they
+//! ask for comes back as plain values and is acted on here.
+//!
+//! **Only what the engine works out.** Weight, centre of mass, ground contact
+//! and balance are measured on the posed model; connections and collisions are
+//! the engine's own; the weight data says which weights are listed, which are
+//! estimated and which are missing. Joint load is not worked out by anything
+//! yet, so it says so rather than showing a number.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use egui::Color32;
+use glam::{Mat4, Vec3, Vec4};
+use litor_build::Balance;
 use litor_build::rig::LinkVerdict;
 use litor_model::{PartInstanceId, Transform};
+use litor_parts::DataGrade;
+use litor_render::LineVertex;
 
-use super::LitorApp;
+use super::shell::{Finding, Look};
+use super::{LitorApp, Tab};
+use crate::theme;
+use crate::ui::analyze::{
+    self as view, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, Measure, NavRow,
+    PoseLine, Ready, ResultAction, Tone, Value,
+};
+use crate::ui::thousands;
+
+/// The share of parts that must have a weight before the centre of mass,
+/// and the balance that rests on it, are shown.
+const KNOWN_ENOUGH: f32 = 0.95;
+/// How many saved revisions the Model select lists.
+const REVISIONS_LISTED: usize = 12;
+
+/// Where the model's weights come from, counted once per revision.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Weights {
+    /// Parts in the model.
+    pub parts: usize,
+    /// Weighed against a physical part, or listed.
+    pub measured: usize,
+    /// Worked out from size and density.
+    pub estimated: usize,
+    /// In the model with no weight at all: a part the library could not
+    /// resolve, weighed as nothing.
+    pub missing: usize,
+    /// How many different parts the missing ones are.
+    pub missing_kinds: usize,
+    /// Parts the file names and the library here does not have, left out of
+    /// the model altogether.
+    pub absent: usize,
+}
+
+impl Weights {
+    /// The share of parts with a weight, of every part the file names.
+    pub fn known_share(&self) -> f32 {
+        let all = self.parts + self.absent;
+        if all == 0 { 1.0 } else { (self.measured + self.estimated) as f32 / all as f32 }
+    }
+
+    /// Left out of weight and centre of mass, for whichever reason.
+    pub fn left_out(&self) -> usize {
+        self.missing + self.absent
+    }
+
+    /// How far the weights can be trusted, in a builder's words.
+    pub fn confidence(&self) -> &'static str {
+        let all = (self.parts + self.absent).max(1) as f32;
+        if self.left_out() == 0 && self.estimated == 0 {
+            "High confidence"
+        } else if self.left_out() == 0 && (self.estimated as f32) / all <= 0.5 {
+            "Medium confidence"
+        } else {
+            "Low confidence"
+        }
+    }
+
+    /// The Based on lines for a result that rests on the weights.
+    pub fn basis(&self) -> Vec<Basis> {
+        let mut out = Vec::new();
+        if self.measured > 0 {
+            out.push(Basis::new(
+                BasisKind::Measured,
+                format!("{} parts with a measured or listed weight", thousands(self.measured as u64)),
+            ));
+        }
+        if self.estimated > 0 {
+            out.push(Basis::new(
+                BasisKind::Estimated,
+                format!("{} parts weighed by estimate from size", thousands(self.estimated as u64)),
+            ));
+        }
+        if self.left_out() > 0 {
+            out.push(Basis::new(BasisKind::Missing, self.missing_line()));
+        }
+        out
+    }
+
+    fn missing_line(&self) -> String {
+        let kinds = if self.missing_kinds > 0 { format!(" ({} kinds)", self.missing_kinds) } else { String::new() };
+        format!("{} parts with no weight data{kinds} · left out", thousands(self.left_out() as u64))
+    }
+}
+
+/// What ANALYZE remembers between frames.
+#[derive(Debug, Clone)]
+pub struct AnalyzeView {
+    /// The result the right dock shows.
+    pub selected: Kind,
+    /// The balance overlay over the model, while in ANALYZE.
+    pub overlay: bool,
+    /// The live numbers as last seen, and when (Unix seconds) they changed.
+    live: Option<([u32; 6], u64)>,
+    /// The revision the collision test last ran at, and when.
+    collided: Option<(u64, u64)>,
+    /// When the poses were last compared.
+    compared: u64,
+    /// The weights, by (revision, catalog size, absent parts).
+    weights: Option<((u64, usize, usize), Weights)>,
+    /// The pose's name and saved index, by what it was worked out from.
+    pose: std::cell::RefCell<Option<(PoseKey, String, Option<usize>)>>,
+}
+
+/// What the current pose's name depends on: the revision, how many joints
+/// are turned and by how much in all, and the saved poses.
+type PoseKey = (u64, usize, u32, usize);
+
+impl Default for AnalyzeView {
+    fn default() -> Self {
+        Self {
+            selected: Kind::default(),
+            overlay: true,
+            live: None,
+            collided: None,
+            compared: 0,
+            weights: None,
+            pose: std::cell::RefCell::new(None),
+        }
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", thousands(n as u64)) }
+}
+
+/// A theme colour at an alpha, as the overlay's lines take it.
+fn rgba(colour: Color32, alpha: f32) -> [f32; 4] {
+    let [r, g, b, _] = colour.to_normalized_gamma_f32();
+    [r, g, b, alpha]
+}
+
+/// The tone a balance verdict carries.
+fn balance_tone(balance: Balance) -> Tone {
+    match balance {
+        Balance::Marginal | Balance::Unknown => Tone::Warn,
+        Balance::Unstable => Tone::Bad,
+        Balance::Stable | Balance::Indeterminate => Tone::Neutral,
+    }
+}
 
 impl LitorApp {
     /// What the rig measured, for the connection graph. Clips, bars, balls
@@ -39,23 +199,958 @@ impl LitorApp {
         let reports = litor_build::stability::compare(model, &self.rig, &self.poses, &weigh);
         self.status = format!("Weighed {} pose(s).", reports.len().saturating_sub(1));
         self.pose_reports = Some((self.workspace.revision(), reports));
+        self.analyze.compared = unix_now();
     }
 
     /// Each body's own centre of mass, for the heatmap.
-    pub(super) fn body_lines(&self) -> Vec<litor_render::LineVertex> {
-        if !(self.heatmap && self.tab == super::Tab::Analyze) {
+    pub(super) fn body_lines(&self) -> Vec<LineVertex> {
+        if !(self.heatmap && self.tab == Tab::Analyze) {
             return Vec::new();
         }
         let mut out = Vec::new();
+        let color = rgba(theme::INK, 0.9);
         for body in self.bodies.iter().take(24) {
-            let c = glam::Vec3::from(body.centre);
+            let c = Vec3::from(body.centre);
             let r = 4.0 + body.mass_g.sqrt() * 2.0;
-            let color = [1.0, 1.0, 1.0, 0.9];
-            for axis in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {
-                out.push(litor_render::LineVertex::new(c - axis * r, color));
-                out.push(litor_render::LineVertex::new(c + axis * r, color));
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                out.push(LineVertex::new(c - axis * r, color));
+                out.push(LineVertex::new(c + axis * r, color));
             }
         }
         out
+    }
+
+    // -- what the numbers belong to -----------------------------------------
+
+    /// "Rev 16": the model revision every number here belongs to.
+    pub(super) fn analyze_rev(&self) -> String {
+        format!("Rev {}", thousands(self.workspace.revision()))
+    }
+
+    /// The pose the numbers belong to, and its index when it is a saved one.
+    ///
+    /// A saved pose is recognised by loading each and comparing, so the
+    /// answer is kept until the pose, the rig or the saved poses change.
+    fn analyze_pose(&self) -> (String, Option<usize>) {
+        if self.pose.is_empty() {
+            return ("As built".to_owned(), None);
+        }
+        let sum: f32 = self.pose.turned_joints().map(|(_, a)| a[0] + a[1] * 3.0 + a[2] * 7.0).sum();
+        let names: usize = self.poses.poses.iter().map(|p| p.name.len() + 1).sum();
+        let key = (self.workspace.revision(), self.pose.turned(), sum.to_bits(), names);
+        if let Some((at, name, index)) = self.analyze.pose.borrow().as_ref()
+            && *at == key
+        {
+            return (name.clone(), *index);
+        }
+        let saved = (0..self.poses.poses.len())
+            .find(|&i| self.poses.load(i, &self.rig).is_some_and(|(pose, _)| pose == self.pose));
+        let (name, index) = match saved {
+            Some(i) => (self.poses.poses[i].name.clone(), Some(i)),
+            None => ("Unsaved pose".to_owned(), None),
+        };
+        *self.analyze.pose.borrow_mut() = Some((key, name.clone(), index));
+        (name, index)
+    }
+
+    /// The tab row's line: "All results: rev 16 · Takeoff".
+    pub(super) fn analyze_summary(&self) -> String {
+        format!("All results: rev {} · {}", thousands(self.workspace.revision()), self.analyze_pose().0)
+    }
+
+    /// Where the weights come from, counted once per revision.
+    fn analyze_weights(&mut self) -> Weights {
+        let key = (self.workspace.revision(), self.catalog.len(), self.missing_parts.len());
+        if let Some((at, weights)) = self.analyze.weights
+            && at == key
+        {
+            return weights;
+        }
+        let mut weights = Weights { absent: self.missing_parts.len(), ..Weights::default() };
+        let mut kinds = HashSet::new();
+        for inst in self.workspace.model().iter() {
+            weights.parts += 1;
+            let def = self.catalog.part(inst.part);
+            if def.weight_g <= 0.0 {
+                weights.missing += 1;
+                kinds.insert(def.designation.clone());
+            } else if def.weight_grade == DataGrade::Curated {
+                weights.measured += 1;
+            } else {
+                weights.estimated += 1;
+            }
+        }
+        for missing in &self.missing_parts {
+            kinds.insert(missing.designation.clone());
+        }
+        weights.missing_kinds = kinds.len();
+        self.analyze.weights = Some((key, weights));
+        weights
+    }
+
+    /// The share of parts with a weight, as last counted.
+    fn known_share(&self) -> f32 {
+        self.analyze.weights.map_or(1.0, |(_, w)| w.known_share())
+    }
+
+    /// Note when the live numbers change, so the dock can say when they were
+    /// computed.
+    fn analyze_observe(&mut self) -> u64 {
+        let a = &self.analysis;
+        let print = [
+            a.part_count as u32,
+            a.total_weight_g.to_bits(),
+            a.centre_of_mass[0].to_bits(),
+            a.centre_of_mass[1].to_bits(),
+            a.centre_of_mass[2].to_bits(),
+            a.balance_margin_mm.to_bits(),
+        ];
+        match self.analyze.live {
+            Some((seen, at)) if seen == print => at,
+            _ => {
+                let now = unix_now();
+                self.analyze.live = Some((print, now));
+                now
+            }
+        }
+    }
+
+    /// The collisions worked out for this revision, if they have been.
+    fn collisions_now(&mut self) -> Option<Vec<litor_build::Collision>> {
+        let revision = self.workspace.revision();
+        let (at, inspection) = self.inspection.as_ref()?;
+        if *at != revision {
+            return None;
+        }
+        if self.analyze.collided.is_none_or(|(seen, _)| seen != revision) {
+            self.analyze.collided = Some((revision, unix_now()));
+        }
+        Some(inspection.collisions.clone())
+    }
+
+    /// The pose comparison, if it was made for this revision; `Err` with the
+    /// revision it was made for when it was not.
+    fn reports_now(&self) -> Option<Result<&[litor_build::stability::PoseReport], u64>> {
+        let (at, reports) = self.pose_reports.as_ref()?;
+        Some(if *at == self.workspace.revision() { Ok(reports.as_slice()) } else { Err(*at) })
+    }
+
+    fn part_name(&self, id: PartInstanceId) -> String {
+        self.workspace
+            .model()
+            .get(id)
+            .map_or_else(|| crate::ui::inspector::instance_label(id), |i| self.catalog.part(i.part).name.clone())
+    }
+
+    // -- left dock ----------------------------------------------------------
+
+    /// ANALYZE's left dock: what the numbers belong to, the results, and the
+    /// caveat at the foot.
+    pub(super) fn analyze_left(&mut self, ui: &mut egui::Ui) {
+        let pad = view::PAD as i8;
+        let mut pick = None;
+        egui::Frame::NONE
+            .inner_margin(egui::Margin { left: pad, right: pad, top: theme::space::XL as i8, bottom: 0 })
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Analyze").size(theme::text::TITLE).color(theme::INK));
+                ui.add_space(theme::space::MD);
+                let context = self.analyze_context();
+                pick = view::context_box(ui, &context);
+                ui.add_space(theme::space::MD);
+            });
+        if let Some(pick) = pick {
+            self.analyze_pick(pick);
+        }
+
+        let rows = self.analyze_rows();
+        let footer = 76.0;
+        let height = (ui.available_height() - footer).max(0.0);
+        let mut picked = None;
+        egui::ScrollArea::vertical()
+            .id_salt("litor.analyze.nav")
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin { left: theme::space::MD as i8, right: theme::space::MD as i8, top: 0, bottom: pad })
+                    .show(ui, |ui| picked = view::navigator(ui, &rows, self.analyze.selected));
+            });
+        if let Some(kind) = picked {
+            self.analyze.selected = kind;
+        }
+        theme::hairline(ui);
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(pad, theme::space::XL as i8))
+            .show(ui, view::caveat);
+    }
+
+    fn analyze_context(&self) -> Context {
+        let rev = self.analyze_rev();
+        let mut models = vec![Choice::new(rev.clone(), true).hint("current")];
+        for record in self.build_log.iter().rev().take(REVISIONS_LISTED) {
+            models.push(
+                Choice::new(format!("Open saved r{} as a copy", record.revision), false)
+                    .hint(crate::ui::home::ago(unix_now(), record.at)),
+            );
+        }
+        let (pose, saved) = self.analyze_pose();
+        let mut poses = vec![Choice::new("As built", self.pose.is_empty())];
+        for (index, named) in self.poses.poses.iter().enumerate() {
+            poses.push(Choice::new(named.name.clone(), saved == Some(index)));
+        }
+        Context { model: rev, models, pose, poses }
+    }
+
+    fn analyze_pick(&mut self, pick: ContextPick) {
+        use crate::ui::pose::PoseAction;
+        match pick {
+            ContextPick::Model(0) => {}
+            ContextPick::Model(index) => {
+                if let Some(record) = self.build_log.iter().rev().nth(index - 1) {
+                    let revision = record.revision;
+                    self.ask_open_revision(revision);
+                }
+            }
+            ContextPick::Pose(0) => {
+                if !self.pose.is_empty() {
+                    self.pose_action(PoseAction::ResetAll);
+                }
+            }
+            ContextPick::Pose(index) => {
+                self.pose_draft.selected_pose = Some(index - 1);
+                self.pose_action(PoseAction::LoadPose(index - 1));
+            }
+        }
+    }
+
+    /// One row per result, with its one-line value.
+    fn analyze_rows(&mut self) -> Vec<NavRow> {
+        let weights = self.analyze_weights();
+        let collisions = self.collisions_now();
+        let units = self.settings.analyze;
+        let a = &self.analysis;
+        let empty = a.part_count == 0;
+        let known = weights.known_share() >= KNOWN_ENOUGH;
+        let review = self.rig.review().review;
+        let not = |text: &str| text.to_owned();
+        Kind::ALL
+            .iter()
+            .map(|&kind| {
+                let (value, tone) = match kind {
+                    _ if empty && kind != Kind::JointLoad => (not("Nothing built yet"), Tone::Neutral),
+                    Kind::Connections => {
+                        let mut value = format!("{} joined", thousands(a.connections.len() as u64));
+                        if review > 0 {
+                            value.push_str(&format!(" · {} to review", thousands(review as u64)));
+                        }
+                        let tone = if review > 0 || !a.floating.is_empty() || a.groups.len() > 1 {
+                            Tone::Warn
+                        } else {
+                            Tone::Neutral
+                        };
+                        (value, tone)
+                    }
+                    Kind::Collision => match &collisions {
+                        None => (not("Checking…"), Tone::Neutral),
+                        Some(c) if c.is_empty() => (not("No overlaps"), Tone::Neutral),
+                        Some(c) => (plural(c.len(), "overlap", "overlaps"), Tone::Bad),
+                    },
+                    Kind::Weight => {
+                        let mut value = view::weight(a.total_weight_g, units.weight);
+                        if weights.estimated > 0 || weights.left_out() > 0 {
+                            value.push_str(" · est.");
+                        }
+                        (value, Tone::Neutral)
+                    }
+                    Kind::CentreOfMass if !known => (not("Insufficient data"), Tone::Warn),
+                    Kind::CentreOfMass => {
+                        (format!("{} up", view::length(a.centre_of_mass[1], units.length)), Tone::Neutral)
+                    }
+                    Kind::GroundContact if a.ground_contacts == 0 => (not("No ground contact"), Tone::Warn),
+                    Kind::GroundContact => (plural(a.ground_contacts, "contact", "contacts"), Tone::Neutral),
+                    Kind::Stability if a.balance == Balance::Indeterminate || !known => {
+                        (not("Insufficient data"), Tone::Warn)
+                    }
+                    Kind::Stability => (a.balance.label().to_owned(), balance_tone(a.balance)),
+                    Kind::JointLoad => (not("Not analyzed"), Tone::Neutral),
+                };
+                NavRow { kind, value, tone }
+            })
+            .collect()
+    }
+
+    // -- right dock ---------------------------------------------------------
+
+    /// ANALYZE's right dock: the selected result.
+    pub(super) fn analyze_result(&mut self, ui: &mut egui::Ui) {
+        let kind = self.analyze.selected;
+        let (header, body) = self.analyze_body(kind);
+        let mut units = self.settings.analyze;
+        let action = view::result_dock(ui, &header, &body, &mut units);
+        if units != self.settings.analyze {
+            self.settings.analyze = units;
+        }
+        if let Some(action) = action {
+            self.analyze_act(kind, action);
+        }
+    }
+
+    /// The dock's title, its meta line, and what it says.
+    fn analyze_body(&mut self, kind: Kind) -> (Header, Body) {
+        let computed = self.analyze_observe();
+        let weights = self.analyze_weights();
+        let collisions = self.collisions_now();
+        let rev = self.analyze_rev();
+        let (pose, _) = self.analyze_pose();
+        let now = unix_now();
+        let when = |at: u64| format!("computed {}", crate::ui::home::ago(now, at));
+        let mut meta = format!("{rev} · {pose} · {}", when(computed));
+        let units = self.settings.analyze;
+        let a = &self.analysis;
+        let known = weights.known_share() >= KNOWN_ENOUGH;
+        let nothing = Body::NotAnalyzed {
+            why: "Nothing built yet. Add parts in Build and every result here fills in.".to_owned(),
+            run: false,
+        };
+        let insufficient = || Body::Insufficient {
+            why: "Too much of the weight is unknown to place the centre of mass honestly.".to_owned(),
+            missing: vec![
+                Basis::new(BasisKind::Missing, weights.missing_line()),
+                Basis::new(
+                    BasisKind::Assumption,
+                    format!(
+                        "Needs at least {:.0}% of parts weighed · now {:.0}%",
+                        KNOWN_ENOUGH * 100.0,
+                        (weights.known_share() * 100.0).floor()
+                    ),
+                ),
+            ],
+            // Neither typing weights in nor estimating a missing part from
+            // its size exists yet, so neither is offered.
+            offers: Vec::new(),
+        };
+        let reports = match self.reports_now() {
+            Some(Ok(r)) => Some(r.to_vec()),
+            _ => None,
+        };
+
+        let body = match kind {
+            Kind::JointLoad => Body::NotAnalyzed {
+                why: "Joint load needs how hard each joint grips, and no part library records that yet, \
+                      so there is nothing to run."
+                    .to_owned(),
+                run: false,
+            },
+            _ if a.part_count == 0 => nothing,
+            Kind::Connections => {
+                let review = self.rig.review().review;
+                let engaged: u32 = a.connections.iter().map(|c| c.count).sum();
+                let groups = a.groups.len();
+                let mut measured = vec![
+                    Measure::text("Joined pairs", thousands(a.connections.len() as u64)),
+                    Measure::text("Connectors engaged", thousands(u64::from(engaged))),
+                    Measure::text("Separate groups", thousands(groups.max(1) as u64)),
+                    Measure::text("Unsupported parts", thousands(a.floating.len() as u64)),
+                ];
+                if review > 0 {
+                    measured.push(Measure::text("Joints to review", thousands(review as u64)));
+                }
+                let mut based_on = vec![Basis::new(
+                    BasisKind::Assumption,
+                    "Joined means through connectors. Touching is contact, not a connection.",
+                )];
+                if a.free_parts > 0 {
+                    based_on.push(Basis::new(
+                        BasisKind::Missing,
+                        format!("{} parts not examined · imported, off the lattice", thousands(a.free_parts as u64)),
+                    ));
+                }
+                if a.posed_parts > 0 {
+                    based_on.push(Basis::new(
+                        BasisKind::Assumption,
+                        format!("{} parts moved by the pose", thousands(a.posed_parts as u64)),
+                    ));
+                }
+                let problem = groups > 1 || !a.floating.is_empty();
+                let note = if groups > 1 {
+                    Some(format!(
+                        "The model is in {groups} separate groups; the largest holds {} parts.",
+                        thousands(a.groups.first().map_or(0, Vec::len) as u64)
+                    ))
+                } else if !a.floating.is_empty() {
+                    Some(format!("{} with nothing under them.", plural(a.floating.len(), "part", "parts")))
+                } else if review > 0 {
+                    Some(format!("{} the rig is not sure of. Review them before trusting a pose.", plural(review, "joint", "joints")))
+                } else {
+                    Some("Every examined part is joined to the rest.".to_owned())
+                };
+                Body::Ready(Ready {
+                    verdict: Value::Text(format!("{} joined", thousands(a.connections.len() as u64))),
+                    tone: if problem { Tone::Warn } else { Tone::Neutral },
+                    confidence: None,
+                    measured,
+                    based_on,
+                    note,
+                    shown: false,
+                })
+            }
+            Kind::Collision => match collisions {
+                None => Body::Analyzing {
+                    step: "Checking for overlaps once the model sits still.".to_owned(),
+                    progress: None,
+                    cancel: false,
+                },
+                Some(found) => {
+                    let at = self.analyze.collided.map_or(now, |(_, at)| at);
+                    meta = format!("{rev} · As built · {}", when(at));
+                    let deepest = found.iter().map(|c| c.depth).fold(0.0_f32, f32::max);
+                    let mut measured = vec![Measure::text("Overlapping pairs", thousands(found.len() as u64))];
+                    if !found.is_empty() {
+                        measured.push(Measure::length("Deepest overlap", deepest, ""));
+                    }
+                    let mut sorted = found.clone();
+                    sorted.sort_by(|x, y| y.depth.total_cmp(&x.depth));
+                    for c in sorted.iter().take(3) {
+                        measured.push(Measure::length(
+                            format!("{} · {}", self.part_name(c.parts.0), self.part_name(c.parts.1)),
+                            c.depth,
+                            "",
+                        ));
+                    }
+                    Body::Ready(Ready {
+                        verdict: Value::Text(if found.is_empty() {
+                            "No overlaps".to_owned()
+                        } else {
+                            plural(found.len(), "overlap", "overlaps")
+                        }),
+                        tone: if found.is_empty() { Tone::Neutral } else { Tone::Bad },
+                        confidence: None,
+                        measured,
+                        based_on: vec![
+                            Basis::new(BasisKind::Assumption, "Checked on simplified shapes; treat small overlaps as approximate"),
+                            Basis::new(BasisKind::Assumption, "The model as built, before the pose"),
+                        ],
+                        note: (!found.is_empty())
+                            .then(|| "Overlapping parts do not hold each other; they could not be built this way.".to_owned()),
+                        shown: self.settings.viewport.show_collisions,
+                    })
+                }
+            },
+            Kind::Weight => {
+                let mut measured = vec![
+                    Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)),
+                    Measure::text("Parts", thousands(a.part_count as u64)),
+                    Measure::text("Part and colour pairs", thousands(a.distinct_batches as u64)),
+                ];
+                if let Some((min, max)) = self.model_bounds {
+                    let size = max - min;
+                    let span = |ldu: f32| view::length(ldu, units.length);
+                    measured.push(Measure::text("Size", format!("{} × {} × {}", span(size.x), span(size.z), span(size.y))));
+                }
+                let total: f32 = self.bodies.iter().map(|b| b.mass_g).sum::<f32>().max(1e-3);
+                if self.bodies.len() > 1 {
+                    for body in self.bodies.iter().take(3) {
+                        measured.push(Measure::text(
+                            format!("{} · {} parts", body.name, body.parts),
+                            format!("{} · {:.0}%", view::weight(body.mass_g, units.weight), body.mass_g / total * 100.0),
+                        ));
+                    }
+                }
+                let note = (weights.estimated > 0)
+                    .then(|| "An estimated weight comes from the part's size and its category's density.".to_owned());
+                Body::Ready(Ready {
+                    verdict: Value::Text(view::weight(a.total_weight_g, units.weight)),
+                    tone: Tone::Neutral,
+                    confidence: Some(weights.confidence().to_owned()),
+                    measured,
+                    based_on: weights.basis(),
+                    note,
+                    shown: self.heatmap,
+                })
+            }
+            Kind::CentreOfMass if !known => insufficient(),
+            Kind::CentreOfMass => {
+                let com = a.centre_of_mass;
+                let mut measured = vec![
+                    Measure::length("Height above ground", com[1], ""),
+                    Measure::signed("Across (x)", com[0], ""),
+                    Measure::signed("Depth (z)", com[2], ""),
+                    Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)),
+                ];
+                if let Some(reports) = &reports
+                    && reports.len() > 1
+                {
+                    let most = reports.iter().map(|r| r.shift_mm).fold(0.0_f32, f32::max);
+                    measured.push(Measure::length("Moves across poses", view::ldu_of_mm(most), " at most"));
+                }
+                let mut based_on = weights.basis();
+                if a.posed_parts > 0 {
+                    based_on.push(Basis::new(
+                        BasisKind::Assumption,
+                        format!("{} parts where the pose puts them", thousands(a.posed_parts as u64)),
+                    ));
+                }
+                Body::Ready(Ready {
+                    verdict: Value::Length { ldu: com[1], after: " up".to_owned() },
+                    tone: Tone::Neutral,
+                    confidence: Some(weights.confidence().to_owned()),
+                    measured,
+                    based_on,
+                    note: Some("Where the model's weight balances. Shown over the model with its plumb line.".to_owned()),
+                    shown: self.analyze.overlay,
+                })
+            }
+            Kind::GroundContact => {
+                let none = a.ground_contacts == 0;
+                Body::Ready(Ready {
+                    verdict: Value::Text(if none {
+                        "No ground contact".to_owned()
+                    } else {
+                        plural(a.ground_contacts, "contact", "contacts")
+                    }),
+                    tone: if none { Tone::Warn } else { Tone::Neutral },
+                    confidence: None,
+                    measured: vec![
+                        Measure::text("Parts on the ground", thousands(a.ground_contacts as u64)),
+                        Measure::text("Footprint area", format!("{:.0} mm2", a.support_area_mm2)),
+                        Measure::text("Support area corners", a.support_polygon.len().to_string()),
+                    ],
+                    based_on: vec![Basis::new(
+                        BasisKind::Assumption,
+                        "Flat and level ground; a part at or below the plate bears weight",
+                    )],
+                    note: Some(if none {
+                        "Nothing rests on the build plate, so the balance cannot be judged.".to_owned()
+                    } else {
+                        "The support area is the outline around everything resting on the plate.".to_owned()
+                    }),
+                    shown: self.analyze.overlay,
+                })
+            }
+            Kind::Stability if a.balance == Balance::Indeterminate => Body::Insufficient {
+                why: "Most parts are placed freely, off the lattice, so what holds them up cannot be worked out."
+                    .to_owned(),
+                missing: vec![Basis::new(
+                    BasisKind::Missing,
+                    format!("{} parts not examined · imported, off the lattice", thousands(a.free_parts as u64)),
+                )],
+                offers: Vec::new(),
+            },
+            Kind::Stability if !known => insufficient(),
+            Kind::Stability => {
+                let margin = view::ldu_of_mm(a.balance_margin_mm);
+                let shown_margin = view::length(margin.abs(), units.length);
+                let mut measured = Vec::new();
+                if a.balance != Balance::Unknown {
+                    measured.push(Measure::signed("Margin to the support edge", margin, ""));
+                }
+                measured.push(Measure::length("Centre of mass height", a.centre_of_mass[1], ""));
+                measured.push(Measure::text("Ground contacts", thousands(a.ground_contacts as u64)));
+                measured.push(Measure::text("Total weight", view::weight(a.total_weight_g, units.weight)));
+                let mut based_on = weights.basis();
+                based_on.push(Basis::new(BasisKind::Assumption, "Rigid parts, no clutch slip, flat and level ground"));
+                let mut note = match a.balance {
+                    Balance::Stable => format!("The centre of mass sits {shown_margin} inside the edge of the support area."),
+                    Balance::Marginal => {
+                        format!("The centre of mass is within {shown_margin} of the support edge; a small push tips it.")
+                    }
+                    Balance::Unstable => format!("The centre of mass is {shown_margin} outside the support area; it tips over."),
+                    _ => "Nothing rests on the build plate, so there is nothing to stand on.".to_owned(),
+                };
+                if !self.pose.is_empty()
+                    && let Some(rest) = reports.as_ref().and_then(|r| r.first())
+                {
+                    note.push_str(&format!(
+                        " As built the margin is {}.",
+                        view::signed_length(view::ldu_of_mm(rest.margin_mm), units.length)
+                    ));
+                }
+                Body::Ready(Ready {
+                    verdict: Value::Text(a.balance.label().to_owned()),
+                    tone: balance_tone(a.balance),
+                    confidence: Some(weights.confidence().to_owned()),
+                    measured,
+                    based_on,
+                    note: Some(note),
+                    shown: self.analyze.overlay,
+                })
+            }
+        };
+        (Header { title: kind.label().to_owned(), meta }, body)
+    }
+
+    fn analyze_act(&mut self, kind: Kind, action: ResultAction) {
+        match action {
+            ResultAction::Recompute | ResultAction::Run => {
+                match kind {
+                    Kind::Collision => {
+                        self.inspection = None;
+                        self.refresh_inspection();
+                    }
+                    _ => {
+                        // The live numbers are worked out again on the next
+                        // frame; the time they carry moves with them.
+                        self.uploaded = None;
+                        self.analyze.live = None;
+                    }
+                }
+                self.status = format!("{} recomputed for {}.", kind.label(), self.analyze_rev().to_lowercase());
+            }
+            ResultAction::ShowInViewport => self.analyze_show(kind),
+            // Nothing in ANALYZE runs in the background yet, so nothing can be
+            // cancelled, and no way round missing weights exists yet.
+            ResultAction::Cancel | ResultAction::Offer(_) => {}
+        }
+    }
+
+    /// Draw a result over the model, and frame it.
+    fn analyze_show(&mut self, kind: Kind) {
+        match kind {
+            Kind::Collision => self.settings.viewport.show_collisions = true,
+            Kind::Weight => {
+                self.heatmap = !self.heatmap;
+                self.uploaded = None;
+            }
+            Kind::Connections => {
+                let a = &self.analysis;
+                let ids: Vec<PartInstanceId> =
+                    a.floating.iter().copied().chain(a.groups.iter().skip(1).flatten().copied()).collect();
+                if !ids.is_empty() {
+                    self.selection.clear();
+                    self.selection.extend(ids.iter().copied());
+                    self.status = format!("Selected {} not joined to the main group.", plural(ids.len(), "part", "parts"));
+                }
+            }
+            _ => self.analyze.overlay = true,
+        }
+        self.frame_model();
+    }
+
+    // -- bottom panel -------------------------------------------------------
+
+    /// The Findings tab: each thing that wants a look, and the way to it.
+    /// Returns a finding the shell should go to itself.
+    pub(super) fn analyze_findings(&mut self, ui: &mut egui::Ui, found: &[Finding]) -> Option<Finding> {
+        if self.workspace.model().is_empty() {
+            crate::ui::empty_note(ui, "Nothing built yet.");
+            return None;
+        }
+        let weights = self.analyze_weights();
+        let (pose, _) = self.analyze_pose();
+        let units = self.settings.analyze;
+        let collisions = self.collisions_now().unwrap_or_default();
+        let margin = view::length(view::ldu_of_mm(self.analysis.balance_margin_mm).abs(), units.length);
+        // What a row's action does: a result to open here, or the shell's.
+        enum Go {
+            Result(Kind),
+            Shell(Finding),
+        }
+        let mut rows: Vec<(FindingRow, Go)> = Vec::new();
+        for finding in found {
+            let row = match finding.look {
+                Look::Collisions => {
+                    let detail = collisions
+                        .iter()
+                        .take(2)
+                        .map(|c| {
+                            format!(
+                                "{} overlaps {} by {}",
+                                self.part_name(c.parts.0),
+                                self.part_name(c.parts.1),
+                                view::length(c.depth, units.length)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    (FindingRow { tone: Tone::Bad, title: finding.short(), detail, action: "Go to" }, Go::Result(Kind::Collision))
+                }
+                Look::Review => (
+                    FindingRow {
+                        tone: Tone::Warn,
+                        title: finding.long(),
+                        detail: "The rig is not sure of these joints; check them before trusting a pose".to_owned(),
+                        action: "Review",
+                    },
+                    Go::Shell(*finding),
+                ),
+                Look::Placeholders => (
+                    FindingRow {
+                        tone: Tone::Warn,
+                        title: finding.long(),
+                        detail: "Left out of weight and centre of mass".to_owned(),
+                        action: "Go to",
+                    },
+                    Go::Result(Kind::Weight),
+                ),
+                Look::Unsupported => (
+                    FindingRow {
+                        tone: Tone::Warn,
+                        title: finding.long(),
+                        detail: "Nothing joins them to the rest of the model".to_owned(),
+                        action: "Go to",
+                    },
+                    Go::Result(Kind::Connections),
+                ),
+                Look::Groups => (
+                    FindingRow {
+                        tone: Tone::Warn,
+                        title: finding.long(),
+                        detail: format!(
+                            "The largest holds {} parts",
+                            thousands(self.analysis.groups.first().map_or(0, Vec::len) as u64)
+                        ),
+                        action: "Go to",
+                    },
+                    Go::Result(Kind::Connections),
+                ),
+                Look::TipsOver => (
+                    FindingRow {
+                        tone: Tone::Bad,
+                        title: format!("Tips over in {pose}"),
+                        detail: format!("{margin} outside the support area"),
+                        action: "Go to",
+                    },
+                    Go::Result(Kind::Stability),
+                ),
+            };
+            rows.push(row);
+        }
+        if self.analysis.balance == Balance::Marginal {
+            rows.push((
+                FindingRow {
+                    tone: Tone::Warn,
+                    title: format!("Marginal balance in {pose}"),
+                    detail: format!("{margin} from the edge of the support area"),
+                    action: "Go to",
+                },
+                Go::Result(Kind::Stability),
+            ));
+        }
+        if weights.missing > 0 {
+            rows.push((
+                FindingRow {
+                    tone: Tone::Warn,
+                    title: format!("{} have no weight", plural(weights.missing, "part", "parts")),
+                    detail: format!("Left out of weight and centre of mass · {}", plural(weights.missing_kinds, "kind", "kinds")),
+                    action: "Go to",
+                },
+                Go::Result(Kind::Weight),
+            ));
+        }
+        rows.sort_by_key(|(row, _)| std::cmp::Reverse(row.tone));
+        if rows.is_empty() {
+            crate::ui::empty_note(ui, "Nothing wants a look: no collisions, no joints in doubt, nothing unsupported.");
+            return None;
+        }
+        let shown: Vec<FindingRow> = rows.iter().map(|(row, _)| row.clone()).collect();
+        let picked = view::findings(ui, &shown)?;
+        match rows.swap_remove(picked).1 {
+            Go::Result(kind) => {
+                self.analyze.selected = kind;
+                if kind == Kind::Collision {
+                    self.settings.viewport.show_collisions = true;
+                }
+                None
+            }
+            Go::Shell(finding) => Some(finding),
+        }
+    }
+
+    /// The Pose comparison tab: every saved pose beside the model as built.
+    pub(super) fn analyze_pose_comparison(&mut self, ui: &mut egui::Ui) {
+        let rev = format!("rev {}", thousands(self.workspace.revision()));
+        let body = match self.reports_now() {
+            _ if self.poses.poses.is_empty() => Body::NotAnalyzed {
+                why: "Save a pose in Pose, then compare it here with the model as built.".to_owned(),
+                run: false,
+            },
+            None => Body::NotAnalyzed {
+                why: "Weigh the model as built and in every saved pose, side by side.".to_owned(),
+                run: true,
+            },
+            Some(Err(at)) => Body::OutOfDate { was: format!("rev {}", thousands(at)), now: rev },
+            Some(Ok(reports)) => {
+                let units = self.settings.analyze;
+                let (current, _) = self.analyze_pose();
+                let lines: Vec<PoseLine> = reports
+                    .iter()
+                    .map(|r| PoseLine {
+                        name: r.name.clone(),
+                        current: r.name == current,
+                        margin: match r.balance {
+                            Balance::Unknown | Balance::Indeterminate => r.balance.label().to_owned(),
+                            _ => format!(
+                                "{} · {}",
+                                view::signed_length(view::ldu_of_mm(r.margin_mm), units.length),
+                                r.balance.label().to_lowercase()
+                            ),
+                        },
+                        tone: balance_tone(r.balance),
+                        centre: format!("{} up", view::length(r.centre[1], units.length)),
+                        moved: view::length(view::ldu_of_mm(r.shift_mm), units.length),
+                        note: if r.lost > 0 {
+                            format!("{} no longer in the rig", plural(r.lost, "joint", "joints"))
+                        } else {
+                            String::new()
+                        },
+                    })
+                    .collect();
+                ui.horizontal(|ui| {
+                    crate::ui::analyze::quiet(
+                        ui,
+                        &format!(
+                            "{rev} · compared {} · joint load is not worked out yet",
+                            crate::ui::home::ago(unix_now(), self.analyze.compared)
+                        ),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                ultima_egui::Button::new("Recompute")
+                                    .ghost()
+                                    .size(ultima_egui::Size::Sm)
+                                    .leading_icon(ultima_egui::icons::REFRESH_CW),
+                            )
+                            .clicked()
+                        {
+                            self.compare_poses();
+                        }
+                    });
+                });
+                view::pose_table(ui, &lines);
+                return;
+            }
+        };
+        if view::state(ui, &body).is_some() {
+            self.compare_poses();
+        }
+    }
+
+    // -- viewport -----------------------------------------------------------
+
+    /// Whether the balance overlay is drawn: always when the preference asks,
+    /// and in ANALYZE unless there is no honest centre of mass to show.
+    fn balance_shown(&self) -> bool {
+        if self.analysis.part_count == 0 {
+            return false;
+        }
+        self.settings.viewport.show_centre_of_mass
+            || (self.tab == Tab::Analyze && self.analyze.overlay && self.known_share() >= KNOWN_ENOUGH)
+    }
+
+    /// The support area on the ground and the centre of mass over it.
+    ///
+    /// The support area is white at a low alpha: it is a frame of reference,
+    /// not a verdict. The centre of mass is amber or red only while the
+    /// balance wants a look.
+    pub(super) fn balance_lines(&self) -> Vec<LineVertex> {
+        let mut lines = Vec::new();
+        if !self.balance_shown() {
+            return lines;
+        }
+        let poly = &self.analysis.support_polygon;
+        if poly.len() >= 3 {
+            let c = rgba(theme::INK, 0.35);
+            for i in 0..poly.len() {
+                let a = poly[i];
+                let b = poly[(i + 1) % poly.len()];
+                lines.push(LineVertex::new(Vec3::new(a[0], 0.6, a[1]), c));
+                lines.push(LineVertex::new(Vec3::new(b[0], 0.6, b[1]), c));
+            }
+        }
+        // A crosshair, and its plumb line to the ground.
+        let com = Vec3::from(self.analysis.centre_of_mass);
+        let colour = balance_tone(self.analysis.balance).colour(theme::INK);
+        let c = rgba(colour, 1.0);
+        let arm = 14.0;
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            lines.push(LineVertex::new(com - axis * arm, c));
+            lines.push(LineVertex::new(com + axis * arm, c));
+        }
+        lines.push(LineVertex::new(com, rgba(colour, 0.9)));
+        lines.push(LineVertex::new(Vec3::new(com.x, 0.6, com.z), rgba(colour, 0.15)));
+        lines
+    }
+
+    /// The words over the viewport in ANALYZE: the centre of mass's label,
+    /// the distance to the edge while it is a warning, and the legend.
+    pub(super) fn analyze_overlay(&self, painter: &egui::Painter, rect: egui::Rect, view_proj: Mat4) {
+        if self.tab != Tab::Analyze || !self.balance_shown() {
+            return;
+        }
+        let a = &self.analysis;
+        let units = self.settings.analyze;
+        let tone = balance_tone(a.balance);
+        let to_screen = |p: Vec3| {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+            if clip.w <= 1e-4 {
+                return None;
+            }
+            let ndc = clip.truncate() / clip.w;
+            let at = egui::pos2(
+                rect.left() + (ndc.x + 1.0) * 0.5 * rect.width(),
+                rect.top() + (1.0 - ndc.y) * 0.5 * rect.height(),
+            );
+            rect.contains(at).then_some(at)
+        };
+        let com = Vec3::from(a.centre_of_mass);
+        if let Some(at) = to_screen(com) {
+            view::paint_com_label(
+                painter,
+                at,
+                "Centre of mass",
+                &format!(
+                    "{} up · {}",
+                    view::length(com.y, units.length),
+                    view::weight(a.total_weight_g, units.weight)
+                ),
+                tone,
+            );
+        }
+        if matches!(a.balance, Balance::Marginal | Balance::Unstable)
+            && let Some(at) = to_screen(Vec3::new(com.x, 0.6, com.z))
+        {
+            let margin = view::length(view::ldu_of_mm(a.balance_margin_mm).abs(), units.length);
+            let side = if a.balance == Balance::Marginal { "from the edge" } else { "outside the edge" };
+            view::paint_edge_chip(painter, at, &format!("{margin} {side}"), tone);
+        }
+        let inset = theme::space::XL;
+        view::paint_legend(painter, rect.right_bottom() - egui::vec2(inset, inset), tone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_are_known_enough_only_with_almost_every_part_weighed() {
+        let mut w = Weights { parts: 100, measured: 2, estimated: 98, ..Weights::default() };
+        assert!(w.known_share() >= KNOWN_ENOUGH);
+        assert_eq!(w.confidence(), "Low confidence", "mostly estimated");
+        w.missing = 6;
+        w.estimated = 92;
+        assert!(w.known_share() < KNOWN_ENOUGH);
+        let w = Weights { parts: 10, measured: 8, estimated: 2, ..Weights::default() };
+        assert_eq!(w.confidence(), "Medium confidence");
+        let w = Weights { parts: 10, measured: 10, ..Weights::default() };
+        assert_eq!(w.confidence(), "High confidence");
+    }
+
+    #[test]
+    fn missing_weights_are_amber_and_say_they_are_left_out() {
+        let w = Weights { parts: 50, measured: 10, estimated: 30, missing: 10, missing_kinds: 3, absent: 2 };
+        let basis = w.basis();
+        assert_eq!(basis.len(), 3);
+        assert_eq!(basis[2].kind, BasisKind::Missing);
+        assert_eq!(basis[2].text, "12 parts with no weight data (3 kinds) · left out");
+    }
+
+    #[test]
+    fn a_tipping_model_is_red_and_a_marginal_one_amber() {
+        assert_eq!(balance_tone(Balance::Stable), Tone::Neutral);
+        assert_eq!(balance_tone(Balance::Marginal), Tone::Warn);
+        assert_eq!(balance_tone(Balance::Unstable), Tone::Bad);
     }
 }

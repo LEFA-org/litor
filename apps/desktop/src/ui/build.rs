@@ -5,10 +5,19 @@
 //! the surrounding structure — transform, selection, submodels, steps — most of
 //! which is drawn but not yet connected.
 
+use crate::i18n::{t, tf};
 use crate::ui::kit::{self, Tip};
 use egui::{RichText, Ui};
 
 use super::{Chrome, Tier, section};
+
+/// A word that means something else elsewhere, translated under its own key:
+/// `in_context(t("Pin (connector)"), "Pin (connector)", "Pin")`. A catalog
+/// key means one thing, so "Step" (a build step) and "Step" (how far a move
+/// goes) cannot share one. Without a translation, the plain English.
+pub fn in_context(translated: &'static str, key: &'static str, english: &'static str) -> &'static str {
+    if translated == key { english } else { translated }
+}
 
 /// What the left dock is showing: parts to add, or the model's own
 /// structure. Two faces of one segmented control.
@@ -28,8 +37,8 @@ impl LeftTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Parts => "Parts",
-            Self::Structure => "Structure",
+            Self::Parts => t("Parts"),
+            Self::Structure => t("Structure"),
         }
     }
 }
@@ -158,13 +167,13 @@ pub fn transform(
     position: Option<[f32; 3]>,
     rotation: Option<f32>,
 ) -> Option<TransformAction> {
-    section(ui, "transform");
+    section(ui, t("transform"));
     let mut action = None;
 
     chrome.planned(ui, Tier::P1, |ui| {
         ui.horizontal(|ui| {
-            kit::selectable_value(ui, &mut draft.local_axis, false, "Global");
-            kit::selectable_value(ui, &mut draft.local_axis, true, "Local");
+            kit::selectable_value(ui, &mut draft.local_axis, false, t("Global"));
+            kit::selectable_value(ui, &mut draft.local_axis, true, t("Local"));
         });
     });
 
@@ -175,7 +184,7 @@ pub fn transform(
         // wider than the dock, and the dock grew to take them, moving the
         // viewport every time something was selected.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Pos").color(super::MUTED).size(crate::theme::text::LABEL));
+            ui.label(RichText::new(t("Pos")).color(super::MUTED).size(crate::theme::text::LABEL));
             let mut committed = false;
             for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let unit = if label == "Y" { " pl" } else { " st" };
@@ -187,8 +196,8 @@ pub fn transform(
                         .suffix(unit)
                         .speed(if label == "Y" { 1.0 } else { draft.grid_studs }),
                 )
-                .tip(if label == "Y" { "Height, in plates (3 plates = 1 brick)" } else { "Position, in studs" })
-                .disabled_tip("Select one or more parts first");
+                .tip(if label == "Y" { t("Height, in plates (3 plates = 1 brick)") } else { t("Position, in studs") })
+                .disabled_tip(t("Select one or more parts first"));
                 // **On commit, not on change.** A `DragValue` fires `changed`
                 // for every pixel of a drag, and acting on that writes one
                 // undo entry per pixel.
@@ -203,13 +212,13 @@ pub fn transform(
     let mut degrees = rotation.unwrap_or(0.0);
     chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Rot").color(super::MUTED).size(crate::theme::text::LABEL));
+            ui.label(RichText::new(t("Rot")).color(super::MUTED).size(crate::theme::text::LABEL));
             let response = ui.add_enabled(
                 rotation.is_some(),
                 kit::DragValue::new(&mut degrees).suffix("°").speed(90.0),
             )
-            .tip("Turn about the vertical axis")
-            .disabled_tip("Select one or more parts first");
+            .tip(t("Turn about the vertical axis"))
+            .disabled_tip(t("Select one or more parts first"));
             if response.drag_stopped() || response.lost_focus() {
                 action = Some(TransformAction::SetRotation(degrees));
             }
@@ -251,14 +260,14 @@ pub fn selection_menu(
     chrome: &Chrome,
     has_selection: bool,
 ) -> Option<SelectBy> {
-    section(ui, "select");
+    section(ui, t("select"));
     let mut action = None;
     chrome.live(ui, |ui| {
         for by in SelectBy::SIMPLE {
             let enabled = has_selection || !by.needs_seed();
             if ui
-                .add_enabled(enabled, kit::Button::new(by.label()).min_size(egui::vec2(ui.available_width(), 20.0)))
-                .disabled_tip("Select a part to start from first")
+                .add_enabled(enabled, kit::Button::new(t(by.label())).min_size(egui::vec2(ui.available_width(), 20.0)))
+                .disabled_tip(t("Select a part to start from first"))
                 .clicked()
             {
                 action = Some(by);
@@ -304,7 +313,7 @@ pub fn reference(
 ) -> Option<ReferenceAction> {
     use crate::reference::Plane;
     let mut action = None;
-    super::section(ui, "planes");
+    super::section(ui, t("planes"));
     chrome.live(ui, |ui| {
         for (index, plane) in Plane::ALL.into_iter().enumerate() {
             ui.horizontal(|ui| {
@@ -313,13 +322,13 @@ pub fn reference(
                     draft.reference_plane = index;
                 }
                 if let Some(img) = refs.slot_mut(plane) {
-                    kit::tick(ui, &mut img.visible, "Shown");
+                    kit::tick(ui, &mut img.visible, t("Shown"));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if refs.slot(plane).is_some() && kit::small_button(ui, "Clear").clicked() {
+                    if refs.slot(plane).is_some() && kit::small_button(ui, t("Clear")).clicked() {
                         action = Some(ReferenceAction::Clear(plane));
                     }
-                    if kit::small_button(ui, "Load…").tip("A JPG or PNG on this plane").clicked() {
+                    if kit::small_button(ui, t("Load…")).tip(t("A JPG or PNG on this plane")).clicked() {
                         action = Some(ReferenceAction::Load(plane));
                     }
                 });
@@ -332,10 +341,10 @@ pub fn reference(
             let name = std::path::Path::new(&img.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             super::empty_note(ui, &format!("{name} · {} × {} px", img.pixels.0, img.pixels.1));
         }
-        None => super::empty_note(ui, "JPG or PNG. Nothing loaded on this plane."),
+        None => super::empty_note(ui, t("JPG or PNG. Nothing loaded on this plane.")),
     }
 
-    super::section(ui, "placement");
+    super::section(ui, t("placement"));
     let mut spare = crate::reference::ReferenceImage::new(plane, String::new(), (1, 1));
     let loaded = refs.slot(plane).is_some();
     let img = refs.slot_mut(plane).unwrap_or(&mut spare);
@@ -343,46 +352,46 @@ pub fn reference(
     chrome.live(ui, |ui| {
         ui.add_enabled_ui(editable, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Centre").color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Centre")).color(super::MUTED).size(crate::theme::text::LABEL));
                 for value in &mut img.centre {
                     ui.add(kit::DragValue::new(value).speed(1.0).suffix(" LDU"));
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Width").color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Width")).color(super::MUTED).size(crate::theme::text::LABEL));
                 let mut studs = img.width / litor_model::LDU_PER_STUD;
                 if ui.add(kit::DragValue::new(&mut studs).range(1.0..=2000.0).speed(0.25).suffix(" stud")).changed() {
                     img.width = studs * litor_model::LDU_PER_STUD;
                 }
-                ui.label(RichText::new("Rotate").color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Rotate")).color(super::MUTED).size(crate::theme::text::LABEL));
                 ui.add(kit::DragValue::new(&mut img.rotation).range(-180.0..=180.0).speed(1.0).suffix("°"));
             });
             if plane == Plane::Custom {
-                ui.add(kit::Slider::new(&mut img.turn, -180.0..=180.0).suffix("°").text("Turn"));
+                ui.add(kit::Slider::new(&mut img.turn, -180.0..=180.0).suffix("°").text(t("Turn")));
             }
         });
         ui.add_enabled_ui(loaded, |ui| {
-            ui.add(kit::Slider::new(&mut img.opacity, 0.0..=1.0).text("Opacity").show_value(false));
-            kit::checkbox(ui, &mut img.locked, "Lock");
+            ui.add(kit::Slider::new(&mut img.opacity, 0.0..=1.0).text(t("Opacity")).show_value(false));
+            kit::checkbox(ui, &mut img.locked, t("Lock"));
         });
     });
 
-    super::section(ui, "calibrate");
+    super::section(ui, t("calibrate"));
     chrome.live(ui, |ui| {
         ui.add_enabled_ui(editable, |ui| {
-            if kit::button(ui, "Measure two points")
-                .tip("Click two points on the image whose real distance you know")
+            if kit::button(ui, t("Measure two points"))
+                .tip(t("Click two points on the image whose real distance you know"))
                 .clicked()
             {
                 action = Some(ReferenceAction::Measure(plane));
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Real length").color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Real length")).color(super::MUTED).size(crate::theme::text::LABEL));
                 ui.add(kit::DragValue::new(&mut draft.reference_known).range(0.25..=1000.0).speed(0.25).suffix(" stud"));
             });
             if let Some(m) = measured {
-                ui.label(RichText::new(format!("Measured {:.1} studs", m / litor_model::LDU_PER_STUD)).size(crate::theme::text::LABEL));
-                if kit::button(ui, "Apply").clicked() {
+                ui.label(RichText::new(tf("Measured {studs} studs", &[("studs", &format!("{:.1}", m / litor_model::LDU_PER_STUD))])).size(crate::theme::text::LABEL));
+                if kit::button(ui, t("Apply")).clicked() {
                     action = Some(ReferenceAction::Calibrate(plane));
                 }
             }
@@ -390,8 +399,7 @@ pub fn reference(
     });
     super::empty_note(
         ui,
-        "A locked plane keeps its place — aligning a photo and building against it \
-         should not fight each other.",
+        t("A locked plane keeps its place — aligning a photo and building against it should not fight each other."),
     );
     action
 }

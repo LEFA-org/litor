@@ -15,6 +15,7 @@ use litor_model::{GroupId, Model, PartId, PartInstanceId, SubmodelId};
 use ultima_egui::icons as lucide;
 
 use super::parts::{glyph, icon_button};
+use crate::i18n::t;
 use crate::theme;
 use crate::ui::kit::Tip;
 
@@ -370,32 +371,32 @@ pub fn structure(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>) -> O
         ui.add(
             ultima_egui::TextInput::new(&mut state.filter)
                 .leading_icon(lucide::SEARCH)
-                .hint("Filter the tree"),
+                .hint(t("Filter the tree")),
         );
         ui.add_space(theme::space::MD);
         ui.horizontal(|ui| {
             ui.set_height(theme::metric::ROW);
-            theme::label(ui, "Model");
+            theme::label(ui, t("Model"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::XXS;
-                let more = icon_button(ui, lucide::ELLIPSIS, "More", true);
+                let more = icon_button(ui, lucide::ELLIPSIS, t("More"), true);
                 ultima_egui::dropdown_menu(&more, 240.0, |ui| model_menu(ui, input, &mut action));
-                if icon_button(ui, lucide::EYE, "Show all", totals.hidden > 0)
-                    .disabled_tip("Nothing is hidden")
-                    .tip("Show every hidden part")
+                if icon_button(ui, lucide::EYE, t("Show all"), totals.hidden > 0)
+                    .disabled_tip(t("Nothing is hidden"))
+                    .tip(t("Show every hidden part"))
                     .clicked()
                 {
                     action = Some(StructureAction::ShowAll);
                 }
-                if icon_button(ui, lucide::LAYERS, "Make submodel", input.has_selection)
-                    .disabled_tip("Select the parts to make it from first")
-                    .tip("A new submodel made of the selected parts")
+                if icon_button(ui, lucide::LAYERS, t("Make submodel"), input.has_selection)
+                    .disabled_tip(t("Select the parts to make it from first"))
+                    .tip(t("A new submodel made of the selected parts"))
                     .clicked()
                 {
                     action = Some(StructureAction::FromSelection);
                 }
-                if icon_button(ui, lucide::PLUS, "New submodel", true)
-                    .tip("A new, empty submodel inside the one in focus")
+                if icon_button(ui, lucide::PLUS, t("New submodel"), true)
+                    .tip(t("A new, empty submodel inside the one in focus"))
                     .clicked()
                 {
                     action = Some(StructureAction::NewSubmodel);
@@ -426,10 +427,10 @@ pub fn structure(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>) -> O
         });
     if lines.len() <= 1 && state.filter.trim().is_empty() {
         super::parts::padded(ui, |ui| {
-            super::hint(ui, "A model is one submodel until you make another.");
+            super::hint(ui, t("A model is one submodel until you make another."));
         });
     } else if lines.is_empty() {
-        super::parts::padded(ui, |ui| super::hint(ui, "Nothing matches."));
+        super::parts::padded(ui, |ui| super::hint(ui, t("Nothing matches.")));
     }
     action
 }
@@ -442,37 +443,37 @@ fn model_menu(ui: &mut Ui, input: &TreeInput<'_>, action: &mut Option<StructureA
     let item = |ui: &mut Ui, label: &str, enabled: bool| {
         ui.add(ultima_egui::MenuItem::new(label).enabled(enabled))
     };
-    if item(ui, "Group selection", input.has_selection).clicked() {
+    if item(ui, t("Group selection"), input.has_selection).clicked() {
         *action = Some(StructureAction::GroupSelection);
         ui.close();
     }
     ultima_egui::menu_separator(ui);
     if let Some(id) = focus {
-        if item(ui, "Rename…", true).clicked() {
+        if item(ui, t("Rename…"), true).clicked() {
             *action = Some(StructureAction::StartRename(id));
             ui.close();
         }
-        if ui.add(ultima_egui::MenuItem::new("Show only this submodel").selected(input.isolate)).clicked() {
+        if ui.add(ultima_egui::MenuItem::new(t("Show only this submodel")).selected(input.isolate)).clicked() {
             *action = Some(StructureAction::Isolate(!input.isolate));
             ui.close();
         }
-        if item(ui, "Select its parts", true).clicked() {
+        if item(ui, t("Select its parts"), true).clicked() {
             *action = Some(StructureAction::SelectInstance(id));
             ui.close();
         }
-        if item(ui, "Duplicate linked", true).clicked() {
+        if item(ui, t("Duplicate linked"), true).clicked() {
             *action = Some(StructureAction::DuplicateLinked(id));
             ui.close();
         }
-        if item(ui, "Release link", linked).clicked() {
+        if item(ui, t("Release link"), linked).clicked() {
             *action = Some(StructureAction::Release(id));
             ui.close();
         }
     } else {
-        super::hint(ui, "Pick a submodel for its actions.");
+        super::hint(ui, t("Pick a submodel for its actions."));
     }
     ultima_egui::menu_separator(ui);
-    if item(ui, "Reference images…", true).clicked() {
+    if item(ui, t("Reference images…"), true).clicked() {
         *action = Some(StructureAction::OpenReference);
         ui.close();
     }
@@ -643,7 +644,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         let eye = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
         let eye_hit = ui.interact(eye.expand(3.0), ui.scope_id().with(("litor.structure.eye", line_key(line))), egui::Sense::click());
         glyph(ui.painter(), eye, if hidden { lucide::EYE_OFF } else { lucide::EYE }, if eye_hit.hovered() { theme::INK } else { theme::INK_MUTED });
-        let eye_hit = eye_hit.tip(if hidden { "Show" } else { "Hide" });
+        let eye_hit = eye_hit.tip(if hidden { t("Show") } else { t("Hide") });
         if eye_hit.clicked() {
             action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
         }
@@ -651,7 +652,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         let isolate = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
         let isolate_hit = ui.interact(isolate.expand(3.0), ui.scope_id().with(("litor.structure.isolate", line_key(line))), egui::Sense::click());
         glyph(ui.painter(), isolate, lucide::SCAN, if isolate_hit.hovered() { theme::INK } else { theme::INK_MUTED });
-        let isolate_hit = isolate_hit.tip("Isolate");
+        let isolate_hit = isolate_hit.tip(t("Isolate"));
         if isolate_hit.clicked() {
             action = Some(match line {
                 Line::Part { id, .. } => StructureAction::IsolatePart(*id),
@@ -720,24 +721,24 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
     if let Line::Group { id, .. } = line {
         let id = *id;
         ultima_egui::context_menu(&response, 240.0, |ui| {
-            if ui.add(ultima_egui::MenuItem::new("Rename…")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Rename…"))).clicked() {
                 state.renaming_group = Some((id, label.to_owned()));
                 state.rename_focus = true;
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new("Select its parts")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Select its parts"))).clicked() {
                 action = Some(StructureAction::SelectGroup { id, add: false });
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new(if hidden { "Show" } else { "Hide" })).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(if hidden { t("Show") } else { t("Hide") })).clicked() {
                 action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new("Group selection").enabled(input.has_selection)).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Group selection")).enabled(input.has_selection)).clicked() {
                 action = Some(StructureAction::GroupSelection);
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new("Ungroup")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Ungroup"))).clicked() {
                 action = Some(StructureAction::Ungroup(id));
                 ui.close();
             }
@@ -748,20 +749,20 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
     {
         let id = *id;
         ultima_egui::context_menu(&response, 240.0, |ui| {
-            if ui.add(ultima_egui::MenuItem::new("Rename…")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Rename…"))).clicked() {
                 state.renaming = Some((id, label.to_owned()));
                 state.rename_focus = true;
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new("Select its parts")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Select its parts"))).clicked() {
                 action = Some(StructureAction::SelectInstance(id));
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new(if hidden { "Show" } else { "Hide" })).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(if hidden { t("Show") } else { t("Hide") })).clicked() {
                 action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
                 ui.close();
             }
-            if ui.add(ultima_egui::MenuItem::new("Duplicate linked")).clicked() {
+            if ui.add(ultima_egui::MenuItem::new(t("Duplicate linked"))).clicked() {
                 action = Some(StructureAction::DuplicateLinked(id));
                 ui.close();
             }
@@ -795,8 +796,8 @@ pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
         |ui| {
             if hidden > 0
                 && ui
-                    .add(ultima_egui::Button::new("Show all").ghost().size(ultima_egui::Size::Sm))
-                    .tip("Bring back every hidden part")
+                    .add(ultima_egui::Button::new(t("Show all")).ghost().size(ultima_egui::Size::Sm))
+                    .tip(t("Bring back every hidden part"))
                     .clicked()
             {
                 action = Some(StructureAction::ShowAll);
@@ -828,11 +829,10 @@ pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
 
 /// "40 submodels · 14 groups · 2 hidden", leaving out what there is none of.
 fn footer_text(submodels: usize, groups: usize, hidden: usize) -> String {
-    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-    [(submodels, "submodel", "submodels"), (groups, "group", "groups"), (hidden, "hidden", "hidden")]
+    [(submodels, "{n} submodel", "{n} submodels"), (groups, "{n} group", "{n} groups"), (hidden, "{n} hidden", "{n} hidden")]
         .into_iter()
         .filter(|(n, _, _)| *n > 0)
-        .map(|(n, one, many)| plural(n, one, many))
+        .map(|(n, one, many)| crate::i18n::plural(n, one, many))
         .collect::<Vec<_>>()
         .join(" · ")
 }

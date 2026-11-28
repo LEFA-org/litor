@@ -120,7 +120,7 @@ impl LitorApp {
             }
             None => {
                 play.finished = true;
-                self.status = "Playback finished.".into();
+                self.status = crate::i18n::t("Playback finished.").into();
             }
         }
         self.playback = Some(play);

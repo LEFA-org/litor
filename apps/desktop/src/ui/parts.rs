@@ -7,6 +7,7 @@
 use egui::{Color32, Rect, Ui, Vec2, pos2, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::kit::Tip;
 
@@ -34,11 +35,11 @@ impl Source {
     /// Its name in the select. A palette is named by the caller.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Library => "All parts",
-            Self::Favourites => "Favorites",
-            Self::Recent => "Recent",
-            Self::Collection => "Collection",
-            Self::Palette(_) => "Palette",
+            Self::Library => t("All parts"),
+            Self::Favourites => t("Favorites"),
+            Self::Recent => t("Recent"),
+            Self::Collection => t("Collection"),
+            Self::Palette(_) => t("Palette"),
         }
     }
 }
@@ -160,7 +161,7 @@ pub fn caption(ui: &mut Ui, text: &str, menu: Option<&mut dyn FnMut(&mut Ui)>) {
         theme::label(ui, text);
         if let Some(menu) = menu {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let trigger = icon_button(ui, lucide::ELLIPSIS, "Palette actions", true);
+                let trigger = icon_button(ui, lucide::ELLIPSIS, t("Palette actions"), true);
                 ultima_egui::dropdown_menu(&trigger, 240.0, |ui| menu(ui));
             });
         }
@@ -268,7 +269,7 @@ pub fn tile_grid(
                     });
                     paint_tile(ui, rect, metrics, &data, lines, response.hovered());
                     let response = if data.unofficial {
-                        response.tip("Not in the official LDraw library — supplied by another parts library on this machine")
+                        response.tip(t("Not in the official LDraw library — supplied by another parts library on this machine"))
                     } else {
                         response.tip(format!("{} · {}", data.name, data.number))
                     };
@@ -331,7 +332,7 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: (bo
     }
     if lines.1 {
         let (number, colour) = if data.unofficial {
-            (format!("{} · unofficial", data.number), theme::WARN)
+            (tf("{number} · unofficial", &[("number", &data.number)]), theme::WARN)
         } else {
             (data.number.clone(), theme::INK_MUTED)
         };
@@ -391,7 +392,7 @@ pub struct Swatch {
 pub fn colour_heading(ui: &mut Ui, active: &Swatch) {
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::ROW);
-        theme::label(ui, "Colour");
+        theme::label(ui, t("Colour"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), egui::Sense::hover());
             paint_swatch(ui.painter(), rect, active, true);
@@ -457,9 +458,9 @@ fn paint_swatch(painter: &egui::Painter, rect: Rect, swatch: &Swatch, edge: bool
 /// "More colours", folding the full picker open under it.
 pub fn more_colours(ui: &mut Ui, open: &mut bool) -> egui::Response {
     let chevron = if *open { crate::icon::Icon::ChevronDown } else { crate::icon::Icon::ChevronRight };
-    let response = theme::row(ui, "More colours", None, None, Some(chevron));
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More colours"));
-    let response = response.tip("Every colour, by group, and the filters");
+    let response = theme::row(ui, t("More colours"), None, None, Some(chevron));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("More colours")));
+    let response = response.tip(t("Every colour, by group, and the filters"));
     if response.clicked() {
         *open = !*open;
     }

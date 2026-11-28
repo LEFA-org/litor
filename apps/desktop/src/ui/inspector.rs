@@ -18,6 +18,7 @@ use egui::{Align2, Color32, Response, Sense, Stroke, Ui, vec2};
 use litor_model::{PartId, PartInstanceId, StepId};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::kit::{self, Tip};
 
@@ -52,9 +53,9 @@ impl Tab {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::InModel => "In model",
-            Self::Selection => "Selection",
-            Self::Connections => "Connections",
+            Self::InModel => t("In model"),
+            Self::Selection => t("Selection"),
+            Self::Connections => t("Connections"),
         }
     }
 }
@@ -72,7 +73,7 @@ pub enum Unit {
 impl Unit {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Studs => "Studs",
+            Self::Studs => t("Studs"),
             Self::Ldu => "LDU",
         }
     }
@@ -93,8 +94,8 @@ impl Sort {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ByStep => "By step",
-            Self::ByName => "By name",
+            Self::ByStep => t("By step"),
+            Self::ByName => t("By name"),
         }
     }
 }
@@ -341,13 +342,13 @@ pub fn filter_row(ui: &mut Ui, filter: &mut String, sort: &mut Sort) {
             }
         })
         .response
-        .tip("How the list is ordered");
+        .tip(t("How the list is ordered"));
         let field = ui.add(
             kit::TextEdit::singleline(filter)
-                .hint_text("Filter parts")
+                .hint_text(t("Filter parts"))
                 .desired_width(ui.available_width()),
         );
-        crate::ui::name(&field, "Filter parts");
+        crate::ui::name(&field, t("Filter parts"));
     });
 }
 
@@ -428,7 +429,7 @@ pub fn step_list(ui: &mut Ui, groups: &[StepGroup], reveal: Option<PartInstanceI
         if group.parts.is_empty() && group.total == 0 {
             ui.horizontal(|ui| {
                 ui.add_space(INDENT + theme::space::MD);
-                theme::label(ui, "Nothing in this step yet");
+                theme::label(ui, t("Nothing in this step yet"));
             });
         }
         let hidden = group.total.saturating_sub(group.parts.len());
@@ -438,7 +439,7 @@ pub fn step_list(ui: &mut Ui, groups: &[StepGroup], reveal: Option<PartInstanceI
                     ui.add_space(INDENT + theme::space::MD);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(format!("{hidden} more in this step"))
+                            egui::RichText::new(tf("{n} more in this step", &[("n", &hidden)]))
                                 .size(theme::text::LABEL)
                                 .color(theme::INK_MUTED),
                         )
@@ -473,7 +474,7 @@ pub fn flat_list(ui: &mut Ui, rows: &[PartRow], more: usize, reveal: Option<Part
     }
     if more > 0 {
         ui.add_space(theme::space::XS);
-        quiet(ui, &format!("{more} more · filter to narrow the list"));
+        quiet(ui, &tf("{n} more · filter to narrow the list", &[("n", &more)]));
     }
     action
 }
@@ -512,7 +513,7 @@ fn step_header(ui: &mut Ui, group: &StepGroup) -> Response {
     // shows what it holds instead, quietly.
     let (text, ink) = match crate::ui::steps::own_name(group.number, &group.name) {
         Some(name) => (name.to_owned(), theme::INK),
-        None if group.total == 0 => ("Empty".to_owned(), theme::INK_MUTED),
+        None if group.total == 0 => (t("Empty").to_owned(), theme::INK_MUTED),
         None => (crate::ui::steps::parts(group.total), theme::INK_MUTED),
     };
     let galley = theme::fitted(ui, &text, (inner.right() - name_x).max(0.0), ink);
@@ -573,7 +574,7 @@ fn part_row(ui: &mut Ui, row: &PartRow, indent: f32, step: Option<StepId>) -> Re
     }
     let galley = theme::fitted(ui, &row.name, (right - left).max(0.0), colour);
     ui.painter().galley(egui::pos2(left, inner.center().y - galley.size().y / 2.0), galley, colour);
-    let response = if row.hidden { response.tip("Hidden in the viewport") } else { response };
+    let response = if row.hidden { response.tip(t("Hidden in the viewport")) } else { response };
     response
 }
 
@@ -659,7 +660,7 @@ pub fn transform_heading(ui: &mut Ui, unit: &mut Unit) -> bool {
     ui.add_space(theme::space::XL);
     let mut changed = false;
     ui.horizontal(|ui| {
-        theme::label(ui, "Transform");
+        theme::label(ui, t("Transform"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.allocate_ui(vec2(104.0, theme::metric::ROW + 6.0), |ui| {
                 changed = theme::segmented(ui, unit, &[Unit::Studs, Unit::Ldu], Unit::label);
@@ -720,7 +721,7 @@ pub fn axes(ui: &mut Ui, label: &str, axes: [Axis<'_>; 3]) -> Option<[f32; 3]> {
                         Some(v) => format!("{} {}{}", axis.name, trim(v, axis.decimals), axis.suffix),
                         None => format!("{} —", axis.name),
                     };
-                    let tip = if value.is_none() { "Differs across the selection" } else { axis.why_not };
+                    let tip = if value.is_none() { t("Differs across the selection") } else { axis.why_not };
                     still_field(ui, size, &text).tip(tip);
                 }
             }
@@ -776,24 +777,24 @@ pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool) -> Option<Turn
         };
         if ui
             .add(button(lucide::ROTATE_CCW, "-90°"))
-            .tip("A quarter turn back about Y · Shift+R")
-            .disabled_tip("Select one or more parts first")
+            .tip(t("A quarter turn back about Y · Shift+R"))
+            .disabled_tip(t("Select one or more parts first"))
             .clicked()
         {
             turn = Some(Turn::Back);
         }
         if ui
             .add(button(lucide::ROTATE_CW, "+90°"))
-            .tip("A quarter turn about Y · R")
-            .disabled_tip("Select one or more parts first")
+            .tip(t("A quarter turn about Y · R"))
+            .disabled_tip(t("Select one or more parts first"))
             .clicked()
         {
             turn = Some(Turn::Forward);
         }
         if ui
-            .add(ultima_egui::Button::new("Reset").ghost().size(ultima_egui::Size::Sm).enabled(can_reset))
-            .tip("Back to no rotation, where it stands")
-            .disabled_tip("Already unturned, or placed off the grid")
+            .add(ultima_egui::Button::new(t("Reset")).ghost().size(ultima_egui::Size::Sm).enabled(can_reset))
+            .tip(t("Back to no rotation, where it stands"))
+            .disabled_tip(t("Already unturned, or placed off the grid"))
             .clicked()
         {
             turn = Some(Turn::Reset);
@@ -834,26 +835,26 @@ pub fn footer(ui: &mut Ui, duplicate: Option<&str>, delete: Option<&str>) -> Opt
         |ui| {
             dup = ui
                 .add(
-                    ultima_egui::Button::new("Duplicate")
+                    ultima_egui::Button::new(t("Duplicate"))
                         .secondary()
                         .size(ultima_egui::Size::Sm)
                         .leading_icon(lucide::COPY)
                         .enabled(duplicate.is_none()),
                 )
-                .tip("Duplicate · Cmd+D")
+                .tip(t("Duplicate · Cmd+D"))
                 .disabled_tip(duplicate.unwrap_or_default())
                 .clicked();
         },
         |ui| {
             del = ui
                 .add(
-                    ultima_egui::Button::new("Delete")
+                    ultima_egui::Button::new(t("Delete"))
                         .ghost()
                         .size(ultima_egui::Size::Sm)
                         .leading_icon(lucide::TRASH_2)
                         .enabled(delete.is_none()),
                 )
-                .tip("Delete · Del")
+                .tip(t("Delete · Del"))
                 .disabled_tip(delete.unwrap_or_default())
                 .clicked();
         },
@@ -897,11 +898,11 @@ impl Relation {
 
     pub fn heading(self) -> &'static str {
         match self {
-            Self::ToReview => "To review",
-            Self::Connected => "Connected",
-            Self::Contact => "Contact only",
-            Self::Collision => "Collision",
-            Self::Rejected => "Rejected",
+            Self::ToReview => t("To review"),
+            Self::Connected => t("Connected"),
+            Self::Contact => t("Contact only"),
+            Self::Collision => t("Collision"),
+            Self::Rejected => t("Rejected"),
         }
     }
 
@@ -984,16 +985,16 @@ pub struct ConnectionRow {
 }
 
 /// The line at the top of the tab.
-pub const CONNECTIONS_NOTE: &str = "Connected means joined through connectors. Touching is contact, \
-     overlapping is collision — neither holds parts together.";
+pub const CONNECTIONS_NOTE: &str =
+    "Connected means joined through connectors. Touching is contact, overlapping is collision — neither holds parts together.";
 
 /// The selected part's relations, in groups.
 pub fn connections(ui: &mut Ui, rows: &[ConnectionRow]) -> Option<ConnectionAction> {
     let mut action = None;
-    quiet(ui, CONNECTIONS_NOTE);
+    quiet(ui, t(CONNECTIONS_NOTE));
     if rows.is_empty() {
         ui.add_space(theme::space::XL);
-        quiet(ui, "Nothing near it: no connector, contact or overlap with another part.");
+        quiet(ui, t("Nothing near it: no connector, contact or overlap with another part."));
         return None;
     }
     for relation in Relation::ALL {
@@ -1010,7 +1011,7 @@ pub fn connections(ui: &mut Ui, rows: &[ConnectionRow]) -> Option<ConnectionActi
         ui.add_space(theme::space::XXS);
         for (index, row) in group.iter().enumerate() {
             if index >= 12 {
-                quiet(ui, &format!("{} more", group.len() - 12));
+                quiet(ui, &tf("{n} more", &[("n", &(group.len() - 12))]));
                 break;
             }
             if let Some(a) = connection_row(ui, row) {
@@ -1034,7 +1035,7 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
             glyph(ui, row.relation.glyph(), row.relation.colour());
             if row.locked {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    glyph(ui, lucide::LOCK, theme::INK_MUTED).tip("Locked");
+                    glyph(ui, lucide::LOCK, theme::INK_MUTED).tip(t("Locked"));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         title_label(ui, &row.title);
                     });
@@ -1051,7 +1052,7 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
                 ui.spacing_mut().item_spacing.x = theme::space::XS;
                 for (index, button) in row.actions.iter().enumerate() {
                     let widget =
-                        ultima_egui::Button::new(button.label).size(ultima_egui::Size::Sm).enabled(button.enabled);
+                        ultima_egui::Button::new(t(button.label)).size(ultima_egui::Size::Sm).enabled(button.enabled);
                     let widget = if index == 0 { widget.secondary() } else { widget.ghost() };
                     let response = ui.add(widget).tip(button.tip.as_str()).disabled_tip(button.tip.as_str());
                     if response.clicked() && button.enabled {
@@ -1070,12 +1071,12 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
             target.max.y = shown.inner;
         }
         let response = ui.interact(target, ui.scope_id().with(("litor.connection", other.0, row.relation as u8)), Sense::click());
-        let name = format!("Select {}", row.title);
+        let name = tf("Select {what}", &[("what", &row.title)]);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if response.hovered() {
             ui.painter().rect_stroke(shown.response.rect, theme::radius::CARD, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
         }
-        if response.tip("Select it").clicked() && action.is_none() {
+        if response.tip(t("Select it")).clicked() && action.is_none() {
             action = Some(ConnectionAction::Select(other));
         }
     }
@@ -1099,7 +1100,7 @@ pub fn rejected_on(secs: u64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("You rejected this on {d} {} {y}", MONTHS[(m - 1) as usize])
+    tf("You rejected this on {d} {month} {y}", &[("d", &d), ("month", &t(MONTHS[(m - 1) as usize])), ("y", &y)])
 }
 
 /// How an instance is named where two of the same part must be told apart.

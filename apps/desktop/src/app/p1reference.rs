@@ -3,6 +3,7 @@
 use glam::Vec3;
 
 use super::{LitorApp, Tab};
+use crate::i18n::{t, tf};
 use crate::reference::{Plane, ReferenceImage};
 use crate::ui::build::ReferenceAction;
 
@@ -31,14 +32,17 @@ impl LitorApp {
             }
             Some(ReferenceAction::Measure(plane)) => {
                 self.reference_measure = Some((plane, Vec::new()));
-                self.status = "Click the first of two points on the image.".into();
+                self.status = t("Click the first of two points on the image.").into();
             }
             Some(ReferenceAction::Calibrate(plane)) => {
                 let real = self.build_draft.reference_known * litor_model::LDU_PER_STUD;
                 if let (Some(m), Some(img)) = (measured, self.references.slot_mut(plane))
                     && img.calibrate(m, real)
                 {
-                    self.status = format!("Scaled — the image is {:.1} studs wide.", img.width / litor_model::LDU_PER_STUD);
+                    self.status = tf(
+                        "Scaled — the image is {studs} studs wide.",
+                        &[("studs", &format!("{:.1}", img.width / litor_model::LDU_PER_STUD))],
+                    );
                     self.reference_measure = None;
                     self.touched();
                 }
@@ -48,7 +52,7 @@ impl LitorApp {
     }
 
     fn load_reference(&mut self, plane: Plane) {
-        let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]).pick_file() else {
+        let Some(path) = rfd::FileDialog::new().add_filter(t("Image"), &["png", "jpg", "jpeg"]).pick_file() else {
             return;
         };
         match self.upload_reference(plane, &path) {
@@ -56,9 +60,9 @@ impl LitorApp {
                 let image = ReferenceImage::new(plane, path.to_string_lossy().into_owned(), pixels);
                 self.references.set(plane, Some(image));
                 self.touched();
-                self.status = format!("{} image loaded.", plane.label());
+                self.status = tf("{plane} image loaded.", &[("plane", &plane.label())]);
             }
-            Err(e) => self.status = format!("Could not read {} — {e}", path.display()),
+            Err(e) => self.status = tf("Could not read {path} — {e}", &[("path", &path.display()), ("e", &e)]),
         }
     }
 
@@ -93,7 +97,7 @@ impl LitorApp {
             self.renderer.set_decal_image(&self.device, &self.queue, plane as usize, None);
             let Some(path) = self.references.slot(plane).map(|i| std::path::PathBuf::from(&i.path)) else { continue };
             if let Err(e) = self.upload_reference(plane, &path) {
-                self.status = format!("Reference image {} is missing — {e}", path.display());
+                self.status = tf("Reference image {path} is missing — {e}", &[("path", &path.display()), ("e", &e)]);
             }
         }
     }
@@ -127,10 +131,10 @@ impl LitorApp {
         }
         points.push(hit);
         self.status = match points.as_slice() {
-            [_] => "Now the second point.".into(),
-            [a, b] => format!(
-                "{:.1} studs apart as placed — type the real length and Apply.",
-                a.distance(*b) / litor_model::LDU_PER_STUD
+            [_] => t("Now the second point.").into(),
+            [a, b] => tf(
+                "{studs} studs apart as placed — type the real length and Apply.",
+                &[("studs", &format!("{:.1}", a.distance(*b) / litor_model::LDU_PER_STUD))],
             ),
             _ => String::new(),
         };

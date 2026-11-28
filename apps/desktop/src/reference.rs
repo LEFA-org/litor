@@ -26,10 +26,10 @@ impl Plane {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Front => "Front",
-            Self::Side => "Side",
-            Self::Top => "Top",
-            Self::Custom => "Custom",
+            Self::Front => crate::i18n::t("Front"),
+            Self::Side => crate::i18n::t("Side"),
+            Self::Top => crate::i18n::t("Top"),
+            Self::Custom => crate::i18n::t("Custom"),
         }
     }
 

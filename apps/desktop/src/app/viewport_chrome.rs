@@ -30,6 +30,8 @@ use ultima_egui::icons as lucide;
 use super::{LitorApp, Tab, Tool};
 use crate::camera::OrbitCamera;
 use crate::settings::{Build as BuildSettings, Collision};
+use crate::i18n::{t, tf};
+use crate::ui::build::in_context;
 use crate::theme;
 
 // ---------------------------------------------------------------------------
@@ -52,7 +54,7 @@ impl MoveAxis {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Free => "Free",
+            Self::Free => t("Free"),
             Self::X => "X",
             Self::Y => "Y",
             Self::Z => "Z",
@@ -79,9 +81,9 @@ impl Pivot {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Connector => "Connector",
-            Self::PartCentre => "Part centre",
-            Self::Selection => "Selection",
+            Self::Connector => t("Connector"),
+            Self::PartCentre => t("Part centre"),
+            Self::Selection => t("Selection"),
         }
     }
 
@@ -89,7 +91,7 @@ impl Pivot {
     /// selected.
     fn blocked(self, part: bool) -> Option<&'static str> {
         match self {
-            Self::Connector if !part => Some("Select a part first · it turns about one of its connectors"),
+            Self::Connector if !part => Some(t("Select a part first · it turns about one of its connectors")),
             _ => None,
         }
     }
@@ -114,7 +116,7 @@ impl TurnStep {
             Self::Quarter => "90°",
             Self::Eighth => "45°",
             Self::Sixteenth => "22.5°",
-            Self::Free => "Free",
+            Self::Free => t("Free"),
         }
     }
 
@@ -161,9 +163,9 @@ impl Pick {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Part => "Part",
-            Self::Group => "Group",
-            Self::Submodel => "Submodel",
+            Self::Part => t("Part"),
+            Self::Group => t("Group"),
+            Self::Submodel => t("Submodel"),
         }
     }
 
@@ -193,8 +195,37 @@ pub(super) struct ToolOptions {
 const GRID_STEPS: [f32; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
 
 fn grid_label(studs: f32) -> String {
-    let unit = if (studs - 1.0).abs() < 1e-3 || studs < 1.0 { "stud" } else { "studs" };
-    if studs.fract() == 0.0 { format!("{studs:.0} {unit}") } else { format!("{studs} {unit}") }
+    let one = (studs - 1.0).abs() < 1e-3 || studs < 1.0;
+    let n = if studs.fract() == 0.0 { format!("{studs:.0}") } else { format!("{studs}") };
+    if one { tf("{n} stud", &[("n", &n)]) } else { tf("{n} studs", &[("n", &n)]) }
+}
+
+/// "Step" in the Move and Rotate bars is how far one move or turn goes, not
+/// a build step: its own key, so the two can be translated apart, and
+/// "Step" in English.
+fn increment_word() -> &'static str {
+    in_context(t("Step (increment)"), "Step (increment)", "Step")
+}
+
+/// A connector kind's name. "Pin" alone is Pose's pin (hold in place); the
+/// connector has its own key.
+fn kind_word(kind: PivotKind) -> &'static str {
+    match kind {
+        PivotKind::Pin => in_context(t("Pin (connector)"), "Pin (connector)", "Pin"),
+        other => t(other.label()),
+    }
+}
+
+/// A connector as the chips name it: "Stud 3".
+fn connector_name(c: &PivotConnector) -> String {
+    format!("{} {}", kind_word(c.kind), c.number)
+}
+
+/// The same inside a sentence: "about stud 3".
+fn connector_name_lower(c: &PivotConnector) -> String {
+    let word = kind_word(c.kind);
+    let word = if crate::i18n::current() == crate::i18n::Lang::En { word.to_lowercase() } else { word.to_owned() };
+    format!("{word} {}", c.number)
 }
 
 // ---------------------------------------------------------------------------
@@ -329,7 +360,7 @@ fn axis_word(axis: Vec3) -> &'static str {
     } else if a.z > 0.999 {
         "Z"
     } else {
-        "its axis"
+        t("its axis")
     }
 }
 
@@ -337,7 +368,7 @@ fn axis_word(axis: Vec3) -> &'static str {
 fn step_words(kind: PivotKind) -> String {
     match kind.rule() {
         TurnRule::Step(d) => degrees(d.to_radians()),
-        TurnRule::Free => "Free · Shift for 15°".into(),
+        TurnRule::Free => t("Free · Shift for 15°").into(),
     }
 }
 
@@ -422,17 +453,17 @@ const GLYPHS: [char; 7] = [
 
 fn collision_name(c: Collision) -> &'static str {
     match c {
-        Collision::Prevent => "Prevent",
-        Collision::Warn => "Warn",
-        Collision::Allow => "Allow",
+        Collision::Prevent => t("Prevent"),
+        Collision::Warn => t("Warn"),
+        Collision::Allow => t("Allow"),
     }
 }
 
 fn collision_says(c: Collision) -> &'static str {
     match c {
-        Collision::Prevent => "A part that would overlap is not placed",
-        Collision::Warn => "Place it, mark the overlap and count it",
-        Collision::Allow => "Place it; overlaps are not checked",
+        Collision::Prevent => t("A part that would overlap is not placed"),
+        Collision::Warn => t("Place it, mark the overlap and count it"),
+        Collision::Allow => t("Place it; overlaps are not checked"),
     }
 }
 
@@ -447,6 +478,7 @@ pub(super) fn tool_strip(ui: &mut Ui, active: Tool, build: &mut BuildSettings) -
         ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
         ui.vertical(|ui| {
             for (tool, glyph, name, key) in TOOLS {
+                let name = t(name);
                 let tip = format!("{name} · {key}");
                 if tool_button(ui, glyph, name, &tip, active == tool, true).clicked() {
                     picked = Some(tool);
@@ -455,26 +487,26 @@ pub(super) fn tool_strip(ui: &mut Ui, active: Tool, build: &mut BuildSettings) -
             strip_divider(ui);
 
             let snap_tip = if build.snap {
-                "Snap · on · parts seat on connectors"
+                t("Snap · on · parts seat on connectors")
             } else {
-                "Snap · off · parts drop on the grid"
+                t("Snap · off · parts drop on the grid")
             };
-            if tool_button(ui, lucide::MAGNET, "Snap", snap_tip, build.snap, true).clicked() {
+            if tool_button(ui, lucide::MAGNET, t("Snap"), snap_tip, build.snap, true).clicked() {
                 build.snap = !build.snap;
             }
             let connect_tip = if build.rotate_to_connector {
-                "Connect · on · a part turns itself to meet a connector"
+                t("Connect · on · a part turns itself to meet a connector")
             } else {
-                "Connect · off · a part keeps the turn you gave it"
+                t("Connect · off · a part keeps the turn you gave it")
             };
-            if tool_button(ui, lucide::LINK, "Connect", connect_tip, build.rotate_to_connector, true)
+            if tool_button(ui, lucide::LINK, t("Connect"), connect_tip, build.rotate_to_connector, true)
                 .clicked()
             {
                 build.rotate_to_connector = !build.rotate_to_connector;
             }
-            let collision_tip = format!("Collision · {}", collision_name(build.collision));
+            let collision_tip = tf("Collision · {mode}", &[("mode", &collision_name(build.collision))]);
             let checks = build.collision != Collision::Allow;
-            let button = tool_button(ui, lucide::SHIELD_ALERT, "Collision", &collision_tip, checks, true);
+            let button = tool_button(ui, lucide::SHIELD_ALERT, t("Collision"), &collision_tip, checks, true);
             egui::Popup::menu(&button)
                 .align(egui::RectAlign::RIGHT_START)
                 .gap(theme::space::MD)
@@ -516,20 +548,21 @@ pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool) -> bool {
         ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
         ui.vertical(|ui| {
             for (glyph, name, blocked) in PHOTO_TOOLS {
+                let name = t(name);
                 let tip = match blocked {
-                    Some(why) => format!("{name} · {why}"),
-                    None if *locked => format!("{name} · the camera is locked"),
-                    None => format!("{name} · drag to orbit, middle-drag to pan, wheel to zoom"),
+                    Some(why) => format!("{name} · {}", t(why)),
+                    None if *locked => tf("{name} · the camera is locked", &[("name", &name)]),
+                    None => tf("{name} · drag to orbit, middle-drag to pan, wheel to zoom", &[("name", &name)]),
                 };
                 let _ = tool_button(ui, glyph, name, &tip, blocked.is_none(), blocked.is_none());
             }
             strip_divider(ui);
             let (glyph, tip) = if *locked {
-                (lucide::LOCK, "Camera lock · on · the camera stays where it is")
+                (lucide::LOCK, t("Camera lock · on · the camera stays where it is"))
             } else {
-                (lucide::LOCK_OPEN, "Camera lock · off · the camera moves")
+                (lucide::LOCK_OPEN, t("Camera lock · off · the camera moves"))
             };
-            if tool_button(ui, glyph, "Camera lock", tip, *locked, true).clicked() {
+            if tool_button(ui, glyph, t("Camera lock"), tip, *locked, true).clicked() {
                 *locked = !*locked;
                 changed = true;
             }
@@ -592,14 +625,14 @@ pub(super) fn view_controls(ui: &mut Ui, locked: bool) -> Option<ViewAction> {
         ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
         ui.vertical(|ui| {
             let (reset_tip, frame_tip) = if locked {
-                ("The camera is locked · unlock it in Camera", "The camera is locked · unlock it in Camera")
+                (t("The camera is locked · unlock it in Camera"), t("The camera is locked · unlock it in Camera"))
             } else {
-                ("Reset view · back to the starting angle, framed", "Frame · F")
+                (t("Reset view · back to the starting angle, framed"), t("Frame · F"))
             };
-            if tool_button(ui, lucide::BOX, "Reset view", reset_tip, false, !locked).clicked() {
+            if tool_button(ui, lucide::BOX, t("Reset view"), reset_tip, false, !locked).clicked() {
                 action = Some(ViewAction::Reset);
             }
-            if tool_button(ui, lucide::SCAN, "Frame", frame_tip, false, !locked).clicked() {
+            if tool_button(ui, lucide::SCAN, t("Frame"), frame_tip, false, !locked).clicked() {
                 action = Some(ViewAction::Frame);
             }
         });
@@ -721,7 +754,7 @@ fn grid_select(ui: &mut Ui, build: &mut BuildSettings) -> bool {
         theme::INK_MUTED,
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    ultima_egui::tooltip(&response, "How far a drag or an arrow key moves");
+    ultima_egui::tooltip(&response, t("How far a drag or an arrow key moves"));
     egui::Popup::menu(&response)
         .gap(theme::space::XS)
         .frame(ultima_egui::popup_frame(ui.ctx()))
@@ -785,24 +818,24 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                 ui.set_min_height(theme::metric::SEGMENT + 2.0 * theme::space::XXS);
                 match bar {
                     Bar::Placing { name } => {
-                        ui.label(RichText::new(format!("Placing {name}")).size(theme::text::BODY).color(theme::INK));
-                        bar_label(ui, "· R rotates · Esc stops");
+                        ui.label(RichText::new(tf("Placing {name}", &[("name", name)])).size(theme::text::BODY).color(theme::INK));
+                        bar_label(ui, t("· R rotates · Esc stops"));
                     }
                     Bar::Select => {
-                        bar_label(ui, "Pick");
+                        bar_label(ui, t("Pick"));
                         changed |= choose(ui, "pick", &mut opts.pick, &Pick::ALL, Pick::label, |_| None);
                     }
                     Bar::Move => {
                         changed |= choose(ui, "axis", &mut opts.axis, &MoveAxis::ALL, MoveAxis::label, |_| None);
-                        bar_label(ui, "Step");
+                        bar_label(ui, increment_word());
                         changed |= grid_select(ui, build);
                     }
                     Bar::Rotate { part } => {
-                        bar_label(ui, "Pivot");
+                        bar_label(ui, t("Pivot"));
                         let part = *part;
                         changed |=
                             choose(ui, "pivot", &mut opts.pivot, &Pivot::ALL, Pivot::label, |p| p.blocked(part));
-                        bar_label(ui, "Step");
+                        bar_label(ui, increment_word());
                         changed |= choose(ui, "step", &mut opts.step, &TurnStep::ALL, TurnStep::label, |_| None);
                     }
                     Bar::Colour { swatch, name } => {
@@ -816,10 +849,10 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                             StrokeKind::Outside,
                         );
                         ui.label(RichText::new(*name).size(theme::text::BODY).color(theme::INK));
-                        bar_label(ui, "Click parts to paint · Alt-click picks a colour");
+                        bar_label(ui, t("Click parts to paint · Alt-click picks a colour"));
                     }
                     Bar::Delete => {
-                        bar_label(ui, "Click a part to delete it · Esc stops");
+                        bar_label(ui, t("Click a part to delete it · Esc stops"));
                     }
                 }
             });
@@ -844,11 +877,11 @@ pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides) -> bool {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                bar_label(ui, "Guides");
+                bar_label(ui, t("Guides"));
                 let items = [
-                    Segment { label: "Thirds", on: guides.thirds, blocked: None },
-                    Segment { label: "Centre", on: guides.centre, blocked: None },
-                    Segment { label: "Safe area", on: guides.safe_area, blocked: None },
+                    Segment { label: t("Thirds"), on: guides.thirds, blocked: None },
+                    Segment { label: t("Centre"), on: guides.centre, blocked: None },
+                    Segment { label: t("Safe area"), on: guides.safe_area, blocked: None },
                 ];
                 if let Some(i) = segment_track(ui, "guides", &items) {
                     let flag = [&mut guides.thirds, &mut guides.centre, &mut guides.safe_area];
@@ -976,7 +1009,7 @@ impl LitorApp {
     /// Pick up a tool from the strip or its key.
     pub(super) fn set_tool(&mut self, tool: Tool) {
         if self.tool == Tool::Place && tool != Tool::Place {
-            self.status = "Stopped placing.".into();
+            self.status = t("Stopped placing.").into();
         }
         self.tool = tool;
         if tool != Tool::Place {
@@ -1026,15 +1059,19 @@ impl LitorApp {
             if r.steps == 0 {
                 self.connector_blocked(&r.blocked_by, None);
             } else {
-                let way = if back { "back " } else { "" };
-                let name = self.picked_connector().map(|c| c.name().to_lowercase()).unwrap_or_default();
-                self.status = format!("Turned {} part(s) {way}by {} about {name}.", ids.len(), degrees(step));
+                let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+                let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(step)), ("name", &name)];
+                self.status = if back {
+                    tf("Turned {n} part(s) back by {deg} about {name}.", &args)
+                } else {
+                    tf("Turned {n} part(s) by {deg} about {name}.", &args)
+                };
                 self.connector_turned();
             }
             return;
         }
         let Some(pivot) = self.turn_pivot() else {
-            self.status = "Select the parts to turn first.".into();
+            self.status = t("Select the parts to turn first.").into();
             return;
         };
         // Whole LDU, as the gizmo's own drag pivot is, so a quarter turn
@@ -1050,8 +1087,9 @@ impl LitorApp {
             .collect();
         let n = moves.len();
         let r = self.workspace.transform_many(&self.catalog, &moves);
-        let way = if back { "back " } else { "" };
-        self.report(r, &format!("Turned {n} part(s) {way}by {}.", step.key_label()));
+        let args: [(&str, &dyn std::fmt::Display); 2] = [("n", &n), ("deg", &step.key_label())];
+        let ok = if back { tf("Turned {n} part(s) back by {deg}.", &args) } else { tf("Turned {n} part(s) by {deg}.", &args) };
+        self.report(r, &ok);
     }
 
     /// What Rotate turns about, as the option bar says. `None` with nothing
@@ -1187,13 +1225,13 @@ impl LitorApp {
                 let revision = self.workspace.revision();
                 self.connector_pivot.picked = primary.map(|part| Picked { part, connector: c, revision });
                 self.connector_pivot.blocked = None;
-                self.status = format!("Rotate around {}", c.name().to_lowercase());
+                self.status = tf("Rotate around {name}", &[("name", &connector_name_lower(&c))]);
                 true
             }
             None if on_part => {
                 self.connector_pivot.picked = None;
                 self.connector_pivot.blocked = None;
-                self.status = "No connector here · turning around the part centre".into();
+                self.status = t("No connector here · turning around the part centre").into();
                 true
             }
             None => false,
@@ -1209,11 +1247,11 @@ impl LitorApp {
             .first()
             .and_then(|id| model.get(*id))
             .map(|inst| self.catalog.part(inst.part).name.clone())
-            .unwrap_or_else(|| "a part".into());
-        let more = if ids.len() > 1 { format!(" and {} more", ids.len() - 1) } else { String::new() };
+            .unwrap_or_else(|| t("a part").into());
+        let more = if ids.len() > 1 { tf(" and {n} more", &[("n", &(ids.len() - 1))]) } else { String::new() };
         let text = match at {
-            Some(at) => format!("Would overlap {what}{more} · stops at {}", degrees(at)),
-            None => format!("Would overlap {what}{more} · not turned"),
+            Some(at) => tf("Would overlap {what}{more} · stops at {deg}", &[("what", &what), ("more", &more), ("deg", &degrees(at))]),
+            None => tf("Would overlap {what}{more} · not turned", &[("what", &what), ("more", &more)]),
         };
         self.status = text.clone();
         self.connector_pivot.blocked = Some(text);
@@ -1224,10 +1262,13 @@ impl LitorApp {
         self.connector_turned();
         match self.connector_turn() {
             Some(turn) => {
-                let name = self.picked_connector().map(|c| c.name().to_lowercase()).unwrap_or_default();
-                format!("Turned {parts} part(s) by {} about {name}.", degrees(applied as f32 * turn.unit()))
+                let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+                tf(
+                    "Turned {n} part(s) by {deg} about {name}.",
+                    &[("n", &parts), ("deg", &degrees(applied as f32 * turn.unit())), ("name", &name)],
+                )
             }
-            None => format!("Turned {parts} part(s)."),
+            None => tf("Turned {n} part(s).", &[("n", &parts)]),
         }
     }
 
@@ -1238,8 +1279,8 @@ impl LitorApp {
         }
         Some(match self.tool_options.pivot {
             Pivot::Connector => match self.picked_connector() {
-                Some(c) => format!("Connector · {}", c.name().to_lowercase()),
-                None => "Connector · none picked · part centre".into(),
+                Some(c) => tf("Connector · {name}", &[("name", &connector_name_lower(&c))]),
+                None => t("Connector · none picked · part centre").into(),
             },
             other => other.label().into(),
         })
@@ -1294,18 +1335,19 @@ impl LitorApp {
         };
         let count = |kind: PivotKind| cp.list.iter().filter(|c| c.kind == kind).count();
         if let Some((at, c)) = hover_at {
-            chip(at, lucide::ROTATE_3D, false, format!("{} · click to turn around it", c.name()));
+            chip(at, lucide::ROTATE_3D, false, tf("{name} · click to turn around it", &[("name", &connector_name(&c))]));
         } else if let (Some((at, _)), Some(blocked)) = (picked_at, &cp.blocked) {
             chip(at, lucide::SHIELD_ALERT, true, blocked.clone());
         } else if let Some(at) = cp.bare {
-            chip(at, lucide::ROTATE_3D, false, "No connector here · turning around the part centre".into());
+            chip(at, lucide::ROTATE_3D, false, t("No connector here · turning around the part centre").into());
         } else if let Some((at, c)) = picked_at {
             let text = format!(
-                "{} of {} · turns around {}\n{} · drag the ring or press R",
-                c.name(),
-                count(c.kind),
-                axis_word(c.axis),
-                step_words(c.kind),
+                "{}\n{}",
+                tf(
+                    "{name} of {n} · turns around {axis}",
+                    &[("name", &connector_name(&c)), ("n", &count(c.kind)), ("axis", &axis_word(c.axis))],
+                ),
+                tf("{step} · drag the ring or press R", &[("step", &step_words(c.kind))]),
             );
             chip(at, lucide::ROTATE_3D, false, text);
         }
@@ -1322,26 +1364,26 @@ impl LitorApp {
     /// A click under Colour or Delete.
     pub(super) fn tool_click(&mut self, tool: Tool, hit: Option<PartInstanceId>, alt: bool) {
         let Some(inst) = hit.and_then(|id| self.workspace.model().get(id)).cloned() else {
-            self.status = "Nothing there.".into();
+            self.status = t("Nothing there.").into();
             return;
         };
         let name = self.catalog.part(inst.part).name.clone();
         match tool {
             Tool::Paint if alt => {
                 self.active_color = inst.color;
-                self.status = format!("Colour · {}.", self.catalog.color_name(inst.color));
+                self.status = tf("Colour · {name}.", &[("name", &self.catalog.color_name(inst.color))]);
             }
             Tool::Paint => {
                 let r = self.workspace.paint_part(&self.catalog, inst.id, self.active_color);
                 let colour = self.catalog.color_name(self.active_color).to_owned();
-                self.report(r, &format!("Painted {name} {colour}."));
+                self.report(r, &tf("Painted {name} {colour}.", &[("name", &name), ("colour", &colour)]));
             }
             Tool::Delete => {
                 if self.selection.contains(inst.id) {
                     self.selection.toggle(inst.id);
                 }
                 let r = self.workspace.remove_part(&self.catalog, inst.id);
-                self.report(r, &format!("Deleted {name}."));
+                self.report(r, &tf("Deleted {name}.", &[("name", &name)]));
             }
             _ => {}
         }
@@ -1367,7 +1409,7 @@ impl LitorApp {
                     self.selection.retain(|id| !gone.contains(&id));
                 }
                 if self.selection.len() > 1 {
-                    self.status = format!("Group — {} parts selected.", self.selection.len());
+                    self.status = tf("Group — {n} parts selected.", &[("n", &self.selection.len())]);
                 }
             }
             _ => {}
@@ -1376,7 +1418,7 @@ impl LitorApp {
 
     fn view_action(&mut self, action: ViewAction) {
         if self.camera_locked() {
-            self.status = "The camera is locked — untick Camera lock in Photo to move it.".into();
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             return;
         }
         if action == ViewAction::Reset {
@@ -1425,14 +1467,15 @@ impl LitorApp {
             .map(|inst| self.catalog.part(inst.part).name.clone());
         let (glyph, warn, text) = if overlap {
             let blocked = self.settings.build.collision == Collision::Prevent;
-            let what = if blocked { "not placed under Prevent" } else { "it will be counted" };
-            (lucide::SHIELD_ALERT, blocked, format!("Overlaps a part · {what}"))
+            let what = if blocked { t("not placed under Prevent") } else { t("it will be counted") };
+            (lucide::SHIELD_ALERT, blocked, tf("Overlaps a part · {what}", &[("what", &what)]))
         } else {
             let n = self.snap_joints;
-            let noun = if n == 1 { "connector" } else { "connectors" };
-            let text = match below {
-                Some(name) => format!("Snaps on {n} {noun} of {name}"),
-                None => format!("Snaps on {n} {noun}"),
+            let text = match (below, n == 1) {
+                (Some(name), true) => tf("Snaps on {n} connector of {name}", &[("n", &n), ("name", &name)]),
+                (Some(name), false) => tf("Snaps on {n} connectors of {name}", &[("n", &n), ("name", &name)]),
+                (None, true) => tf("Snaps on {n} connector", &[("n", &n)]),
+                (None, false) => tf("Snaps on {n} connectors", &[("n", &n)]),
             };
             (lucide::MAGNET, false, text)
         };

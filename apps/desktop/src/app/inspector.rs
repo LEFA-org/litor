@@ -14,6 +14,7 @@ use litor_build::select::SelectBy;
 use litor_model::{LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartInstance, PartInstanceId, Placement, StepId, SubmodelId};
 use ultima_egui::icons as lucide;
 
+use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::inspector::{self as dock, ConnectionAction, ConnectionRow, ListAction, Relation, RowButton, Tab, Unit};
 use crate::ui::kit::{self, Tip};
@@ -122,14 +123,13 @@ impl LitorApp {
         let (title, meta) = match self.selection.len() {
             0 if self.tool == Tool::Place => {
                 let def = self.catalog.part(self.active_part);
-                (def.name.clone(), format!("{} · placing · Esc to stop", def.designation))
+                (def.name.clone(), tf("{part} · placing · Esc to stop", &[("part", &def.designation)]))
             }
             0 => (
                 self.model_name(),
-                format!(
-                    "{} parts · {} steps",
-                    crate::ui::thousands(model.len() as u64),
-                    model.steps().len()
+                tf(
+                    "{parts} parts · {steps} steps",
+                    &[("parts", &crate::ui::thousands(model.len() as u64)), ("steps", &model.steps().len())],
                 ),
             ),
             1 => {
@@ -141,17 +141,17 @@ impl LitorApp {
                         if inst.submodel != SubmodelId::ROOT
                             && let Some(sub) = model.submodel(inst.submodel)
                         {
-                            meta.push_str(&format!(" · in {}", sub.name));
+                            meta.push_str(&tf(" · in {name}", &[("name", &sub.name)]));
                         }
                         if inst.hidden {
-                            meta.push_str(" · hidden");
+                            meta.push_str(t(" · hidden"));
                         }
                         (def.name.clone(), meta)
                     }
-                    None => ("Nothing selected".to_owned(), String::new()),
+                    None => (t("Nothing selected").to_owned(), String::new()),
                 }
             }
-            n => (format!("{n} parts selected"), self.kinds_line()),
+            n => (tf("{n} parts selected", &[("n", &n)]), self.kinds_line()),
         };
 
         let mut pressed: Option<Command> = None;
@@ -160,7 +160,7 @@ impl LitorApp {
         let all_hidden = selected
             && self.selection.iter().all(|id| model.get(id).is_some_and(|i| i.hidden));
         dock::header(ui, &title, &meta, |ui| {
-            let more = dock::icon_action(ui, lucide::ELLIPSIS, "More", true);
+            let more = dock::icon_action(ui, lucide::ELLIPSIS, t("More"), true);
             ultima_egui::dropdown_menu(&more, 232.0, |ui| {
                 let mut item = |app: &Self, ui: &mut egui::Ui, command: Command| {
                     if app.command_item(ui, command) {
@@ -172,7 +172,7 @@ impl LitorApp {
                     item(self, ui, Command::Copy);
                     item(self, ui, Command::Cut);
                     item(self, ui, Command::Replace);
-                    kit::menu_button(ui, "Mirror", |ui| {
+                    kit::menu_button(ui, t("Mirror"), |ui| {
                         for axis in Axis::ALL {
                             item(self, ui, Command::MirrorCopy(axis));
                         }
@@ -181,7 +181,7 @@ impl LitorApp {
                             item(self, ui, Command::MirrorInPlace(axis));
                         }
                     });
-                    kit::menu_button(ui, "Select", |ui| {
+                    kit::menu_button(ui, t("Select"), |ui| {
                         for by in SelectBy::SIMPLE {
                             item(self, ui, Command::Select(by));
                         }
@@ -195,13 +195,13 @@ impl LitorApp {
                 item(self, ui, Command::FrameModel);
             });
             if selected {
-                let isolate = dock::icon_action(ui, lucide::FOCUS, "Isolate", self.blocked(Command::Isolate).is_none());
+                let isolate = dock::icon_action(ui, lucide::FOCUS, t("Isolate"), self.blocked(Command::Isolate).is_none());
                 if isolate.clicked() {
                     pressed = Some(Command::Isolate);
                 }
                 if all_hidden {
-                    show = dock::icon_action(ui, lucide::EYE, "Show", true).clicked();
-                } else if dock::icon_action(ui, lucide::EYE_OFF, "Hide", self.blocked(Command::Hide).is_none()).clicked() {
+                    show = dock::icon_action(ui, lucide::EYE, t("Show"), true).clicked();
+                } else if dock::icon_action(ui, lucide::EYE_OFF, t("Hide"), self.blocked(Command::Hide).is_none()).clicked() {
                     pressed = Some(Command::Hide);
                 }
             }
@@ -209,7 +209,7 @@ impl LitorApp {
         if show {
             let ids: Vec<PartInstanceId> = self.selection.iter().collect();
             let n = self.workspace.set_hidden(&ids, false);
-            self.status = format!("Showing {n} part(s).");
+            self.status = plural(n, "Showing {n} part.", "Showing {n} parts.");
         }
         if let Some(command) = pressed {
             self.run(command);
@@ -218,7 +218,7 @@ impl LitorApp {
 
     /// What the model is called, as the document tab says it.
     pub(super) fn model_name(&self) -> String {
-        self.document_name().unwrap_or_else(|| "Untitled model".to_owned())
+        self.document_name().unwrap_or_else(|| t("Untitled model").to_owned())
     }
 
     /// "2 × Brick 2 x 4 · 1 × Plate 2 x 2", most used first.
@@ -236,7 +236,7 @@ impl LitorApp {
             .map(|(part, n)| format!("{n} × {}", self.catalog.part(*part).name))
             .collect();
         if kinds.len() > 2 {
-            line.push(format!("{} more kinds", kinds.len() - 2));
+            line.push(tf("{n} more kinds", &[("n", &(kinds.len() - 2))]));
         }
         line.join(" · ")
     }
@@ -245,7 +245,7 @@ impl LitorApp {
 
     fn inspector_footer(&mut self, ui: &mut egui::Ui) {
         match self.inspector.state.tab {
-            Tab::InModel => dock::quiet(ui, "Drag a part onto another step to move it"),
+            Tab::InModel => dock::quiet(ui, t("Drag a part onto another step to move it")),
             Tab::Selection => {
                 let action = dock::footer(ui, self.blocked(Command::Duplicate), self.blocked(Command::Delete));
                 match action {
@@ -259,7 +259,7 @@ impl LitorApp {
                 let collisions = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
                 dock::quiet(
                     ui,
-                    &format!("{review} to review · {collisions} collisions in the model"),
+                    &tf("{review} to review · {collisions} collisions in the model", &[("review", &review), ("collisions", &collisions)]),
                 );
             }
         }
@@ -278,13 +278,13 @@ impl LitorApp {
         let total = drawn + self.missing_parts.len();
         if total > 0 {
             ui.add_space(theme::space::SM);
-            let text = format!("{} placeholder parts ·", crate::ui::thousands(total as u64));
-            let link = dock::warning_line(ui, &text, "Review");
+            let text = tf("{n} placeholder parts ·", &[("n", &crate::ui::thousands(total as u64))]);
+            let link = dock::warning_line(ui, &text, t("Review"));
             let mut pick: Option<Vec<PartInstanceId>> = None;
             ultima_egui::dropdown_menu(&link, 240.0, |ui| {
                 for (designation, ids) in &placeholders {
-                    let label = format!("{designation} · {} · no usable shape", ids.len());
-                    if kit::button(ui, label).tip("Select them").clicked() {
+                    let label = tf("{part} · {n} · no usable shape", &[("part", designation), ("n", &ids.len())]);
+                    if kit::button(ui, label).tip(t("Select them")).clicked() {
                         pick = Some(ids.clone());
                         ui.close();
                     }
@@ -295,8 +295,8 @@ impl LitorApp {
                         *missing.entry(m.designation.as_str()).or_default() += 1;
                     }
                     for (designation, n) in missing {
-                        let _ = kit::button(ui, format!("{designation} · {n} · not in the library"))
-                            .tip("Not placed: marked where it stood in the viewport");
+                        let _ = kit::button(ui, tf("{part} · {n} · not in the library", &[("part", &designation), ("n", &n)]))
+                            .tip(t("Not placed: marked where it stood in the viewport"));
                     }
                 }
             });
@@ -438,7 +438,12 @@ impl LitorApp {
                 let name = model.step(step).map(|s| s.name.clone()).unwrap_or_default();
                 let number = model.step_index(step).map_or(0, |i| i + 1);
                 self.inspector.state.open.insert(step, true);
-                self.status = format!("Moved {moved} part(s) to step {number} · {name}.");
+                let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &moved), ("number", &number), ("name", &name)];
+                self.status = if moved == 1 {
+                    tf("Moved {n} part to step {number} · {name}.", &args)
+                } else {
+                    tf("Moved {n} parts to step {number} · {name}.", &args)
+                };
             }
         }
     }
@@ -488,7 +493,7 @@ impl LitorApp {
         let n = insts.len();
 
         // Colour.
-        dock::group_label(ui, "Colour");
+        dock::group_label(ui, t("Colour"));
         let first = insts[0].color;
         let same_colour = insts.iter().all(|i| i.color == first);
         let (colour, text) = if same_colour {
@@ -496,11 +501,11 @@ impl LitorApp {
             let in_model = model.iter().filter(|i| i.color == first).count();
             (Some((c.rgb, c.alpha)), format!("{} · {}", self.catalog.color_name(first), crate::ui::thousands(in_model as u64)))
         } else {
-            (None, format!("Mixed — pick one to paint all {n}"))
+            (None, tf("Mixed — pick one to paint all {n}", &[("n", &n)]))
         };
         let field = dock::colour_field(ui, colour, &text);
         let field = if same_colour {
-            field.tip("The colour, and how many parts in the model are in it")
+            field.tip(t("The colour, and how many parts in the model are in it"))
         } else {
             field
         };
@@ -522,11 +527,11 @@ impl LitorApp {
         }
         // What Rotate turns about, while it is in hand.
         if let Some(pivot) = self.pivot_line() {
-            super::kv(ui, "Pivot", &pivot);
+            super::kv(ui, t("Pivot"), &pivot);
         }
 
         // Placement.
-        dock::group_label(ui, "Placement");
+        dock::group_label(ui, t("Placement"));
         self.parent_select(ui, &insts);
         ui.add_space(theme::space::XS);
         self.step_select(ui, &insts);
@@ -537,25 +542,28 @@ impl LitorApp {
             let part = insts[0].part;
             let model = self.workspace.model();
             let of_part = model.iter().filter(|i| i.part == part).count();
-            dock::group_label(ui, "In this model");
+            dock::group_label(ui, t("In this model"));
             let line = if same_colour {
                 let in_colour = model.iter().filter(|i| i.part == part && i.color == first).count();
-                format!("{of_part} of this part · {in_colour} in {}", self.catalog.color_name(first))
+                tf(
+                    "{n} of this part · {in_colour} in {colour}",
+                    &[("n", &of_part), ("in_colour", &in_colour), ("colour", &self.catalog.color_name(first))],
+                )
             } else {
-                format!("{of_part} of this part")
+                tf("{n} of this part", &[("n", &of_part)])
             };
             ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::INK));
             ui.add_space(theme::space::XS);
             let mut grow = None;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                if kit::button(ui, format!("Select all {of_part}")).tip("Select every one of this part").clicked() {
+                if kit::button(ui, tf("Select all {n}", &[("n", &of_part)])).tip(t("Select every one of this part")).clicked() {
                     grow = Some(SelectBy::Type);
                 }
                 if same_colour
                     && ui
-                        .add(ultima_egui::Button::new("Same colour").ghost().size(ultima_egui::Size::Sm))
-                        .tip("Select every one of this part in this colour")
+                        .add(ultima_egui::Button::new(t("Same colour")).ghost().size(ultima_egui::Size::Sm))
+                        .tip(t("Select every one of this part in this colour"))
                         .clicked()
                 {
                     grow = Some(SelectBy::TypeAndColour);
@@ -566,16 +574,16 @@ impl LitorApp {
             }
         }
         if n > 1 {
-            dock::group_label(ui, "Together");
+            dock::group_label(ui, t("Together"));
             let mut group = false;
             let mut submodel = false;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                group = kit::button(ui, "Group")
-                    .tip("Name these parts as a group · Cmd+G")
+                group = kit::button(ui, t("Group"))
+                    .tip(t("Name these parts as a group · Cmd+G"))
                     .clicked();
-                submodel = kit::button(ui, "Make submodel")
-                    .tip("Put these parts in a new submodel of their own")
+                submodel = kit::button(ui, t("Make submodel"))
+                    .tip(t("Put these parts in a new submodel of their own"))
                     .clicked();
             });
             if group {
@@ -588,7 +596,7 @@ impl LitorApp {
 
         // The rest, folded away.
         ui.add_space(theme::space::XL);
-        kit::collapsing(ui, "litor.inspector.details", "Details", false, |ui| {
+        kit::collapsing(ui, "litor.inspector.details", t("Details"), false, |ui| {
             if n == 1 {
                 self.part_details(ui, &insts[0]);
             } else {
@@ -639,18 +647,18 @@ impl LitorApp {
         };
         let fields = match unit {
             Unit::Studs => [
-                field("X", 0, " st", grid, "Across, in studs"),
-                field("Y", 1, " pl", 1.0, "Height, in plates (3 plates = 1 brick)"),
-                field("Z", 2, " st", grid, "Across, in studs"),
+                field("X", 0, " st", grid, t("Across, in studs")),
+                field("Y", 1, " pl", 1.0, t("Height, in plates (3 plates = 1 brick)")),
+                field("Z", 2, " st", grid, t("Across, in studs")),
             ],
             Unit::Ldu => [
-                field("X", 0, "", 1.0, "Across, in LDU (20 to a stud)"),
-                field("Y", 1, "", 1.0, "Height, in LDU (8 to a plate)"),
-                field("Z", 2, "", 1.0, "Across, in LDU (20 to a stud)"),
+                field("X", 0, "", 1.0, t("Across, in LDU (20 to a stud)")),
+                field("Y", 1, "", 1.0, t("Height, in LDU (8 to a plate)")),
+                field("Z", 2, "", 1.0, t("Across, in LDU (20 to a stud)")),
             ],
         };
         let mixed: Vec<bool> = fields.iter().map(|f| f.value.is_none()).collect();
-        if let Some(values) = dock::axes(ui, "Position", fields) {
+        if let Some(values) = dock::axes(ui, t("Position"), fields) {
             // Back to studs and plates, which is what the move speaks; an
             // axis the selection disagrees on stays where the first part is.
             let primary = self.selection.primary().and_then(|id| self.workspace.model().get(id)).map(|i| i.origin());
@@ -672,7 +680,7 @@ impl LitorApp {
             angles.iter().all(|(a, _)| (a[axis] - v).abs() < 0.5).then_some(v)
         };
         let yaw_only = angles.iter().all(|(_, yaw)| *yaw);
-        let why = "Only a turn about Y can be typed; the build grid turns about Y";
+        let why = t("Only a turn about Y can be typed; the build grid turns about Y");
         let field = |name, axis: usize, editable| dock::Axis {
             name,
             value: common(axis),
@@ -680,12 +688,12 @@ impl LitorApp {
             speed: 90.0,
             decimals: 0,
             editable,
-            tip: "A turn about Y, snapped to a quarter",
+            tip: t("A turn about Y, snapped to a quarter"),
             why_not: why,
         };
         let fields = [field("X", 0, false), field("Y", 1, yaw_only), field("Z", 2, false)];
         let current = fields[1].value;
-        if let Some(values) = dock::axes(ui, "Rotation", fields)
+        if let Some(values) = dock::axes(ui, t("Rotation"), fields)
             && let Some(was) = current
         {
             let quarters = ((values[1] - was) / 90.0).round() as i32;
@@ -716,7 +724,7 @@ impl LitorApp {
             .collect();
         self.active_orient = if quarters < 0 { self.active_orient.yaw_ccw() } else { self.active_orient.yaw_cw() };
         let r = self.workspace.transform_many(&self.catalog, &moves);
-        self.report(r, if quarters < 0 { "Turned -90°." } else { "Turned +90°." });
+        self.report(r, if quarters < 0 { t("Turned -90°.") } else { t("Turned +90°.") });
     }
 
     /// Back to no rotation, for the parts on the grid.
@@ -731,7 +739,7 @@ impl LitorApp {
             })
             .collect();
         let r = self.workspace.transform_many(&self.catalog, &moves);
-        self.report(r, "Rotation reset.");
+        self.report(r, t("Rotation reset."));
     }
 
     fn parent_select(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
@@ -740,21 +748,21 @@ impl LitorApp {
         let common = insts.iter().all(|i| i.submodel == first).then_some(first);
         let name_of = |id: SubmodelId| {
             model.submodel(id).map_or_else(|| "?".to_owned(), |s| {
-                if id == SubmodelId::ROOT { "Model".to_owned() } else { format!("{} (submodel)", s.name) }
+                if id == SubmodelId::ROOT { t("Model").to_owned() } else { tf("{name} (submodel)", &[("name", &s.name)]) }
             })
         };
-        let selected = common.map_or_else(|| "Mixed".to_owned(), name_of);
+        let selected = common.map_or_else(|| t("Mixed").to_owned(), name_of);
         let tree: Vec<(SubmodelId, String)> = model
             .submodel_tree()
             .into_iter()
             .map(|(id, depth)| {
                 let name = model.submodel(id).map_or("?", |s| s.name.as_str());
-                let name = if id == SubmodelId::ROOT { "Model" } else { name };
+                let name = if id == SubmodelId::ROOT { t("Model") } else { name };
                 (id, format!("{}{name}", "  ".repeat(depth)))
             })
             .collect();
         let mut chosen = None;
-        dock::labelled(ui, "Parent", |ui| {
+        dock::labelled(ui, t("Parent"), |ui| {
             kit::ComboBox::from_id_salt("litor.inspector.parent")
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
@@ -765,7 +773,7 @@ impl LitorApp {
                     }
                 })
                 .response
-                .tip("The submodel it belongs to");
+                .tip(t("The submodel it belongs to"));
         });
         if let Some(to) = chosen
             && common != Some(to)
@@ -773,7 +781,13 @@ impl LitorApp {
             let ids: Vec<PartInstanceId> = self.selection.iter().collect();
             let moved = self.workspace.set_part_submodel(&ids, to);
             self.rebuild_rig_quietly();
-            self.status = format!("Moved {moved} part(s) into {}.", name_of_owned(self.workspace.model(), to));
+            let into = name_of_owned(self.workspace.model(), to);
+            let args: [(&str, &dyn std::fmt::Display); 2] = [("n", &moved), ("name", &into)];
+            self.status = if moved == 1 {
+                tf("Moved {n} part into {name}.", &args)
+            } else {
+                tf("Moved {n} parts into {name}.", &args)
+            };
         }
     }
 
@@ -789,9 +803,9 @@ impl LitorApp {
             .collect();
         let selected = common
             .and_then(|id| steps.iter().find(|(s, _)| *s == id))
-            .map_or_else(|| "Mixed".to_owned(), |(_, label)| label.clone());
+            .map_or_else(|| t("Mixed").to_owned(), |(_, label)| label.clone());
         let mut chosen = None;
-        dock::labelled(ui, "Step", |ui| {
+        dock::labelled(ui, t("Step"), |ui| {
             kit::ComboBox::from_id_salt("litor.inspector.step")
                 .selected_text(selected)
                 .show_ui(ui, |ui| {
@@ -802,13 +816,13 @@ impl LitorApp {
                     }
                 })
                 .response
-                .tip("The step that brings it in");
+                .tip(t("The step that brings it in"));
         });
         if let Some(to) = chosen {
             let ids: Vec<PartInstanceId> = self.selection.iter().collect();
             let moved = ids.iter().filter(|id| self.workspace.set_part_step(**id, to)).count();
             if moved > 0 {
-                self.status = format!("Moved {moved} part(s) to another step.");
+                self.status = plural(moved, "Moved {n} part to another step.", "Moved {n} parts to another step.");
             }
         }
     }
@@ -819,52 +833,57 @@ impl LitorApp {
         let ids: Vec<PartInstanceId> = self.selection.iter().collect();
         let first = ids.first().and_then(|id| model.get(*id)).map(|i| i.submodel);
         let parent = first.filter(|p| ids.iter().all(|id| model.get(*id).is_some_and(|i| i.submodel == *p)));
-        let name = format!("Submodel {}", model.submodels().len());
+        let name = tf("Submodel {n}", &[("n", &model.submodels().len())]);
         let id = self.workspace.add_submodel(name.clone(), parent);
         let moved = self.workspace.set_part_submodel(&ids, id);
         self.rebuild_rig_quietly();
-        self.status = format!("Made '{name}' from {moved} part(s).");
+        let args: [(&str, &dyn std::fmt::Display); 2] = [("name", &name), ("n", &moved)];
+        self.status = if moved == 1 {
+            tf("Made '{name}' from {n} part.", &args)
+        } else {
+            tf("Made '{name}' from {n} parts.", &args)
+        };
     }
 
     fn part_details(&self, ui: &mut egui::Ui, inst: &PartInstance) {
         let def = self.catalog.part(inst.part);
         match inst.grid() {
             Some((pos, orient)) => {
-                super::kv(ui, "Position", &super::grid_label(pos));
+                super::kv(ui, t("Position"), &super::grid_label(pos));
                 super::kv_explained(
                     ui,
-                    "· in LDU",
+                    t("· in LDU"),
                     &format!("{}, {}, {}", pos.x, pos.y, pos.z),
-                    "LDraw units: 20 LDU = 1 stud across, 8 LDU = 1 plate high",
+                    t("LDraw units: 20 LDU = 1 stud across, 8 LDU = 1 plate high"),
                 );
-                super::kv(ui, "Rotation", &orient.label());
+                super::kv(ui, t("Rotation"), &orient.label());
             }
             None => {
                 let o = inst.origin();
-                super::kv(ui, "Position", &format!("{:.1}, {:.1}, {:.1} LDU", o.x, o.y, o.z));
-                super::kv(ui, "Rotation", "free");
+                super::kv(ui, t("Position"), &format!("{:.1}, {:.1}, {:.1} LDU", o.x, o.y, o.z));
+                super::kv(ui, t("Rotation"), t("free"));
             }
         }
-        super::kv(ui, "Weight", &format!("{:.2} g · {}", def.weight_g, def.weight_grade.label()));
-        super::kv_explained(ui, "Top studs", &def.top_stud_count().to_string(), "Studs on top, for other parts to press onto");
-        super::kv(ui, "Category", self.catalog.category_of(inst.part));
+        super::kv(ui, t("Weight"), &format!("{:.2} g · {}", def.weight_g, t(def.weight_grade.label())));
+        super::kv_explained(ui, t("Top studs"), &def.top_stud_count().to_string(), t("Studs on top, for other parts to press onto"));
+        super::kv(ui, t("Category"), self.catalog.category_of(inst.part));
         if self.catalog.has_availability() {
             let made = match self.catalog.colors_for(inst.part) {
-                Some((codes, litor_parts::availability::Source::Exact)) => format!("{} colours", codes.len()),
+                Some((codes, litor_parts::availability::Source::Exact)) => tf("{n} colours", &[("n", &codes.len())]),
                 Some((codes, litor_parts::availability::Source::Variant)) => {
-                    format!("{} colours (base part)", codes.len())
+                    tf("{n} colours (base part)", &[("n", &codes.len())])
                 }
-                None => "not in the catalogue".to_owned(),
+                None => t("not in the catalogue").to_owned(),
             };
-            super::kv(ui, "Made in", &made);
+            super::kv(ui, t("Made in"), &made);
         }
-        super::kv(ui, "Geometry", self.catalog.source(inst.part).label());
+        super::kv(ui, t("Geometry"), t(self.catalog.source(inst.part).label()));
     }
 
     fn many_details(&self, ui: &mut egui::Ui, insts: &[PartInstance]) {
         let model = self.workspace.model();
         let weight: f32 = insts.iter().map(|i| self.catalog.part(i.part).weight_g).sum();
-        super::kv(ui, "Weight", &super::format_weight(weight));
+        super::kv(ui, t("Weight"), &super::format_weight(weight));
         let bounds = insts
             .iter()
             .map(|i| i.aabb(self.catalog.size(i.part).extent()))
@@ -873,14 +892,21 @@ impl LitorApp {
             let size = Vec3::from(b.max) - Vec3::from(b.min);
             super::kv(
                 ui,
-                "Size",
-                &format!("{:.0} × {:.0} studs, {:.0} plates", size.x / 20.0, size.z / 20.0, size.y / 8.0),
+                t("Size"),
+                &tf(
+                    "{w} × {d} studs, {h} plates",
+                    &[
+                        ("w", &format!("{:.0}", size.x / 20.0)),
+                        ("d", &format!("{:.0}", size.z / 20.0)),
+                        ("h", &format!("{:.0}", size.y / 8.0)),
+                    ],
+                ),
             );
         }
         let steps: Vec<usize> = insts.iter().filter_map(|i| model.part_step_index(i)).collect();
         if let (Some(a), Some(b)) = (steps.iter().min(), steps.iter().max()) {
-            let value = if a == b { format!("{}", a + 1) } else { format!("{} to {}", a + 1, b + 1) };
-            super::kv(ui, "Steps", &value);
+            let value = if a == b { format!("{}", a + 1) } else { tf("{a} to {b}", &[("a", &(a + 1)), ("b", &(b + 1))]) };
+            super::kv(ui, t("Steps"), &value);
         }
     }
 
@@ -888,22 +914,22 @@ impl LitorApp {
     fn model_view(&self, ui: &mut egui::Ui) {
         let a = &self.analysis;
         let model = self.workspace.model();
-        dock::group_label(ui, "Model");
-        super::kv(ui, "Parts", &crate::ui::thousands(a.part_count as u64));
-        super::kv(ui, "Steps", &model.steps().len().to_string());
-        super::kv(ui, "Submodels", &model.submodels().len().saturating_sub(1).to_string());
-        super::kv(ui, "Weight", &super::format_weight(a.total_weight_g));
-        super::kv(ui, "Balance", a.balance.label());
+        dock::group_label(ui, t("Model"));
+        super::kv(ui, t("Parts"), &crate::ui::thousands(a.part_count as u64));
+        super::kv(ui, t("Steps"), &model.steps().len().to_string());
+        super::kv(ui, t("Submodels"), &model.submodels().len().saturating_sub(1).to_string());
+        super::kv(ui, t("Weight"), &super::format_weight(a.total_weight_g));
+        super::kv(ui, t("Balance"), t(a.balance.label()));
         ui.add_space(theme::space::XL);
-        dock::quiet(ui, "Select a part to edit it, or pick one in Parts to place it.");
+        dock::quiet(ui, t("Select a part to edit it, or pick one in Parts to place it."));
     }
 
     /// Nothing selected, a part armed: the colour it goes down in.
     fn placing_view(&mut self, ui: &mut egui::Ui) {
-        dock::group_label(ui, "Colour");
+        dock::group_label(ui, t("Colour"));
         let c = self.catalog.color(self.active_color);
         let field = dock::colour_field(ui, Some((c.rgb, c.alpha)), self.catalog.color_name(self.active_color))
-            .tip("The colour it is placed in");
+            .tip(t("The colour it is placed in"));
         self.colour_popup(&field, self.active_color, self.active_part);
         ui.add_space(theme::space::XL);
         dock::quiet(ui, super::Tool::Place.hint());
@@ -913,12 +939,12 @@ impl LitorApp {
 
     fn connections_tab(&mut self, ui: &mut egui::Ui) {
         let Some(id) = self.selection.single() else {
-            dock::quiet(ui, dock::CONNECTIONS_NOTE);
+            dock::quiet(ui, t(dock::CONNECTIONS_NOTE));
             ui.add_space(theme::space::XL);
             let text = if self.selection.is_empty() {
-                "Select a part to see what it is joined to, touching and overlapping."
+                t("Select a part to see what it is joined to, touching and overlapping.")
             } else {
-                "Select one part to see what it is joined to."
+                t("Select one part to see what it is joined to.")
             };
             dock::quiet(ui, text);
             return;
@@ -948,29 +974,29 @@ impl LitorApp {
                     .map_or(0, |d| d.as_secs());
                 self.rig_edits.connections.reject(a, b, now);
                 self.touched();
-                self.status = format!("Rejected — {} will not be suggested with this part again.", name(self, b));
+                self.status = tf("Rejected — {name} will not be suggested with this part again.", &[("name", &name(self, b))]);
             }
             ConnectionAction::Restore(a, b) => {
                 self.side_edit("restore", 0);
                 self.rig_edits.connections.restore(a, b);
                 self.touched();
-                self.status = format!("Restored — {} can be suggested again.", name(self, b));
+                self.status = tf("Restored — {name} can be suggested again.", &[("name", &name(self, b))]);
             }
             ConnectionAction::Lock(a, b, locked) => {
                 self.side_edit(if locked { "lock" } else { "unlock" }, 0);
                 self.rig_edits.connections.set_locked(a, b, locked);
                 self.touched();
-                self.status = if locked { "Connection locked." } else { "Connection unlocked." }.to_owned();
+                self.status = if locked { t("Connection locked.") } else { t("Connection unlocked.") }.to_owned();
             }
             ConnectionAction::Disconnect(a, b) => {
                 if self.rig_edits.connections.is_locked(a, b) {
-                    self.status = "That connection is locked — unlock it first.".to_owned();
+                    self.status = t("That connection is locked — unlock it first.").to_owned();
                     return;
                 }
                 // Lifting the part takes it off everything it sits on, so a
                 // lock it has with a third part counts too.
                 if self.rig_edits.connections.locked.iter().any(|&(x, y)| x == a || y == a) {
-                    self.status = "This part has a locked connection — unlock it first.".to_owned();
+                    self.status = t("This part has a locked connection — unlock it first.").to_owned();
                     return;
                 }
                 match self.workspace.disconnect_move(a, b) {
@@ -978,9 +1004,9 @@ impl LitorApp {
                         let Some(inst) = self.workspace.model().get(a) else { return };
                         let to = Placement::from_transform(inst.transform().translated(by));
                         let r = self.workspace.transform_many(&self.catalog, &[(a, to)]);
-                        self.report(r, "Disconnected: lifted clear of its studs.");
+                        self.report(r, t("Disconnected: lifted clear of its studs."));
                     }
-                    None => self.status = "Only a stud joint can be pulled apart here.".to_owned(),
+                    None => self.status = t("Only a stud joint can be pulled apart here.").to_owned(),
                 }
             }
             ConnectionAction::MoveApart(a, b) => match self.workspace.apart_move(&self.catalog, a, b) {
@@ -988,10 +1014,10 @@ impl LitorApp {
                     let Some(inst) = self.workspace.model().get(a) else { return };
                     let to = Placement::from_transform(inst.transform().translated(by));
                     let r = self.workspace.transform_many(&self.catalog, &[(a, to)]);
-                    let ok = format!("Moved apart: {} LDU, clear of {}.", by.length().round(), name(self, b));
+                    let ok = tf("Moved apart: {ldu} LDU, clear of {name}.", &[("ldu", &by.length().round()), ("name", &name(self, b))]);
                     self.report(r, &ok);
                 }
-                None => self.status = "No move of a few steps takes it clear. Move it by hand.".to_owned(),
+                None => self.status = t("No move of a few steps takes it clear. Move it by hand.").to_owned(),
             },
         }
     }
@@ -1058,20 +1084,25 @@ impl LitorApp {
             let d = s.by.length();
             let others: Vec<PartInstanceId> = if s.part == id { s.with.clone() } else { vec![s.part] };
             for other in others {
-                let mover = if s.part == id { "it" } else { "that part" };
+                let d = format!("{d:.1}");
+                let move_tip = if s.part == id {
+                    tf("Move it {d} LDU so the connectors meet", &[("d", &d)])
+                } else {
+                    tf("Move that part {d} LDU so the connectors meet", &[("d", &d)])
+                };
                 rows.push(row(
                     Relation::ToReview,
                     other,
-                    format!("Candidate · connectors stop {d:.1} LDU short · {} agree on the move", s.agreeing),
+                    tf("Candidate · connectors stop {d} LDU short · {n} agree on the move", &[("d", &d), ("n", &s.agreeing)]),
                     vec![
                         RowButton::new(
                             "Connect",
-                            format!("Move {mover} {d:.1} LDU so the connectors meet"),
+                            move_tip,
                             ConnectionAction::Seat(s.part, s.by.to_array()),
                         ),
                         RowButton::new(
                             "Reject",
-                            "These two do not go together: stop suggesting it",
+                            t("These two do not go together: stop suggesting it"),
                             ConnectionAction::Reject(id, other),
                         ),
                     ],
@@ -1089,18 +1120,18 @@ impl LitorApp {
                         joined.insert(other);
                         let locked = decisions.is_locked(id, other);
                         let lock = if locked {
-                            RowButton::new("Unlock", "Let this connection be taken apart again", ConnectionAction::Lock(id, other, false))
+                            RowButton::new("Unlock", t("Let this connection be taken apart again"), ConnectionAction::Lock(id, other, false))
                         } else {
-                            RowButton::new("Lock", "Keep this connection: Disconnect will not take it apart", ConnectionAction::Lock(id, other, true))
+                            RowButton::new("Lock", t("Keep this connection: Disconnect will not take it apart"), ConnectionAction::Lock(id, other, true))
                         };
                         let disconnect = if locked {
-                            RowButton::unavailable("Disconnect", "Locked — unlock it first", ConnectionAction::Disconnect(id, other))
+                            RowButton::unavailable("Disconnect", t("Locked — unlock it first"), ConnectionAction::Disconnect(id, other))
                         } else if r.studs_only() {
-                            RowButton::new("Disconnect", "Lift this part clear of the studs that join them", ConnectionAction::Disconnect(id, other))
+                            RowButton::new("Disconnect", t("Lift this part clear of the studs that join them"), ConnectionAction::Disconnect(id, other))
                         } else {
                             RowButton::unavailable(
                                 "Disconnect",
-                                "Only a stud joint can be pulled apart here — slide a pin or axle out by hand",
+                                t("Only a stud joint can be pulled apart here — slide a pin or axle out by hand"),
                                 ConnectionAction::Disconnect(id, other),
                             )
                         };
@@ -1119,10 +1150,10 @@ impl LitorApp {
                 rows.push(row(
                     Relation::Collision,
                     other,
-                    format!("Overlaps by up to {:.1} LDU · the bodies intersect", c.depth),
+                    tf("Overlaps by up to {d} LDU · the bodies intersect", &[("d", &format!("{:.1}", c.depth))]),
                     vec![RowButton::new(
                         "Move apart",
-                        "Nudge this part out of it, a stud or a plate at a time, the shortest way",
+                        t("Nudge this part out of it, a stud or a plate at a time, the shortest way"),
                         ConnectionAction::MoveApart(id, other),
                     )],
                 ));
@@ -1138,9 +1169,9 @@ impl LitorApp {
                     continue;
                 }
                 let meta = match l.verdict {
-                    LinkVerdict::Shallow => "Joint parts meet, but neither goes into the other",
-                    LinkVerdict::Inferred => "Touching · no connector between them; nothing else holds it",
-                    _ => "Touching · no connector between them; built together in one assembly",
+                    LinkVerdict::Shallow => t("Joint parts meet, but neither goes into the other"),
+                    LinkVerdict::Inferred => t("Touching · no connector between them; nothing else holds it"),
+                    _ => t("Touching · no connector between them; built together in one assembly"),
                 };
                 rows.push(row(Relation::Contact, other, meta.to_owned(), Vec::new()));
             }
@@ -1152,7 +1183,7 @@ impl LitorApp {
                 Relation::Rejected,
                 other,
                 dock::rejected_on(when),
-                vec![RowButton::new("Restore", "Let these two be suggested together again", ConnectionAction::Restore(id, other))],
+                vec![RowButton::new("Restore", t("Let these two be suggested together again"), ConnectionAction::Restore(id, other))],
             ));
         }
         rows
@@ -1163,18 +1194,18 @@ impl LitorApp {
         let Some(inst) = self.workspace.model().get(id) else { return };
         let to = Placement::from_transform(inst.transform().translated(by));
         let r = self.workspace.transform_many(&self.catalog, &[(id, to)]);
-        self.report(r, "Seated: its connectors meet.");
+        self.report(r, t("Seated: its connectors meet."));
     }
 }
 
 /// Why connectors close together hold nothing, for a contact row.
 fn near_but_not_seated(r: &litor_build::connect::Relation) -> String {
-    let mut out = "Connectors near, none seated".to_owned();
+    let mut out = t("Connectors near, none seated").to_owned();
     if r.misaligned > 0 {
-        out.push_str(&format!(" · {} misaligned", r.misaligned));
+        out.push_str(&tf(" · {n} misaligned", &[("n", &r.misaligned)]));
     }
     if r.occupied > 0 {
-        out.push_str(&format!(" · {} already taken", r.occupied));
+        out.push_str(&tf(" · {n} already taken", &[("n", &r.occupied)]));
     }
     out
 }
@@ -1182,7 +1213,7 @@ fn near_but_not_seated(r: &litor_build::connect::Relation) -> String {
 /// A submodel's name for the status bar.
 fn name_of_owned(model: &litor_model::Model, id: SubmodelId) -> String {
     if id == SubmodelId::ROOT {
-        return "the model".to_owned();
+        return t("the model").to_owned();
     }
     model.submodel(id).map_or_else(|| "?".to_owned(), |s| s.name.clone())
 }

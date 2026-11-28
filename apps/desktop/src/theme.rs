@@ -88,6 +88,17 @@ pub const SPOTLIGHT: Color32 = Color32::WHITE;
 /// paper whatever the theme around it — the same reason a photograph is not
 /// tinted to match the panels. These are the only colours a page uses; the
 /// orange of a selection drawn *over* a page is still [`ACCENT`].
+/// The product mark's own colours, taken from LEFA's logo
+/// (`lefa/apps/web/src/components/Logo.tsx`): the standing bar and the dot.
+/// They are the mark's, not the chrome's, so nothing else uses them.
+pub mod mark {
+    use egui::Color32;
+    /// The standing bar, `#cc3e33`.
+    pub const BAR: Color32 = Color32::from_rgb(0xcc, 0x3e, 0x33);
+    /// The dot, `#e05a52`.
+    pub const DOT: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x52);
+}
+
 pub mod paper {
     use egui::Color32;
 

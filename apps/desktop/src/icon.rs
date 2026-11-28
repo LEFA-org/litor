@@ -115,13 +115,28 @@ impl Icon {
         })
     }
 
-    /// Litor's isometric box mark, on Lucide's 24-unit box with its 2-unit
-    /// line so it sits beside the others at the same weight.
-    const LOGO: [&'static [[f32; 2]]; 3] = [
-        &[[12.0, 2.0], [22.0, 8.0], [22.0, 17.0], [12.0, 23.0], [2.0, 17.0], [2.0, 8.0], [12.0, 2.0]],
-        &[[2.0, 8.0], [12.0, 14.0], [22.0, 8.0]],
-        &[[12.0, 14.0], [12.0, 23.0]],
-    ];
+    /// The product mark, LEFA's: a standing bar with a slanted top and a
+    /// dot at its foot, on the 20-unit box of `Logo.tsx`. The bar's path is
+    /// that file's, with its four rounded corners sampled as cubic curves.
+    fn mark_bar() -> Vec<[f32; 2]> {
+        fn cubic(out: &mut Vec<[f32; 2]>, p0: [f32; 2], c1: [f32; 2], c2: [f32; 2], p1: [f32; 2]) {
+            for i in 1..=6 {
+                let t = i as f32 / 6.0;
+                let u = 1.0 - t;
+                let at = |k: usize| u * u * u * p0[k] + 3.0 * u * u * t * c1[k] + 3.0 * u * t * t * c2[k] + t * t * t * p1[k];
+                out.push([at(0), at(1)]);
+            }
+        }
+        let mut p = vec![[3.1, 1.6]];
+        cubic(&mut p, [3.1, 1.6], [3.1, 0.7], [4.0, 0.1], [4.8, 0.5]);
+        p.push([8.4, 2.3]);
+        cubic(&mut p, [8.4, 2.3], [8.8, 2.5], [9.1, 2.9], [9.1, 3.4]);
+        p.push([9.1, 18.9]);
+        cubic(&mut p, [9.1, 18.9], [9.1, 19.5], [8.6, 20.0], [8.0, 20.0]);
+        p.push([4.2, 20.0]);
+        cubic(&mut p, [4.2, 20.0], [3.6, 20.0], [3.1, 19.5], [3.1, 18.9]);
+        p
+    }
 
     /// Paint the icon into a box, square and centred.
     ///
@@ -140,14 +155,15 @@ impl Icon {
                     color,
                 );
             }
+            // The mark keeps its own colours whatever it is drawn with: it
+            // is the product's, not a control's.
             None => {
-                let scale = side / 24.0;
-                let stroke = Stroke::new(2.0 * scale * weight, color);
-                for path in Self::LOGO {
-                    let points: Vec<Pos2> =
-                        path.iter().map(|p| box_.min + Vec2::new(p[0], p[1]) * scale).collect();
-                    painter.add(egui::Shape::line(points, stroke));
-                }
+                let _ = (color, weight);
+                let scale = side / 20.0;
+                let at = |p: [f32; 2]| box_.min + Vec2::new(p[0], p[1]) * scale;
+                let bar: Vec<Pos2> = Self::mark_bar().into_iter().map(at).collect();
+                painter.add(egui::Shape::convex_polygon(bar, crate::theme::mark::BAR, Stroke::NONE));
+                painter.circle_filled(at([14.8, 16.0]), 4.0 * scale, crate::theme::mark::DOT);
             }
         }
     }
@@ -224,14 +240,26 @@ mod tests {
     }
 
     #[test]
-    fn the_product_mark_is_a_closed_isometric_box_inside_its_box() {
-        let outline = Icon::LOGO[0];
-        assert_eq!(outline.first(), outline.last());
-        assert_eq!(outline.len(), 7);
-        for path in Icon::LOGO {
-            for p in path {
-                assert!((0.0..=24.0).contains(&p[0]) && (0.0..=24.0).contains(&p[1]));
-            }
+    fn the_product_mark_is_lefas_bar_and_dot_inside_its_box() {
+        // LEFA's logo is a standing bar with a slanted top; the bar is drawn
+        // as one convex shape, so every turn along its outline goes the same
+        // way, and it stays in the 20-unit box of `Logo.tsx`.
+        let bar = Icon::mark_bar();
+        assert!(bar.len() > 20, "the rounded corners are sampled, not cut");
+        for p in &bar {
+            assert!((0.0..=20.0).contains(&p[0]) && (0.0..=20.0).contains(&p[1]));
         }
+        let n = bar.len();
+        let turns: Vec<f32> = (0..n)
+            .map(|i| {
+                let (a, b, c) = (bar[i], bar[(i + 1) % n], bar[(i + 2) % n]);
+                (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+            })
+            .filter(|t| t.abs() > 1e-4)
+            .collect();
+        assert!(turns.iter().all(|t| *t > 0.0) || turns.iter().all(|t| *t < 0.0), "the bar is convex");
+        // The top slants down to the right, as LEFA's does.
+        assert!(bar.iter().any(|p| p[1] < 1.0 && p[0] < 6.0));
+        assert!(bar.iter().all(|p| !(p[0] > 8.5 && p[1] < 2.0)));
     }
 }

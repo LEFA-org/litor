@@ -26,6 +26,8 @@ pub enum Icon {
     Balance,
     /// PHOTO.
     Camera,
+    /// INSTRUCTIONS: the manual.
+    Book,
     /// Preferences.
     Gear,
     /// The search box.
@@ -62,11 +64,12 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::Brick,
         Self::Rig,
         Self::Balance,
         Self::Camera,
+        Self::Book,
         Self::Gear,
         Self::Search,
         Self::Plus,
@@ -92,6 +95,7 @@ impl Icon {
             Self::Rig => lucide::PERSON_STANDING,
             Self::Balance => lucide::SCALE,
             Self::Camera => lucide::CAMERA,
+            Self::Book => lucide::BOOK_OPEN,
             Self::Gear => lucide::SETTINGS,
             Self::Search => lucide::SEARCH,
             Self::Plus => lucide::PLUS,

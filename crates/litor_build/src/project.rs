@@ -10,6 +10,10 @@ use litor_model::{
 use litor_parts::joints::Port;
 use serde::{Deserialize, Serialize};
 
+/// Version 11 stores instruction documents: manuals laid out from the build's
+/// steps (see [`crate::instructions`]). Absent when there are none, so a
+/// project without a manual writes what 10 wrote, and a version 10 file loads
+/// with none.
 /// Version 10 stores groups: named sets of parts inside a submodel. Absent
 /// when there are none, so a model without groups writes what 9 wrote.
 /// Version 9 stores linked submodels and the rig's root and effectors.
@@ -26,7 +30,7 @@ use serde::{Deserialize, Serialize};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -84,6 +88,10 @@ pub struct ProjectFile {
     /// Saved shots. Version 8.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shots: Vec<serde_json::Value>,
+    /// Instruction documents. Version 11 on; absent before, and then there
+    /// are none. Steps are named by their stable ids, which the file keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instructions: Vec<crate::instructions::InstructionDocument>,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -342,6 +350,22 @@ pub fn to_json_full(
     scene: Option<serde_json::Value>,
     shots: &[serde_json::Value],
 ) -> String {
+    to_json_document(model, name, designation, poses, edits, scene, shots, &[])
+}
+
+/// The whole document: model, poses, rig, scene, shots and instruction
+/// documents.
+#[allow(clippy::too_many_arguments)]
+pub fn to_json_document(
+    model: &Model,
+    name: &str,
+    designation: impl Fn(litor_model::PartId) -> String,
+    poses: &crate::rig::PoseLibrary,
+    edits: &crate::rig::RigEdits,
+    scene: Option<serde_json::Value>,
+    shots: &[serde_json::Value],
+    instructions: &[crate::instructions::InstructionDocument],
+) -> String {
     // No index map any more: a part's id *is* its name in the file, so a
     // joint cannot be silently dropped because its part moved in the vector.
     let file = ProjectFile {
@@ -475,6 +499,7 @@ pub fn to_json_full(
         doc_id: None,
         scene,
         shots: shots.to_vec(),
+        instructions: instructions.to_vec(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
         revision: None,
@@ -724,6 +749,8 @@ pub struct Loaded {
     /// The photograph setup, still as JSON — see [`to_json_full`].
     pub scene: Option<serde_json::Value>,
     pub shots: Vec<serde_json::Value>,
+    /// Instruction documents, as saved. Version 11 on.
+    pub instructions: Vec<crate::instructions::InstructionDocument>,
 }
 
 /// Read a project, scene and shots included.
@@ -825,6 +852,7 @@ pub fn from_json_full(
         edits,
         scene: file.scene,
         shots: file.shots,
+        instructions: file.instructions,
     })
 }
 
@@ -874,7 +902,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 10"), "{json}");
+        assert!(json.contains("\"schema_version\": 11"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -888,7 +916,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 10", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 11", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -1222,6 +1250,52 @@ mod tests {
             from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.scene, Some(scene));
         assert_eq!(loaded.shots, shots);
+    }
+
+    #[test]
+    fn instruction_documents_survive_a_round_trip() {
+        use crate::instructions::{Template, create_from_steps};
+        let mut m = model();
+        let second = m.add_step("Roof");
+        let id = m.iter().nth(1).unwrap().id;
+        m.set_part_step(id, second);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        doc.title = "Full build".into();
+        doc.source.revision = 16;
+        let json = to_json_document(
+            &m,
+            "manual",
+            |_| "3001".into(),
+            &crate::rig::PoseLibrary::default(),
+            &crate::rig::RigEdits::default(),
+            None,
+            &[],
+            std::slice::from_ref(&doc),
+        );
+        assert!(json.contains("\"schema_version\": 11"), "{json}");
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.instructions, vec![doc.clone()]);
+        // The steps it points at are the model's, by id, after the load too.
+        let page = loaded.instructions[0].page_of_step(second).expect("the step has a page");
+        assert!(loaded.model.step(second).is_some());
+        assert!(page >= 2, "after the cover and the parts list");
+        assert!(loaded.instructions[0].is_current(&loaded.model), "nothing changed in the round trip");
+    }
+
+    #[test]
+    fn a_version_10_file_loads_with_no_instructions() {
+        // What version 10 wrote: no `instructions` key at all.
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 11", "\"schema_version\": 10");
+        assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
+        assert!(loaded.instructions.is_empty());
+        assert_eq!(loaded.model.len(), 2);
+    }
+
+    #[test]
+    fn a_project_without_instructions_writes_nothing_about_them() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("instructions"), "{json}");
     }
 
     #[test]

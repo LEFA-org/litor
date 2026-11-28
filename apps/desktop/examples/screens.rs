@@ -15,6 +15,7 @@
 //! preferences, recents and recovery files the app writes never touch the
 //! real `~/Library/Application Support/Litor`, and Home is a first launch.
 //! When `LITOR_LDRAW_PATH` is not set, `~/ldraw` is used if it is there.
+//! `LITOR_SCREENS=<part of a file name>` captures only the matching screens.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +27,8 @@ use litor_desktop::app::shell::BottomTab;
 use litor_desktop::app::{LitorApp, Tab};
 use litor_desktop::ui::build::LeftTab;
 use litor_desktop::ui::inspector::Tab as DockTab;
+use litor_desktop::ui::instructions::{BarAction, DocsAction, Mode};
+use litor_build::instructions::{DocumentId, Template};
 
 /// The window, in points.
 const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
@@ -94,6 +97,49 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        file: "instructions_documents.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::Mode(Tab::Instructions));
+            app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+            // The model moves on after the first document was made.
+            app.headless_move_step(3, 4);
+            app.headless_manual(DocsAction::Create(Template::OnePerPage));
+            app.headless_manual_bar(BarAction::Back);
+        },
+    },
+    Scenario {
+        file: "instructions_review.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::Mode(Tab::Instructions));
+            app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+            app.headless_move_step(3, 4);
+            app.headless_split_step(8);
+            app.headless_manual_bar(BarAction::Back);
+            app.headless_manual(DocsAction::Review(DocumentId(0)));
+        },
+    },
+    Scenario {
+        file: "instructions_steps.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::Mode(Tab::Instructions));
+            app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+            app.headless_manual_bar(BarAction::Mode(Mode::Steps));
+            app.headless_go_to_step(8);
+        },
+    },
+    Scenario {
+        file: "instructions_pages.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::Mode(Tab::Instructions));
+            app.headless_manual(DocsAction::Create(Template::TwoPerPage));
+            app.headless_manual_pick(7, Some(0));
+        },
+    },
+    Scenario {
         file: "import.png",
         setup: |app| app.headless_preview_import(&workspace_root().join(IMPORT_SAMPLE)),
     },
@@ -135,7 +181,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gpu = Gpu::new()?;
     eprintln!("adapter: {}", gpu.state.adapter.get_info().name);
 
-    for scenario in SCENARIOS {
+    // `LITOR_SCREENS=instructions` captures only the scenarios whose file
+    // name has that in it.
+    let only = std::env::var("LITOR_SCREENS").unwrap_or_default();
+    for scenario in SCENARIOS.iter().filter(|s| s.file.contains(only.as_str())) {
         // A first launch every time: nothing one scenario saved leaks into
         // the next.
         let _ = std::fs::remove_dir_all(&home);

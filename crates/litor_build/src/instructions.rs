@@ -1,0 +1,1217 @@
+//! Instruction documents: a build's steps laid out as printed pages.
+//!
+//! IA V1.1 keeps two things apart that are easy to run together. A
+//! [`litor_model::Step`] is build order — which parts have appeared by now —
+//! and lives in the model. An [`InstructionPage`] is print layout — what goes
+//! where on a sheet of paper — and lives here, in a document made *from* the
+//! steps. One page can hold several steps, and one step can be spread over a
+//! detail page; neither knows how the other is cut.
+//!
+//! Everything in a document points at the model by its stable ids: steps by
+//! [`StepId`], submodels by [`SubmodelId`]'s number. Nothing is copied out of
+//! the model except a small fingerprint of each step ([`Source`]), and that
+//! is only there so the document can tell that the model has moved on.
+//!
+//! **A model change never rewrites a document by itself.** When the steps
+//! change, [`InstructionDocument::review`] says how, and only
+//! [`InstructionDocument::relink`] — the builder's "Update document" — brings
+//! the pages back in line.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use litor_model::{Model, PartId, StepId, SubmodelId};
+use serde::{Deserialize, Serialize};
+
+// ---------------------------------------------------------------------------
+// ids
+// ---------------------------------------------------------------------------
+
+/// A document's id, unique within its project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DocumentId(pub u32);
+
+/// A page's id, unique within its document and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PageId(pub u32);
+
+/// A block's id, unique within its document and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct BlockId(pub u32);
+
+/// A section's id, unique within its document and never reused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SectionId(pub u32);
+
+// ---------------------------------------------------------------------------
+// paper
+// ---------------------------------------------------------------------------
+
+/// A sheet size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PageSize {
+    #[default]
+    A4,
+    Letter,
+}
+
+impl PageSize {
+    pub const ALL: [Self; 2] = [Self::A4, Self::Letter];
+
+    /// Width and height in millimetres, portrait.
+    pub fn portrait_mm(self) -> (f32, f32) {
+        match self {
+            Self::A4 => (210.0, 297.0),
+            Self::Letter => (215.9, 279.4),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::A4 => "A4",
+            Self::Letter => "Letter",
+        }
+    }
+}
+
+/// Which way up the sheet is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PageOrientation {
+    Portrait,
+    #[default]
+    Landscape,
+}
+
+impl PageOrientation {
+    pub const ALL: [Self; 2] = [Self::Portrait, Self::Landscape];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Portrait => "portrait",
+            Self::Landscape => "landscape",
+        }
+    }
+}
+
+/// The paper a document is laid out on.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PagePreset {
+    pub size: PageSize,
+    pub orientation: PageOrientation,
+    /// The same on all four sides.
+    pub margin_mm: f32,
+}
+
+impl Default for PagePreset {
+    fn default() -> Self {
+        Self { size: PageSize::A4, orientation: PageOrientation::Landscape, margin_mm: 12.0 }
+    }
+}
+
+impl PagePreset {
+    /// Every size in both orientations, as the page-size menu offers them.
+    pub fn choices() -> Vec<Self> {
+        let mut out = Vec::new();
+        for size in PageSize::ALL {
+            for orientation in PageOrientation::ALL {
+                out.push(Self { size, orientation, ..Self::default() });
+            }
+        }
+        out
+    }
+
+    /// Width and height of the sheet in millimetres.
+    pub fn dimensions_mm(&self) -> (f32, f32) {
+        let (w, h) = self.size.portrait_mm();
+        match self.orientation {
+            PageOrientation::Portrait => (w, h),
+            PageOrientation::Landscape => (h, w),
+        }
+    }
+
+    /// "A4 landscape".
+    pub fn label(&self) -> String {
+        format!("{} {}", self.size.label(), self.orientation.label())
+    }
+
+    /// Whether two presets are the same sheet, margins aside.
+    pub fn same_sheet(&self, other: &Self) -> bool {
+        self.size == other.size && self.orientation == other.orientation
+    }
+
+    /// The area inside the margins, less a band at the foot for the page
+    /// number.
+    pub fn content(&self) -> RectMm {
+        let (w, h) = self.dimensions_mm();
+        let m = self.margin_mm.clamp(0.0, w.min(h) / 4.0);
+        RectMm { x: m, y: m, w: w - 2.0 * m, h: h - 2.0 * m - FOOTER_MM }
+    }
+}
+
+/// The band under the content for the page number.
+pub const FOOTER_MM: f32 = 8.0;
+/// The space between two step blocks on a page.
+const GAP_MM: f32 = 8.0;
+
+/// A rectangle on the page, in millimetres from the sheet's top left.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct RectMm {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl RectMm {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    /// Carry a rectangle from one content area to another, keeping its place
+    /// and size as a share of it.
+    fn rescaled(self, from: RectMm, to: RectMm) -> Self {
+        let sx = to.w / from.w.max(1e-3);
+        let sy = to.h / from.h.max(1e-3);
+        Self {
+            x: to.x + (self.x - from.x) * sx,
+            y: to.y + (self.y - from.y) * sy,
+            w: self.w * sx,
+            h: self.h * sy,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// templates
+// ---------------------------------------------------------------------------
+
+/// How step pages are cut: how many steps share a sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Template {
+    OnePerPage,
+    #[default]
+    TwoPerPage,
+    ThreePerPage,
+}
+
+impl Template {
+    pub const ALL: [Self; 3] = [Self::OnePerPage, Self::TwoPerPage, Self::ThreePerPage];
+
+    pub fn per_page(self) -> usize {
+        match self {
+            Self::OnePerPage => 1,
+            Self::TwoPerPage => 2,
+            Self::ThreePerPage => 3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OnePerPage => "1 step per page",
+            Self::TwoPerPage => "2 steps per page",
+            Self::ThreePerPage => "3 steps per page",
+        }
+    }
+}
+
+/// What a page is for. The layout template it was cut from, kept so a
+/// re-layout knows which pages are the steps' and which are the builder's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "layout", rename_all = "snake_case")]
+pub enum PageLayout {
+    /// The front cover: the title and the finished model.
+    Cover,
+    /// Every part the build uses.
+    PartsList,
+    /// Step blocks, this many to a sheet.
+    Steps { per_page: u8 },
+    /// Whatever the builder put on it.
+    Blank,
+}
+
+impl PageLayout {
+    pub fn is_steps(self) -> bool {
+        matches!(self, Self::Steps { .. })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// blocks, pages, sections
+// ---------------------------------------------------------------------------
+
+/// What a block shows.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BlockKind {
+    /// A build step: its number, the parts it adds, and the model as it
+    /// stands at the end of it.
+    Step { step: StepId },
+    /// Words.
+    Text { text: String },
+    /// A parts list: what one step adds, or with `None` the whole build.
+    PartsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<StepId>,
+    },
+    /// A picture of the model: as it stands after a step, or with `None`
+    /// finished.
+    Image {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<StepId>,
+    },
+    /// An arrow from one point to another, in millimetres on the page.
+    Arrow { from: [f32; 2], to: [f32; 2] },
+}
+
+impl BlockKind {
+    /// The step this block is about, if it is about one.
+    pub fn step(&self) -> Option<StepId> {
+        match self {
+            Self::Step { step } => Some(*step),
+            Self::PartsList { step } | Self::Image { step } => *step,
+            Self::Text { .. } | Self::Arrow { .. } => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Step { .. } => "Step block",
+            Self::Text { .. } => "Text",
+            Self::PartsList { .. } => "Parts list",
+            Self::Image { .. } => "Picture",
+            Self::Arrow { .. } => "Arrow",
+        }
+    }
+}
+
+/// Where a step block's parts box sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CalloutAt {
+    #[default]
+    TopLeft,
+    Top,
+    Left,
+}
+
+impl CalloutAt {
+    pub const ALL: [Self; 3] = [Self::TopLeft, Self::Top, Self::Left];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TopLeft => "Top left",
+            Self::Top => "Top",
+            Self::Left => "Left",
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn twelve() -> f32 {
+    12.0
+}
+
+/// How a block is drawn. Every field has a default, so a block written by a
+/// later build with more to say still loads here.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BlockStyle {
+    /// A step block shows its number.
+    #[serde(default = "yes")]
+    pub show_number: bool,
+    /// A step block shows the box of parts it adds.
+    #[serde(default = "yes")]
+    pub show_parts: bool,
+    #[serde(default)]
+    pub parts_at: CalloutAt,
+    /// Where this block's picture is taken from, when it is not the step's
+    /// own view: target x, y, z, yaw, pitch, distance — as a step's view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<[f32; 6]>,
+    /// Text size, in points.
+    #[serde(default = "twelve")]
+    pub text_pt: f32,
+}
+
+impl Default for BlockStyle {
+    fn default() -> Self {
+        Self { show_number: true, show_parts: true, parts_at: CalloutAt::TopLeft, camera: None, text_pt: 12.0 }
+    }
+}
+
+/// One thing on a page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageBlock {
+    pub id: BlockId,
+    #[serde(flatten)]
+    pub kind: BlockKind,
+    pub rect: RectMm,
+    #[serde(default)]
+    pub style: BlockStyle,
+}
+
+/// One sheet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstructionPage {
+    pub id: PageId,
+    #[serde(flatten)]
+    pub layout: PageLayout,
+    #[serde(default)]
+    pub blocks: Vec<PageBlock>,
+}
+
+impl InstructionPage {
+    /// The steps this page shows, in the order its blocks are.
+    pub fn steps(&self) -> impl Iterator<Item = StepId> + '_ {
+        self.blocks.iter().filter_map(|b| match b.kind {
+            BlockKind::Step { step } => Some(step),
+            _ => None,
+        })
+    }
+
+    pub fn block(&self, id: BlockId) -> Option<&PageBlock> {
+        self.blocks.iter().find(|b| b.id == id)
+    }
+}
+
+/// A run of steps with a heading of its own — "Legs", "Body".
+///
+/// A section starts at a step and runs until the next one starts. Made from
+/// the model's submodels when the document is, and the builder can start one
+/// anywhere: it is the document's, not the model's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub id: SectionId,
+    pub name: String,
+    /// The step it starts at.
+    pub first: StepId,
+    /// The submodel it was made from, if it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submodel: Option<u32>,
+}
+
+// ---------------------------------------------------------------------------
+// the source fingerprint
+// ---------------------------------------------------------------------------
+
+/// What one step was when the document was last brought in line with it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SourceStep {
+    pub id: StepId,
+    pub name: String,
+    /// How many parts it added.
+    pub parts: u32,
+    /// Which parts those were, as a hash of their ids.
+    pub digest: u64,
+}
+
+/// The model's steps as the document last saw them, and the saved revision
+/// they were at.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Source {
+    /// The build log's revision; 0 for a model never saved.
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub steps: Vec<SourceStep>,
+}
+
+impl Source {
+    /// The model's steps now.
+    pub fn of(model: &Model, revision: u64) -> Self {
+        let mut members: HashMap<StepId, Vec<u64>> = HashMap::new();
+        for inst in model.iter() {
+            members.entry(inst.step).or_default().push(inst.id.0);
+        }
+        let steps = model
+            .steps()
+            .iter()
+            .map(|s| {
+                let mut ids = members.remove(&s.id).unwrap_or_default();
+                ids.sort_unstable();
+                SourceStep { id: s.id, name: s.name.clone(), parts: ids.len() as u32, digest: digest(&ids) }
+            })
+            .collect();
+        Self { revision, steps }
+    }
+
+    /// Whether the model's steps are what they were: same order, same
+    /// names, same parts in each.
+    pub fn matches(&self, model: &Model) -> bool {
+        let now = Self::of(model, self.revision);
+        now.steps == self.steps
+    }
+}
+
+/// FNV-1a over the ids. Written out rather than `DefaultHasher`, which is
+/// free to change between Rust releases — and this number is saved.
+fn digest(ids: &[u64]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for byte in id.to_le_bytes() {
+            h ^= u64::from(byte);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// One way the model's steps differ from what a document was made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A step the document has never seen. `number` is its place now.
+    Added { number: usize, parts: u32 },
+    /// A step that is gone from the model.
+    Removed { name: String },
+    /// A step that brings in more parts than it did.
+    Gained { number: usize, parts: u32 },
+    /// A step that brings in fewer.
+    Lost { number: usize, parts: u32 },
+    /// A step with as many parts as before, but other ones.
+    Swapped { number: usize },
+    /// Steps given new names.
+    Renamed { numbers: Vec<usize> },
+    /// The steps are in another order.
+    Reordered,
+}
+
+impl Change {
+    /// The sentence a review list shows.
+    pub fn describe(&self) -> String {
+        let parts = |n: u32| if n == 1 { "1 part".to_owned() } else { format!("{n} parts") };
+        match self {
+            Self::Added { number, parts: n } => format!("New step {number} · {}", parts(*n)),
+            Self::Removed { name } => format!("{name} is no longer in the model"),
+            Self::Gained { number, parts: n } => format!("+{} in step {number}", parts(*n)),
+            Self::Lost { number, parts: n } => format!("Step {number} lost {}", parts(*n)),
+            Self::Swapped { number } => format!("Step {number} has other parts"),
+            Self::Renamed { numbers } => match numbers.as_slice() {
+                [one] => format!("Step {one} renamed"),
+                [a, b] => format!("Steps {a} and {b} renamed"),
+                many => format!("{} steps renamed", many.len()),
+            },
+            Self::Reordered => "The steps are in another order".into(),
+        }
+    }
+
+    /// The step, by its place now, this is about — for "page 10 needs a new
+    /// picture".
+    pub fn step_number(&self) -> Option<usize> {
+        match self {
+            Self::Added { number, .. }
+            | Self::Gained { number, .. }
+            | Self::Lost { number, .. }
+            | Self::Swapped { number } => Some(*number),
+            _ => None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the document
+// ---------------------------------------------------------------------------
+
+fn english() -> String {
+    "English".into()
+}
+
+/// A manual: pages laid out from the model's steps.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InstructionDocument {
+    pub id: DocumentId,
+    pub title: String,
+    #[serde(default = "english")]
+    pub language: String,
+    /// The model's steps when the document was last brought in line.
+    #[serde(default)]
+    pub source: Source,
+    #[serde(default)]
+    pub preset: PagePreset,
+    /// How the step pages are cut.
+    #[serde(default)]
+    pub template: Template,
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    #[serde(default)]
+    pub pages: Vec<InstructionPage>,
+    /// The next page, block or section id to hand out.
+    #[serde(default)]
+    pub next_id: u32,
+    /// Steps mode: the parts from earlier steps are drawn dimmed.
+    #[serde(default = "yes")]
+    pub dim_earlier: bool,
+    /// Steps mode: what a step adds is marked.
+    #[serde(default = "yes")]
+    pub highlight_new: bool,
+    /// When a PDF was last made from it, Unix seconds. Written by export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported: Option<u64>,
+}
+
+impl InstructionDocument {
+    /// An empty document over a model: one blank page and the model's
+    /// sections, nothing laid out.
+    pub fn blank(model: &Model) -> Self {
+        let mut doc = Self {
+            id: DocumentId(0),
+            title: "Untitled instructions".into(),
+            language: english(),
+            source: Source::of(model, 0),
+            preset: PagePreset::default(),
+            template: Template::default(),
+            sections: Vec::new(),
+            pages: Vec::new(),
+            next_id: 0,
+            dim_earlier: true,
+            highlight_new: true,
+            exported: None,
+        };
+        doc.sections = doc.derive_sections(model);
+        let id = doc.page_id();
+        doc.pages.push(InstructionPage { id, layout: PageLayout::Blank, blocks: Vec::new() });
+        doc
+    }
+
+    /// Mint an id for a page, block or section.
+    fn mint(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn page_id(&mut self) -> PageId {
+        PageId(self.mint())
+    }
+
+    fn block_id(&mut self) -> BlockId {
+        BlockId(self.mint())
+    }
+
+    /// The model's steps, cut into sections by the submodel each mostly
+    /// builds. Runs of steps about the same submodel are one section; a
+    /// model that is all one assembly is one section.
+    fn derive_sections(&mut self, model: &Model) -> Vec<Section> {
+        let mut runs: Vec<(StepId, Option<SubmodelId>)> = Vec::new();
+        let mut last: Option<SubmodelId> = None;
+        for step in model.steps() {
+            let mut counts: BTreeMap<SubmodelId, usize> = BTreeMap::new();
+            for inst in model.parts_in_step(step.id) {
+                *counts.entry(top_level(model, inst.submodel)).or_default() += 1;
+            }
+            let dominant = counts
+                .iter()
+                .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                .map(|(id, _)| *id)
+                .or(last)
+                .unwrap_or(SubmodelId::ROOT);
+            if runs.last().is_none_or(|(_, s)| *s != Some(dominant)) {
+                runs.push((step.id, Some(dominant)));
+            }
+            last = Some(dominant);
+        }
+        if runs.len() <= 1 {
+            let first = model.steps().first().map_or(StepId::FIRST, |s| s.id);
+            let id = SectionId(self.mint());
+            return vec![Section { id, name: "Build".into(), first, submodel: None }];
+        }
+        runs.into_iter()
+            .map(|(first, sub)| {
+                let sub = sub.filter(|s| *s != SubmodelId::ROOT);
+                let name = sub
+                    .and_then(|s| model.submodel(s))
+                    .map_or_else(|| "Main build".to_owned(), |s| s.name.clone());
+                Section { id: SectionId(self.mint()), name, first, submodel: sub.map(|s| s.0) }
+            })
+            .collect()
+    }
+
+    /// The section a step falls in: the last one starting at or before it.
+    pub fn section_of(&self, model: &Model, step: StepId) -> Option<&Section> {
+        let at = model.step_index(step)?;
+        self.sections
+            .iter()
+            .filter_map(|s| model.step_index(s.first).map(|i| (i, s)))
+            .filter(|(i, _)| *i <= at)
+            .max_by_key(|(i, _)| *i)
+            .map(|(_, s)| s)
+            .or_else(|| self.sections.first())
+    }
+
+    /// The sections in build order, each with the steps in it — the outline.
+    /// Sections whose first step has gone are left out; their steps fall in
+    /// the section before.
+    pub fn outline(&self, model: &Model) -> Vec<(&Section, Vec<StepId>)> {
+        let mut starts: Vec<(usize, &Section)> = self
+            .sections
+            .iter()
+            .filter_map(|s| model.step_index(s.first).map(|i| (i, s)))
+            .collect();
+        starts.sort_by_key(|(i, _)| *i);
+        if starts.is_empty() {
+            return Vec::new();
+        }
+        let steps = model.steps();
+        let mut out = Vec::new();
+        for (n, (start, section)) in starts.iter().enumerate() {
+            // The first section takes any steps before it too.
+            let from = if n == 0 { 0 } else { *start };
+            let to = starts.get(n + 1).map_or(steps.len(), |(i, _)| *i);
+            out.push((*section, steps[from..to].iter().map(|s| s.id).collect()));
+        }
+        out
+    }
+
+    /// Start a section at a step. Refused where one already starts.
+    pub fn start_section(&mut self, model: &Model, at: StepId, name: impl Into<String>) -> Option<SectionId> {
+        model.step_index(at)?;
+        if self.sections.iter().any(|s| s.first == at) {
+            return None;
+        }
+        let id = SectionId(self.mint());
+        self.sections.push(Section { id, name: name.into(), first: at, submodel: None });
+        Some(id)
+    }
+
+    /// How many pages.
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// The index of the page showing a step's block.
+    pub fn page_of_step(&self, step: StepId) -> Option<usize> {
+        self.pages.iter().position(|p| p.steps().any(|s| s == step))
+    }
+
+    pub fn page(&self, id: PageId) -> Option<&InstructionPage> {
+        self.pages.iter().find(|p| p.id == id)
+    }
+
+    pub fn page_mut(&mut self, id: PageId) -> Option<&mut InstructionPage> {
+        self.pages.iter_mut().find(|p| p.id == id)
+    }
+
+    /// A block anywhere in the document, to change it.
+    pub fn block_mut(&mut self, id: BlockId) -> Option<&mut PageBlock> {
+        self.pages.iter_mut().flat_map(|p| p.blocks.iter_mut()).find(|b| b.id == id)
+    }
+
+    /// Whether the model's steps are still what the document was made from.
+    pub fn is_current(&self, model: &Model) -> bool {
+        self.source.matches(model)
+    }
+
+    /// How the model's steps differ from what the document was made from.
+    pub fn review(&self, model: &Model) -> Vec<Change> {
+        let now = Source::of(model, self.source.revision);
+        let before: HashMap<StepId, (usize, &SourceStep)> =
+            self.source.steps.iter().enumerate().map(|(i, s)| (s.id, (i, s))).collect();
+        let present: HashSet<StepId> = now.steps.iter().map(|s| s.id).collect();
+        let mut out = Vec::new();
+        let mut renamed = Vec::new();
+        for (index, step) in now.steps.iter().enumerate() {
+            let number = index + 1;
+            match before.get(&step.id) {
+                None => out.push(Change::Added { number, parts: step.parts }),
+                Some((_, was)) => {
+                    if step.parts > was.parts {
+                        out.push(Change::Gained { number, parts: step.parts - was.parts });
+                    } else if step.parts < was.parts {
+                        out.push(Change::Lost { number, parts: was.parts - step.parts });
+                    } else if step.digest != was.digest {
+                        out.push(Change::Swapped { number });
+                    }
+                    if step.name != was.name {
+                        renamed.push(number);
+                    }
+                }
+            }
+        }
+        for was in &self.source.steps {
+            if !present.contains(&was.id) {
+                out.push(Change::Removed { name: if was.name.trim().is_empty() { "A step".into() } else { was.name.clone() } });
+            }
+        }
+        if !renamed.is_empty() {
+            out.push(Change::Renamed { numbers: renamed });
+        }
+        // The order of the steps both sides know.
+        let kept_now: Vec<StepId> = now.steps.iter().map(|s| s.id).filter(|id| before.contains_key(id)).collect();
+        let kept_before: Vec<StepId> =
+            self.source.steps.iter().map(|s| s.id).filter(|id| present.contains(id)).collect();
+        if kept_now != kept_before {
+            out.push(Change::Reordered);
+        }
+        out
+    }
+
+    /// "Update document": take the model's steps as they are now. Blocks
+    /// about steps that are gone are taken off their pages, step pages left
+    /// empty go, and each step no page shows gets one, after the page of the
+    /// step before it. Everything the builder arranged otherwise stays.
+    pub fn relink(&mut self, model: &Model, revision: u64) {
+        let present: HashSet<StepId> = model.steps().iter().map(|s| s.id).collect();
+        for page in &mut self.pages {
+            page.blocks.retain(|b| b.kind.step().is_none_or(|s| present.contains(&s)));
+        }
+        self.pages.retain(|p| !(p.layout.is_steps() && p.blocks.is_empty()));
+        self.sections.retain(|s| present.contains(&s.first));
+        if self.sections.is_empty() {
+            self.sections = self.derive_sections(model);
+        }
+
+        let shown: HashSet<StepId> = self.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+        let mut pending: Vec<StepId> = Vec::new();
+        let steps: Vec<StepId> = model.steps().iter().map(|s| s.id).collect();
+        for (index, id) in steps.iter().enumerate() {
+            if shown.contains(id) {
+                continue;
+            }
+            // Consecutive missing steps share pages, as the template cuts.
+            pending.push(*id);
+            let next_missing = steps.get(index + 1).is_some_and(|n| !shown.contains(n));
+            if pending.len() == self.template.per_page() || !next_missing {
+                let after = steps[..index + 1 - pending.len()]
+                    .iter()
+                    .rev()
+                    .find_map(|s| self.page_of_step(*s))
+                    .map_or_else(|| self.front_matter_len(), |p| p + 1);
+                let page = self.step_page(&pending, None);
+                self.pages.insert(after.min(self.pages.len()), page);
+                pending.clear();
+            }
+        }
+        self.source = Source::of(model, revision);
+    }
+
+    /// How many pages come before the first step page.
+    fn front_matter_len(&self) -> usize {
+        self.pages.iter().take_while(|p| matches!(p.layout, PageLayout::Cover | PageLayout::PartsList)).count()
+    }
+
+    /// The rectangles of `n` step blocks on one sheet: side by side on a
+    /// landscape sheet, one over another on a portrait one.
+    pub fn cells(preset: &PagePreset, n: usize) -> Vec<RectMm> {
+        let c = preset.content();
+        let n = n.max(1);
+        let gap = GAP_MM;
+        match preset.orientation {
+            PageOrientation::Landscape => {
+                let w = (c.w - gap * (n as f32 - 1.0)) / n as f32;
+                (0..n).map(|i| RectMm::new(c.x + (w + gap) * i as f32, c.y, w, c.h)).collect()
+            }
+            PageOrientation::Portrait => {
+                let h = (c.h - gap * (n as f32 - 1.0)) / n as f32;
+                (0..n).map(|i| RectMm::new(c.x, c.y + (h + gap) * i as f32, c.w, h)).collect()
+            }
+        }
+    }
+
+    /// A step page holding these steps, styled as `styles` says where it
+    /// has a style for a step.
+    fn step_page(&mut self, steps: &[StepId], styles: Option<&HashMap<StepId, BlockStyle>>) -> InstructionPage {
+        let per_page = self.template.per_page();
+        let cells = Self::cells(&self.preset, per_page);
+        let id = self.page_id();
+        let blocks = steps
+            .iter()
+            .zip(cells)
+            .map(|(step, rect)| PageBlock {
+                id: self.block_id(),
+                kind: BlockKind::Step { step: *step },
+                rect,
+                style: styles.and_then(|s| s.get(step).copied()).unwrap_or_default(),
+            })
+            .collect();
+        InstructionPage { id, layout: PageLayout::Steps { per_page: per_page as u8 }, blocks }
+    }
+
+    /// The cover: the title over the finished model.
+    fn cover_page(&mut self) -> InstructionPage {
+        let c = self.preset.content();
+        let title = 22.0;
+        let id = self.page_id();
+        let blocks = vec![
+            PageBlock {
+                id: self.block_id(),
+                kind: BlockKind::Text { text: self.title.clone() },
+                rect: RectMm::new(c.x, c.y, c.w, title),
+                style: BlockStyle { text_pt: 28.0, ..BlockStyle::default() },
+            },
+            PageBlock {
+                id: self.block_id(),
+                kind: BlockKind::Image { step: None },
+                rect: RectMm::new(c.x, c.y + title + GAP_MM, c.w, c.h - title - GAP_MM),
+                style: BlockStyle::default(),
+            },
+        ];
+        InstructionPage { id, layout: PageLayout::Cover, blocks }
+    }
+
+    /// Every part the build uses, under a heading.
+    fn parts_page(&mut self) -> InstructionPage {
+        let c = self.preset.content();
+        let heading = 12.0;
+        let id = self.page_id();
+        let blocks = vec![
+            PageBlock {
+                id: self.block_id(),
+                kind: BlockKind::Text { text: "Parts".into() },
+                rect: RectMm::new(c.x, c.y, c.w, heading),
+                style: BlockStyle { text_pt: 18.0, ..BlockStyle::default() },
+            },
+            PageBlock {
+                id: self.block_id(),
+                kind: BlockKind::PartsList { step: None },
+                rect: RectMm::new(c.x, c.y + heading + GAP_MM / 2.0, c.w, c.h - heading - GAP_MM / 2.0),
+                style: BlockStyle::default(),
+            },
+        ];
+        InstructionPage { id, layout: PageLayout::PartsList, blocks }
+    }
+
+    /// Cut the steps into step pages: `per_page` to a sheet, a new sheet at
+    /// each section.
+    fn lay_out_steps(&mut self, model: &Model, styles: Option<&HashMap<StepId, BlockStyle>>) -> Vec<InstructionPage> {
+        let runs: Vec<Vec<StepId>> = self.outline(model).into_iter().map(|(_, steps)| steps).collect();
+        let per_page = self.template.per_page();
+        let mut pages = Vec::new();
+        for run in runs {
+            for chunk in run.chunks(per_page) {
+                pages.push(self.step_page(chunk, styles));
+            }
+        }
+        pages
+    }
+
+    /// Cut the step pages again under another template. The cover, the parts
+    /// list and pages the builder made stay where they are; each step keeps
+    /// the style its block had.
+    pub fn relayout(&mut self, model: &Model, template: Template) {
+        self.template = template;
+        let styles: HashMap<StepId, BlockStyle> = self
+            .pages
+            .iter()
+            .flat_map(|p| p.blocks.iter())
+            .filter_map(|b| match b.kind {
+                BlockKind::Step { step } => Some((step, b.style)),
+                _ => None,
+            })
+            .collect();
+        let at = self.pages.iter().position(|p| p.layout.is_steps()).unwrap_or(self.pages.len());
+        self.pages.retain(|p| !p.layout.is_steps());
+        let laid = self.lay_out_steps(model, Some(&styles));
+        let at = at.min(self.pages.len());
+        self.pages.splice(at..at, laid);
+    }
+
+    /// Put the document on other paper. Every block keeps its place as a
+    /// share of the content area; step pages are cut again so the blocks
+    /// sit side by side or one over another as the sheet's shape asks.
+    pub fn set_preset(&mut self, model: &Model, preset: PagePreset) {
+        let from = self.preset.content();
+        let turned = self.preset.orientation != preset.orientation;
+        self.preset = preset;
+        let to = self.preset.content();
+        for page in &mut self.pages {
+            for block in &mut page.blocks {
+                block.rect = block.rect.rescaled(from, to);
+                if let BlockKind::Arrow { from: a, to: b } = &mut block.kind {
+                    for p in [a, b] {
+                        let r = RectMm::new(p[0], p[1], 0.0, 0.0).rescaled(from, to);
+                        *p = [r.x, r.y];
+                    }
+                }
+            }
+        }
+        if turned {
+            self.relayout(model, self.template);
+        }
+    }
+}
+
+/// The submodel directly under the model that holds this one.
+fn top_level(model: &Model, mut id: SubmodelId) -> SubmodelId {
+    for _ in 0..64 {
+        match model.submodel(id).and_then(|s| s.parent) {
+            Some(parent) if parent != SubmodelId::ROOT => id = parent,
+            _ => return id,
+        }
+    }
+    id
+}
+
+/// A new document laid out from the model's steps under a template: a cover,
+/// a parts list, then the steps, a new page at each section.
+pub fn create_from_steps(model: &Model, template: Template) -> InstructionDocument {
+    create_from_steps_on(model, template, PagePreset::default())
+}
+
+/// The same, on chosen paper.
+pub fn create_from_steps_on(model: &Model, template: Template, preset: PagePreset) -> InstructionDocument {
+    let mut doc = InstructionDocument::blank(model);
+    doc.title = "Full build".into();
+    doc.preset = preset;
+    doc.template = template;
+    doc.pages.clear();
+    let cover = doc.cover_page();
+    let parts = doc.parts_page();
+    doc.pages.push(cover);
+    doc.pages.push(parts);
+    let steps = doc.lay_out_steps(model, None);
+    doc.pages.extend(steps);
+    doc
+}
+
+/// One line of a parts list: a part in a colour, and how many.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartsLine {
+    pub part: PartId,
+    pub color: u16,
+    pub count: usize,
+}
+
+/// What a step adds, or with `None` the whole build: one line per part and
+/// colour, most first.
+pub fn parts_list(model: &Model, step: Option<StepId>) -> Vec<PartsLine> {
+    let mut counts: HashMap<(PartId, u16), usize> = HashMap::new();
+    for inst in model.iter() {
+        if step.is_none_or(|s| inst.step == s) {
+            *counts.entry((inst.part, inst.color)).or_default() += 1;
+        }
+    }
+    let mut lines: Vec<PartsLine> =
+        counts.into_iter().map(|((part, color), count)| PartsLine { part, color, count }).collect();
+    lines.sort_by(|a, b| b.count.cmp(&a.count).then(a.part.0.cmp(&b.part.0)).then(a.color.cmp(&b.color)));
+    lines
+}
+
+/// A step's parts split in two for "Split": the lower half (built first)
+/// stays, the upper half goes to a new step after it. `height` is a part's
+/// top, larger meaning higher.
+pub fn split_halves<T: Copy>(parts: &[(T, f32)]) -> (Vec<T>, Vec<T>) {
+    let mut sorted: Vec<(T, f32)> = parts.to_vec();
+    sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let keep = sorted.len().div_ceil(2);
+    let (low, high) = sorted.split_at(keep);
+    (low.iter().map(|p| p.0).collect(), high.iter().map(|p| p.0).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litor_model::{Orientation, PartInstance, Pos};
+
+    /// `steps` steps, `per` parts in each.
+    fn model(steps: usize, per: usize) -> Model {
+        let mut m = Model::new();
+        for s in 0..steps {
+            let step = if s == 0 { StepId::FIRST } else { m.add_step(format!("Step {}", s + 1)) };
+            for p in 0..per {
+                let id = m.allocate_id();
+                m.insert(PartInstance::on_grid(
+                    id,
+                    PartId(p as u16 % 3),
+                    4,
+                    Pos::from_cells((s * 8) as i32, (p * 3) as i32, 0),
+                    Orientation::IDENTITY,
+                    step,
+                ));
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn templates_put_that_many_steps_on_a_page() {
+        let m = model(7, 2);
+        for template in Template::ALL {
+            let doc = create_from_steps(&m, template);
+            assert_eq!(doc.pages[0].layout, PageLayout::Cover);
+            assert_eq!(doc.pages[1].layout, PageLayout::PartsList);
+            let step_pages: Vec<_> = doc.pages.iter().filter(|p| p.layout.is_steps()).collect();
+            assert_eq!(step_pages.len(), 7usize.div_ceil(template.per_page()), "{template:?}");
+            assert!(step_pages.iter().all(|p| p.blocks.len() <= template.per_page()));
+            // Every step is on exactly one page, in build order.
+            let shown: Vec<StepId> = step_pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+            let order: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+            assert_eq!(shown, order);
+        }
+    }
+
+    #[test]
+    fn blocks_sit_inside_the_paper() {
+        let m = model(5, 1);
+        for preset in PagePreset::choices() {
+            let doc = create_from_steps_on(&m, Template::ThreePerPage, preset);
+            let (w, h) = preset.dimensions_mm();
+            for block in doc.pages.iter().flat_map(|p| &p.blocks) {
+                let r = block.rect;
+                assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w + 1e-3 && r.y + r.h <= h + 1e-3, "{r:?} on {preset:?}");
+                assert!(r.w > 10.0 && r.h > 10.0);
+            }
+        }
+    }
+
+    #[test]
+    fn ids_are_unique_across_pages_blocks_and_sections() {
+        let doc = create_from_steps(&model(6, 1), Template::TwoPerPage);
+        let mut seen = HashSet::new();
+        for page in &doc.pages {
+            assert!(seen.insert(page.id.0));
+            for block in &page.blocks {
+                assert!(seen.insert(block.id.0));
+            }
+        }
+        for section in &doc.sections {
+            assert!(seen.insert(section.id.0));
+        }
+    }
+
+    #[test]
+    fn sections_follow_the_submodels() {
+        let mut m = model(4, 2);
+        let legs = m.add_submodel("Legs", None);
+        let body = m.add_submodel("Body", None);
+        let steps: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        let by_step = |m: &Model, s: StepId| m.parts_in_step(s).map(|i| i.id).collect::<Vec<_>>();
+        for (s, to) in [(0, legs), (1, legs), (2, body), (3, body)] {
+            let ids = by_step(&m, steps[s]);
+            m.set_part_submodel(&ids, to);
+        }
+        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let outline = doc.outline(&m);
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].0.name, "Legs");
+        assert_eq!(outline[0].1, steps[..2].to_vec());
+        assert_eq!(outline[1].0.name, "Body");
+        assert_eq!(doc.section_of(&m, steps[3]).unwrap().name, "Body");
+    }
+
+    #[test]
+    fn a_model_in_one_assembly_is_one_section() {
+        let m = model(3, 1);
+        let doc = create_from_steps(&m, Template::OnePerPage);
+        assert_eq!(doc.sections.len(), 1);
+        assert_eq!(doc.outline(&m)[0].1.len(), 3);
+    }
+
+    #[test]
+    fn a_section_can_start_anywhere_once() {
+        let m = model(4, 1);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let third = m.steps()[2].id;
+        assert!(doc.start_section(&m, third, "Wings").is_some());
+        assert!(doc.start_section(&m, third, "Again").is_none(), "one section per step");
+        let outline = doc.outline(&m);
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[1].1, vec![third, m.steps()[3].id]);
+    }
+
+    #[test]
+    fn a_new_document_is_current_and_a_model_change_is_noticed_not_applied() {
+        let mut m = model(3, 2);
+        let doc = create_from_steps(&m, Template::TwoPerPage);
+        assert!(doc.is_current(&m));
+        assert!(doc.review(&m).is_empty());
+
+        let before = doc.clone();
+        let moved = m.parts_in_step(m.steps()[0].id).next().unwrap().id;
+        let third = m.steps()[2].id;
+        m.set_part_step(moved, third);
+        assert!(!doc.is_current(&m));
+        assert_eq!(doc, before, "the model changing never touches the document");
+        let review = doc.review(&m);
+        assert!(review.contains(&Change::Lost { number: 1, parts: 1 }), "{review:?}");
+        assert!(review.contains(&Change::Gained { number: 3, parts: 1 }), "{review:?}");
+    }
+
+    #[test]
+    fn renames_reorders_and_removals_are_reviewed() {
+        let mut m = model(4, 1);
+        let doc = create_from_steps(&m, Template::OnePerPage);
+        let ids: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        m.rename_step(ids[1], "Feet");
+        m.move_step(ids[3], 0);
+        m.remove_step(ids[2]);
+        let review = doc.review(&m);
+        assert!(review.iter().any(|c| matches!(c, Change::Renamed { .. })), "{review:?}");
+        assert!(review.contains(&Change::Reordered), "{review:?}");
+        assert!(review.iter().any(|c| matches!(c, Change::Removed { .. })), "{review:?}");
+        assert_eq!(Change::Renamed { numbers: vec![15, 16] }.describe(), "Steps 15 and 16 renamed");
+    }
+
+    #[test]
+    fn relinking_drops_gone_steps_and_places_new_ones() {
+        let mut m = model(4, 1);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let ids: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        m.remove_step(ids[1]);
+        let new = m.add_step("Step 5");
+        m.move_step(new, 1);
+        doc.relink(&m, 17);
+        assert!(doc.is_current(&m));
+        assert_eq!(doc.source.revision, 17);
+        assert!(doc.page_of_step(ids[1]).is_none(), "a gone step's block goes");
+        let after_first = doc.page_of_step(ids[0]).unwrap();
+        assert_eq!(doc.page_of_step(new), Some(after_first + 1), "a new step lands after the step before it");
+        assert!(doc.pages.iter().all(|p| !p.layout.is_steps() || !p.blocks.is_empty()));
+    }
+
+    #[test]
+    fn relayout_keeps_the_front_and_the_styles() {
+        let m = model(6, 1);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let third = m.steps()[2].id;
+        let block = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.kind.step() == Some(third)).unwrap().id;
+        doc.block_mut(block).unwrap().style.show_parts = false;
+        doc.relayout(&m, Template::ThreePerPage);
+        assert_eq!(doc.pages[0].layout, PageLayout::Cover);
+        assert_eq!(doc.pages.iter().filter(|p| p.layout.is_steps()).count(), 2);
+        let restyled = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.kind.step() == Some(third)).unwrap();
+        assert!(!restyled.style.show_parts);
+    }
+
+    #[test]
+    fn other_paper_keeps_blocks_on_the_sheet() {
+        let m = model(4, 1);
+        let mut doc = create_from_steps(&m, Template::TwoPerPage);
+        let letter = PagePreset { size: PageSize::Letter, orientation: PageOrientation::Portrait, margin_mm: 10.0 };
+        doc.set_preset(&m, letter);
+        let (w, h) = letter.dimensions_mm();
+        for block in doc.pages.iter().flat_map(|p| &p.blocks) {
+            let r = block.rect;
+            assert!(r.x >= 0.0 && r.x + r.w <= w + 1e-3 && r.y + r.h <= h + 1e-3, "{r:?}");
+        }
+        // Portrait stacks the two steps.
+        let page = doc.pages.iter().find(|p| p.blocks.len() == 2 && p.layout.is_steps()).unwrap();
+        assert!(page.blocks[1].rect.y > page.blocks[0].rect.y);
+    }
+
+    #[test]
+    fn the_parts_list_counts_by_part_and_colour() {
+        let m = model(2, 4);
+        let all = parts_list(&m, None);
+        assert_eq!(all.iter().map(|l| l.count).sum::<usize>(), 8);
+        let first = parts_list(&m, Some(m.steps()[0].id));
+        assert_eq!(first.iter().map(|l| l.count).sum::<usize>(), 4);
+        assert!(first.windows(2).all(|w| w[0].count >= w[1].count));
+    }
+
+    #[test]
+    fn split_keeps_the_lower_half() {
+        let (low, high) = split_halves(&[(1, 30.0), (2, 0.0), (3, 10.0), (4, 20.0), (5, 5.0)]);
+        assert_eq!(low, vec![2, 5, 3]);
+        assert_eq!(high, vec![4, 1]);
+    }
+
+    #[test]
+    fn a_document_survives_json() {
+        let m = model(3, 2);
+        let mut doc = create_from_steps(&m, Template::ThreePerPage);
+        doc.pages[2].blocks[0].style.camera = Some([1.0, 2.0, 3.0, 0.5, 0.4, 300.0]);
+        let json = serde_json::to_string(&doc).unwrap();
+        let back: InstructionDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, doc);
+    }
+}

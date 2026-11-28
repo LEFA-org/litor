@@ -217,7 +217,7 @@ impl LitorApp {
     }
 
     /// What the model is called: its file, or the name it was built under.
-    fn model_name(&self) -> String {
+    pub(super) fn model_name(&self) -> String {
         if let Some(stem) = self.document.as_ref().and_then(|p| p.file_stem()) {
             return stem.to_string_lossy().into_owned();
         }

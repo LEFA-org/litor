@@ -66,4 +66,43 @@ impl LitorApp {
     pub fn headless_preview_import(&mut self, path: &Path) {
         self.preview_import(path);
     }
+
+    /// INSTRUCTIONS: press a button on the documents page.
+    pub fn headless_manual(&mut self, action: crate::ui::instructions::DocsAction) {
+        self.manual_docs_action(action);
+    }
+
+    /// INSTRUCTIONS: press a button in the document bar.
+    pub fn headless_manual_bar(&mut self, action: crate::ui::instructions::BarAction) {
+        self.manual_bar_action(action);
+    }
+
+    /// INSTRUCTIONS: click a page in the list, then a block on it.
+    pub fn headless_manual_pick(&mut self, page: usize, block: Option<usize>) {
+        self.manual_pick(page, block);
+    }
+
+    /// Move a step to another place in the build, as dragging it does.
+    pub fn headless_move_step(&mut self, from: usize, to: usize) {
+        if let Some(id) = self.workspace.model().steps().get(from).map(|s| s.id) {
+            self.apply_step_action(super::steps_panel::StepAction::Move(id, to));
+        }
+    }
+
+    /// Go to the `index`th step, as clicking it in a list does.
+    pub fn headless_go_to_step(&mut self, index: usize) {
+        if let Some(id) = self.workspace.model().steps().get(index).map(|s| s.id) {
+            if self.tab == super::Tab::Instructions {
+                self.manual_go_to_step(id);
+            } else {
+                self.go_to_step(id);
+            }
+        }
+    }
+
+    /// Split the `index`th step in two, as the outline's Split does.
+    pub fn headless_split_step(&mut self, index: usize) {
+        self.headless_go_to_step(index);
+        self.manual_split();
+    }
 }

@@ -278,6 +278,7 @@ impl Command {
         const POSE: [Shortcut; 1] = [Shortcut::cmd(Key::Num2)];
         const ANALYZE: [Shortcut; 1] = [Shortcut::cmd(Key::Num3)];
         const PHOTO: [Shortcut; 1] = [Shortcut::cmd(Key::Num4)];
+        const INSTRUCTIONS: [Shortcut; 1] = [Shortcut::cmd(Key::Num5)];
         const HELP: [Shortcut; 1] = [Shortcut::plain(Key::F1)];
         const CONTEXT: [Shortcut; 1] = [Shortcut::cmd(Key::OpenBracket)];
         const INSPECTOR: [Shortcut; 1] = [Shortcut::cmd(Key::CloseBracket)];
@@ -312,6 +313,7 @@ impl Command {
             Self::Mode(Tab::Pose) => &POSE,
             Self::Mode(Tab::Analyze) => &ANALYZE,
             Self::Mode(Tab::Photo) => &PHOTO,
+            Self::Mode(Tab::Instructions) => &INSTRUCTIONS,
             Self::KeyboardHelp => &HELP,
             Self::ToggleContext => &CONTEXT,
             Self::ToggleInspector => &INSPECTOR,
@@ -366,6 +368,26 @@ impl LitorApp {
         let any = !self.selection.is_empty();
         let building = self.tab == Tab::Build;
         let ok = |can: bool, why: &'static str| (!can).then_some(why);
+        // INSTRUCTIONS looks at the model and never changes its parts: that
+        // goes through Edit in BUILD.
+        if self.tab == Tab::Instructions
+            && matches!(
+                command,
+                Command::Cut
+                    | Command::Paste
+                    | Command::Duplicate
+                    | Command::Delete
+                    | Command::Hide
+                    | Command::Isolate
+                    | Command::Group
+                    | Command::Ungroup
+                    | Command::MirrorCopy(_)
+                    | Command::MirrorInPlace(_)
+                    | Command::Replace
+            )
+        {
+            return Some("Instructions never change the model · Edit in BUILD");
+        }
         match command {
             Command::Undo => ok(self.undo_log.can_undo(&self.workspace), "Nothing to undo"),
             Command::Redo => ok(self.undo_log.can_redo(&self.workspace), "Nothing to redo"),

@@ -26,6 +26,9 @@ pub struct SideState {
     /// survive a rebuild, and restoring the rig is a rebuild.
     pub pose: NamedPose,
     pub library: PoseLibrary,
+    /// The instruction documents. Small, and edited a property at a time,
+    /// so a snapshot is the honest undo.
+    pub manuals: Vec<litor_build::instructions::InstructionDocument>,
 }
 
 #[derive(Debug, Clone)]
@@ -107,6 +110,7 @@ impl LitorApp {
             held: self.held_part,
             pose: NamedPose::capture("", &self.rig, &self.pose),
             library: self.poses.clone(),
+            manuals: self.manuals.clone(),
         }
     }
 
@@ -127,6 +131,7 @@ impl LitorApp {
             self.rig_edits.connections = state.rig_edits.connections;
         }
         self.poses = state.library;
+        self.manuals = state.manuals;
         let (pose, _) = state.pose.apply(&self.rig);
         self.pose = pose;
         self.refresh_pose();
@@ -190,6 +195,7 @@ mod tests {
             held: Some(PartInstanceId(n)),
             pose: NamedPose { name: String::new(), angles: Vec::new(), note: String::new(), created: 0 },
             library: PoseLibrary::default(),
+            manuals: Vec::new(),
         }
     }
 

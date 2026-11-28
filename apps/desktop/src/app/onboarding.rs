@@ -154,7 +154,7 @@ impl LitorApp {
             }
             Tab::Pose => now.push(Concept::Rig),
             Tab::Analyze => now.push(Concept::Analyze),
-            Tab::Photo => {}
+            Tab::Photo | Tab::Instructions => {}
         }
         if self.onboarding.share_pointed {
             now.push(Concept::Sharing);

@@ -82,6 +82,31 @@ pub const SCRIM: Color32 = Color32::from_black_alpha(115);
 /// The ring around the thing the tour points at.
 pub const SPOTLIGHT: Color32 = Color32::WHITE;
 
+/// An instruction page: white paper and dark ink.
+///
+/// **Content, not chrome.** A page is what gets printed, so it is drawn as
+/// paper whatever the theme around it — the same reason a photograph is not
+/// tinted to match the panels. These are the only colours a page uses; the
+/// orange of a selection drawn *over* a page is still [`ACCENT`].
+pub mod paper {
+    use egui::Color32;
+
+    /// The sheet.
+    pub const SHEET: Color32 = Color32::WHITE;
+    /// Step numbers, headings, counts.
+    pub const INK: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
+    /// The page number, a caption.
+    pub const INK_MUTED: Color32 = Color32::from_rgb(0x6e, 0x6e, 0x73);
+    /// The box of parts a step adds.
+    pub const CALLOUT: Color32 = Color32::from_rgb(0xec, 0xec, 0xee);
+    /// Its edge.
+    pub const CALLOUT_EDGE: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
+    /// A picture still being drawn, or one that could not be.
+    pub const PENDING: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf4);
+    /// The ground a part's picture sits on inside the parts box.
+    pub const PART_TILE: Color32 = Color32::from_rgb(0x3a, 0x3a, 0x3e);
+}
+
 // ---------------------------------------------------------------------------
 // shape
 // ---------------------------------------------------------------------------

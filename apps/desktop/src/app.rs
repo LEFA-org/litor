@@ -53,6 +53,7 @@ mod inspector;
 mod onboarding;
 mod pose_docks;
 mod headless;
+mod instructions;
 
 use command::Command;
 
@@ -75,10 +76,12 @@ pub enum Tab {
     Pose,
     Analyze,
     Photo,
+    /// The manual: the steps laid out as pages. See `app/instructions.rs`.
+    Instructions,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Build, Self::Pose, Self::Analyze, Self::Photo];
+    const ALL: [Self; 5] = [Self::Build, Self::Pose, Self::Analyze, Self::Photo, Self::Instructions];
 
     fn label(self) -> &'static str {
         match self {
@@ -86,6 +89,16 @@ impl Tab {
             Self::Pose => "Pose",
             Self::Analyze => "Analyze",
             Self::Photo => "Photo",
+            Self::Instructions => "Instructions",
+        }
+    }
+
+    /// The word under the mark in the rail, which is 56 wide: "Instructions"
+    /// does not fit there, and the manual is what a builder calls it.
+    fn rail_label(self) -> &'static str {
+        match self {
+            Self::Instructions => "Manual",
+            other => other.label(),
         }
     }
 
@@ -96,6 +109,7 @@ impl Tab {
             Self::Pose => "Find the joints and pose the model",
             Self::Analyze => "Size, weight, balance and stability",
             Self::Photo => "Light, frame and take product photos",
+            Self::Instructions => "Lay the build steps out as a printed manual",
         }
     }
 
@@ -111,6 +125,7 @@ impl Tab {
             Self::Pose => Icon::Rig,
             Self::Analyze => Icon::Balance,
             Self::Photo => Icon::Camera,
+            Self::Instructions => Icon::Book,
         }
     }
 
@@ -581,6 +596,12 @@ pub struct LitorApp {
     onboarding: onboarding::Onboarding,
     /// Cmd+F: give the parts search the keyboard on its next frame.
     focus_parts_search: bool,
+    /// The project's instruction documents, saved with it. Changes go
+    /// through the side undo, like poses.
+    manuals: Vec<litor_build::instructions::InstructionDocument>,
+    /// INSTRUCTIONS' own state: which document, which mode, the selection on
+    /// the page, the pictures. See `app/instructions.rs`.
+    manual: instructions::ManualView,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -794,6 +815,8 @@ impl LitorApp {
             reference_measure: None,
             onboarding: onboarding::Onboarding::default(),
             focus_parts_search: false,
+            manuals: Vec::new(),
+            manual: instructions::ManualView::default(),
         };
         app
     }
@@ -847,6 +870,8 @@ impl LitorApp {
         self.poses = litor_build::rig::PoseLibrary::default();
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
+        self.manuals.clear();
+        self.manual = instructions::ManualView::default();
         self.rebuild_rig_quietly();
         self.frame_model();
         self.mark_saved();
@@ -1344,7 +1369,7 @@ impl LitorApp {
     /// The same, under a name. Save, autosave and checkpoints all write this
     /// one thing, so none of them can leave a part of the document out.
     fn document_json_named(&self, name: &str) -> String {
-        project::to_json_full(
+        project::to_json_document(
             self.workspace.model(),
             name,
             |p| self.catalog.designation(p).to_string(),
@@ -1370,6 +1395,7 @@ impl LitorApp {
                 scene
             }),
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
+            &self.manuals,
         )
     }
 
@@ -1476,6 +1502,8 @@ impl LitorApp {
         self.reload_references();
         self.poses = litor_build::rig::PoseLibrary::default();
         self.rig_edits = litor_build::rig::RigEdits::default();
+        self.manuals.clear();
+        self.manual = instructions::ManualView::default();
         self.active_submodel = None;
         self.document = None;
         self.missing_parts.clear();
@@ -2184,7 +2212,7 @@ impl LitorApp {
     fn configure_renderer(&mut self) {
         match self.tab {
             // BUILD, POSE and ANALYZE all want a drawing to work on.
-            Tab::Build | Tab::Pose | Tab::Analyze => {
+            Tab::Build | Tab::Pose | Tab::Analyze | Tab::Instructions => {
                 self.renderer.set_show_grid(self.settings.viewport.show_grid);
                 self.renderer.set_show_backdrop(false);
                 self.renderer.set_show_edges(self.settings.viewport.show_edges);
@@ -2335,7 +2363,7 @@ impl LitorApp {
             },
             Tab::Pose if self.pose_draft.ik_armed.is_some() => Viewport::PoseReach,
             Tab::Pose => Viewport::Pose,
-            Tab::Analyze => Viewport::Analyze,
+            Tab::Analyze | Tab::Instructions => Viewport::Analyze,
             Tab::Photo if self.camera_locked() => Viewport::PhotoLocked,
             Tab::Photo => Viewport::Photo,
         }
@@ -2797,6 +2825,11 @@ impl LitorApp {
         // A name being typed into a box is not a shortcut. Without this, "r"
         // in a step name rotates the selection and the arrow keys move it.
         if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        // INSTRUCTIONS looks at the model and never moves it: R and the
+        // arrows would turn and nudge the selection.
+        if self.tab == Tab::Instructions {
             return;
         }
         // Everything with a name is a `Command` and is run from the shortcut
@@ -3448,10 +3481,10 @@ impl LitorApp {
                     flags |= FLAG_SELECTED;
                 } else if Some(inst.id) == self.hover && self.settings.viewport.highlight_hovered {
                     flags |= FLAG_HOVERED;
-                } else if self.step_view != StepView::Whole
-                    && self.settings.steps.highlight_new
+                } else if (self.step_view != StepView::Whole || self.tab == Tab::Instructions)
                     && inst.step == self.current_step
-                    && self.tab == Tab::Build
+                    && ((self.tab == Tab::Build && self.settings.steps.highlight_new)
+                        || (self.tab == Tab::Instructions && self.manual_highlights_new()))
                 {
                     // What this step adds.
                     flags |= litor_render::FLAG_NEW;
@@ -3472,6 +3505,9 @@ impl LitorApp {
                     heat_color(heat.get(&self.rig.segment_of(inst.id)).copied().unwrap_or(0.0))
                 } else if key.9 {
                     piece_color(self.rig.segment_of(inst.id))
+                } else if self.manual_dims(inst) {
+                    // INSTRUCTIONS: what earlier steps built, pushed back.
+                    instructions::dimmed(self.catalog.color(inst.color).linear())
                 } else {
                     self.catalog.color(inst.color).linear()
                 };
@@ -3729,9 +3765,15 @@ impl LitorApp {
         if inst.hidden {
             return Shown::Gone;
         }
-        if self.step_view != StepView::Whole {
+        // INSTRUCTIONS always shows the model as built through the step.
+        if self.step_view != StepView::Whole || self.tab == Tab::Instructions {
             let current = self.workspace.model().step_index(self.current_step).unwrap_or(0);
             if self.workspace.model().part_step_index(inst).unwrap_or(0) > current {
+                // A manual shows the model as built so far, and nothing of
+                // what is still to come.
+                if self.tab == Tab::Instructions {
+                    return Shown::Gone;
+                }
                 return match self.settings.steps.future {
                     crate::settings::FutureSteps::Ghost => Shown::Ghost,
                     crate::settings::FutureSteps::Hidden => Shown::Gone,
@@ -3939,6 +3981,7 @@ impl LitorApp {
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "Litor model".to_owned());
+        self.manual_before_save(self.doc_revision_saved + 1);
         let json = self.document_json_named(&name);
         // Never `fs::write` over somebody's project: it truncates first, and a
         // crash inside that window takes the model with it. See
@@ -4003,7 +4046,9 @@ impl LitorApp {
             |p| self.catalog.size(p).extent(),
         ) {
             Ok(loaded) => {
-                let project::Loaded { model, name, poses, edits, scene, shots } = loaded;
+                let project::Loaded { model, name, poses, edits, scene, shots, instructions } = loaded;
+                self.manuals = instructions;
+                self.manual = instructions::ManualView::default();
                 self.workspace.load_model(&self.catalog, model);
                 self.undo_log.clear(&self.workspace);
                 self.rig_edits = edits;
@@ -4331,7 +4376,10 @@ impl eframe::App for LitorApp {
         // Each folds away (Cmd+[ and Cmd+]) to give the viewport the room.
         // Playback shows the model and its bar, and nothing else.
         let playing = self.playback.is_some();
-        if !playing && self.settings.viewport.show_context {
+        // INSTRUCTIONS' documents page is the whole centre: no docks, no
+        // bottom panel, until a document is open.
+        let docked = !(self.tab == Tab::Instructions && !self.manual_is_open());
+        if !playing && docked && self.settings.viewport.show_context {
             let shown = egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -4346,11 +4394,12 @@ impl eframe::App for LitorApp {
                     Tab::Photo => self.photo_context(ui),
                     Tab::Analyze => self.analyze_left(ui),
                     Tab::Build => self.left_dock(ui),
+                    Tab::Instructions => self.manual_left(ui),
                 }));
             self.onboarding.anchors.left_dock = Some(shown.response.rect);
         }
 
-        if !playing && self.settings.viewport.show_inspector {
+        if !playing && docked && self.settings.viewport.show_inspector {
             let shown = egui::Panel::right("litor.right")
                 .resizable(true)
                 .size_range(theme::metric::RIGHT_DOCK..=360.0)
@@ -4361,16 +4410,27 @@ impl eframe::App for LitorApp {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
                     Tab::Analyze => self.analyze_dock(ui),
                     Tab::Photo => self.photo_dock(ui),
+                    Tab::Instructions => self.manual_right(ui),
                 }));
             self.onboarding.anchors.right_dock = Some(shown.response.rect);
         }
 
         // Under the viewport and between the docks: the workspace's tabs.
-        if !playing {
+        if !playing && docked {
             self.bottom_panel(ui);
         }
 
-        let viewport = egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui)).response.rect;
+        let viewport = egui::CentralPanel::no_frame()
+            .show(ui, |ui| {
+                if self.tab == Tab::Instructions {
+                    self.manual_centre(ui);
+                } else {
+                    self.viewport(ui);
+                }
+            })
+            .response
+            .rect;
+        self.manual_dialogs(ui.ctx());
         // Over the workspace: the History drawer and the compare bar.
         self.history_overlays(ui.ctx(), viewport);
 
@@ -4772,6 +4832,8 @@ mod tests {
         ("ui/export.rs", include_str!("ui/export.rs")),
         ("app/history_drawer.rs", include_str!("app/history_drawer.rs")),
         ("app/export_center.rs", include_str!("app/export_center.rs")),
+        ("app/instructions.rs", include_str!("app/instructions.rs")),
+        ("ui/instructions.rs", include_str!("ui/instructions.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];

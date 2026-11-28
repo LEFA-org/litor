@@ -1,0 +1,568 @@
+//! What BUILD's Rotate can turn a part about: its connectors, in the world.
+//!
+//! A part turns in the hand about something it already uses — a brick about
+//! the stud it sits on, a hinge about its pin, a turntable about its centre.
+//! Two sources say where those are:
+//!
+//! * **Declared connectors** ([`crate::connect`]): studs, the sockets under a
+//!   part, pins, axles and their holes. Exact, and on every part that has
+//!   them.
+//! * **Articulated joints** ([`crate::rig::articulations_of`]): hinges, click
+//!   hinges, clips, balls and turntables are not connectors in the library's
+//!   sense, so their line is measured against the part they are fitted to.
+//!   A hinge half fitted to nothing has no line to offer and lists nothing.
+//!
+//! Each kind turns by its own step — the table on the design's states board.
+//! A turn that leaves the lattice gives the part a free transform, the way a
+//! 22.5° turn about the part centre already does.
+
+use glam::{Mat3, Vec3};
+use litor_ldraw::ConnectorKind;
+use litor_model::{Model, Orientation, PartInstance, PartInstanceId, Placement, Transform};
+use litor_parts::Catalog;
+use litor_parts::joints::Port;
+
+use crate::Workspace;
+use crate::pick::Ray;
+
+/// What a connector is, as far as turning about it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PivotKind {
+    Stud,
+    /// The socket under a part, where a stud below goes in.
+    Tube,
+    Pin,
+    PinHole,
+    Axle,
+    AxleHole,
+    /// A ratcheted hinge: a locking hinge plate, a Technic rotation joint.
+    ClickHinge,
+    /// A friction hinge.
+    Hinge,
+    /// A clip on a bar, turning about the bar.
+    Clip,
+    Ball,
+    Turntable,
+}
+
+/// How far a turn about a connector goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TurnRule {
+    /// Every turn is a whole number of this many degrees.
+    Step(f32),
+    /// The ring follows the cursor; Shift snaps it to 15°, and R turns 15°.
+    Free,
+}
+
+/// The step a free turn snaps to with Shift held, and one press of R makes.
+pub const FREE_SNAP_DEGREES: f32 = 15.0;
+
+impl PivotKind {
+    /// Every kind, for a test or a menu that must not miss one.
+    pub const ALL: [Self; 11] = [
+        Self::Stud,
+        Self::Tube,
+        Self::Pin,
+        Self::PinHole,
+        Self::Axle,
+        Self::AxleHole,
+        Self::ClickHinge,
+        Self::Hinge,
+        Self::Clip,
+        Self::Ball,
+        Self::Turntable,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stud => "Stud",
+            Self::Tube => "Tube",
+            Self::Pin => "Pin",
+            Self::PinHole => "Pin hole",
+            Self::Axle => "Axle",
+            Self::AxleHole => "Axle hole",
+            Self::ClickHinge => "Click hinge",
+            Self::Hinge => "Hinge",
+            Self::Clip => "Clip",
+            Self::Ball => "Ball",
+            Self::Turntable => "Turntable",
+        }
+    }
+
+    /// The table on the states board: a stud turns upright by quarters, a
+    /// click hinge by its clicks, a pin and a turntable freely.
+    pub fn rule(self) -> TurnRule {
+        match self {
+            Self::Stud | Self::Tube | Self::Axle | Self::AxleHole => TurnRule::Step(90.0),
+            Self::ClickHinge => TurnRule::Step(22.5),
+            Self::Hinge | Self::Clip | Self::Ball => TurnRule::Step(15.0),
+            Self::Pin | Self::PinHole | Self::Turntable => TurnRule::Free,
+        }
+    }
+
+    /// One press of R, in radians.
+    pub fn key_radians(self) -> f32 {
+        match self.rule() {
+            TurnRule::Step(deg) => deg.to_radians(),
+            TurnRule::Free => FREE_SNAP_DEGREES.to_radians(),
+        }
+    }
+
+    /// What a drag of the ring snaps to, in radians. A free kind follows the
+    /// cursor a degree at a time unless `shift` is held.
+    pub fn drag_radians(self, shift: bool) -> f32 {
+        match self.rule() {
+            TurnRule::Step(deg) => deg.to_radians(),
+            TurnRule::Free if shift => FREE_SNAP_DEGREES.to_radians(),
+            TurnRule::Free => 1f32.to_radians(),
+        }
+    }
+
+    /// The step, for a chip: "90°", "22.5°", "free".
+    pub fn step_label(self) -> &'static str {
+        match self.rule() {
+            TurnRule::Step(d) if d == 90.0 => "90°",
+            TurnRule::Step(d) if d == 22.5 => "22.5°",
+            TurnRule::Step(_) => "15°",
+            TurnRule::Free => "free",
+        }
+    }
+
+    fn of_connector(kind: ConnectorKind) -> Self {
+        match kind {
+            ConnectorKind::Stud => Self::Stud,
+            ConnectorKind::StudTube => Self::Tube,
+            ConnectorKind::Pin => Self::Pin,
+            ConnectorKind::PinHole => Self::PinHole,
+            ConnectorKind::Axle => Self::Axle,
+            ConnectorKind::AxleHole => Self::AxleHole,
+        }
+    }
+
+    /// The kind an articulated joint turns as. `clicks` is whether the part
+    /// says it locks: "Hinge Plate 1 x 2 Locking …" is a click hinge by name
+    /// and a hinge by family.
+    fn of_port(port: Port, clicks: bool) -> Self {
+        match port {
+            Port::Click => Self::ClickHinge,
+            Port::Hinge if clicks => Self::ClickHinge,
+            Port::Hinge => Self::Hinge,
+            Port::Clip | Port::Bar => Self::Clip,
+            Port::Ball | Port::Socket => Self::Ball,
+            Port::Turntable => Self::Turntable,
+            Port::Pin => Self::Pin,
+        }
+    }
+}
+
+/// One connector of one placed part, in world LDU, that Rotate can turn
+/// about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PivotConnector {
+    pub kind: PivotKind,
+    /// The point the axis passes through.
+    pub pos: Vec3,
+    /// Unit. A line rather than a direction — a stud and the tube under it
+    /// turn about the same one — so its sign is settled once: the largest
+    /// component is positive, which makes "up" up for every stud and tube.
+    pub axis: Vec3,
+    /// Which of its kind on the part, from 1: "Stud 3".
+    pub number: u32,
+}
+
+impl PivotConnector {
+    /// "Stud 3", "Click hinge 1".
+    pub fn name(&self) -> String {
+        format!("{} {}", self.kind.label(), self.number)
+    }
+}
+
+/// A line's direction with its sign settled: the largest component positive.
+fn canonical_axis(axis: Vec3) -> Vec3 {
+    let a = axis.normalize_or(Vec3::Y);
+    let abs = a.abs();
+    let big = if abs.x >= abs.y && abs.x >= abs.z {
+        a.x
+    } else if abs.y >= abs.z {
+        a.y
+    } else {
+        a.z
+    };
+    if big < 0.0 { -a } else { a }
+}
+
+/// Every connector of one placed part that it can be turned about.
+///
+/// Declared connectors first, in the library's order, then the joints the
+/// part is fitted into. Two of one kind at one point on one line are one: a
+/// Technic pin declares each end from the same centre.
+pub fn connectors_of(model: &Model, catalog: &Catalog, id: PartInstanceId) -> Vec<PivotConnector> {
+    let Some(inst) = model.get(id) else { return Vec::new() };
+    let mut out: Vec<PivotConnector> = Vec::new();
+    let mut push = |kind: PivotKind, pos: Vec3, axis: Vec3| {
+        let axis = canonical_axis(axis);
+        let same = out
+            .iter()
+            .any(|c| c.kind == kind && c.pos.distance(pos) < 0.5 && c.axis.dot(axis).abs() > 0.99);
+        if same {
+            return;
+        }
+        let number = out.iter().filter(|c| c.kind == kind).count() as u32 + 1;
+        out.push(PivotConnector { kind, pos, axis, number });
+    };
+    let local: Vec<litor_snap::LocalSocket> = <Catalog as crate::connect::PartConnectors>::connectors(catalog, inst.part);
+    for socket in crate::connect::world_sockets(inst, &local) {
+        push(PivotKind::of_connector(socket.kind), socket.pos, socket.axis);
+    }
+    let clicks = catalog.description(inst.part).to_ascii_lowercase().contains("locking");
+    for joint in crate::rig::articulations_of(model, catalog, id) {
+        push(PivotKind::of_port(joint.port, clicks), joint.pivot, joint.axis);
+    }
+    out
+}
+
+/// The connector nearest a ray, if one is within `tolerance` LDU of it.
+///
+/// Only what is in front of the eye counts. Two equally near — a stud and the
+/// socket straight under it, seen from above — go to the one nearer the eye.
+pub fn nearest_to_ray(connectors: &[PivotConnector], ray: &Ray, tolerance: f32) -> Option<usize> {
+    let dir = ray.dir.normalize_or(Vec3::NEG_Z);
+    let mut best: Option<(usize, f32, f32)> = None;
+    for (i, c) in connectors.iter().enumerate() {
+        let to = c.pos - ray.origin;
+        let t = to.dot(dir);
+        if t <= 0.0 {
+            continue;
+        }
+        let d = (to - dir * t).length();
+        if d > tolerance {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((_, bd, bt)) => d < bd - 1e-3 || ((d - bd).abs() <= 1e-3 && t < bt),
+        };
+        if better {
+            best = Some((i, d, t));
+        }
+    }
+    best.map(|(i, _, _)| i)
+}
+
+/// Which way a positive angle turns: the sense of
+/// [`Orientation::yaw_cw`] about +Y, asked of the lattice rather than assumed,
+/// so a turn about a stud and a turn of the old Y ring agree.
+fn sense() -> f32 {
+    let cw = Orientation::IDENTITY.yaw_cw().apply_f32(Vec3::X);
+    if cw.z < 0.0 { 1.0 } else { -1.0 }
+}
+
+/// A placement turned by `angle` radians about the line through `pivot`
+/// along `axis`.
+///
+/// About +Y this is a [`Orientation::yaw_cw`] for a positive angle. A turn
+/// that lands on a lattice rotation at whole LDU comes back as a grid
+/// placement; anything else is a free transform.
+pub fn turned_about(was: Placement, pivot: Vec3, axis: Vec3, angle: f32) -> Placement {
+    let r = Mat3::from_axis_angle(axis.normalize_or(Vec3::Y), sense() * angle);
+    let t = was.transform();
+    let mut out = Transform::IDENTITY;
+    for k in 0..3 {
+        out.cols[k] = (r * Vec3::from(t.cols[k])).to_array();
+    }
+    out.cols[3] = (pivot + r * (t.translation() - pivot)).to_array();
+    Placement::from_transform(out)
+}
+
+/// How a turn about a connector went.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Turned {
+    /// How many of the steps asked for were made.
+    pub steps: u32,
+    /// What the next step would have run into, when it was refused.
+    pub blocked_by: Vec<PartInstanceId>,
+}
+
+impl Workspace {
+    /// The connectors of one placed part that Rotate can turn it about. See
+    /// [`connectors_of`].
+    pub fn pivot_connectors(&self, catalog: &Catalog, id: PartInstanceId) -> Vec<PivotConnector> {
+        connectors_of(&self.model, catalog, id)
+    }
+
+    /// What a planned [`Workspace::transform_many`] would run into, without
+    /// making it — whether or not overlaps are allowed.
+    pub fn transform_clashes(
+        &self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, Placement)],
+    ) -> Vec<PartInstanceId> {
+        let mut probe = self.occ.clone();
+        let mut pending: Vec<(PartInstance, Placement)> = Vec::with_capacity(moves.len());
+        for (id, to) in moves {
+            let Some(inst) = self.model.get(*id) else { continue };
+            if inst.placement == *to {
+                continue;
+            }
+            probe.remove(inst, catalog.size(inst.part).extent());
+            pending.push((inst.clone(), *to));
+        }
+        let mut out = Vec::new();
+        for (inst, to) in pending {
+            let extent = catalog.size(inst.part).extent();
+            let moved = PartInstance { placement: to, ..inst };
+            for b in probe.blockers(&moved, extent) {
+                if !out.contains(&b) {
+                    out.push(b);
+                }
+            }
+            probe.insert(&moved, extent);
+        }
+        out
+    }
+
+    /// Turn `ids` by `steps` of `step` radians about the line through
+    /// `pivot` along `axis`, as **one** undoable edit.
+    ///
+    /// Where overlaps are refused, the turn stops at the last step that
+    /// fits and says what the next one would have hit; nothing at all
+    /// changes when even the first does not fit.
+    pub fn turn_about(
+        &mut self,
+        catalog: &Catalog,
+        ids: &[PartInstanceId],
+        pivot: Vec3,
+        axis: Vec3,
+        step: f32,
+        steps: u32,
+    ) -> Turned {
+        let from: Vec<(PartInstanceId, Placement)> =
+            ids.iter().filter_map(|id| self.model.get(*id).map(|i| (*id, i.placement))).collect();
+        let at = |k: u32| -> Vec<(PartInstanceId, Placement)> {
+            from.iter().map(|(id, was)| (*id, turned_about(*was, pivot, axis, k as f32 * step))).collect()
+        };
+        let mut out = Turned::default();
+        for k in 1..=steps {
+            let clashes = self.transform_clashes(catalog, &at(k));
+            if !clashes.is_empty() && !self.allow_overlap {
+                out.blocked_by = clashes;
+                break;
+            }
+            out.steps = k;
+        }
+        if out.steps > 0 && self.transform_many(catalog, &at(out.steps)).is_err() {
+            // The probe said it fits; a refusal here is a bug in one of the
+            // two, and the honest report is that nothing turned.
+            out.steps = 0;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litor_model::{Pos, StepId};
+
+    fn catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
+        c.has_ldraw().then_some(c)
+    }
+
+    fn one_brick(catalog: &Catalog) -> (Workspace, PartInstanceId) {
+        let mut w = Workspace::new();
+        let brick = catalog.find("3001").expect("Brick 2 x 4");
+        let id = w.add_part(catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        (w, id)
+    }
+
+    #[test]
+    fn a_brick_two_by_four_offers_its_eight_studs_upright() {
+        let Some(catalog) = catalog() else { return };
+        let (w, id) = one_brick(catalog);
+        let list = w.pivot_connectors(catalog, id);
+        let studs: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Stud).collect();
+        assert_eq!(studs.len(), 8, "{list:?}");
+        for (k, s) in studs.iter().enumerate() {
+            assert_eq!(s.number, k as u32 + 1);
+            assert!(s.axis.abs_diff_eq(Vec3::Y, 1e-5), "{s:?}");
+            assert!((s.pos.y - 24.0).abs() < 1e-3, "on the top face: {s:?}");
+        }
+        // The sockets underneath turn about the same upright line.
+        assert!(list.iter().filter(|c| c.kind == PivotKind::Tube).all(|c| c.axis.abs_diff_eq(Vec3::Y, 1e-5)));
+        assert_eq!(studs[2].name(), "Stud 3");
+    }
+
+    #[test]
+    fn a_pin_declared_from_both_ends_is_one_pin() {
+        let Some(catalog) = catalog() else { return };
+        let mut w = Workspace::new();
+        let pin = catalog.find("3673").expect("Technic Pin");
+        let id = w.add_part(catalog, pin, 0, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let list = w.pivot_connectors(catalog, id);
+        let pins: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Pin).collect();
+        assert_eq!(pins.len(), 1, "{list:?}");
+        assert!(pins[0].axis.abs_diff_eq(Vec3::X, 1e-5), "{:?}", pins[0]);
+    }
+
+    /// A Hinge 1 x 2 Base with its Top fitted, as LDraw places the pair:
+    /// both at one origin.
+    const HINGE: &str = "\
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3937.dat
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3938.dat";
+
+    #[test]
+    fn a_hinge_turns_about_its_pin() {
+        let Some(catalog) = catalog() else { return };
+        let mut w = Workspace::new();
+        crate::import::into_workspace(&mut w, catalog, &litor_io::from_ldr(HINGE));
+        let top_part = catalog.find("3938").unwrap();
+        let top = w.model().iter().find(|i| i.part == top_part).unwrap().id;
+        let list = w.pivot_connectors(catalog, top);
+        let hinges: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Hinge).collect();
+        assert_eq!(hinges.len(), 1, "{list:?}");
+        let hinge = hinges[0];
+        // The pin of a 1 x 2 hinge runs the length of the part: along X,
+        // the way the two studs on its top are lined up.
+        let studs: Vec<Vec3> = list.iter().filter(|c| c.kind == PivotKind::Stud).map(|c| c.pos).collect();
+        let pin_line = (studs[1] - studs[0]).normalize();
+        assert!(hinge.axis.dot(pin_line).abs() > 0.999, "hinge axis {:?}, pin along {pin_line:?}", hinge.axis);
+        assert!(hinge.axis.abs_diff_eq(Vec3::X, 1e-4), "{hinge:?}");
+        assert_eq!(hinge.kind.rule(), TurnRule::Step(15.0), "a friction hinge");
+        // And the base sees the same joint from its side.
+        let base = w.model().iter().find(|i| i.part != top_part).unwrap().id;
+        let theirs = w.pivot_connectors(catalog, base);
+        let other = theirs.iter().find(|c| c.kind == PivotKind::Hinge).expect("the base's half");
+        assert!(other.axis.abs_diff_eq(hinge.axis, 1e-4));
+        assert!(other.pos.distance(hinge.pos) < 1e-3);
+    }
+
+    #[test]
+    fn a_locking_hinge_clicks() {
+        assert_eq!(PivotKind::of_port(Port::Hinge, true), PivotKind::ClickHinge);
+        assert_eq!(PivotKind::of_port(Port::Hinge, false), PivotKind::Hinge);
+        assert_eq!(PivotKind::of_port(Port::Click, false), PivotKind::ClickHinge);
+    }
+
+    #[test]
+    fn every_kind_turns_by_the_step_on_the_board() {
+        let deg = |k: PivotKind| k.key_radians().to_degrees();
+        assert!((deg(PivotKind::Stud) - 90.0).abs() < 1e-4);
+        assert!((deg(PivotKind::ClickHinge) - 22.5).abs() < 1e-4);
+        assert!((deg(PivotKind::Hinge) - 15.0).abs() < 1e-4);
+        assert!((deg(PivotKind::Axle) - 90.0).abs() < 1e-4);
+        assert!((deg(PivotKind::Ball) - 15.0).abs() < 1e-4);
+        for free in [PivotKind::Pin, PivotKind::PinHole, PivotKind::Turntable] {
+            assert_eq!(free.rule(), TurnRule::Free);
+            assert!((free.drag_radians(false).to_degrees() - 1.0).abs() < 1e-4, "{free:?} follows the cursor");
+            assert!((free.drag_radians(true).to_degrees() - 15.0).abs() < 1e-4, "{free:?} snaps with Shift");
+            assert!((deg(free) - 15.0).abs() < 1e-4);
+        }
+        for kind in PivotKind::ALL {
+            assert!(kind.label().is_ascii());
+        }
+    }
+
+    #[test]
+    fn about_a_stud_a_quarter_turn_is_the_lattice_turn() {
+        let was = Placement::Grid { pos: Pos::new(0, 0, 0), orient: Orientation::IDENTITY };
+        let stud = Vec3::new(30.0, 24.0, 10.0);
+        let got = turned_about(was, stud, Vec3::Y, std::f32::consts::FRAC_PI_2);
+        let (pos, orient) = got.grid().expect("a quarter turn about a stud stays on the grid");
+        assert_eq!(orient, Orientation::IDENTITY.yaw_cw());
+        // The stud it turned about has not moved.
+        let back = Transform::from_grid(pos, orient);
+        let local = Vec3::new(30.0, 24.0, 10.0);
+        assert!(back.transform_point(local).abs_diff_eq(stud, 1e-4));
+    }
+
+    #[test]
+    fn four_clicks_of_a_click_hinge_are_a_quarter_and_sixteen_come_home() {
+        let start = Placement::Grid { pos: Pos::new(40, 8, -20), orient: Orientation::IDENTITY };
+        let pivot = Vec3::new(40.0, 20.0, 0.0);
+        let step = PivotKind::ClickHinge.key_radians();
+        let mut p = start;
+        for k in 1..=16 {
+            p = turned_about(p, pivot, Vec3::X, step);
+            if k % 4 != 0 {
+                assert!(p.is_free(), "{k} clicks leave the lattice");
+            } else {
+                assert!(p.grid().is_some(), "{k} clicks are whole quarters");
+            }
+            if k == 4 {
+                // And back four clicks is exactly where it began.
+                let mut q = p;
+                for _ in 0..4 {
+                    q = turned_about(q, pivot, Vec3::X, -step);
+                }
+                assert_eq!(q, start);
+            }
+        }
+        assert_eq!(p, start, "a full turn returns to the start");
+    }
+
+    #[test]
+    fn four_clicks_about_a_click_hinge_in_the_workspace_are_one_undo_step() {
+        let Some(catalog) = catalog() else { return };
+        let (mut w, id) = one_brick(catalog);
+        let start = w.model().get(id).unwrap().placement;
+        let hinge = PivotConnector {
+            kind: PivotKind::ClickHinge,
+            pos: Vec3::new(40.0, 12.0, 0.0),
+            axis: Vec3::X,
+            number: 1,
+        };
+        let turned = w.turn_about(catalog, &[id], hinge.pos, hinge.axis, hinge.kind.key_radians(), 4);
+        assert_eq!(turned.steps, 4);
+        assert!(w.model().get(id).unwrap().placement.grid().is_some());
+        assert!(w.undo(catalog));
+        assert_eq!(w.model().get(id).unwrap().placement, start, "one undo takes back all four");
+        // Sixteen clicks one at a time come home.
+        for _ in 0..16 {
+            assert_eq!(w.turn_about(catalog, &[id], hinge.pos, hinge.axis, hinge.kind.key_radians(), 1).steps, 1);
+        }
+        assert_eq!(w.model().get(id).unwrap().placement, start);
+    }
+
+    #[test]
+    fn under_prevent_a_turn_stops_at_the_last_step_that_fits() {
+        let Some(catalog) = catalog() else { return };
+        let (mut w, id) = one_brick(catalog);
+        let brick = catalog.find("3001").unwrap();
+        // A wall beside the brick's end: turning about the end stud swings
+        // the brick into it on the first quarter.
+        let wall = w
+            .add_part(catalog, brick, 1, Pos::new(40, 0, 40), Orientation::IDENTITY, StepId::FIRST)
+            .unwrap();
+        let start = w.model().get(id).unwrap().placement;
+        let stud = Vec3::new(30.0, 24.0, 10.0);
+        let turned = w.turn_about(catalog, &[id], stud, Vec3::Y, PivotKind::Stud.key_radians(), 1);
+        let back = w.turn_about(catalog, &[id], stud, Vec3::Y, -PivotKind::Stud.key_radians(), 1);
+        // One way or the other runs into the wall; whichever does changes
+        // nothing and names it.
+        let blocked = [&turned, &back].into_iter().find(|t| t.steps == 0).expect("one way is blocked");
+        assert_eq!(blocked.blocked_by, vec![wall]);
+        let _ = start;
+        // Allowed, it turns regardless.
+        w.set_allow_overlap(true);
+        let again = w.turn_about(catalog, &[id], stud, Vec3::Y, PivotKind::Stud.key_radians(), 4);
+        assert_eq!(again.steps, 4);
+    }
+
+    #[test]
+    fn the_connector_nearest_the_ray_is_picked_and_only_within_reach() {
+        let list = [
+            PivotConnector { kind: PivotKind::Stud, pos: Vec3::new(0.0, 24.0, 0.0), axis: Vec3::Y, number: 1 },
+            PivotConnector { kind: PivotKind::Stud, pos: Vec3::new(20.0, 24.0, 0.0), axis: Vec3::Y, number: 2 },
+            PivotConnector { kind: PivotKind::Tube, pos: Vec3::new(20.0, 0.0, 0.0), axis: Vec3::Y, number: 1 },
+        ];
+        let down = |x: f32| Ray { origin: Vec3::new(x, 200.0, 0.0), dir: Vec3::NEG_Y };
+        assert_eq!(nearest_to_ray(&list, &down(1.0), 4.0), Some(0));
+        // Straight down onto stud 2 and the socket beneath: the stud, nearer.
+        assert_eq!(nearest_to_ray(&list, &down(19.0), 4.0), Some(1));
+        assert_eq!(nearest_to_ray(&list, &down(10.0), 4.0), None);
+        // Behind the eye does not count.
+        let up = Ray { origin: Vec3::new(0.0, 100.0, 0.0), dir: Vec3::Y };
+        assert_eq!(nearest_to_ray(&list, &up, 4.0), None);
+    }
+}

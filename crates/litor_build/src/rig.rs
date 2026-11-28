@@ -3075,6 +3075,103 @@ pub fn pose_transforms(
     out
 }
 
+/// One articulated joint a single part takes part in: the hinge it is half
+/// of, the ball it sits on, the turntable it spins on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Articulation {
+    /// The family, as the part itself names it.
+    pub port: Port,
+    /// The part on the other side of the joint.
+    pub other: PartInstanceId,
+    /// World LDU.
+    pub pivot: Vec3,
+    /// Unit; for a ball, the stalk, as [`Joint::axis`] has it.
+    pub axis: Vec3,
+}
+
+/// The articulated joints one part is fitted into, measured against the
+/// parts around it with the same rules [`auto_rig`] uses — complementary
+/// families, one half inside the other, the axis from [`joint_axis`].
+///
+/// For BUILD's Rotate, which wants a hinge's line for the part in hand and
+/// cannot wait on, or trust, a rig built for POSE: this looks at one part's
+/// neighbours and nothing else, so it is cheap enough to ask on a click.
+pub fn articulations_of(model: &Model, parts: &impl PartShapes, id: PartInstanceId) -> Vec<Articulation> {
+    struct Lone {
+        shape: Oriented,
+        shape_box: Aabb,
+        long_axis: Vec3,
+    }
+    impl AsPlaced for Lone {
+        fn box_of(&self) -> &Aabb {
+            &self.shape_box
+        }
+        fn long_axis_of(&self) -> Vec3 {
+            self.long_axis
+        }
+    }
+    let lone = |inst: &litor_model::PartInstance| {
+        let (lo, hi) = parts.mesh_box(inst.part);
+        let matrix = glam::Mat4::from_cols_array(&inst.transform().to_mat4());
+        let shape = Oriented { matrix, inverse: matrix.inverse(), lo: lo.min(hi), hi: lo.max(hi) };
+        let span = shape.hi - shape.lo;
+        let local = if span.x >= span.y && span.x >= span.z {
+            Vec3::X
+        } else if span.y >= span.z {
+            Vec3::Y
+        } else {
+            Vec3::Z
+        };
+        Lone {
+            shape_box: shape.world_aabb(),
+            long_axis: inst.transform().transform_vector(local).normalize_or(Vec3::Y),
+            shape,
+        }
+    };
+    let surface = |inst: &litor_model::PartInstance, shape: &Oriented| -> Vec<Vec3> {
+        parts.surface(inst.part).into_iter().map(|v| shape.matrix.transform_point3(v)).collect()
+    };
+
+    let Some(inst) = model.get(id) else { return Vec::new() };
+    let Some(ja) = parts.joint(inst.part) else { return Vec::new() };
+    let a = lone(inst);
+    // The footprint box, grown, rejects the far side of the model before any
+    // mesh is looked at. A ball's stalk reaches past its footprint, hence
+    // the margin.
+    let near = inst.aabb(parts.extent(inst.part));
+    let mut a_surface: Option<Vec<Vec3>> = None;
+    let mut out = Vec::new();
+    for other in model.iter() {
+        if other.id == id {
+            continue;
+        }
+        let Some(jb) = parts.joint(other.part) else { continue };
+        if !ja.port.mates_with().contains(&jb.port) {
+            continue;
+        }
+        if !overlaps_within(&near, &other.aabb(parts.extent(other.part)), 24.0) {
+            continue;
+        }
+        let b = lone(other);
+        if !overlaps(&a.shape_box, &b.shape_box) {
+            continue;
+        }
+        let a_points = a_surface.get_or_insert_with(|| surface(inst, &a.shape));
+        let depth = inserted_depth(a_points, &b.shape).max(inserted_depth(&surface(other, &b.shape), &a.shape));
+        if depth < MIN_INSERTION {
+            continue;
+        }
+        let pivot = meeting_point(&a.shape, &b.shape);
+        out.push(Articulation {
+            port: ja.port,
+            other: other.id,
+            pivot,
+            axis: joint_axis(&a, &b, ja.port, jb.port, pivot).normalize_or(Vec3::Y),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -53,20 +53,9 @@ impl LitorApp {
             PoseAction::MirrorPose => {
                 // Across the rig's own left-right line; the middle of the
                 // model's box only when the joints do not pair up at all.
+                let Some((axis, plane)) = self.mirror_plane() else { return };
                 let rig = &self.rig;
-                let (axis, plane) = match litor_build::rig::symmetry_plane(rig) {
-                    Some(found) => found,
-                    None => {
-                        let Some((min, max)) = self.model_bounds else { return };
-                        (0, (min.x + max.x) * 0.5)
-                    }
-                };
-                let model = self.workspace.model();
-                let centre = |seg: litor_build::rig::SegmentId| {
-                    let s = rig.segment(seg)?;
-                    let pts: Vec<glam::Vec3> = s.parts.iter().filter_map(|id| model.get(*id)).map(|i| i.origin()).collect();
-                    (!pts.is_empty()).then(|| pts.iter().copied().sum::<glam::Vec3>() / pts.len() as f32)
-                };
+                let centre = |seg| self.segment_centre(seg);
                 let (pose, lost) = litor_build::rig::mirror_pose(rig, &self.pose, axis, plane, &centre);
                 self.pose = pose;
                 self.refresh_pose();
@@ -74,6 +63,28 @@ impl LitorApp {
                     "Mirrored left and right.".into()
                 } else {
                     format!("Mirrored — {lost} joint(s) have no mirror image and were left straight.")
+                };
+            }
+            PoseAction::MirrorJoint(id) => {
+                // The one joint's angles, mirrored by the engine's own rule,
+                // onto the joint at its mirror image; nothing else moves.
+                let Some(joint) = self.rig.joint(id).copied() else { return };
+                let Some(mirror) = self.mirror_of(&joint) else {
+                    self.status = "No joint stands at this one's mirror image.".into();
+                    return;
+                };
+                let Some((axis, plane)) = self.mirror_plane() else { return };
+                let mut single = litor_build::rig::Pose::default();
+                single.set(&joint, self.pose.get(id));
+                let centre = |seg| self.segment_centre(seg);
+                let (mirrored, lost) = litor_build::rig::mirror_pose(&self.rig, &single, axis, plane, &centre);
+                self.pose.set(&mirror, mirrored.get(mirror.id));
+                self.refresh_pose();
+                let name = crate::ui::pose::joint_name(&self.rig, &mirror);
+                self.status = if lost == 0 {
+                    format!("Mirrored onto {name}.")
+                } else {
+                    format!("Mirrored onto {name} — its axes do not line up, so some angles were left straight.")
                 };
             }
             PoseAction::SetLocked(joint, on) => self.tune_joint(joint, |t| t.locked = on),
@@ -157,6 +168,14 @@ impl LitorApp {
             }
             _ => {}
         }
+    }
+
+    /// The middle of a body, as built: which side of a joint moves.
+    fn segment_centre(&self, seg: litor_build::rig::SegmentId) -> Option<glam::Vec3> {
+        let model = self.workspace.model();
+        let s = self.rig.segment(seg)?;
+        let pts: Vec<glam::Vec3> = s.parts.iter().filter_map(|id| model.get(*id)).map(|i| i.origin()).collect();
+        (!pts.is_empty()).then(|| pts.iter().copied().sum::<glam::Vec3>() / pts.len() as f32)
     }
 
     /// Change a joint's tuning, keep it with the project, and hold the pose

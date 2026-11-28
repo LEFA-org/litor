@@ -48,6 +48,7 @@ mod home;
 mod import_flow;
 mod inspector;
 mod onboarding;
+mod pose_docks;
 
 use command::Command;
 
@@ -3136,6 +3137,7 @@ impl LitorApp {
             | PoseAction::DuplicatePose(_)
             | PoseAction::SetPoseNote(_)
             | PoseAction::MirrorPose
+            | PoseAction::MirrorJoint(_)
             | PoseAction::SetLocked(..)
             | PoseAction::SetAxisLocked(..)
             | PoseAction::SetTwist(..)
@@ -3189,6 +3191,7 @@ impl LitorApp {
             PoseAction::DuplicatePose(_) => ("duplicate pose", 0),
             PoseAction::SetPoseNote(_) => ("pose note", 0),
             PoseAction::MirrorPose => ("mirror pose", 0),
+            PoseAction::MirrorJoint(_) => ("mirror joint", 0),
             PoseAction::SetLocked(..) => ("lock joint", 0),
             PoseAction::SetAxisLocked(..) => ("hold axis", 0),
             PoseAction::SetTwist(j, _) => ("set twist", key(j)),
@@ -4029,43 +4032,12 @@ impl LitorApp {
 
 impl LitorApp {
     /// POSE fills both docks: the rig on the left, one joint on the right.
+    /// See `app/pose_docks.rs`.
     fn pose_dock(&mut self, ui: &mut egui::Ui, side: ui::pose::Side) {
-        if side == ui::pose::Side::Left {
-            self.dock_title(ui, Tab::Pose.title());
-        } else {
-            self.refresh_pose_thumbnail(ui.ctx());
+        match side {
+            ui::pose::Side::Left => self.pose_rig_dock(ui),
+            ui::pose::Side::Right => self.pose_joint_dock(ui),
         }
-        let thumbs = self.pose_thumb_ids();
-        let action = Self::dock_section(ui, |ui| {
-            ui::pose::panel(
-                ui,
-                &self.chrome,
-                &mut self.pose_draft,
-                ui::pose::Scene {
-                    rig: &self.rig,
-                    pose: &self.pose,
-                    library: &self.poses,
-                    edits: &self.rig_edits,
-                    selection: self.selection.single(),
-                    seatable: self.workspace.seatings().len(),
-                    missing: &self.missing_parts,
-                    thumbs: &thumbs,
-                    name_of: &|id| {
-                        self.workspace.model().get(id).map_or_else(
-                            || "?".to_owned(),
-                            |inst| {
-                                format!("{} #{}", self.catalog.designation(inst.part), id.0)
-                            },
-                        )
-                    },
-                },
-                side,
-            )
-        });
-        if let Some(action) = action {
-            self.pose_action(action);
-        }
-        self.preview_hovered_pose();
     }
 
     /// ANALYZE's right dock: the selected result. See `app/p1analyze.rs`.
@@ -4732,6 +4704,7 @@ mod tests {
         ("app/steps_panel.rs", include_str!("app/steps_panel.rs")),
         ("app/shell.rs", include_str!("app/shell.rs")),
         ("app/inspector.rs", include_str!("app/inspector.rs")),
+        ("app/pose_docks.rs", include_str!("app/pose_docks.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("app/viewport_chrome.rs", include_str!("app/viewport_chrome.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
@@ -4742,6 +4715,9 @@ mod tests {
         ("ui/photo.rs", include_str!("ui/photo.rs")),
         ("ui/pose.rs", include_str!("ui/pose.rs")),
         ("ui/steps.rs", include_str!("ui/steps.rs")),
+        ("ui/pose/rig.rs", include_str!("ui/pose/rig.rs")),
+        ("ui/pose/joint.rs", include_str!("ui/pose/joint.rs")),
+        ("ui/pose/library.rs", include_str!("ui/pose/library.rs")),
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
         ("ui/help.rs", include_str!("ui/help.rs")),

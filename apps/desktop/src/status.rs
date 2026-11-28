@@ -80,9 +80,96 @@ pub fn age(elapsed: Duration) -> String {
     }
 }
 
+/// Whether the work on screen is the work on disk, in the top bar's one line.
+///
+/// **Save is not Sync is not Publish.** Saving writes to this machine only;
+/// there is no LEFA service to sync with yet, so the saved state says where
+/// the work is rather than claiming a sync that did not happen. `Synced` and
+/// `Offline` are the states the design draws for when there is one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveState {
+    /// Written here and to LEFA.
+    Synced,
+    /// Written here; there is nothing else to write to.
+    Local,
+    /// Written here; LEFA could not be reached.
+    Offline,
+    /// Changes since the last save.
+    Unsaved,
+    /// A save under way.
+    Saving,
+    /// The last save did not reach the disk.
+    Failed,
+    /// Never written anywhere: a new or imported model.
+    NotSaved,
+}
+
+impl SaveState {
+    /// Read the state off what the app knows.
+    ///
+    /// A failure outranks a plain "Unsaved": the work is at risk until a save
+    /// succeeds, and the quieter word would hide why.
+    pub fn of(dirty: bool, failed: bool, saving: bool, has_file: bool) -> Self {
+        if saving {
+            Self::Saving
+        } else if failed && dirty {
+            Self::Failed
+        } else if dirty {
+            Self::Unsaved
+        } else if has_file {
+            Self::Local
+        } else {
+            Self::NotSaved
+        }
+    }
+
+    /// The words. One quiet line; the icon or dot in front says how much it
+    /// matters.
+    pub fn label(self) -> &'static str {
+        let mac = cfg!(target_os = "macos");
+        match self {
+            Self::Synced => "Saved · synced",
+            Self::Local if mac => "Saved on this Mac",
+            Self::Local => "Saved on this computer",
+            Self::Offline if mac => "Saved on this Mac · offline",
+            Self::Offline => "Saved on this computer · offline",
+            Self::Unsaved => "Unsaved changes",
+            Self::Saving => "Saving…",
+            Self::Failed => "Save failed · Retry",
+            Self::NotSaved => "Not saved yet",
+        }
+    }
+
+    /// Whether a click on the line does something: retry a failed save.
+    pub fn actionable(self) -> bool {
+        matches!(self, Self::Failed)
+    }
+}
+
+/// Whether a status sentence reports a save that did not reach the disk.
+pub fn is_save_failure(text: &str) -> bool {
+    text.trim().starts_with("Save failed")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_save_line_says_where_the_work_is() {
+        assert_eq!(SaveState::of(false, false, false, true), SaveState::Local);
+        assert_eq!(SaveState::of(true, false, false, true), SaveState::Unsaved);
+        assert_eq!(SaveState::of(false, false, false, false), SaveState::NotSaved);
+        assert_eq!(SaveState::of(true, true, false, true), SaveState::Failed);
+        // A failure that a later save put right is not a failure any more.
+        assert_eq!(SaveState::of(false, true, false, true), SaveState::Local);
+        assert_eq!(SaveState::of(true, true, true, true), SaveState::Saving);
+        // Nothing syncs yet, so the state it lands in must not say it did.
+        assert!(!SaveState::Local.label().contains("synced"));
+        assert!(SaveState::Failed.actionable() && !SaveState::Unsaved.actionable());
+        assert!(is_save_failure("Save failed — disk full"));
+        assert!(!is_save_failure("Saved to /x (revision 3)"));
+    }
 
     #[test]
     fn failures_read_as_failures() {

@@ -137,8 +137,8 @@ pub mod metric {
     /// Either dock. Ultima's body text is 14, so the dock is wider than the
     /// 200 it was at 12.
     pub const DOCK: f32 = 240.0;
-    /// The title bar.
-    pub const TOP_BAR: f32 = 44.0;
+    /// The title bar: the 36 px logo tile with 10 above and below.
+    pub const TOP_BAR: f32 = 56.0;
     /// The heading strip at the top of a dock.
     pub const PANEL_HEADER: f32 = 40.0;
     /// A row in a list: a step, a part inside a step, a joint field.

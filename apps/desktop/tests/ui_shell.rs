@@ -202,3 +202,125 @@ fn every_button_in_the_photo_panels_has_a_name() {
     }
     assert!(buttons > 10, "the dock drew only {buttons} buttons");
 }
+
+// ---------------------------------------------------------------------------
+// the shell: rail, bottom tab row, save line, health line
+// ---------------------------------------------------------------------------
+
+use litor_desktop::app::Tab;
+use litor_desktop::app::shell::{self, BottomTab, Finding, Look};
+use litor_desktop::status::SaveState;
+
+#[test]
+fn the_rail_names_each_workspace_and_marks_the_current_one() {
+    let mut harness = themed().build_ui_state(
+        |ui, current: &mut usize| {
+            for (index, (glyph, label)) in [
+                (ultima_egui::icons::BLOCKS, "Build"),
+                (ultima_egui::icons::PERSON_STANDING, "Pose"),
+                (ultima_egui::icons::SCALE, "Analyze"),
+                (ultima_egui::icons::CAMERA, "Photo"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if shell::rail_item(ui, glyph, label, *current == index).clicked() {
+                    *current = index;
+                }
+            }
+        },
+        0usize,
+    );
+    harness.run();
+    for label in ["Build", "Pose", "Analyze", "Photo"] {
+        assert!(harness.query_by_label(label).is_some(), "{label} is missing");
+    }
+    assert_eq!(harness.get_by_label("Build").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    harness.get_by_label("Analyze").click();
+    harness.run();
+    assert_eq!(*harness.state(), 2, "clicking a workspace switches to it");
+    assert_eq!(harness.get_by_label("Analyze").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(harness.get_by_label("Build").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+}
+
+#[test]
+fn the_bottom_tab_row_picks_a_tab_and_folds_the_panel() {
+    struct State {
+        chosen: BottomTab,
+        open: bool,
+    }
+    let mut harness = themed().build_ui_state(
+        |ui, s: &mut State| {
+            let row = shell::tab_row(ui, shell::tabs_for(Tab::Build), s.chosen, s.open, "Step 8 of 19 · Upper body");
+            if let Some(tab) = row.picked {
+                s.chosen = tab;
+            }
+            if row.toggle {
+                s.open = !s.open;
+            }
+        },
+        State { chosen: BottomTab::Steps, open: false },
+    );
+    harness.run();
+    for label in ["Steps", "Revisions", "Logs"] {
+        assert!(harness.query_by_label(label).is_some(), "{label} is missing");
+    }
+    assert!(harness.query_by_label("Poses").is_none(), "BUILD has no Poses tab");
+
+    harness.get_by_label("Logs").click();
+    harness.run();
+    assert_eq!(harness.state().chosen, BottomTab::Logs);
+
+    harness.get_by_label("Open the panel").click();
+    harness.run();
+    assert!(harness.state().open);
+    assert!(harness.query_by_label("Close the panel").is_some(), "the chevron says what it will do next");
+}
+
+#[test]
+fn the_save_line_is_one_line_and_only_a_failure_is_a_button() {
+    for state in [SaveState::Local, SaveState::Unsaved, SaveState::Saving, SaveState::Failed, SaveState::Offline] {
+        let mut harness = themed().build_ui_state(
+            move |ui, clicks: &mut usize| {
+                if shell::save_status(ui, state).clicked() {
+                    *clicks += 1;
+                }
+            },
+            0usize,
+        );
+        harness.run();
+        let node = harness.get_by_label(state.label());
+        let role = node.accesskit_node().role();
+        if state == SaveState::Failed {
+            assert_eq!(role, egui::accesskit::Role::Button);
+            node.click();
+            harness.run();
+            assert_eq!(*harness.state(), 1, "Retry retries");
+        } else {
+            assert_ne!(role, egui::accesskit::Role::Button, "{state:?} is not something to click");
+        }
+    }
+}
+
+#[test]
+fn the_health_line_says_nothing_when_nothing_wants_a_look() {
+    let mut quiet = themed().build_ui(|ui| {
+        let _ = shell::health_line(ui, &[]);
+    });
+    quiet.run();
+    assert!(
+        quiet
+            .root()
+            .children_recursive()
+            .all(|n| n.accesskit_node().role() != egui::accesskit::Role::Button)
+    );
+
+    let mut loud = themed().build_ui(|ui| {
+        let _ = shell::health_line(
+            ui,
+            &[Finding { look: Look::Review, count: 31 }, Finding { look: Look::Collisions, count: 2 }],
+        );
+    });
+    loud.run();
+    assert!(loud.query_by_label("31 to review · 2 collisions").is_some());
+}

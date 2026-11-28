@@ -40,6 +40,7 @@ mod p1reference;
 mod p1analyze;
 mod p1steps;
 mod p1diag;
+pub mod shell;
 
 use command::Command;
 
@@ -334,6 +335,8 @@ pub struct LitorApp {
     export_status: String,
     /// What the status line has said lately, and how loudly.
     status_log: crate::status::Log,
+    /// The bottom panel, per workspace, and whether the last save failed.
+    shell: shell::Shell,
 
     tool: Tool,
     active_part: PartId,
@@ -628,6 +631,7 @@ impl LitorApp {
             scene: litor_photo::Scene::default(),
             export_status: String::new(),
             status_log: crate::status::Log::default(),
+            shell: shell::Shell::default(),
             tool: Tool::Select,
             active_part,
             active_color: 4,
@@ -891,151 +895,9 @@ impl LitorApp {
     }
 
     // -- panels --------------------------------------------------------------
-
-    /// The title bar: the mark, the open document, and a way to start another.
-    ///
-    /// The menu is words, not hidden behind the mark: the design gave the bar
-    /// no menu titles and the logo opened File / Edit / View, which nobody
-    /// guessed. Half the checklist lives in those menus.
-    fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = theme::space::XS;
-            // The native macOS traffic lights occupy this part of the
-            // integrated titlebar. Keep the logo/menu clear of their hitboxes.
-            ui.add_space(if cfg!(target_os = "macos") {
-                76.0
-            } else {
-                theme::space::XL
-            });
-            self.mark(ui);
-            ui.add_space(theme::space::SM);
-            self.menu_bar(ui);
-            ui.add_space(theme::space::MD);
-
-            self.document_chips(ui);
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(theme::space::XL);
-                self.app_bar_actions(ui);
-                // The implementation-status tint is a developer's tool and now
-                // lives in Settings, Advanced. Its legend stays here, because
-                // when the tint is on the colours need explaining.
-                self.chrome.legend(ui);
-            });
-        });
-    }
-
-    /// The global actions at the right of the app bar, laid out right to
-    /// left: the panels, the palette, whether the work is saved, undo and redo.
-    fn app_bar_actions(&mut self, ui: &mut egui::Ui) {
-        let mut pressed = None;
-        let mut icon = |ui: &mut egui::Ui, app: &Self, icon: Icon, command: Command, on: bool| {
-            let blocked = app.blocked(command);
-            // The name, then the keys: the tooltip is the label, and the
-            // label is the name a screen reader says.
-            let label = command.label();
-            let shortcut = command.shortcut_label();
-            let label = if shortcut.is_empty() { label } else { format!("{label} · {shortcut}") };
-            let response = ui
-                .add_enabled_ui(blocked.is_none(), |ui| crate::icon::button(ui, icon, &label, on))
-                .inner;
-            if response.disabled_tip(blocked.unwrap_or_default()).clicked() {
-                pressed = Some(command);
-            }
-        };
-        icon(ui, self, Icon::PanelRight, Command::ToggleInspector, self.settings.viewport.show_inspector);
-        icon(ui, self, Icon::PanelLeft, Command::ToggleContext, self.settings.viewport.show_context);
-        icon(ui, self, Icon::Command, Command::Palette, false);
-        ui.add_space(theme::space::MD);
-        let (text, colour) = if self.is_dirty() { ("Unsaved", theme::INK) } else { ("Saved", MUTED) };
-        ui.label(RichText::new(text).size(theme::text::LABEL).color(colour)).tip(if self.is_dirty() {
-            "Changes since the last save · Cmd+S"
-        } else {
-            "Everything is saved"
-        });
-        ui.add_space(theme::space::MD);
-        icon(ui, self, Icon::Redo, Command::Redo, false);
-        icon(ui, self, Icon::Undo, Command::Undo, false);
-        if let Some(command) = pressed {
-            self.run(command);
-        }
-    }
-
-    /// The logo.
-    fn mark(&mut self, ui: &mut egui::Ui) {
-        let size = theme::metric::ICON_LG;
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-        // The supplied page uses the product's isometric box mark, not a stock
-        // Lucide glyph.
-        Icon::Logo.paint(ui.painter(), rect, MUTED, 1.4);
-    }
-
-    /// The open document, with a way to close it and a way to start another.
-    ///
-    /// The design draws three chips; Litor holds one document at a time, so
-    /// there is one. Drawing three would be drawing a feature that is not
-    /// there — the shape is the design's, the count is the truth.
-    fn document_chips(&mut self, ui: &mut egui::Ui) {
-        let name = match &self.document {
-            Some(p) => p
-                .file_name()
-                .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned()),
-            None => "untitled".to_owned(),
-        };
-        let dirty = self.is_dirty();
-        let label = if dirty { format!("{name} *") } else { name };
-
-        // Ultima's pieces, side by side: the document as a secondary button
-        // (its path is the tooltip), then close and new as icon buttons.
-        let response = ui.add(ultima_egui::Button::new(&label).secondary().size(ultima_egui::Size::Sm));
-        crate::icon::named(&response, &label, true);
-        response.tip(match &self.document {
-            Some(p) => p.display().to_string(),
-            None => "Not saved anywhere yet".to_owned(),
-        });
-        let close = crate::icon::button(ui, Icon::Close, "Close this model", false);
-        let new = crate::icon::button(ui, Icon::Plus, "Start a new model", false);
-
-        // Both doors lead to the same room: an empty document. The guard is
-        // what stands between the click and losing unsaved work.
-        if close.clicked() || new.clicked() {
-            self.guard(Pending::New);
-        }
-    }
-
-    /// The mode rail down the left edge: Ultima's `Rail`, one `RailItem` per
-    /// mode and Preferences in its footer.
-    ///
-    /// A mark nobody can read is a mode nobody can find, which is what the
-    /// tooltips are for: each says the mode's name, its keys and its purpose.
-    fn mode_rail(&mut self, ui: &mut egui::Ui) {
-        let mut settings_open = self.settings_window.open;
-        let mut tab_pressed = None;
-        ultima_egui::Rail::new()
-            // Preferences sit at the bottom of the rail, away from the modes:
-            // it is not a fifth place to work.
-            .footer(|ui| {
-                if crate::icon::button(ui, Icon::Gear, "Preferences · Cmd+,", settings_open).clicked() {
-                    settings_open = !settings_open;
-                }
-            })
-            .show(ui, |ui| {
-                for tab in Tab::ALL {
-                    let shortcut = Command::Mode(tab).shortcut_label();
-                    // The mark has no words under it, so the tooltip says
-                    // the name, the keys, and what the mode is for.
-                    let name = format!("{} · {shortcut} — {}", tab.label(), tab.purpose());
-                    let response = crate::icon::rail_tab(ui, tab.icon(), &name, self.tab == tab);
-                    if response.clicked() {
-                        tab_pressed = Some(tab);
-                    }
-                }
-            });
-        self.settings_window.open = settings_open;
-        if let Some(tab) = tab_pressed {
-            self.tab = tab;
-        }
-    }
+    //
+    // The title bar, the rail, the status bar and the bottom panel are the
+    // shell's: see `app/shell.rs`.
 
     /// A dock's title strip: the name of the mode, and a hairline under it.
     ///
@@ -1273,6 +1135,10 @@ impl LitorApp {
                     self.run(command);
                     ui.close();
                 }
+            }
+            let mut bottom = self.shell.is_open(self.tab);
+            if kit::checkbox(ui, &mut bottom, "Bottom panel").changed() {
+                self.shell.set_open(self.tab, bottom);
             }
             kit::separator(ui);
             chrome.live(ui, |ui| {
@@ -3048,163 +2914,6 @@ impl LitorApp {
         } else {
             self.status = format!("Placing at {}.", rot.label());
         }
-    }
-
-    /// The status bar: what the builder is doing, and — only if asked —
-    /// what the renderer is doing.
-    ///
-    /// Draw calls and triangle counts are the engine's business. They used to
-    /// sit between the part count and the model's weight, which put a
-    /// profiler in front of everyone building a house.
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
-        let stats = self.renderer.stats();
-        ui.horizontal(|ui| {
-            let cell = |ui: &mut egui::Ui, text: String| {
-                ui.label(RichText::new(text).monospace().size(crate::theme::text::LABEL).color(MUTED));
-                kit::separator(ui);
-            };
-            ui.add_space(4.0);
-            // What UI_STRUCTURE §12 has each mode say: the state of the work,
-            // never controls.
-            let saved = if self.is_dirty() { "Unsaved" } else { "Saved" };
-            let parts = format!("{} parts", thousands(self.analysis.part_count as u64));
-            match self.tab {
-                Tab::Build => {
-                    cell(ui, parts);
-                    // Hidden work must never be invisible *and* forgotten —
-                    // that is the obligation that comes with Hide not being
-                    // undoable.
-                    let hidden = self.workspace.hidden_count();
-                    if hidden > 0 {
-                        cell(ui, format!("{hidden} hidden"));
-                    }
-                    if !self.selection.is_empty() {
-                        cell(ui, format!("{} selected", self.selection.len()));
-                    }
-                    let steps = self.workspace.model().steps();
-                    let index = self.workspace.model().step_index(self.current_step).unwrap_or(0);
-                    cell(ui, format!("Step {}/{}", index + 1, steps.len()));
-                    cell(
-                        ui,
-                        if self.settings.build.snap {
-                            format!("Snap {} stud", self.settings.build.grid_studs)
-                        } else {
-                            "Snap off".into()
-                        },
-                    );
-                    cell(ui, saved.into());
-                }
-                Tab::Pose => {
-                    cell(ui, parts);
-                    if let Some(name) = self.pose_draft.selected.and_then(|id| self.rig.joint(id)).map(|j| {
-                        self.rig
-                            .segment(j.child)
-                            .map(|s| s.name.clone())
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| j.port.label().to_owned())
-                    }) {
-                        cell(ui, format!("{name} selected"));
-                    }
-                    cell(ui, format!("{} joints", self.rig.joints.len()));
-                    cell(ui, saved.into());
-                }
-                Tab::Analyze => {
-                    cell(ui, ui::analyze::weight(self.analysis.total_weight_g, self.settings.analyze.weight));
-                    cell(
-                        ui,
-                        match self.analysis.balance {
-                            Balance::Unknown => "No ground contact".into(),
-                            Balance::Indeterminate => "Balance not worked out".into(),
-                            _ => format!("Balance {}", self.analysis.balance.label().to_lowercase()),
-                        },
-                    );
-                    let issues = ui::analyze::issues(&self.analysis).len();
-                    cell(ui, if issues == 0 { "No issues".into() } else { format!("{issues} issue(s)") });
-                }
-                Tab::Photo => {
-                    let (w, h) = self.scene.export_resolution();
-                    cell(ui, self.scene.lens.label());
-                    cell(ui, format!("{w} × {h}"));
-                    cell(ui, self.scene.export_format.label().to_owned());
-                    cell(ui, saved.into());
-                }
-            }
-
-            if self.settings.advanced.diagnostics {
-                let ms = self.frame_clock.ms;
-                cell(ui, format!("{:.0} fps · {ms:.1} ms", 1000.0 / ms.max(0.1)));
-                if self.frame_clock.scale < 0.999 {
-                    cell(ui, format!("res {:.0}%", self.frame_clock.scale * 100.0));
-                }
-                cell(ui, format!("{} draw calls", stats.draw_calls));
-                cell(ui, format!("{} tris", thousands(stats.triangles as u64)));
-                cell(ui, format!("{} visible · {} culled", thousands(stats.instances as u64), thousands(stats.culled as u64)));
-                cell(ui, format!("LOD {}", self.renderer.lod()));
-                cell(
-                    ui,
-                    match self.thumbnails.pending() {
-                        0 => format!("{} thumbs", self.thumbnails.cached()),
-                        n => format!("{} thumbs (+{n})", self.thumbnails.cached()),
-                    },
-                );
-                cell(
-                    ui,
-                    if self.catalog.has_ldraw() {
-                        format!("LDraw · {} loaded", self.catalog.resolved_count())
-                    } else {
-                        "procedural parts".into()
-                    },
-                );
-            }
-
-            // The latest message at the far right, as §12 has it.
-            let now = std::time::Instant::now();
-            self.status_log.observe(&self.status, now);
-            self.status_log.observe(&self.export_status, now);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(theme::space::MD);
-                self.status_line(ui, now);
-            });
-        });
-    }
-
-    /// The latest message, marked when it is a failure or a refusal, with
-    /// the ones before it a click away.
-    fn status_line(&self, ui: &mut egui::Ui, now: std::time::Instant) {
-        use crate::status::Kind;
-        let Some(latest) = self.status_log.latest() else { return };
-        // The kind is a badge in front of the message, so the message itself
-        // stays ordinary text and only a failure turns it red.
-        let colour = if latest.kind == Kind::Error { theme::BAD } else { theme::INK };
-        let response = ui
-            .horizontal(|ui| {
-                match latest.kind {
-                    Kind::Error => {
-                        ui.add(ultima_egui::Badge::new("Error").danger());
-                    }
-                    Kind::Warn => {
-                        ui.add(ultima_egui::Badge::new("Note").brand());
-                    }
-                    Kind::Info => {}
-                }
-                ui.add(egui::Label::new(RichText::new(&latest.text).size(theme::text::BODY).color(colour)).truncate());
-            })
-            .response
-            .interact(egui::Sense::click())
-            .tip("Click for the earlier messages");
-        ultima_egui::dropdown_menu(&response, 400.0, |ui| {
-            for entry in self.status_log.iter() {
-                let colour = if entry.kind == Kind::Error { theme::BAD } else { theme::INK };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(crate::status::age(now - entry.at))
-                            .size(theme::text::LABEL)
-                            .color(MUTED),
-                    );
-                    ui.label(RichText::new(&entry.text).size(theme::text::BODY).color(colour));
-                });
-            }
-        });
     }
 
     // -- viewport ------------------------------------------------------------
@@ -5580,7 +5289,7 @@ impl eframe::App for LitorApp {
         }
 
         egui::Panel::bottom("litor.status")
-            .exact_size(theme::metric::ROW)
+            .exact_size(shell::STATUS_BAR)
             .frame(theme::bare_frame(theme::PANEL))
             .show(ui, |ui| self.status_bar(ui));
 
@@ -5628,6 +5337,8 @@ impl eframe::App for LitorApp {
                 }));
         }
 
+        // Under the viewport and between the docks: the workspace's tabs.
+        self.bottom_panel(ui);
 
         egui::CentralPanel::no_frame().show(ui, |ui| self.viewport(ui));
     }
@@ -5992,6 +5703,7 @@ mod tests {
         ("app/p1reference.rs", include_str!("app/p1reference.rs")),
         ("app/p1analyze.rs", include_str!("app/p1analyze.rs")),
         ("app/p1steps.rs", include_str!("app/p1steps.rs")),
+        ("app/shell.rs", include_str!("app/shell.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),

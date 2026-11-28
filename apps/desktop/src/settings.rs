@@ -401,7 +401,8 @@ pub struct Settings {
 pub struct General {
     /// Where Save As starts. Empty means the documents folder.
     pub project_directory: String,
-    /// Whether the Getting started card has been put away.
+    /// Whether Home has been left once: until then it is the first-launch
+    /// Home, with the welcome, the sample and the three keys.
     pub seen_welcome: bool,
     /// Everything drawn larger or smaller, in percent. 0 (a file from before
     /// the setting) means 100.

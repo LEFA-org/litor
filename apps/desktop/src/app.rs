@@ -40,6 +40,7 @@ mod p1reference;
 mod p1analyze;
 mod p1steps;
 mod p1diag;
+mod home;
 
 use command::Command;
 
@@ -166,6 +167,8 @@ pub use crate::storage::Recovered;
 #[derive(Debug, Clone, PartialEq)]
 enum Pending {
     New,
+    /// Close the model and go Home.
+    Close,
     Open(std::path::PathBuf),
     Import(std::path::PathBuf),
     Sample,
@@ -178,6 +181,7 @@ impl Pending {
     fn describe(&self) -> &'static str {
         match self {
             Self::New => "start a new model",
+            Self::Close => "close it",
             Self::Open(_) => "open another project",
             Self::Import(_) => "import another model",
             Self::Sample => "load the sample",
@@ -295,15 +299,6 @@ enum Tool {
     /// A part is armed and follows the cursor. Esc puts it down.
     Place,
 }
-
-/// The Getting started card, a line at a time.
-const WELCOME: &[(&str, &str)] = &[
-    ("Modes", "Build, Pose, Analyze and Photo are down the left. Cmd+1 to 4 switch."),
-    ("Build", "Pick a part on the left, click in the view to place it. Esc stops placing."),
-    ("Your model", "File, Open, or drop a Studio .io, .ldr or .mpd file on the window."),
-    ("Mouse", "The line along the bottom of the view says what it does in each mode."),
-    ("Anything else", "Cmd+K finds any command. F1 lists every key."),
-];
 
 impl Tool {
     fn hint(self) -> &'static str {
@@ -492,8 +487,9 @@ pub struct LitorApp {
     frame_clock: FrameClock,
     /// The Keyboard and mouse window.
     help_open: bool,
-    /// The Getting started card.
-    welcome_open: bool,
+    /// Home is showing in front of the workspace. See `app/home.rs`.
+    home_open: bool,
+    home: home::Home,
     /// The UI scale last handed to egui.
     applied_scale: Option<f32>,
     /// Frame history and timings for the Diagnostics window.
@@ -608,7 +604,6 @@ impl LitorApp {
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
         let (settings, settings_complaint) = crate::settings::Settings::load();
-        let welcome_open = !settings.general.seen_welcome;
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
 
         let app = Self {
@@ -684,7 +679,9 @@ impl LitorApp {
             settings,
             settings_window: ui::settings::Window::default(),
             help_open: false,
-            welcome_open,
+            // Litor opens on Home: nothing reopens a document by itself.
+            home_open: true,
+            home: home::Home::load(),
             applied_scale: None,
             settings_complaint,
             uploaded: None,
@@ -723,8 +720,6 @@ impl LitorApp {
             step_thumbs: HashMap::new(),
             reference_measure: None,
         };
-        // The sample needs the real library, so it waits for it. See
-        // `LitorApp::take_catalog`.
         app
     }
 
@@ -746,7 +741,8 @@ impl LitorApp {
         // above are thrown away.
         self.results_key = None;
         self.refresh_results();
-        self.load_demo();
+        // The sample is no longer loaded behind the user's back: Litor opens
+        // on Home, and the sample is one click there.
         true
     }
 
@@ -780,6 +776,7 @@ impl LitorApp {
         self.mark_saved();
         self.begin_session();
         self.status = sample.status;
+        self.loaded(None, crate::storage::Touch::Opened);
     }
 
     fn frame_model(&mut self) {
@@ -1075,6 +1072,11 @@ impl LitorApp {
         theme::ghost(ui);
         kit::menu_button(ui, "File", |ui| {
             chrome.live(ui, |ui| {
+                if kit::button(ui, "Home").clicked() {
+                    self.open_home();
+                    ui.close();
+                }
+                kit::separator(ui);
                 if kit::button(ui, "New").clicked() {
                     self.guard(Pending::New);
                     ui.close();
@@ -1089,6 +1091,10 @@ impl LitorApp {
                 }
                 if kit::button(ui, "Save As…").clicked() {
                     self.save_project_as();
+                    ui.close();
+                }
+                if kit::button(ui, "Close").tip("Close this model and go Home").clicked() {
+                    self.guard(Pending::Close);
                     ui.close();
                 }
             });
@@ -1299,8 +1305,8 @@ impl LitorApp {
     /// Where to find out how the rest works.
     fn help_menu(&mut self, ui: &mut egui::Ui) {
         kit::menu_button(ui, "Help", |ui| {
-            if kit::button(ui, "Getting started").clicked() {
-                self.welcome_open = true;
+            if kit::button(ui, "Getting started").tip("Home: start a model, open one, or try the sample").clicked() {
+                self.open_home();
                 ui.close();
             }
             for command in [Command::KeyboardHelp, Command::Palette] {
@@ -1488,66 +1494,6 @@ impl LitorApp {
         }
     }
 
-    /// Offer what the last session left behind.
-    fn recovery_window(&mut self, ctx: &egui::Context) {
-        let Some(found) = self.recovery.clone() else { return };
-        let mut choice: Option<u8> = None;
-        // Asked until answered: Escape and a click outside do not count as
-        // an answer, because every answer here does something to the work.
-        let mut open = true;
-        ultima_egui::Dialog::new("litor.recovery", "Litor closed unexpectedly")
-            .description(format!(
-                "There is unsaved work from the last session: '{}', {} parts.",
-                found.name,
-                thousands(found.parts as u64)
-            ))
-            .dismissible(false)
-            .show(ctx, &mut open, |ui| {
-                kit::dialog_body(ui);
-                if let Some(doc) = &found.document {
-                    ui.label(RichText::new(doc).color(MUTED).size(crate::theme::text::LABEL));
-                }
-                // Right to left: the one to press is the one at the edge.
-                ultima_egui::dialog_footer(ui, |ui| {
-                    if ui.add(kit::Button::new("Recover").primary()).clicked() {
-                        choice = Some(0);
-                    }
-                    if kit::button(ui, "Discard").clicked() {
-                        choice = Some(1);
-                    }
-                    if kit::button(ui, "Keep for later")
-                        .tip("Put it aside without opening it, and stop asking")
-                        .clicked()
-                    {
-                        choice = Some(2);
-                    }
-                });
-            });
-        let Some(choice) = choice else { return };
-        self.recovery = None;
-        match choice {
-            0 => {
-                let Some(json) = crate::storage::recovery_snapshot() else { return };
-                self.load_json(&json, found.document.as_ref().map(std::path::PathBuf::from));
-                // **Left dirty on purpose.** Recovering does not overwrite
-                // the file it came from until the builder presses Save.
-                self.saved_revision = self.saved_revision.wrapping_sub(1);
-                self.status = "Recovered — not saved yet.".into();
-            }
-            1 => {
-                crate::storage::clear_recovery();
-                self.status = "Discarded the recovered session.".into();
-            }
-            _ => {
-                let keep = self.settings.files.keep_backups;
-                self.status = match crate::storage::keep_recovery_for_later(keep) {
-                    Ok(path) => format!("Kept at {}", path.display()),
-                    Err(e) => format!("Could not keep it — {e}"),
-                };
-            }
-        }
-    }
-
     /// Ask before throwing away unsaved work.
     ///
     /// An egui window rather than `rfd::MessageDialog`: a native modal blocks
@@ -1635,6 +1581,7 @@ impl LitorApp {
     fn proceed(&mut self, what: Pending) {
         match what {
             Pending::New => self.new_document(),
+            Pending::Close => self.close_document(),
             Pending::Open(path) => self.open_path(&path),
             Pending::Import(path) => self.import_file(&path),
             Pending::Sample => self.load_demo(),
@@ -1659,6 +1606,7 @@ impl LitorApp {
         self.mark_saved();
         self.begin_session();
         self.status = "Cleared.".into();
+        self.loaded(None, crate::storage::Touch::Opened);
     }
 
     /// The document on disk now matches what is open.
@@ -3363,44 +3311,6 @@ impl LitorApp {
             Tab::Photo => Viewport::Photo,
         }
     }
-
-    /// Five lines for the first launch: where the modes are, how to start,
-    /// and where the rest is written down.
-    fn welcome_card(&mut self, ctx: &egui::Context) {
-        if !self.welcome_open {
-            return;
-        }
-        let mut done = false;
-        let mut open = true;
-        ultima_egui::Dialog::new("litor.welcome", "Getting started")
-            .size(ultima_egui::DialogSize::Md)
-            .show(ctx, &mut open, |ui| {
-                kit::dialog_body(ui);
-                ui.spacing_mut().item_spacing.y = theme::space::SM;
-                for (head, line) in WELCOME {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(*head).size(theme::text::BODY).color(theme::INK));
-                        ui.label(RichText::new(*line).size(theme::text::BODY).color(MUTED));
-                    });
-                    ui.add_space(theme::space::XS);
-                }
-                ui.label(RichText::new("Help, Getting started shows this again.").size(theme::text::LABEL).color(MUTED));
-                ultima_egui::dialog_footer(ui, |ui| {
-                    if ui.add(kit::Button::new("Got it").primary()).clicked() {
-                        done = true;
-                    }
-                    if kit::button(ui, "Keyboard and mouse…").clicked() {
-                        self.help_open = true;
-                        done = true;
-                    }
-                });
-            });
-        if done || !open {
-            self.welcome_open = false;
-            self.settings.general.seen_welcome = true;
-        }
-    }
-
     /// What the mouse and the keys do, everywhere.
     fn help_window(&mut self, ctx: &egui::Context) {
         if !self.help_open {
@@ -4947,6 +4857,7 @@ impl LitorApp {
         self.mark_saved();
         self.begin_session();
         self.status = report.summary();
+        self.loaded(Some(path), crate::storage::Touch::Imported);
 
         // What could not be read is worth more than a count in a corner.
         for (name, count) in report.unknown_parts.iter().take(3) {
@@ -5012,6 +4923,7 @@ impl LitorApp {
                 crate::storage::clear_recovery();
                 self.record_revision(path, &json);
                 self.reload_log();
+                self.remember_saved(path);
                 format!("Saved to {} (revision {})", path.display(), self.doc_revision_saved)
             }
             Err(e) => format!("Save failed — {e}"),
@@ -5106,6 +5018,8 @@ impl LitorApp {
                 self.last_written = Some(self.workspace.model().clone());
                 self.begin_session();
                 self.status = format!("Opened '{name}' ({} parts).", self.workspace.model().len());
+                let opened = self.document.clone();
+                self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
             }
             Err(e) => self.status = format!("Open failed — {e}"),
         }
@@ -5480,7 +5394,6 @@ impl eframe::App for LitorApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
         self.confirm_window(ui.ctx());
-        self.recovery_window(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
         //
@@ -5529,14 +5442,15 @@ impl eframe::App for LitorApp {
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());
         self.help_window(ui.ctx());
-        self.welcome_card(ui.ctx());
 
         // A model dropped on the window is the shortest path there is.
         let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| {
             i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect()
         });
+        // Open, not Import: Open takes a project or a model by its extension,
+        // and Home tells people a .litor can be dropped too.
         if let Some(path) = dropped.first() {
-            self.guard(Pending::Import(path.clone()));
+            self.guard(Pending::Open(path.clone()));
         }
         ui::settings::show(
             ui.ctx(),
@@ -5577,6 +5491,15 @@ impl eframe::App for LitorApp {
                     self.status = format!("Preferences not saved — {e}");
                 }
             }
+        }
+
+        // -- Home ------------------------------------------------------------
+        // Home covers everything below the top bar: status bar, rail, docks
+        // and viewport. Nothing of the workspace is laid out behind it.
+        // See `app/home.rs`.
+        if self.home_open {
+            egui::CentralPanel::no_frame().show(ui, |ui| self.home(ui));
+            return;
         }
 
         egui::Panel::bottom("litor.status")
@@ -6000,6 +5923,8 @@ mod tests {
         ("ui/analyze.rs", include_str!("ui/analyze.rs")),
         ("ui/settings.rs", include_str!("ui/settings.rs")),
         ("ui/help.rs", include_str!("ui/help.rs")),
+        ("ui/home.rs", include_str!("ui/home.rs")),
+        ("app/home.rs", include_str!("app/home.rs")),
         ("status.rs", include_str!("status.rs")),
         ("settings.rs", include_str!("settings.rs")),
     ];

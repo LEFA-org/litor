@@ -1148,8 +1148,10 @@ impl LitorApp {
         }
     }
 
-    /// PHOTO's shots, side by side. Clicking one puts it back.
+    /// PHOTO's shots, side by side. Clicking one puts it back; the current
+    /// one has the orange edge.
     fn shots_tab(&mut self, ui: &mut egui::Ui) {
+        self.photo_sync(ui.ctx());
         ui.horizontal(|ui| {
             self.shell_button(ui, Command::CreateShot, Some(lucide::CAMERA));
         });
@@ -1157,55 +1159,27 @@ impl LitorApp {
             crate::ui::empty_note(ui, "Frame a picture and capture it: a shot keeps the camera, light and pose together.");
             return;
         }
-        let cards: Vec<(String, String)> = self
-            .shots
-            .iter()
-            .map(|s| {
-                let (w, h) = s.scene.export_resolution();
-                (s.name.clone(), format!("{} · {w} × {h}", s.scene.lens.label()))
-            })
-            .collect();
-        let mut picked = None;
-        egui::ScrollArea::horizontal().id_salt("litor.bottom.shots").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (index, (name, under)) in cards.iter().enumerate() {
-                    if card(ui, name, under, None, false).clicked() {
-                        picked = Some(index);
-                    }
-                }
-            });
-        });
+        let picked = crate::ui::photo::shot_strip(ui, &self.shots, &self.photo_draft.info.shots, self.photo_draft.current);
         if let Some(index) = picked {
-            self.shot_action(crate::ui::photo::ShotAction::Apply(index));
+            let action = crate::ui::photo::ShotAction::Apply(index);
+            self.shot_action(action);
+            self.after_shot_action(action);
         }
     }
 
-    /// PHOTO's render queue: the batch being rendered, or the way to start one.
+    /// PHOTO's render queue: each render, where it is, and what to do about
+    /// it.
     fn render_queue_tab(&mut self, ui: &mut egui::Ui) {
-        match self.batch_progress() {
-            Some(progress) => {
-                let mut cancel = false;
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("Rendering {} of {}", (progress.done + 1).min(progress.total), progress.total))
-                            .size(theme::text::BODY)
-                            .color(theme::INK),
-                    );
-                    cancel = ui
-                        .add(ultima_egui::Button::new("Cancel").secondary().size(ultima_egui::Size::Sm))
-                        .clicked();
-                });
-                ui.add(ultima_egui::Progress::new(progress.done as f32 / progress.total.max(1) as f32));
-                if cancel {
-                    self.cancel_batch();
-                }
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    self.shell_button(ui, Command::RenderShots, None);
-                });
-                crate::ui::empty_note(ui, "Nothing rendering. Tick shots in the Shots list to render only those.");
-            }
+        ui.horizontal(|ui| {
+            self.shell_button(ui, Command::RenderShots, None);
+        });
+        let rows = self.queue_rows();
+        if rows.is_empty() {
+            crate::ui::empty_note(ui, "Nothing rendering. Render this shot, from a shot's menu, queues just that one.");
+            return;
+        }
+        if let Some(action) = crate::ui::photo::render_queue(ui, &rows) {
+            self.queue_action(action);
         }
     }
 }

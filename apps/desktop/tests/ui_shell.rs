@@ -348,8 +348,17 @@ fn every_button_in_the_photo_panels_has_a_name() {
     let mut harness = themed().build_ui_state(
         |ui, s: &mut State| {
             ui.set_max_width(260.0);
-            ui::photo::context(ui, &Chrome::default(), &mut s.draft, &[], &mut s.stage, &[], &mut s.settings, None);
-            ui::photo::inspector(ui, &Chrome::default(), &mut s.scene, &mut s.draft, "", &mut s.stage, &mut s.settings);
+            let mut docks = ui::photo::Docks {
+                scene: &mut s.scene,
+                stage: &mut s.stage,
+                draft: &mut s.draft,
+                settings: &mut s.settings,
+                shots: &[],
+                poses: &[],
+                status: "",
+            };
+            ui::photo::context(ui, &mut docks);
+            ui::photo::inspector(ui, &mut docks);
         },
         State { scene: Default::default(), draft: Default::default(), stage: Default::default(), settings: Default::default() },
     );

@@ -2,13 +2,15 @@
 //! `litor_photo::stage`.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use glam::Vec3;
 use litor_model::{PartId, PartInstanceId};
 use litor_photo::stage::Stage;
 
 use super::{LitorApp, StepView};
-use crate::ui::photo::{StageAction, Subject};
+use crate::theme;
+use crate::ui::photo::{Info, OutdatedAction, QueueAction, QueueRow, QueueState, ShotAction, ShotInfo, StageAction, Subject};
 
 impl LitorApp {
     /// Use an environment picture, or none.
@@ -247,24 +249,21 @@ impl LitorApp {
         self.tab.is_photo() && self.stage.camera_locked
     }
 
-    /// Start rendering a list of shots, one per frame.
+    /// Queue a list of shots for rendering, one per frame. Joins the batch
+    /// already running, if there is one.
     pub(super) fn start_batch(&mut self, shots: Vec<usize>) {
         let dir = self.settings.photo.resolved_directory();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.export_status = format!("Cannot write to {} — {e}", dir.display());
             return;
         }
-        let project = self
-            .document
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "litor".into());
+        let project = self.project_name();
         let date = today();
         let chosen: Vec<(usize, &litor_photo::Shot)> =
             shots.iter().filter_map(|i| self.shots.get(*i).map(|s| (*i, s))).collect();
         let outputs = self.settings.photo.chosen_outputs();
-        let queue = litor_photo::batch::plan(
+        let project = if project.is_empty() { "litor".to_owned() } else { project };
+        let jobs = litor_photo::batch::plan(
             &chosen,
             &outputs,
             &self.settings.photo.filename_template,
@@ -272,54 +271,177 @@ impl LitorApp {
             &date,
             self.settings.photo.folder_per_output,
         );
-        let total = queue.len();
-        self.batch = Some(Batch { queue, total, done: 0, failed: Vec::new(), dir });
-        self.export_status = format!("Rendering {total} picture(s)…");
+        let entries: Vec<Entry> = jobs
+            .into_iter()
+            .map(|job| Entry { title: self.job_title(&job), job, dir: dir.clone(), state: EntryState::Queued })
+            .collect();
+        let added = entries.len();
+        match &mut self.batch {
+            Some(batch) => batch.rows.extend(entries),
+            None => self.batch = Some(Batch { rows: entries }),
+        }
+        self.export_status = format!("Rendering {added} picture(s)…");
+    }
+
+    /// "Hero · 3840 × 2160 PNG".
+    fn job_title(&self, job: &litor_photo::batch::Job) -> String {
+        let Some(shot) = self.shots.get(job.shot) else { return job.path.display().to_string() };
+        let mut scene = shot.scene;
+        if let Some(output) = &job.output {
+            output.apply(&mut scene);
+        }
+        let (w, h) = scene.export_resolution();
+        format!("{} · {w} × {h} {}", shot.name, scene.export_format.label())
     }
 
     /// Render the next shot in the queue, if there is one.
     pub(super) fn batch_step(&mut self) {
         let Some(mut batch) = self.batch.take() else { return };
-        if batch.queue.is_empty() {
-            self.export_status = if batch.failed.is_empty() {
-                format!("Rendered {} picture(s) to {}", batch.done, batch.dir.display())
-            } else {
-                format!("Rendered {} of {} — failed: {}", batch.done, batch.total, batch.failed.join(", "))
+        if let Some(entry) = batch.rows.iter_mut().find(|e| e.state == EntryState::Queued) {
+            let job = entry.job.clone();
+            let path = entry.dir.join(&job.path);
+            let result = match self.shots.get(job.shot).cloned() {
+                Some(mut shot) => {
+                    if let Some(output) = &job.output {
+                        output.apply(&mut shot.scene);
+                    }
+                    match path.parent() {
+                        Some(folder) => std::fs::create_dir_all(folder).map_err(|e| e.to_string()),
+                        None => Ok(()),
+                    }
+                    .and_then(|()| self.render_shot(&shot, &path))
+                }
+                None => Err("the shot was deleted".to_owned()),
             };
+            entry.state = match result {
+                Ok(()) => {
+                    self.mark_taken(job.shot);
+                    EntryState::Done { bytes: std::fs::metadata(&path).map_or(0, |m| m.len()), path }
+                }
+                Err(e) => EntryState::Failed(e),
+            };
+        }
+        if batch.rows.iter().any(|e| e.state == EntryState::Queued) {
+            self.batch = Some(batch);
             return;
         }
-        let job = batch.queue.remove(0);
-        if let Some(mut shot) = self.shots.get(job.shot).cloned() {
-            if let Some(output) = &job.output {
-                output.apply(&mut shot.scene);
-            }
-            let path = batch.dir.join(&job.path);
-            let result = match path.parent() {
-                Some(folder) => std::fs::create_dir_all(folder).map_err(|e| e.to_string()),
-                None => Ok(()),
-            }
-            .and_then(|()| self.render_shot(&shot, &path));
-            match result {
-                Ok(()) => batch.done += 1,
-                Err(e) => batch.failed.push(format!("{} ({e})", job.path.display())),
-            }
-        }
-        self.batch = Some(batch);
+        // Finished: the rows move to the queue's history, and the clock that
+        // drove the batch stops.
+        let done = batch.rows.iter().filter(|e| matches!(e.state, EntryState::Done { .. })).count();
+        let failed: Vec<&str> = batch.rows.iter().filter(|e| matches!(e.state, EntryState::Failed(_))).map(|e| e.title.as_str()).collect();
+        self.export_status = if failed.is_empty() {
+            format!("Rendered {done} picture(s) to {}", self.settings.photo.resolved_directory().display())
+        } else {
+            format!("Rendered {done} of {} — failed: {}", batch.rows.len(), failed.join(", "))
+        };
+        self.photo.finished.extend(batch.rows);
+        let extra = self.photo.finished.len().saturating_sub(FINISHED_KEPT);
+        self.photo.finished.drain(..extra);
     }
 
     pub(super) fn cancel_batch(&mut self) {
         if let Some(batch) = self.batch.take() {
-            self.export_status = format!("Stopped after {} of {}.", batch.done, batch.total);
+            let total = batch.rows.len();
+            let kept: Vec<Entry> = batch.rows.into_iter().filter(|e| e.state != EntryState::Queued).collect();
+            self.export_status = format!("Stopped after {} of {total}.", kept.len());
+            self.photo.finished.extend(kept);
         }
     }
 
     pub(super) fn batch_progress(&self) -> Option<crate::ui::photo::BatchProgress> {
-        self.batch.as_ref().map(|b| crate::ui::photo::BatchProgress { done: b.total - b.queue.len(), total: b.total })
+        self.batch.as_ref().map(|b| crate::ui::photo::BatchProgress {
+            done: b.rows.iter().filter(|e| e.state != EntryState::Queued).count(),
+            total: b.rows.len(),
+        })
     }
 
-    /// Render a shot as it was saved — camera, light, stage, pose and what it
-    /// hid — without putting any of it back into the open scene.
-    fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
+    /// The queue as the Render queue tab shows it: this batch first, in
+    /// order, then what finished before, newest first.
+    fn queue_refs(&self) -> Vec<(RowRef, &Entry)> {
+        let mut rows: Vec<(RowRef, &Entry)> = Vec::new();
+        if let Some(batch) = &self.batch {
+            rows.extend(batch.rows.iter().enumerate().map(|(i, e)| (RowRef::Batch(i), e)));
+        }
+        rows.extend(self.photo.finished.iter().enumerate().rev().map(|(i, e)| (RowRef::Finished(i), e)));
+        rows
+    }
+
+    pub(super) fn queue_rows(&self) -> Vec<QueueRow> {
+        let progress = self.batch_progress().unwrap_or_default();
+        let mut rendering = false;
+        let mut place = 0;
+        self.queue_refs()
+            .into_iter()
+            .map(|(_, entry)| {
+                let state = match &entry.state {
+                    EntryState::Queued if !rendering => {
+                        rendering = true;
+                        QueueState::Rendering { done: progress.done, total: progress.total }
+                    }
+                    EntryState::Queued => {
+                        place += 1;
+                        QueueState::Queued { place: place + 1 }
+                    }
+                    EntryState::Done { bytes, .. } => QueueState::Done { bytes: *bytes },
+                    EntryState::Failed(reason) => QueueState::Failed { reason: reason.clone() },
+                };
+                QueueRow { title: entry.title.clone(), state }
+            })
+            .collect()
+    }
+
+    pub(super) fn queue_action(&mut self, action: QueueAction) {
+        let refs: Vec<RowRef> = self.queue_refs().into_iter().map(|(r, _)| r).collect();
+        match action {
+            QueueAction::Cancel => self.cancel_batch(),
+            QueueAction::Remove(index) => {
+                if let (Some(RowRef::Batch(i)), Some(batch)) = (refs.get(index), &mut self.batch)
+                    && batch.rows.get(*i).is_some_and(|e| e.state == EntryState::Queued)
+                {
+                    batch.rows.remove(*i);
+                }
+            }
+            QueueAction::Show(index) => {
+                let path = refs.get(index).and_then(|r| match r {
+                    RowRef::Batch(i) => self.batch.as_ref().and_then(|b| b.rows.get(*i)),
+                    RowRef::Finished(i) => self.photo.finished.get(*i),
+                });
+                if let Some(Entry { state: EntryState::Done { path, .. }, .. }) = path {
+                    let path = path.clone();
+                    self.reveal(&path);
+                }
+            }
+            QueueAction::Retry(index) => {
+                if let Some(RowRef::Finished(i)) = refs.get(index).copied()
+                    && i < self.photo.finished.len()
+                {
+                    let mut entry = self.photo.finished.remove(i);
+                    entry.state = EntryState::Queued;
+                    match &mut self.batch {
+                        Some(batch) => batch.rows.push(entry),
+                        None => self.batch = Some(Batch { rows: vec![entry] }),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Show a file in its folder.
+    fn reveal(&mut self, path: &std::path::Path) {
+        let shown = if cfg!(target_os = "macos") {
+            std::process::Command::new("open").arg("-R").arg(path).spawn()
+        } else {
+            let folder = path.parent().unwrap_or(std::path::Path::new("/"));
+            std::process::Command::new("xdg-open").arg(folder).spawn()
+        };
+        if let Err(e) = shown {
+            self.status = format!("Could not show the file — {e}");
+        }
+    }
+
+    /// The subject and camera of a shot as it was saved — pose, stage and
+    /// what it hid — without putting any of it back into the open scene.
+    fn shot_view(&self, shot: &litor_photo::Shot) -> (Subject, crate::camera::OrbitCamera) {
         let mut pose = litor_build::rig::Pose::default();
         for (parts, angles) in &shot.pose {
             let flipped = (parts.1, parts.0);
@@ -333,20 +455,421 @@ impl LitorApp {
         let subject = self.subject_of(&stage, &posed, &|part| hidden.contains(&part.id));
         let mut camera = self.camera;
         camera.take_photo_camera(&shot.scene.camera);
+        (subject, camera)
+    }
+
+    /// Render a shot as it was saved to a file.
+    fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
+        let (subject, camera) = self.shot_view(shot);
         crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path, self.env_image.as_ref())
             .map(|_| ())
     }
+
+    // -- shots: what is current, what is outdated --------------------------
+
+    /// The open document's name, for file names; empty before it has one.
+    pub(super) fn project_name(&self) -> String {
+        self.document
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// A fingerprint of what the model looks like: every part's shape,
+    /// colour and place. Hiding a part is not in it — a shot keeps its own
+    /// list of what it hides — so applying a shot does not make the others
+    /// look outdated.
+    fn model_digest(&mut self) -> u64 {
+        let revision = self.workspace.revision();
+        if let Some((at, digest)) = self.photo.digest
+            && at == revision
+        {
+            return digest;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for part in self.workspace.model().iter() {
+            part.id.hash(&mut hasher);
+            part.part.hash(&mut hasher);
+            part.color.hash(&mut hasher);
+            for col in part.transform().cols {
+                for v in col {
+                    v.to_bits().hash(&mut hasher);
+                }
+            }
+        }
+        let digest = hasher.finish();
+        self.photo.digest = Some((revision, digest));
+        digest
+    }
+
+    /// Which shot a record belongs to: its name and everything it holds.
+    fn shot_key(shot: &litor_photo::Shot) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        format!("{shot:?}").hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// The record of when shot `index`'s image was made, if it is still
+    /// that shot's: a record outlives nothing it was not made for, so a
+    /// project opened over the list cannot inherit the last one's.
+    fn taken(&self, index: usize) -> Option<Taken> {
+        let shot = self.shots.get(index)?;
+        self.photo.taken.get(index).copied().flatten().filter(|t| t.shot == Self::shot_key(shot))
+    }
+
+    /// Shot `index`'s image was made just now, from the model as it is.
+    pub(super) fn mark_taken(&mut self, index: usize) {
+        let Some(shot) = self.shots.get(index) else { return };
+        let shot = Self::shot_key(shot);
+        let model = self.model_digest();
+        if self.photo.taken.len() <= index {
+            self.photo.taken.resize(index + 1, None);
+        }
+        self.photo.taken[index] =
+            Some(Taken { shot, model, revision: self.doc_revision_saved, kept: false });
+    }
+
+    /// Whether shot `index`'s saved image is of an older model.
+    fn is_outdated(&mut self, index: usize) -> bool {
+        let digest = self.model_digest();
+        self.taken(index).is_some_and(|t| t.model != digest)
+    }
+
+    /// Keep a record with its shot after the shot itself was edited.
+    fn rekey(&mut self, index: usize) {
+        if let (Some(shot), Some(Some(taken))) = (self.shots.get(index), self.photo.taken.get_mut(index)) {
+            taken.shot = Self::shot_key(shot);
+        }
+    }
+
+    /// Before the docks draw: line the records up with the shots, follow a
+    /// new shot, draw one missing thumbnail, and tell the docks what they
+    /// cannot see for themselves.
+    pub(super) fn photo_sync(&mut self, ctx: &egui::Context) {
+        let n = self.shots.len();
+        if n == self.photo.seen_shots + 1 {
+            // A shot was just kept: it is the one being worked on.
+            self.photo_draft.current = Some(n - 1);
+        }
+        self.photo.seen_shots = n;
+        self.photo.taken.resize(n, None);
+        self.photo_draft.current = self.photo_draft.current.filter(|i| *i < n);
+        if self.photo_draft.renaming.is_some_and(|i| i >= n) {
+            self.photo_draft.renaming = None;
+        }
+
+        // Keyed on what the model looks like, not its revision: hiding a part
+        // to apply a shot must not redraw every thumbnail.
+        let model = self.model_digest();
+        let keys: Vec<u64> = self.shots.iter().map(|s| thumb_key(model, s)).collect();
+        self.photo.thumbs.retain(|k, _| keys.contains(k));
+        if let Some(index) = keys.iter().position(|k| !self.photo.thumbs.contains_key(k)) {
+            let shot = self.shots[index].clone();
+            let (subject, camera) = self.shot_view(&shot);
+            let size = (112, 64);
+            if let Ok(pixels) = crate::ui::photo::render_photo(
+                &self.device,
+                &self.queue,
+                &self.catalog,
+                &subject,
+                &shot.scene,
+                &camera,
+                size,
+                self.env_image.as_ref(),
+            ) {
+                let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
+                let texture = ctx.load_texture(format!("litor.shot.{index}"), image, egui::TextureOptions::LINEAR);
+                self.photo.thumbs.insert(keys[index], texture);
+            } else {
+                // Nothing to photograph: an empty model. Do not try every frame.
+                let blank = egui::ColorImage::new([1, 1], vec![theme::SLOT]);
+                self.photo.thumbs.insert(keys[index], ctx.load_texture("litor.shot.blank", blank, egui::TextureOptions::LINEAR));
+            }
+            ctx.request_repaint();
+        }
+
+        let shots: Vec<ShotInfo> = (0..n)
+            .map(|i| ShotInfo { thumb: self.photo.thumbs.get(&keys[i]).map(|t| t.id()), outdated: self.is_outdated(i) })
+            .collect();
+        let instance_colours = self
+            .stage
+            .instances
+            .iter()
+            .map(|inst| inst.color.map(|c| self.catalog.color_name(c).to_owned()))
+            .collect();
+        self.photo_draft.info = Info {
+            shots,
+            project: self.project_name(),
+            date: today(),
+            model_centre: self.model_bounds.map(|(min, max)| ((min + max) * 0.5).to_array()),
+            instance_colours,
+            revision: (self.doc_revision_saved > 0).then_some(self.doc_revision_saved),
+        };
+    }
+
+    /// Keep the shot-side records in step with a shot action about to run.
+    pub(super) fn before_shot_action(&mut self, action: ShotAction) {
+        let len = self.shots.len();
+        self.photo.taken.resize(len, None);
+        match action {
+            ShotAction::Duplicate(i) | ShotAction::Variant(i) if i < len => {
+                self.photo.taken.insert(i + 1, None);
+                self.photo.seen_shots += 1;
+                if let Some(c) = self.photo_draft.current
+                    && c > i
+                {
+                    self.photo_draft.current = Some(c + 1);
+                }
+            }
+            ShotAction::Delete(i) if i < len => {
+                self.photo.taken.remove(i);
+                self.photo.seen_shots = self.photo.seen_shots.saturating_sub(1);
+                self.photo_draft.current = match self.photo_draft.current {
+                    Some(c) if c == i => None,
+                    Some(c) if c > i => Some(c - 1),
+                    other => other,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    /// And after it: what is current now, and records that follow the shot.
+    pub(super) fn after_shot_action(&mut self, action: ShotAction) {
+        match action {
+            ShotAction::Apply(i) => self.photo_draft.current = Some(i),
+            ShotAction::Variant(i) => self.photo_draft.current = Some(i + 1),
+            ShotAction::Capture => {
+                self.photo_draft.current = self.shots.len().checked_sub(1);
+                self.photo.seen_shots = self.shots.len();
+            }
+            ShotAction::Rename(i) => self.rekey(i),
+            _ => {}
+        }
+    }
+
+    /// Move a shot to the gap before `to`.
+    pub(super) fn move_shot(&mut self, from: usize, to: usize) {
+        let len = self.shots.len();
+        if from >= len || to > len {
+            return;
+        }
+        self.photo.taken.resize(len, None);
+        let dest = crate::ui::photo::moved_to(from, to);
+        let shot = self.shots.remove(from);
+        self.shots.insert(dest, shot);
+        let taken = self.photo.taken.remove(from);
+        self.photo.taken.insert(dest, taken);
+        // The current shot follows itself, wherever it now is.
+        self.photo_draft.current = self.photo_draft.current.map(|c| {
+            if c == from {
+                dest
+            } else if from < c && c <= dest {
+                c - 1
+            } else if dest <= c && c < from {
+                c + 1
+            } else {
+                c
+            }
+        });
+        self.photo_draft.batch.clear();
+        self.touched();
+    }
+
+    /// Write the picture as it stands into the current shot, keeping its name.
+    pub(super) fn update_shot(&mut self) {
+        let Some(index) = self.photo_draft.current.filter(|i| *i < self.shots.len()) else { return };
+        let name = self.shots[index].name.clone();
+        self.shots[index] = self.current_shot(name.clone());
+        self.rekey(index);
+        self.touched();
+        self.status = format!("Updated {name}.");
+    }
+
+    /// Take photo: the view as it stands, saved under the Output tab's name
+    /// and folder. Taken for the current shot, if there is one.
+    pub(super) fn take_shot_photo(&mut self) {
+        let dir = self.settings.photo.resolved_directory();
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.export_status = format!("Cannot write to {} — {e}", dir.display());
+            return;
+        }
+        let current = self.photo_draft.current.filter(|i| *i < self.shots.len());
+        let (shot, index) = match current {
+            Some(i) => (self.shots[i].name.clone(), i + 1),
+            None => ("photo".to_owned(), 1),
+        };
+        let project = self.project_name();
+        let project = if project.is_empty() { "litor".to_owned() } else { project };
+        let (width, height) = self.scene.export_resolution();
+        let date = today();
+        let name = litor_photo::batch::file_name(
+            &self.settings.photo.filename_template,
+            &litor_photo::batch::NameParts { project: &project, shot: &shot, index, width, height, date: &date, preset: "" },
+            self.scene.export_format.extension(),
+        );
+        let path = if self.settings.photo.ask_where {
+            let picked = rfd::FileDialog::new()
+                .add_filter("Image", &["png", "webp"])
+                .set_directory(&dir)
+                .set_file_name(&name)
+                .set_title("Save photograph")
+                .save_file();
+            match picked {
+                Some(path) => path,
+                None => return,
+            }
+        } else {
+            dir.join(&name)
+        };
+        // The whole stage, each instance posed as it is set: the same
+        // instances the viewport draws.
+        let subject = self.photo_instances(&self.stage);
+        self.export_status = match crate::ui::photo::export(
+            &self.device,
+            &self.queue,
+            &self.catalog,
+            &subject,
+            &self.scene,
+            &self.camera,
+            &path,
+            self.env_image.as_ref(),
+        ) {
+            Ok((w, h)) => {
+                if let Some(i) = current {
+                    self.mark_taken(i);
+                }
+                format!("Saved {w} × {h} to {}", path.display())
+            }
+            Err(e) => format!("Export failed — {e}"),
+        };
+    }
+
+    /// Choose where photographs go.
+    pub(super) fn pick_photo_folder(&mut self) {
+        let start = self.settings.photo.resolved_directory();
+        if let Some(folder) = rfd::FileDialog::new().set_directory(&start).set_title("Save photographs to").pick_folder() {
+            self.settings.photo.directory = folder.to_string_lossy().into_owned();
+        }
+    }
+
+    /// The banner's answer.
+    fn outdated_action(&mut self, index: usize, action: OutdatedAction) {
+        match action {
+            OutdatedAction::Keep => {
+                if let Some(Some(taken)) = self.photo.taken.get_mut(index) {
+                    taken.kept = true;
+                }
+            }
+            OutdatedAction::Rerender => {
+                self.start_batch(vec![index]);
+                self.shell.show(super::Tab::Photo, super::shell::BottomTab::RenderQueue);
+                self.shell.set_open(super::Tab::Photo, true);
+            }
+        }
+    }
+
+    /// Over the camera view: the notes around the frame, and the banner when
+    /// the current shot's image is of an older model.
+    pub(super) fn photo_overlay(&mut self, ui: &mut egui::Ui, frame: egui::Rect) {
+        let current = self.photo_draft.current.filter(|i| *i < self.shots.len());
+        let name = current.map(|i| self.shots[i].name.clone());
+        crate::ui::photo::paint_frame_notes(ui.painter(), frame, name.as_deref(), &self.scene);
+
+        let Some(index) = current else { return };
+        if !self.is_outdated(index) {
+            return;
+        }
+        let Some(taken) = self.taken(index).filter(|t| !t.kept) else { return };
+        let now = (self.doc_revision_saved > 0).then_some(self.doc_revision_saved);
+        let then = (taken.revision > 0).then_some(taken.revision);
+        let title = crate::ui::photo::outdated_title(name.as_deref().unwrap_or_default(), then, now);
+        let mut picked = None;
+        // Just above the frame's name line, never higher than the option bar.
+        let top = (frame.top() - theme::space::XL - 64.0).max(ui.max_rect().top() + 56.0);
+        egui::Area::new(egui::Id::unique("litor.photo.outdated"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(egui::pos2(frame.center().x, top))
+            .show(ui.ctx(), |ui| {
+                ui.set_max_width(frame.width().max(360.0));
+                picked = crate::ui::photo::outdated_banner(ui, &title);
+            });
+        if let Some(action) = picked {
+            self.outdated_action(index, action);
+        }
+    }
 }
+
+/// The thumbnail cache's key: the shot and the model it was drawn from.
+fn thumb_key(model: u64, shot: &litor_photo::Shot) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    model.hash(&mut hasher);
+    format!("{shot:?}").hash(&mut hasher);
+    hasher.finish()
+}
+
+/// How many finished renders the queue keeps showing.
+const FINISHED_KEPT: usize = 50;
 
 /// A batch render in progress.
 #[derive(Debug)]
 pub struct Batch {
-    /// What is left to render, in order.
-    queue: Vec<litor_photo::batch::Job>,
-    total: usize,
-    done: usize,
-    failed: Vec<String>,
+    rows: Vec<Entry>,
+}
+
+/// One render in the queue.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    job: litor_photo::batch::Job,
+    title: String,
+    /// The folder the job's path is under.
     dir: std::path::PathBuf,
+    state: EntryState,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum EntryState {
+    Queued,
+    Done { bytes: u64, path: std::path::PathBuf },
+    Failed(String),
+}
+
+/// Which list a queue row is in.
+#[derive(Debug, Clone, Copy)]
+enum RowRef {
+    Batch(usize),
+    Finished(usize),
+}
+
+/// When a shot's image was made, and of what.
+#[derive(Debug, Clone, Copy)]
+struct Taken {
+    /// The shot it was made for. See [`LitorApp::taken`].
+    shot: u64,
+    /// The model's digest then.
+    model: u64,
+    /// The saved revision then; 0 before the first save.
+    revision: u64,
+    /// Keep old image: the builder has seen it is outdated and keeps it.
+    kept: bool,
+}
+
+/// What PHOTO keeps beside the shots, in the app rather than the document:
+/// it is about images on this Mac, not about the model.
+#[derive(Default)]
+pub struct PhotoState {
+    /// Per shot, in step with `shots`: when its image was made.
+    taken: Vec<Option<Taken>>,
+    /// How many shots there were last frame, to notice one being kept.
+    seen_shots: usize,
+    /// Shot thumbnails, by [`thumb_key`].
+    thumbs: HashMap<u64, egui::TextureHandle>,
+    /// The model's digest, and the workspace revision it was taken at.
+    digest: Option<(u64, u64)>,
+    /// Renders that finished or failed, oldest first.
+    finished: Vec<Entry>,
 }
 
 /// Today as `YYYYMMDD`, from the Unix clock, in UTC.

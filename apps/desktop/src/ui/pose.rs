@@ -372,7 +372,7 @@ pub fn why(
                     }
                     LinkVerdict::Shallow => {
                         if let LinkKind::Port(port) = link.kind
-                            && kit::small_button(ui, t("Turn")).tip(t("These two do move: make it a joint")).clicked()
+                            && kit::small_button(ui, crate::ui::build::in_context(t("Turn · make a joint"), "Turn · make a joint", "Turn")).tip(t("These two do move: make it a joint")).clicked()
                         {
                             action = Some(PoseAction::CutPair(link.parts, port));
                         }

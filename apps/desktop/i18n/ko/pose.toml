@@ -46,7 +46,7 @@
 "Foot R" = "오른발"
 "Head" = "머리"
 "Target" = "목표"
-"Tilt" = "기울이기"
+"Tilt" = "기울기"
 "Swing" = "흔들기"
 "Twist" = "비틀기"
 "Angle" = "각도"
@@ -81,7 +81,7 @@
 "Held by nothing, touching nothing: it moves with nothing" = "붙잡는 것도, 닿는 것도 없어서 아무것과도 함께 움직이지 않아요"
 " · {d} LDU in" = " · {d} LDU 들어감"
 "These two do not move against each other" = "두 부품은 서로 움직이지 않아요"
-"Turn" = "관절로"
+"Turn · make a joint" = "관절로"
 "These two do move: make it a joint" = "두 부품은 서로 움직여요. 관절로 만들어요"
 
 # --- reach (ui/pose.rs) ---------------------------------------------------

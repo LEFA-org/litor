@@ -642,7 +642,7 @@ mod tests {
                     }
                     out.extend(string_literals(&after[q..after.len().min(q + 240)]).into_iter().take(2));
                 } else if after.starts_with('"') {
-                    out.extend(string_literals(&after[..after.len().min(400)]).into_iter().take(1));
+                    out.extend(string_literals(&after[..after.floor_char_boundary(400)]).into_iter().take(1));
                 }
             }
         }

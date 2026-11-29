@@ -4,7 +4,9 @@
 - Commit and push straight to `main`. No feature branches.
 - Commit messages carry no Claude attribution: no `Co-Authored-By: Claude …`
   trailer, no "Generated with Claude Code" line. The author is the git user only.
-- Run `cargo tw` (full suite) before every commit.
+- Run `cargo tw` (full suite) before every commit — and only then. While
+  editing, check with `cargo c` (type-check) and `cargo t1 <crate>`; the full
+  suite pegs the CPU, and several builds often run side by side.
 
 ## Code
 - No LEGON/LEGIN codenames in code; no "LEGO" noun in UI strings.

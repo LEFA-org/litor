@@ -889,7 +889,7 @@ pub fn take_lefa(client: &Client, link: &LefaLink, number: u32, doc: &Path, curr
 
 #[cfg(test)]
 mod tests {
-    use super::super::mock::{Mock, Reply, field};
+    use super::super::mock::{Mock, Reply, Request, field};
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
@@ -1287,18 +1287,41 @@ mod tests {
     // -- an answer that never came ----------------------------------------------
 
     /// A stand-in LEFA that keeps what it is sent: the revisions' files, by
-    /// number, and the projects. With `hang_up` it does the next upload or
-    /// create and then drops the connection without answering.
+    /// number, and the projects. With `hang_ups` it does the next upload or
+    /// create and then drops that many answers: the first try's and, at 2,
+    /// the client's own retry under the same `Idempotency-Key`, which it
+    /// answers as LEFA does, with the first answer and not a second upload.
     #[derive(Default)]
     struct Kept {
         revisions: Vec<(u32, Vec<u8>)>,
         projects: Vec<serde_json::Value>,
-        hang_up: bool,
+        hang_ups: u32,
+        answered: std::collections::HashMap<String, Reply>,
+    }
+
+    impl Kept {
+        /// Remember `reply` for the request's key, then lose it if a hang-up is due.
+        fn answer(&mut self, r: &Request, reply: Reply) -> Reply {
+            if let Some(k) = r.header("idempotency-key") {
+                self.answered.insert(k.to_owned(), reply.clone());
+            }
+            self.lose().unwrap_or(reply)
+        }
+
+        fn lose(&mut self) -> Option<Reply> {
+            (self.hang_ups > 0).then(|| {
+                self.hang_ups -= 1;
+                Reply::hang_up()
+            })
+        }
     }
 
     fn keeping(kept: Arc<Mutex<Kept>>) -> Mock {
         Mock::start(move |r| {
             let mut s = kept.lock().unwrap();
+            if let Some(first) = r.header("idempotency-key").and_then(|k| s.answered.get(k).cloned()) {
+                return s.lose().unwrap_or_else(|| first.with_header("Idempotent-Replayed", "true"));
+            }
             let path = r.target.split('?').next().unwrap_or_default().to_owned();
             let latest = s.revisions.iter().map(|(n, _)| *n).max().unwrap_or(0);
             match (r.method.as_str(), path.as_str()) {
@@ -1306,10 +1329,7 @@ mod tests {
                     let n = s.projects.len() + 1;
                     let project = json!({ "id": format!("p{n}"), "title": r.json()["title"], "status": "draft", "createdAt": iso(now()) });
                     s.projects.push(project.clone());
-                    if std::mem::take(&mut s.hang_up) {
-                        return Reply::hang_up();
-                    }
-                    Reply::json(201, json!({ "project": project }))
+                    s.answer(r, Reply::json(201, json!({ "project": project })))
                 }
                 ("GET", "/api/litor/v1/projects") => Reply::json(200, json!({ "projects": s.projects })),
                 ("POST", _) => {
@@ -1319,10 +1339,7 @@ mod tests {
                         return Reply::json(409, json!({ "error": "newer", "conflict": { "latest": revision(latest, "ready") } }));
                     }
                     s.revisions.push((latest + 1, field(&form, "file").unwrap().body.clone()));
-                    if std::mem::take(&mut s.hang_up) {
-                        return Reply::hang_up();
-                    }
-                    Reply::json(202, json!({ "revision": { "id": format!("r{}", latest + 1), "number": latest + 1, "status": "uploaded" } }))
+                    s.answer(r, Reply::json(202, json!({ "revision": { "id": format!("r{}", latest + 1), "number": latest + 1, "status": "uploaded" } })))
                 }
                 ("GET", p) if p.ends_with("/source") => {
                     let n: u32 = p.rsplit('/').nth(1).unwrap().parse().unwrap();
@@ -1359,8 +1376,17 @@ mod tests {
         (run, end)
     }
 
+    /// The POSTs LEFA acted on: a retry under the same key is the same one.
+    fn posts(mock: &Mock) -> Vec<Request> {
+        let mut seen = std::collections::HashSet::new();
+        mock.requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.header("idempotency-key").is_none_or(|k| seen.insert(k.to_owned())))
+            .collect()
+    }
+
     fn uploads(mock: &Mock) -> usize {
-        mock.requests().iter().filter(|r| r.method == "POST").count()
+        posts(mock).len()
     }
 
     /// LEFA has revisions 1 to `n` of someone else's model.
@@ -1371,7 +1397,7 @@ mod tests {
 
     #[test]
     fn a_first_sync_whose_answer_was_lost_is_found_not_uploaded_twice() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..Kept::default() }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let text = sample_text(None);
@@ -1395,8 +1421,24 @@ mod tests {
     }
 
     #[test]
+    fn one_lost_answer_is_taken_from_the_retry_under_the_same_key() {
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 1, ..with_revisions(5) }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+
+        let (_, end) = sync_once(plan(path, Some(5), false), &client);
+        assert!(matches!(end, SyncEnd::Ready { number: 6, .. }), "{end:?}");
+        let sent: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "POST").collect();
+        assert_eq!(sent.len(), 2, "the try, then the retry");
+        assert_eq!(sent[0].header("idempotency-key"), sent[1].header("idempotency-key"));
+        assert_eq!(kept.lock().unwrap().revisions.len(), 6, "one upload stored");
+    }
+
+    #[test]
     fn a_later_sync_whose_answer_was_lost_is_found_with_no_conflict() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1415,7 +1457,7 @@ mod tests {
     fn a_409_against_our_own_lost_upload_is_the_sync_done() {
         // The answer to v6 was lost, and nothing here remembers it (the app
         // was closed since): the retry is refused against v6, which is ours.
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1433,7 +1475,7 @@ mod tests {
 
     #[test]
     fn after_a_lost_upload_and_an_edit_the_next_goes_on_top_of_it() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1449,14 +1491,14 @@ mod tests {
         let SyncEnd::Ready { number, taken, .. } = end else { panic!("{end:?}") };
         assert_eq!(number, 7);
         assert_eq!(taken.hash, content_hash(&edited));
-        let posts: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "POST").collect();
+        let posts = posts(&mock);
         assert_eq!(posts.len(), 2);
         assert_eq!(field(&posts[1].form(), "base").unwrap().text(), "6", "on top of the lost v6, so no conflict");
     }
 
     #[test]
     fn a_create_whose_answer_was_lost_is_found_not_made_twice() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..Kept::default() }));
         let mock = keeping(kept.clone());
         let client = mock.client(Some("lefa_t"));
         let attempt = CreateAttempt { title: "Gao Icarus".into(), at: now(), known: Vec::new() };

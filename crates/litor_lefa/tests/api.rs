@@ -77,20 +77,88 @@ fn revoking_the_token_is_a_delete_with_no_answer() {
 fn the_exchange_sends_the_code_and_no_bearer() {
     let mock = Mock::start(|_| Reply::json(200, json!({ "token": "lefa_new" })));
     // Even a client holding a token leaves it off this one.
-    let token = mock.client(Some(TOKEN)).exchange("one-time-code").unwrap();
+    let token = mock.client(Some(TOKEN)).exchange("one-time-code", "the-verifier").unwrap();
     assert_eq!(token, "lefa_new");
     let r = mock.only();
     assert_eq!((r.method.as_str(), r.target.as_str()), ("POST", "/api/litor/v1/connect/exchange"));
     assert_eq!(r.header("authorization"), None);
     assert_eq!(r.header("content-type"), Some("application/json"));
-    assert_eq!(r.json(), json!({ "code": "one-time-code" }));
+    assert_eq!(r.json(), json!({ "code": "one-time-code", "code_verifier": "the-verifier" }));
+    assert_eq!(r.header("idempotency-key"), None, "no token, no key");
 }
 
 #[test]
 fn a_used_code_is_a_400_with_the_servers_sentence() {
     let mock = Mock::start(|_| Reply::error(400, "That code has expired."));
-    let e = mock.client(None).exchange("old").unwrap_err();
+    let e = mock.client(None).exchange("old", "the-verifier").unwrap_err();
     assert_eq!(e, LefaError::Server { status: 400, message: "That code has expired.".into() });
+}
+
+// ---------------------------------------------------------------------------
+// Idempotency-Key
+// ---------------------------------------------------------------------------
+
+#[test]
+fn writes_carry_an_idempotency_key_and_reads_do_not() {
+    let mock = Mock::start(|r| match r.method.as_str() {
+        "POST" => Reply::json(201, json!({ "project": project_json("A") })),
+        _ => Reply::json(200, json!({ "projects": [] })),
+    });
+    let client = mock.client(Some(TOKEN));
+    client.create_project("A").unwrap();
+    client.create_project("A").unwrap();
+    client.projects().unwrap();
+    let r = mock.requests();
+    let (a, b) = (r[0].header("idempotency-key").unwrap(), r[1].header("idempotency-key").unwrap());
+    assert!(a.len() >= 16 && a != b, "a fresh key per call: {a} {b}");
+    assert_eq!(r[2].header("idempotency-key"), None);
+}
+
+#[test]
+fn a_lost_answer_is_asked_for_again_under_the_same_key() {
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = n.clone();
+    let mock = Mock::start(move |_| match seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Reply::hang_up(),
+        _ => Reply::json(201, json!({ "project": project_json("Once") })).with_header("Idempotent-Replayed", "true"),
+    });
+    let project = mock.client(Some(TOKEN)).create_project("Once").unwrap();
+    assert_eq!(project.title, "Once");
+    let r = mock.requests();
+    assert_eq!(r.len(), 2);
+    assert_eq!(r[0].header("idempotency-key"), r[1].header("idempotency-key"));
+}
+
+#[test]
+fn a_retry_that_finds_the_first_still_running_keeps_the_outcome_unknown() {
+    let n = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = n.clone();
+    let mock = Mock::start(move |_| match seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+        0 => Reply::hang_up(),
+        _ => Reply::error(409, "A request with this Idempotency-Key is still running. Try again in a moment."),
+    });
+    let e = mock.client(Some(TOKEN)).create_project("Slow").unwrap_err();
+    assert!(e.outcome_unknown(), "{e:?}");
+    assert_eq!(mock.requests().len(), 2);
+}
+
+#[test]
+fn a_server_that_cannot_be_reached_is_not_tried_twice() {
+    let started = std::time::Instant::now();
+    let e = Client::new(format!("http://127.0.0.1:{}", common::closed_port()), Some(TOKEN.into())).create_project("A").unwrap_err();
+    assert!(e.is_offline(), "{e:?}");
+    // Windows itself takes about 2 s to give up on a closed port, so the clock only says something elsewhere.
+    if !cfg!(windows) {
+        assert!(started.elapsed() < std::time::Duration::from_millis(900), "no pause for a retry");
+    }
+}
+
+#[test]
+fn an_answer_that_says_what_happened_is_not_sent_again() {
+    let mock = Mock::start(|_| Reply::error(400, "Give the project a title."));
+    let e = mock.client(Some(TOKEN)).create_project("").unwrap_err();
+    assert_eq!(e, LefaError::Server { status: 400, message: "Give the project a title.".into() });
+    assert_eq!(mock.requests().len(), 1);
 }
 
 // ---------------------------------------------------------------------------

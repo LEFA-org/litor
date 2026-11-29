@@ -17,6 +17,9 @@ serde_json.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # The sign-in `state`: unguessable, from the OS. Already in the tree.
 getrandom = "0.3"
+# PKCE: the sign-in's code_challenge is the SHA-256 of its verifier. Already in
+# the tree through litor_pack.
+sha2 = "0.10"
 
 # The OS keychain where there is one worth trusting with no extra service:
 # Keychain on the Mac, Credential Manager on Windows. Elsewhere tokens go to a

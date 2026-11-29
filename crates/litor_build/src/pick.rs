@@ -162,6 +162,11 @@ pub fn pick_exact(
 /// expects to click the frame, and a pick that returns the shell and is then
 /// thrown away returns nothing at all. The test runs before any box work, so
 /// what is not shown costs nothing to skip.
+///
+/// This tests every part in the model, which is right for a model looked at
+/// once — a posed copy, say. The workspace's own model is picked every frame
+/// the cursor moves, and [`crate::Workspace::pick_exact_where`] keeps a
+/// [`PickTree`] over it to find the same answer without the scan.
 pub fn pick_exact_where(
     model: &Model,
     extent_of: impl Fn(PartId) -> Extent,
@@ -169,61 +174,101 @@ pub fn pick_exact_where(
     ray: &Ray,
     allow: impl Fn(&PartInstance) -> bool,
 ) -> Option<Hit> {
-    // The box a part is narrowed by is the mesh's own, not its footprint. A
-    // part's *footprint* is not what it occupies — a brick's studs stand above
-    // it, and "Brick 2 x 4 with Studs on Side" is two studs deep by name and
-    // wider than that in fact — so narrowing on the footprint would throw away
-    // hits on exactly those overhangs.
-    //
-    // Meshes are fetched once per distinct part rather than once per instance:
-    // a pick runs over thousands of instances of a couple of hundred parts, and
-    // the catalog takes a lock to hand one over.
-    // Everything per-*part* is worked out once and reused across that part's
-    // instances. A model has thousands of instances of a couple of hundred
-    // parts, and both `extent_of` and `mesh_of` reach into the catalog, which
-    // takes a lock — calling them per instance is what made picking cost
-    // milliseconds rather than microseconds.
-    let mut shapes: std::collections::HashMap<PartId, (Extent, bool, Vec3, Vec3)> =
-        std::collections::HashMap::new();
+    let parts = model.as_slice();
+    exact_among(parts, 0..parts.len(), &extent_of, &mesh_of, ray, &allow)
+}
 
-    let mut candidates: Vec<(f32, &PartInstance, Extent, Face, bool)> = Vec::new();
-    for inst in model.iter() {
+/// What picking needs to know of a part, the same for all its instances.
+///
+/// The box a part is narrowed by is the mesh's own, not its footprint. A
+/// part's *footprint* is not what it occupies — a brick's studs stand above
+/// it, and "Brick 2 x 4 with Studs on Side" is two studs deep by name and
+/// wider than that in fact — so narrowing on the footprint would throw away
+/// hits on exactly those overhangs.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    extent: Extent,
+    has_mesh: bool,
+    lo: Vec3,
+    hi: Vec3,
+}
+
+/// Everything per-*part* is worked out once and reused across that part's
+/// instances. A model has thousands of instances of a couple of hundred
+/// parts, and both `extent_of` and `mesh_of` reach into the catalog, which
+/// takes a lock — calling them per instance is what made picking cost
+/// milliseconds rather than microseconds.
+fn shape_of(
+    shapes: &mut std::collections::HashMap<PartId, Shape>,
+    extent_of: &impl Fn(PartId) -> Extent,
+    mesh_of: &impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+    part: PartId,
+) -> Shape {
+    *shapes.entry(part).or_insert_with(|| {
+        let extent = extent_of(part);
+        match mesh_of(part) {
+            Some(mesh) => {
+                let (lo, hi) = litor_parts::Mesh::bounds(&mesh);
+                Shape { extent, has_mesh: true, lo: Vec3::from(lo), hi: Vec3::from(hi) }
+            }
+            None => {
+                let (lo, hi) = (extent.local_min(), extent.local_max());
+                Shape {
+                    extent,
+                    has_mesh: false,
+                    lo: Vec3::new(lo.x as f32, lo.y as f32, lo.z as f32),
+                    hi: Vec3::new(hi.x as f32, hi.y as f32, hi.z as f32),
+                }
+            }
+        }
+    })
+}
+
+/// The world box of a part's own box, where it stands: eight corners through
+/// its transform.
+fn world_box(matrix: &glam::Mat4, lo: Vec3, hi: Vec3) -> (Vec3, Vec3) {
+    let (mut world_lo, mut world_hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for i in 0..8 {
+        let corner = Vec3::new(
+            if i & 1 == 0 { lo.x } else { hi.x },
+            if i & 2 == 0 { lo.y } else { hi.y },
+            if i & 4 == 0 { lo.z } else { hi.z },
+        );
+        let p = matrix.transform_point3(corner);
+        world_lo = world_lo.min(p);
+        world_hi = world_hi.max(p);
+    }
+    (world_lo, world_hi)
+}
+
+/// The exact pick among `positions` of `parts`, visited in increasing order.
+///
+/// The one implementation behind both the scan and the tree, so the two can
+/// only differ in which parts they visit — and the tree visits every part a
+/// ray could touch.
+fn exact_among(
+    parts: &[PartInstance],
+    positions: impl IntoIterator<Item = usize>,
+    extent_of: &impl Fn(PartId) -> Extent,
+    mesh_of: &impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+    ray: &Ray,
+    allow: &impl Fn(&PartInstance) -> bool,
+) -> Option<Hit> {
+    let mut shapes: std::collections::HashMap<PartId, Shape> = std::collections::HashMap::new();
+
+    // (entry, position in the model, the part, its extent, the face, whether it has a mesh)
+    let mut candidates: Vec<(f32, usize, &PartInstance, Extent, Face, bool)> = Vec::new();
+    for at in positions {
+        let inst = &parts[at];
         if !allow(inst) {
             continue;
         }
-        let (extent, has_mesh, lo, hi) = *shapes.entry(inst.part).or_insert_with(|| {
-            let extent = extent_of(inst.part);
-            match mesh_of(inst.part) {
-                Some(mesh) => {
-                    let (lo, hi) = litor_parts::Mesh::bounds(&mesh);
-                    (extent, true, Vec3::from(lo), Vec3::from(hi))
-                }
-                None => {
-                    let (lo, hi) = (extent.local_min(), extent.local_max());
-                    (
-                        extent,
-                        false,
-                        Vec3::new(lo.x as f32, lo.y as f32, lo.z as f32),
-                        Vec3::new(hi.x as f32, hi.y as f32, hi.z as f32),
-                    )
-                }
-            }
-        });
+        let Shape { extent, has_mesh, lo, hi } = shape_of(&mut shapes, extent_of, mesh_of, inst.part);
 
         let matrix = glam::Mat4::from_cols_array(&inst.model_matrix(extent));
         // Cheap reject first: the world box of those corners costs eight point
         // transforms, where the exact test below costs a matrix inverse.
-        let (mut world_lo, mut world_hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-        for i in 0..8 {
-            let corner = Vec3::new(
-                if i & 1 == 0 { lo.x } else { hi.x },
-                if i & 2 == 0 { lo.y } else { hi.y },
-                if i & 4 == 0 { lo.z } else { hi.z },
-            );
-            let p = matrix.transform_point3(corner);
-            world_lo = world_lo.min(p);
-            world_hi = world_hi.max(p);
-        }
+        let (world_lo, world_hi) = world_box(&matrix, lo, hi);
         if ray_aabb(ray, world_lo, world_hi).is_none() {
             continue;
         }
@@ -236,13 +281,17 @@ pub fn pick_exact_where(
         let Some((t, face)) = ray_aabb(&local, lo, hi) else { continue };
         if t >= 0.0 {
             let world_normal = matrix.transform_vector3(face.normal());
-            candidates.push((t, inst, extent, Face::nearest_to(world_normal), has_mesh));
+            candidates.push((t, at, inst, extent, Face::nearest_to(world_normal), has_mesh));
         }
     }
-    candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    // Nearest first, and between two at the same distance the one earlier in
+    // the model — whichever order they were found in.
+    candidates.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1))
+    });
 
     let mut best: Option<Hit> = None;
-    for (box_t, inst, extent, box_face, has_mesh) in candidates {
+    for (box_t, _, inst, extent, box_face, has_mesh) in candidates {
         // Every remaining candidate's box is further away than the surface
         // already found, so nothing left can be in front of it. This is what
         // keeps an ordinary click to one part's triangles.
@@ -282,8 +331,20 @@ pub fn pick_exact_where(
 /// stacks onto, and a box has faces where a mesh has ten thousand triangles
 /// that happen to face upward.
 pub fn pick(model: &Model, extent_of: impl Fn(PartId) -> Extent, ray: &Ray) -> Option<Hit> {
+    let parts = model.as_slice();
+    boxed_among(parts, 0..parts.len(), &extent_of, ray)
+}
+
+/// The box pick among `positions` of `parts`, visited in increasing order.
+fn boxed_among(
+    parts: &[PartInstance],
+    positions: impl IntoIterator<Item = usize>,
+    extent_of: &impl Fn(PartId) -> Extent,
+    ray: &Ray,
+) -> Option<Hit> {
     let mut best: Option<Hit> = None;
-    for inst in model.iter() {
+    for at in positions {
+        let inst = &parts[at];
         let extent = extent_of(inst.part);
         // The world box is the broad phase and nothing more: cheap, and it can
         // only ever be larger than the part, so a miss here is a real miss.
@@ -300,6 +361,253 @@ pub fn pick(model: &Model, extent_of: impl Fn(PartId) -> Extent, ray: &Ray) -> O
         }
     }
     best
+}
+
+/// A bounding volume hierarchy over a model's parts, so a pick looks at the
+/// parts near the ray instead of all of them.
+///
+/// The cursor is picked against every frame it moves. A scan of the model
+/// costs eight point transforms per part before anything is known, which is
+/// nothing at two thousand parts and most of a frame at fifty thousand. The
+/// tree answers which parts' boxes the ray passes through, and the same tests
+/// as the scan then run on just those — so it finds what the scan finds, and
+/// only the cost differs.
+///
+/// Each part's box in the tree holds both boxes picking tests it by: its
+/// mesh's box where it stands ([`pick_exact`]) and its footprint's
+/// ([`pick`]). A node's box holds its children's, and a ray that misses a
+/// box misses everything inside it, so nothing the scan would have tested is
+/// left out.
+///
+/// It remembers parts by their place in the model. A part moved or added
+/// since it was built is tested on its own until there are enough of those
+/// to build again; a part removed moves the ones after it, so that builds
+/// again at once. See [`PickCache`].
+#[derive(Debug, Clone, Default)]
+pub struct PickTree {
+    nodes: Vec<TreeNode>,
+    /// Positions in the model, leaf by leaf.
+    order: Vec<u32>,
+    /// How many parts the model had.
+    len: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TreeNode {
+    lo: Vec3,
+    hi: Vec3,
+    /// A leaf's first entry in `order`, or an inner node's first child; the
+    /// second child follows it.
+    first: u32,
+    /// Entries in a leaf; 0 for an inner node.
+    count: u32,
+}
+
+/// How many parts a leaf holds: few enough that testing them all is less
+/// than descending further.
+const LEAF: usize = 4;
+
+impl PickTree {
+    /// Build over every part of `model`.
+    pub fn build(
+        model: &Model,
+        extent_of: impl Fn(PartId) -> Extent,
+        mesh_of: impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+    ) -> Self {
+        let parts = model.as_slice();
+        let mut shapes = std::collections::HashMap::new();
+        let boxes: Vec<(Vec3, Vec3)> =
+            parts.iter().map(|inst| tree_box(inst, shape_of(&mut shapes, &extent_of, &mesh_of, inst.part))).collect();
+        let centres: Vec<Vec3> = boxes.iter().map(|(lo, hi)| (*lo + *hi) * 0.5).collect();
+        let mut tree = Self { nodes: Vec::with_capacity(2 * parts.len() / LEAF + 1), order: (0..parts.len() as u32).collect(), len: parts.len() };
+        if !parts.is_empty() {
+            tree.nodes.push(TreeNode { lo: Vec3::ZERO, hi: Vec3::ZERO, first: 0, count: 0 });
+            tree.fill(0, 0, parts.len(), &boxes, &centres);
+        }
+        tree
+    }
+
+    /// How many parts it was built over.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn fill(&mut self, node: usize, start: usize, end: usize, boxes: &[(Vec3, Vec3)], centres: &[Vec3]) {
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        let (mut c_lo, mut c_hi) = (lo, hi);
+        for &at in &self.order[start..end] {
+            let (b_lo, b_hi) = boxes[at as usize];
+            lo = lo.min(b_lo);
+            hi = hi.max(b_hi);
+            c_lo = c_lo.min(centres[at as usize]);
+            c_hi = c_hi.max(centres[at as usize]);
+        }
+        if end - start <= LEAF {
+            self.nodes[node] = TreeNode { lo, hi, first: start as u32, count: (end - start) as u32 };
+            return;
+        }
+        // Halve along the longest side of the centres: a median split, which
+        // keeps the tree balanced however the parts are spread.
+        let spread = c_hi - c_lo;
+        let axis = if spread.x >= spread.y && spread.x >= spread.z { 0 } else if spread.y >= spread.z { 1 } else { 2 };
+        let mid = start + (end - start) / 2;
+        self.order[start..end].select_nth_unstable_by(mid - start, |a, b| {
+            centres[*a as usize][axis].total_cmp(&centres[*b as usize][axis])
+        });
+        let first = self.nodes.len();
+        self.nodes[node] = TreeNode { lo, hi, first: first as u32, count: 0 };
+        let blank = TreeNode { lo: Vec3::ZERO, hi: Vec3::ZERO, first: 0, count: 0 };
+        self.nodes.extend([blank, blank]);
+        self.fill(first, start, mid, boxes, centres);
+        self.fill(first + 1, mid, end, boxes, centres);
+    }
+
+    /// The positions of every part whose box the ray passes through.
+    fn along(&self, ray: &Ray, out: &mut Vec<usize>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = vec![0usize];
+        while let Some(at) = stack.pop() {
+            let node = self.nodes[at];
+            if ray_aabb(ray, node.lo, node.hi).is_none() {
+                continue;
+            }
+            if node.count > 0 {
+                let leaf = &self.order[node.first as usize..(node.first + node.count) as usize];
+                out.extend(leaf.iter().map(|p| *p as usize));
+            } else {
+                stack.extend([node.first as usize, node.first as usize + 1]);
+            }
+        }
+    }
+}
+
+/// The box a part has in the tree: both boxes picking tests it by, joined.
+///
+/// Worked out by the same arithmetic the tests use, so it holds what they
+/// test exactly rather than nearly.
+fn tree_box(inst: &PartInstance, shape: Shape) -> (Vec3, Vec3) {
+    let matrix = glam::Mat4::from_cols_array(&inst.model_matrix(shape.extent));
+    let (lo, hi) = world_box(&matrix, shape.lo, shape.hi);
+    let footprint = inst.aabb(shape.extent);
+    (lo.min(Vec3::from(footprint.min)), hi.max(Vec3::from(footprint.max)))
+}
+
+/// A [`PickTree`] kept in step with a model that is being edited.
+///
+/// The workspace tells it which parts an edit touched; it does not rebuild
+/// on every edit, because a drag edits every frame and the tree costs more to
+/// build than a scan does to run. A part moved or added is set aside and
+/// tested on its own; past [`PickCache::REBUILD_AFTER`] of those — or a
+/// sixteenth of the model — the tree is built again on the next pick.
+#[derive(Debug, Default)]
+pub struct PickCache {
+    tree: Option<PickTree>,
+    /// Parts moved or added since the tree was built, not yet found in the
+    /// model.
+    touched: std::collections::HashSet<PartInstanceId>,
+    /// Where those are in the model, once found.
+    loose: Vec<usize>,
+    /// Positions whose box in the tree is out of date.
+    stale: Vec<bool>,
+    /// A part was removed: every position after it has moved.
+    shifted: bool,
+}
+
+impl PickCache {
+    /// Parts set aside before the tree is built again, at least.
+    pub const REBUILD_AFTER: usize = 64;
+
+    /// A part was moved, added or changed.
+    pub fn touch(&mut self, id: PartInstanceId) {
+        self.touched.insert(id);
+    }
+
+    /// A part was removed.
+    pub fn removed(&mut self) {
+        self.shifted = true;
+    }
+
+    /// The model was replaced.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the next pick will build the tree.
+    pub fn needs_build(&self, model: &Model) -> bool {
+        self.tree.as_ref().is_none_or(|t| t.len() > model.len())
+            || self.shifted
+            || self.touched.len() + self.loose.len() > Self::REBUILD_AFTER.max(model.len() / 16)
+    }
+
+    /// The parts a ray could touch, in model order: what the tree finds,
+    /// less what it holds out of date, and everything set aside.
+    fn along(
+        &mut self,
+        model: &Model,
+        extent_of: &impl Fn(PartId) -> Extent,
+        mesh_of: &impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+        ray: &Ray,
+    ) -> Vec<usize> {
+        if self.needs_build(model) {
+            *self = Self { tree: Some(PickTree::build(model, extent_of, mesh_of)), ..Self::default() };
+            self.stale = vec![false; model.len()];
+        }
+        let tree = self.tree.as_ref().expect("built above");
+        if !self.touched.is_empty() {
+            // One pass to find where they are; every pick after this one
+            // until the next edit reuses it.
+            for (at, inst) in model.iter().enumerate() {
+                if self.touched.contains(&inst.id) {
+                    if let Some(s) = self.stale.get_mut(at) {
+                        *s = true;
+                    }
+                    if !self.loose.contains(&at) {
+                        self.loose.push(at);
+                    }
+                }
+            }
+            self.touched.clear();
+        }
+        let mut out = Vec::new();
+        tree.along(ray, &mut out);
+        out.retain(|at| !self.stale.get(*at).copied().unwrap_or(true));
+        out.extend(self.loose.iter().copied().filter(|at| *at < model.len()));
+        // Parts added since the build are at the end, and were touched.
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// [`pick_exact_where`], through the tree.
+    pub fn pick_exact_where(
+        &mut self,
+        model: &Model,
+        extent_of: impl Fn(PartId) -> Extent,
+        mesh_of: impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+        ray: &Ray,
+        allow: impl Fn(&PartInstance) -> bool,
+    ) -> Option<Hit> {
+        let positions = self.along(model, &extent_of, &mesh_of, ray);
+        exact_among(model.as_slice(), positions, &extent_of, &mesh_of, ray, &allow)
+    }
+
+    /// [`pick`], through the tree.
+    pub fn pick(
+        &mut self,
+        model: &Model,
+        extent_of: impl Fn(PartId) -> Extent,
+        mesh_of: impl Fn(PartId) -> Option<std::sync::Arc<litor_parts::Mesh>>,
+        ray: &Ray,
+    ) -> Option<Hit> {
+        let positions = self.along(model, &extent_of, &mesh_of, ray);
+        boxed_among(model.as_slice(), positions, &extent_of, ray)
+    }
 }
 
 /// Where the ray meets the ground plane (Y = 0).
@@ -334,8 +642,20 @@ pub fn resolve_placement(
     part: PartId,
     orient: Orientation,
 ) -> Option<Placement> {
-    let hit = pick(model, extent_of, ray);
+    placement_on(model, occ, extent_of, ray, pick(model, extent_of, ray), part, orient)
+}
 
+/// The same, given what the ray hits — [`pick`] here, the workspace's tree in
+/// [`crate::Workspace::resolve_placement`].
+pub(crate) fn placement_on(
+    model: &Model,
+    occ: &Occupancy,
+    extent_of: impl Fn(PartId) -> Extent + Copy,
+    ray: &Ray,
+    hit: Option<Hit>,
+    part: PartId,
+    orient: Orientation,
+) -> Option<Placement> {
     let (point, base_y) = match hit {
         Some(h) if h.face == Face::Top => {
             let inst = model.get(h.id)?;
@@ -617,5 +937,92 @@ mod tests {
         let ray = camera_ray((proj * view).inverse(), 0.0, 0.0);
         assert!(ray.dir.z < 0.0, "should look toward the origin");
         assert!((ray.dir.length() - 1.0).abs() < 1e-4);
+    }
+
+    /// Rays from all around a box, aimed at random points inside it.
+    fn random_rays(lo: Vec3, hi: Vec3, n: usize, mut seed: u64) -> Vec<Ray> {
+        let mut unit = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f32 / (1u64 << 53) as f32
+        };
+        (0..n)
+            .map(|_| {
+                let target = lo + (hi - lo) * Vec3::new(unit(), unit(), unit());
+                let from = Vec3::new(unit() - 0.5, unit() - 0.25, unit() - 0.5).normalize_or(Vec3::Y);
+                let origin = target + from * (hi - lo).length() * 1.5;
+                Ray { origin, dir: (target - origin).normalize() }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_tree_finds_what_the_scan_finds_as_the_model_is_edited() {
+        // A loose heap of bricks, some turned off the lattice, picked by box
+        // and by a mesh that fills a band of each box — then moved, added
+        // to and taken from, the way a session goes, with the tree told.
+        let mut m = Model::new();
+        for i in 0..300i32 {
+            let id = m.allocate_id();
+            let mut inst = PartInstance::on_grid(
+                id,
+                PartId(0),
+                4,
+                Pos::from_cells((i * 7) % 40, (i * 3) % 18, (i * 11) % 30),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            );
+            if i % 5 == 0 {
+                let (s, c) = (0.4 + i as f32 * 0.1).sin_cos();
+                let at = inst.transform().translation();
+                inst.placement = litor_model::Placement::Free(litor_model::Transform {
+                    cols: [[c, 0.0, -s], [0.0, 1.0, 0.0], [s, 0.0, c], at.to_array()],
+                });
+            }
+            m.insert(inst);
+        }
+        let rays = random_rays(Vec3::new(-100.0, 0.0, -100.0), Vec3::new(900.0, 450.0, 700.0), 400, 0x1234_5678);
+        let mut cache = PickCache::default();
+        let mesh = |_| Some(narrow_band());
+        let agree = |cache: &mut PickCache, m: &Model, when: &str| {
+            let mut hits = 0;
+            for ray in &rays {
+                let scan = pick_exact(m, extent_of, mesh, ray);
+                let tree = cache.pick_exact_where(m, extent_of, mesh, ray, |_| true);
+                assert_eq!(tree, scan, "exact pick {when}");
+                assert_eq!(cache.pick(m, extent_of, mesh, ray), pick(m, extent_of, ray), "box pick {when}");
+                hits += usize::from(scan.is_some());
+            }
+            // The band is a sliver of each box, so most rays find nothing.
+            assert!(hits > 15, "the rays find the heap {when} ({hits})");
+        };
+        agree(&mut cache, &m, "when built");
+
+        // Moved: tested on their own, the tree left as it is.
+        let ids: Vec<PartInstanceId> = m.iter().map(|i| i.id).collect();
+        for id in ids.iter().step_by(37) {
+            let inst = m.get_mut(*id).unwrap();
+            if let litor_model::Placement::Grid { pos, orient } = inst.placement {
+                inst.placement = litor_model::Placement::Grid { pos: pos + Pos::new(40, 24, 0), orient };
+            }
+            cache.touch(*id);
+        }
+        assert!(!cache.needs_build(&m), "a few moves do not build the tree again");
+        agree(&mut cache, &m, "after moves");
+
+        // Added at the end.
+        for x in 0..3 {
+            let id = m.allocate_id();
+            m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::from_cells(x * 4, 20, 4), Orientation::IDENTITY, litor_model::StepId::FIRST));
+            cache.touch(id);
+        }
+        agree(&mut cache, &m, "after adding");
+
+        // Removed: everything after it moved up a place.
+        m.remove(ids[10]);
+        cache.removed();
+        assert!(cache.needs_build(&m));
+        agree(&mut cache, &m, "after a removal");
     }
 }

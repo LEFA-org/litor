@@ -5,6 +5,13 @@
 //! Casts a grid of rays through the shipped sample from a normal viewing angle
 //! and compares three answers: the world AABB (what picking used to do), the
 //! part's own box, and the part's triangles.
+//!
+//! `cargo run --release -p litor_build --example picking -- scale [counts...]`
+//!
+//! How long a pick takes as the model grows: the sample, and the sample
+//! repeated to ten and fifty thousand parts ([`litor_build::demo::tiled`]).
+//! The same rays are picked by a scan of every part and through the
+//! workspace's tree, and the two answers are checked to be the same.
 
 use glam::{Mat4, Vec3};
 use litor_build::pick::Ray;
@@ -63,6 +70,10 @@ fn main() {
     let catalog = sample.catalog.unwrap_or(catalog);
     let w = sample.workspace;
     println!("{}\n", sample.status);
+    if std::env::args().nth(1).as_deref() == Some("scale") {
+        scale(&catalog, w.model());
+        return;
+    }
 
     // A camera looking at the model from the front-right, as the app frames it.
     let mut lo = Vec3::splat(f32::INFINITY);
@@ -155,4 +166,97 @@ fn main() {
         100.0 * old_only as f32 / old_hits as f32
     );
     println!("  {:.2} ms per pick", start.elapsed().as_secs_f64() * 1000.0 / rays as f64);
+}
+
+/// Pick timings at the sample's size and repeated past it.
+fn scale(catalog: &litor_parts::Catalog, base: &litor_model::Model) {
+    let counts: Vec<usize> = {
+        let asked: Vec<usize> = std::env::args().skip(2).filter_map(|a| a.parse().ok()).collect();
+        if asked.is_empty() { vec![base.len(), 10_000, 50_000] } else { asked }
+    };
+    const N: i32 = 60;
+    println!(
+        "{:>7} {:>5} │ {:>10} {:>10} │ {:>10} {:>10} {:>10} │ {:>9} {:>9} │ {:>8}",
+        "parts", "hits", "scan p50", "scan p95", "tree p50", "tree p95", "build", "box scan", "box tree", "speed-up"
+    );
+    println!("{}", "─".repeat(110));
+    for count in counts {
+        let mut w = litor_build::Workspace::new();
+        w.load_model(catalog, litor_build::demo::tiled(base, catalog, count));
+        let extent_of = |p| catalog.size(p).extent();
+        let mesh_of = |p| Some(catalog.mesh(p));
+
+        // The whole model in view, as the app frames it on opening — the
+        // view where the most parts lie along any one ray.
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for inst in w.model().iter() {
+            let b = inst.aabb(catalog.size(inst.part).extent());
+            lo = lo.min(Vec3::from(b.min));
+            hi = hi.max(Vec3::from(b.max));
+        }
+        let target = (lo + hi) * 0.5;
+        let eye = target + Vec3::new(0.72, 0.42, 0.92).normalize() * (hi - lo).length();
+        let inv = (glam::camera::rh::proj::directx::perspective(0.7, 1.6, 4.0, 200_000.0)
+            * glam::camera::rh::view::look_at_mat4(eye, target, Vec3::Y))
+        .inverse();
+        let rays: Vec<Ray> = (0..N * N)
+            .map(|i| {
+                let (ix, iy) = (i % N, i / N);
+                litor_build::camera_ray(inv, (ix as f32 + 0.5) / N as f32 * 2.0 - 1.0, 1.0 - (iy as f32 + 0.5) / N as f32 * 2.0)
+            })
+            .collect();
+
+        // Building the tree is the first pick's cost, and every edit that
+        // outgrows what it sets aside.
+        let started = std::time::Instant::now();
+        let _ = w.pick_exact_where(catalog, &rays[0], |_| true);
+        let build = started.elapsed().as_secs_f64() * 1000.0;
+
+        let (mut scan, mut tree, mut box_scan, mut box_tree) = (Vec::new(), Vec::new(), 0.0, 0.0);
+        for ray in &rays {
+            let started = std::time::Instant::now();
+            let a = litor_build::pick::pick_exact(w.model(), extent_of, mesh_of, ray);
+            scan.push(started.elapsed().as_secs_f64() * 1000.0);
+            let started = std::time::Instant::now();
+            let b = w.pick_exact_where(catalog, ray, |_| true);
+            tree.push(started.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(a, b, "the tree and the scan disagree");
+            // A ray into empty sky is nearly free through the tree and says
+            // nothing about it; what matters is the cursor over the model.
+            if a.is_none() {
+                scan.pop();
+                tree.pop();
+            }
+
+            let started = std::time::Instant::now();
+            let a = litor_build::pick::pick(w.model(), extent_of, ray);
+            box_scan += started.elapsed().as_secs_f64() * 1000.0;
+            let started = std::time::Instant::now();
+            let b = w.pick_box(catalog, ray);
+            box_tree += started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(a, b, "the tree and the scan disagree on boxes");
+        }
+        let p = |v: &mut Vec<f64>, q: usize| {
+            v.sort_by(f64::total_cmp);
+            v[(v.len() * q / 100).min(v.len() - 1)]
+        };
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        let speedup = mean(&scan) / mean(&tree);
+        let (n, hit) = (rays.len() as f64, scan.len());
+        println!(
+            "{:>7} {:>5} │ {:>8.3}ms {:>8.3}ms │ {:>8.3}ms {:>8.3}ms {:>8.1}ms │ {:>7.3}ms {:>7.3}ms │ {:>7.0}x",
+            w.model().len(),
+            hit,
+            p(&mut scan, 50),
+            p(&mut scan, 95),
+            p(&mut tree, 50),
+            p(&mut tree, 95),
+            build,
+            box_scan / n,
+            box_tree / n,
+            speedup,
+        );
+    }
+    println!("\n{} rays per row through the whole model in view. Exact-pick columns are over the rays that", N * N);
+    println!("hit a part (the cursor over the model); box columns are means over every ray.");
 }

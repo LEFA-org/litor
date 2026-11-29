@@ -168,6 +168,10 @@ pub struct Workspace {
     /// The connections the builder locked, by the two parts' ids. A move
     /// that would carry one end and not the other is refused; see `lock.rs`.
     held: std::collections::BTreeSet<decisions::Pair>,
+    /// What picking looks through instead of the whole model; told about
+    /// every edit in [`Workspace::apply`]. Behind a lock because picking is
+    /// a question (`&self`) that keeps the tree up to date as it asks.
+    picking: std::sync::Mutex<pick::PickCache>,
 }
 
 /// How many edits the journal holds before it gives up and lets the next save
@@ -195,7 +199,59 @@ impl Workspace {
             building_into: None,
             allow_overlap: false,
             held: std::collections::BTreeSet::new(),
+            picking: Default::default(),
         }
+    }
+
+    /// The picking cache, started again if a pick panicked holding it.
+    fn picking(&self) -> std::sync::MutexGuard<'_, pick::PickCache> {
+        self.picking.lock().unwrap_or_else(|poisoned| {
+            let mut guard = poisoned.into_inner();
+            guard.reset();
+            guard
+        })
+    }
+
+    /// The same, for an edit. A poisoned lock stays poisoned, so the next
+    /// pick still starts the cache again.
+    fn picking_mut(&mut self) -> &mut pick::PickCache {
+        self.picking.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The part under the cursor, by its geometry: [`pick::pick_exact_where`]
+    /// over this workspace's model, through a [`pick::PickTree`] kept up to
+    /// date with it — the same answer, without testing every part.
+    pub fn pick_exact_where(
+        &self,
+        catalog: &Catalog,
+        ray: &pick::Ray,
+        allow: impl Fn(&PartInstance) -> bool,
+    ) -> Option<pick::Hit> {
+        self.picking().pick_exact_where(
+            &self.model,
+            |p| catalog.size(p).extent(),
+            |p| Some(catalog.mesh(p)),
+            ray,
+            allow,
+        )
+    }
+
+    /// The part a ray meets first, by box: [`pick::pick`], through the tree.
+    pub fn pick_box(&self, catalog: &Catalog, ray: &pick::Ray) -> Option<pick::Hit> {
+        self.picking().pick(&self.model, |p| catalog.size(p).extent(), |p| Some(catalog.mesh(p)), ray)
+    }
+
+    /// [`resolve_placement`] for this workspace, finding what the ray hits
+    /// through the tree.
+    pub fn resolve_placement(
+        &self,
+        catalog: &Catalog,
+        ray: &pick::Ray,
+        part: PartId,
+        orient: Orientation,
+    ) -> Option<Placement> {
+        let extent_of = |p| catalog.size(p).extent();
+        pick::placement_on(&self.model, &self.occ, extent_of, ray, self.pick_box(catalog, ray), part, orient)
     }
 
     pub fn model(&self) -> &Model {
@@ -248,7 +304,7 @@ impl Workspace {
         allow: litor_snap::Allowed,
     ) -> Option<SnapPlacement> {
         let extent_of = |p| catalog.size(p).extent();
-        let cursor = match pick::pick(&self.model, extent_of, ray) {
+        let cursor = match self.pick_box(catalog, ray) {
             Some(hit) => ray.origin + ray.dir * hit.t,
             None => pick::ground_hit(ray)?,
         };
@@ -1319,6 +1375,7 @@ impl Workspace {
         self.model.clear();
         self.occ.clear();
         self.sockets = litor_snap::Index::new();
+        self.picking_mut().reset();
         self.history.clear();
         self.journal.clear();
         self.revision += 1;
@@ -1327,6 +1384,7 @@ impl Workspace {
     /// Replace the model wholesale (used by project load). Clears history.
     pub fn load_model(&mut self, catalog: &Catalog, model: Model) {
         self.model = model;
+        self.picking_mut().reset();
         self.occ.clear();
         for inst in self.model.iter() {
             self.occ.insert(inst, catalog.size(inst.part).extent());
@@ -1375,14 +1433,17 @@ impl Workspace {
             Edit::Add(inst) => {
                 self.occ.insert(&inst, catalog.size(inst.part).extent());
                 connect::insert(&mut self.sockets, &inst, catalog);
+                self.picking_mut().touch(inst.id);
                 self.model.insert(inst);
             }
             Edit::Remove(inst) => {
                 self.occ.remove(&inst, catalog.size(inst.part).extent());
                 connect::remove(&mut self.sockets, inst.id);
+                self.picking_mut().removed();
                 self.model.remove(inst.id);
             }
             Edit::Transform { id, to, .. } => {
+                self.picking_mut().touch(id);
                 if let Some(inst) = self.model.get(id).cloned() {
                     let extent = catalog.size(inst.part).extent();
                     self.occ.remove(&inst, extent);

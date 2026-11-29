@@ -105,6 +105,7 @@ impl PartDef {
 }
 
 /// What a catalog entry knows before anything is loaded.
+#[derive(Clone)]
 struct Entry {
     designation: String,
     description: String,
@@ -113,6 +114,10 @@ struct Entry {
     declared: Option<(GridSize, bool)>,
     /// Present in procedural mode, where there is no library to read.
     builtin: Option<PartDef>,
+    /// A part a model may use and the browser does not offer: an obsolete
+    /// `~` number, a flexible hose's segment, a pre-coloured shortcut. See
+    /// `litor_ldraw::ScannedPart::is_listable`.
+    hidden: bool,
 }
 
 #[derive(Clone)]
@@ -130,8 +135,10 @@ struct Resolved {
 
 pub struct Catalog {
     entries: Vec<Entry>,
+    /// How many entries the browser offers: all but the hidden ones.
+    listed: usize,
     /// Which colours each part was made in, when the catalogue dump is there.
-    availability: Option<availability::Availability>,
+    availability: Option<Arc<availability::Availability>>,
     /// The category table, sorted by name. Entries hold indices into it.
     categories: Vec<CategoryInfo>,
     resolved: Mutex<HashMap<u16, Resolved>>,
@@ -144,6 +151,13 @@ pub struct Catalog {
 /// Intern a list of category names, returning the table and each part's index.
 /// Where a part goes when nothing classifies it.
 const UNSORTED: &str = "Unsorted";
+
+/// The category of that name, or Unsorted, or else the first: for a part
+/// that is not counted in any, but has to be in one.
+fn category_for(table: &[CategoryInfo], name: &str) -> CategoryId {
+    let at = table.iter().position(|c| c.name == name).or_else(|| table.iter().position(|c| c.name == UNSORTED));
+    CategoryId(at.unwrap_or(0) as u16)
+}
 
 fn intern_categories(names: &[String]) -> (Vec<CategoryInfo>, Vec<CategoryId>) {
     let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -189,7 +203,7 @@ impl Catalog {
             .collect();
         let (categories, ids) = intern_categories(&names);
 
-        let entries = parts
+        let entries: Vec<Entry> = parts
             .into_iter()
             .zip(ids)
             .map(|((mut def, _), category)| {
@@ -200,11 +214,13 @@ impl Catalog {
                     category,
                     declared: Some((def.size, def.has_top_studs)),
                     builtin: Some(def),
+                    hidden: false,
                 }
             })
             .collect();
 
         Self {
+            listed: entries.len(),
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
@@ -223,7 +239,17 @@ impl Catalog {
             return Self::new();
         };
 
-        let scanned = library.scan_parts();
+        // Every part, listable or not. The browser offers the listable ones;
+        // the rest are here so that a model naming one finds it — an obsolete
+        // number is still the part an older model was built with. Aliases are
+        // not: they are stubs pointing at the part they mean, and the importer
+        // follows them there (`find_redirecting`).
+        let (listed, unlisted): (Vec<_>, Vec<_>) = library
+            .scan_all_parts()
+            .into_iter()
+            .filter(|p| !p.description.starts_with('=') && !p.kind.as_deref().is_some_and(|k| k.contains("Alias")))
+            .partition(litor_ldraw::ScannedPart::is_listable);
+        let scanned = listed;
 
         // The official library defines the taxonomy; an extra library joins it
         // rather than extending it.
@@ -255,7 +281,7 @@ impl Catalog {
             .collect();
         let (categories, ids) = intern_categories(&names);
 
-        let entries = scanned
+        let mut entries: Vec<Entry> = scanned
             .into_iter()
             .zip(ids)
             .map(|(part, category)| Entry {
@@ -264,8 +290,26 @@ impl Catalog {
                 declared: parse_footprint(&part.description),
                 description: part.description,
                 builtin: None,
+                hidden: false,
             })
             .collect();
+        // After every listed part, so a listed part's id does not depend on
+        // what is unlisted; in a category that exists, uncounted, since the
+        // browser's counts are of what it shows.
+        for part in unlisted {
+            if entries.len() >= usize::from(u16::MAX) {
+                break;
+            }
+            let category = category_for(&categories, part.category_or_inferred());
+            entries.push(Entry {
+                designation: part.file.trim_end_matches(".dat").to_owned(),
+                category,
+                declared: parse_footprint(&part.description),
+                description: part.description,
+                builtin: None,
+                hidden: true,
+            });
+        }
 
         // A library without a readable LDConfig.ldr keeps the short built-in
         // list rather than showing an empty picker.
@@ -281,9 +325,11 @@ impl Catalog {
         // `availability`. Without it every colour stays on offer, which is
         // what this editor did before the dump existed.
         let availability = default_rebrickable_path()
-            .and_then(|dir| availability::Availability::load(&dir, &table));
+            .and_then(|dir| availability::Availability::load(&dir, &table))
+            .map(Arc::new);
 
         Self {
+            listed: entries.iter().filter(|e| !e.hidden).count(),
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
@@ -292,6 +338,75 @@ impl Catalog {
             palette,
             availability,
         }
+    }
+
+    /// This catalog with the parts a model carries added to the end: a
+    /// Studio archive's `CustomParts`, or a parts folder beside the file.
+    /// `files` are paths as such a folder lays them out, with their text;
+    /// see [`litor_ldraw::Library::with_files`].
+    ///
+    /// **Every part already here keeps its id**, which is what makes the
+    /// result safe to swap in under an open model: the new parts only come
+    /// after the old ones. A file naming a part the library already has
+    /// changes nothing — the library's part is the one used — and so does
+    /// anything but a part file.
+    ///
+    /// `None` when there is nothing to add to: the procedural catalog has no
+    /// library to resolve a part file's references against. Otherwise the
+    /// catalog and the designations it gained, which may be none.
+    pub fn with_parts(&self, files: &[(String, String)]) -> Option<(Self, Vec<String>)> {
+        let library = self.library.as_ref()?;
+        let (library, scanned) = library.with_files(files);
+
+        let mut entries = self.entries.clone();
+        let mut categories = self.categories.clone();
+        let mut added = Vec::new();
+        for part in scanned {
+            let designation = part.file.trim_end_matches(".dat").to_owned();
+            // A number the catalog already lists is already a part here.
+            if entries.len() >= usize::from(u16::MAX) || self.find(&designation).is_some() {
+                continue;
+            }
+            // Into a category that is already there, or Unsorted: the table is
+            // sorted, and a new name anywhere but the end would renumber it.
+            let wanted = part.category_or_inferred();
+            let at = match categories.iter().position(|c| c.name == wanted) {
+                Some(at) => at,
+                None => match categories.iter().position(|c| c.name == UNSORTED) {
+                    Some(at) => at,
+                    None => {
+                        categories.push(CategoryInfo { name: UNSORTED.to_owned(), parts: 0 });
+                        categories.len() - 1
+                    }
+                },
+            };
+            let hidden = !part.is_listable();
+            if !hidden {
+                categories[at].parts += 1;
+            }
+            entries.push(Entry {
+                designation: designation.clone(),
+                category: CategoryId(at as u16),
+                declared: parse_footprint(&part.description),
+                description: part.description,
+                builtin: None,
+                hidden,
+            });
+            added.push(designation);
+        }
+
+        let resolved = self.resolved.lock().expect("catalog not poisoned").clone();
+        let catalog = Self {
+            listed: entries.iter().filter(|e| !e.hidden).count(),
+            entries,
+            categories,
+            resolved: Mutex::new(resolved),
+            library: Some(library),
+            colors: self.colors.clone(),
+            palette: self.palette.clone(),
+            availability: self.availability.clone(),
+        };
+        Some((catalog, added))
     }
 
     /// Open against whatever library [`default_ldraw_path`] finds.
@@ -319,8 +434,10 @@ impl Catalog {
         SHARED.get_or_init(Self::with_default_ldraw)
     }
 
+    /// How many parts the catalog offers. Parts kept only for the models
+    /// that use them (see `Entry::hidden`) are not counted.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.listed
     }
 
     pub fn is_empty(&self) -> bool {
@@ -372,6 +489,7 @@ impl Catalog {
         self.entries
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.hidden)
             .map(|(i, e)| (PartId(i as u16), e.designation.as_str(), e.description.as_str()))
     }
 
@@ -1348,6 +1466,50 @@ mod tests {
             hits.iter().any(|id| c.description(*id).starts_with("Brick ")),
             "a plain brick should be near the top"
         );
+    }
+
+    #[test]
+    fn an_obsolete_part_is_found_for_a_model_and_not_offered_in_the_browser() {
+        // `~` parts are not ones to build with today, and the browser leaves
+        // them out. A model built before they were made obsolete names them
+        // anyway, and so does a flexible hose, which is made of segments.
+        let Some(c) = ldraw_catalog() else { return };
+        for designation in ["3660a", "6190", "754"] {
+            let id = c.find(designation).unwrap_or_else(|| panic!("{designation} is in the library"));
+            assert!(c.description(id).starts_with('~'), "{designation}");
+            assert!(c.browse().all(|(b, ..)| b != id), "{designation} is not offered");
+            assert!(!c.mesh(id).indices.is_empty(), "{designation} has its shape");
+        }
+        // And `3660`, moved to `3660a`, now lands on it.
+        assert_eq!(c.find_redirecting("3660"), c.find("3660a"));
+        let obsolete = c.find("6190");
+        assert!(!c.search("6190", None, 100).0.iter().any(|id| Some(*id) == obsolete), "nor does a search");
+    }
+
+    #[test]
+    fn parts_a_model_brings_join_the_catalog_and_nothing_moves() {
+        let Some(c) = ldraw_catalog() else { return };
+        let brick = c.find("3001").unwrap();
+        let files = vec![
+            ("parts/mypart.dat".to_owned(), "0 Brick 1 x 1 Mine\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s/mypart s01.dat\n".to_owned()),
+            ("parts/s/mypart s01.dat".to_owned(), "0 ~Mine Sub\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 3005.dat\n".to_owned()),
+            // The library's own number keeps the library's part.
+            ("parts/3001.dat".to_owned(), "0 Not a brick\n".to_owned()),
+            ("parts/textures/x.png".to_owned(), String::new()),
+        ];
+        let (more, added) = c.with_parts(&files).expect("a library to add to");
+        assert_eq!(added, vec!["mypart".to_owned()], "a part, not its subpart");
+        assert_eq!(more.find("3001"), Some(brick), "every id stays what it was");
+        assert_eq!(more.description(brick), c.description(brick));
+        let mine = more.find("mypart").unwrap();
+        assert!(mine.0 as usize >= c.entries.len(), "after everything that was there");
+        assert!(more.is_unofficial(mine));
+        assert_eq!(more.len(), c.len() + 1);
+        // Its geometry is the 1 x 1 brick it is made of, through its subpart.
+        let xs: Vec<f32> = more.mesh(mine).vertices.iter().map(|v| v.position[0]).collect();
+        let width = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+        assert!((width - 20.0).abs() < 0.5, "{width}");
+        assert!(c.find("mypart").is_none(), "the catalog it came from is unchanged");
     }
 
     #[test]

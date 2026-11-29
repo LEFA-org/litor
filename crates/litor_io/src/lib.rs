@@ -17,6 +17,7 @@
 //! [`ldr::from_ldr`].
 
 pub mod ldr;
+mod local;
 pub mod write;
 
 pub use ldr::{Imported, ImportedPart, from_ldr};
@@ -56,7 +57,15 @@ impl std::error::Error for Error {}
 /// the first is missing.
 const MODEL_ENTRIES: [&str; 3] = ["model.ldr", "modelv2.ldr", "model2.ldr"];
 
+/// Where a Studio archive keeps the parts its author made or imported,
+/// laid out like a library: `CustomParts/parts/…`, `CustomParts/p/…`.
+const CUSTOM_PARTS: &str = "customparts/";
+
 /// Read a Studio `.io` file.
+///
+/// Its custom parts come with it, in [`Imported::part_files`]: a part made
+/// in Studio's part designer is in no library anywhere, and without its file
+/// it can only ever be a marker.
 pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
     use std::io::Read;
 
@@ -67,6 +76,7 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
     // only its contents are locked — so a locked model is found and refused,
     // not missed.
     let mut locked = false;
+    let mut found = None;
     for name in MODEL_ENTRIES {
         let mut entry = match archive.by_name(name) {
             Ok(entry) => entry,
@@ -78,21 +88,56 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
         };
         let mut text = String::new();
         entry.read_to_string(&mut text).map_err(Error::Io)?;
-        let mut imported = from_ldr(&text);
-        imported.source = name.to_owned();
-        return Ok(imported);
+        found = Some((name, text));
+        break;
     }
-    Err(if locked { Error::Encrypted } else { Error::NoModel })
+    let Some((name, text)) = found else {
+        return Err(if locked { Error::Encrypted } else { Error::NoModel });
+    };
+    let mut imported = from_ldr(&text);
+    imported.source = name.to_owned();
+
+    for index in 0..archive.len() {
+        // A custom part that will not open is a part that stays missing,
+        // which the import already reports; it is no reason to refuse the
+        // model it is in.
+        let Ok(mut entry) = archive.by_index(index) else { continue };
+        let path = entry.name().replace('\\', "/");
+        let Some(rest) = path.get(CUSTOM_PARTS.len()..).filter(|_| {
+            path.get(..CUSTOM_PARTS.len()).is_some_and(|head| head.eq_ignore_ascii_case(CUSTOM_PARTS))
+        }) else {
+            continue;
+        };
+        let lower = rest.to_ascii_lowercase();
+        if entry.is_dir() || !(lower.ends_with(".dat") || lower.ends_with(".ldr")) {
+            continue;
+        }
+        let rest = rest.to_owned();
+        let mut bytes = Vec::new();
+        if entry.read_to_end(&mut bytes).is_ok() {
+            imported.part_files.push((rest, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+    Ok(imported)
 }
 
 /// Read a `.io` or `.ldr`/`.mpd` file from disk, by extension.
+///
+/// An LDraw model also takes the part files beside it that LDraw's own
+/// search would find: the model's folder, and `parts/` and `p/` in it. That
+/// is where a model's unofficial parts travel with it.
 pub fn read(path: &std::path::Path) -> Result<Imported, Error> {
     let bytes = std::fs::read(path).map_err(Error::Io)?;
     let is_io = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("io"));
     if is_io {
         return from_io(&bytes);
     }
-    Ok(from_ldr(&String::from_utf8_lossy(&bytes)))
+    let mut imported = from_ldr(&String::from_utf8_lossy(&bytes));
+    if let Some(dir) = path.parent() {
+        let beside = local::part_files(dir, &imported);
+        imported.part_files.extend(beside);
+    }
+    Ok(imported)
 }
 
 #[cfg(test)]
@@ -155,6 +200,29 @@ mod tests {
         let error = from_io(&bytes).expect_err("a locked model cannot be read");
         assert!(matches!(error, Error::Encrypted), "{error:?}");
         assert!(error.to_string().contains("password"), "{error}");
+    }
+
+    #[test]
+    fn a_studio_archive_brings_its_custom_parts() {
+        let bytes = archive(&[
+            ("model.ldr", "1 4 0 0 0 1 0 0 0 1 0 0 0 1 mine.dat\n"),
+            ("CustomParts/parts/mine.dat", "0 My Part\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\mine s01.dat\n"),
+            ("CustomParts/parts/s/mine s01.dat", "0 ~My Part Sub\n"),
+            ("CustomParts/p/myprim.dat", "0 Primitive\n"),
+            ("CustomParts/parts/textures/mine.png", "not a part"),
+            ("thumbnail.png", ""),
+        ]);
+        let imported = from_io(&bytes).expect("reads");
+        assert_eq!(imported.parts[0].designation, "mine");
+        let names: Vec<&str> = imported.part_files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, vec!["parts/mine.dat", "parts/s/mine s01.dat", "p/myprim.dat"], "part files only");
+        assert!(imported.part_files[0].1.starts_with("0 My Part"));
+    }
+
+    #[test]
+    fn an_archive_without_custom_parts_brings_none() {
+        let imported = from_io(&archive(&[("model.ldr", ONE_BRICK)])).expect("reads");
+        assert!(imported.part_files.is_empty());
     }
 
     #[test]

@@ -134,6 +134,9 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
             ));
         }
     };
+    // The parts the file carries itself, for the parts no library has.
+    let extended = import::catalog_for(catalog, &imported);
+    let catalog = extended.as_ref().map_or(catalog, |(c, _)| c);
     let mut workspace = Workspace::new();
     let report = import::into_workspace(&mut workspace, catalog, &imported);
     if report.placed == 0 {

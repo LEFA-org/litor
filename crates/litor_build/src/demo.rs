@@ -33,6 +33,10 @@ pub struct Sample {
     /// Parts the file names that no library on this machine has, and where
     /// they belong. See [`crate::import::MissingPart`].
     pub missing: Vec<crate::import::MissingPart>,
+    /// The catalog with the parts the file carries itself added, when it
+    /// carries any the catalog lacks. The workspace's ids are this catalog's,
+    /// so a caller swaps it in; every id the old one had means the same in it.
+    pub catalog: Option<Catalog>,
 }
 
 /// The sample file, if it can be found.
@@ -68,6 +72,8 @@ pub fn sample(catalog: &Catalog) -> Sample {
         Err(e) => return fallback(catalog, format!("{name}: {e}")),
     };
 
+    let extended = crate::import::catalog_for(catalog, &imported).map(|(c, _)| c);
+    let catalog = extended.as_ref().unwrap_or(catalog);
     let mut workspace = Workspace::new();
     let report = crate::import::into_workspace(&mut workspace, catalog, &imported);
     let wanted = report.placed + report.missing();
@@ -81,6 +87,7 @@ pub fn sample(catalog: &Catalog) -> Sample {
         workspace,
         status: format!("{name} — {}", report.summary()),
         missing: report.missing_at,
+        catalog: extended,
     }
 }
 
@@ -89,6 +96,7 @@ fn fallback(catalog: &Catalog, why: String) -> Sample {
         workspace: tower(catalog),
         status: format!("Demo tower loaded — {why}."),
         missing: Vec::new(),
+        catalog: None,
     }
 }
 

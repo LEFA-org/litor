@@ -698,7 +698,10 @@ impl LitorApp {
         let read = match litor_io::read(path) {
             Err(e) => Err(failure_of(&e)),
             Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
-            Ok(imported) => Ok(self.read_import(path, &file, &imported, at, &mut lines)),
+            Ok(imported) => {
+                self.take_part_files(&imported, at, &mut lines);
+                Ok(self.read_import(path, &file, &imported, at, &mut lines))
+            }
         };
         if let Err(failure) = &read {
             lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
@@ -713,6 +716,26 @@ impl LitorApp {
         self.import_flow.resolve = None;
         self.import_flow.report = None;
         self.import_flow.replace = None;
+    }
+
+    /// The parts a file carries itself — a Studio archive's custom parts, an
+    /// MPD's own part files, the files beside a model — join the catalog
+    /// before the file is read into it, so they arrive as parts and not as
+    /// markers. Every id already in the catalog stays what it was, which is
+    /// what makes doing it here, under whatever is open, safe.
+    fn take_part_files(&mut self, imported: &litor_io::Imported, at: u64, lines: &mut Vec<ReportLine>) {
+        let Some((catalog, added)) = litor_build::import::catalog_for(&self.catalog, imported) else { return };
+        self.adopt_larger_catalog(catalog);
+        const SHOWN: usize = 5;
+        let mut names = added.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+        if added.len() > SHOWN {
+            names.push_str(", …");
+        }
+        lines.push(line(
+            at,
+            Tone::Info,
+            format!("{} from the file itself · {names}", en_plural(added.len(), "{n} part", "{n} parts")),
+        ));
     }
 
     fn read_import(

@@ -876,11 +876,24 @@ impl LitorApp {
         true
     }
 
+    /// Swap in this catalog with parts a model brought added
+    /// (`Catalog::with_parts`). Every id the old one had means the same part
+    /// in it, so nothing open has to change; only the browser asks again,
+    /// since it now has more to offer.
+    fn adopt_larger_catalog(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
+        self.results_key = None;
+        self.refresh_results();
+    }
+
     // -- scene ---------------------------------------------------------------
 
     /// Load the sample model (see `litor_build::demo`).
     fn load_demo(&mut self) {
         let sample = litor_build::demo::sample(&self.catalog);
+        if let Some(catalog) = sample.catalog {
+            self.adopt_larger_catalog(catalog);
+        }
         self.workspace = sample.workspace;
         self.missing_parts = sample.missing;
         self.forget_import();

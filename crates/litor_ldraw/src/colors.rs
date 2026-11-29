@@ -211,6 +211,7 @@ struct Names {
     lego: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct ColorTable {
     colors: HashMap<u16, LdrawColor>,
     names: HashMap<u16, Names>,

@@ -24,7 +24,7 @@ use crate::ScannedPart;
 
 /// Bump when the record layout or the scan's own rules change, so an old cache
 /// is ignored rather than misread.
-const FORMAT: &str = "litor-scan-2";
+const FORMAT: &str = "litor-scan-3";
 
 /// Separators chosen because LDraw files are line-oriented ASCII text and
 /// cannot contain them. A record that splits into the wrong number of fields

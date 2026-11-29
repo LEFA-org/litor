@@ -76,6 +76,25 @@ impl Report {
     }
 }
 
+/// The catalog an import needs: this one, with the part files the model
+/// brought added, when any of them is a part this catalog lacks.
+///
+/// `None` when there is nothing to add — no files, or every part the model
+/// uses is already here — and the caller goes on with the catalog it has.
+/// Otherwise the larger catalog and the parts it gained. Every part already
+/// in the catalog keeps its id, so the caller can swap it in under an open
+/// model (see `litor_parts::Catalog::with_parts`).
+pub fn catalog_for(catalog: &Catalog, imported: &Imported) -> Option<(Catalog, Vec<String>)> {
+    if imported.part_files.is_empty() {
+        return None;
+    }
+    let lacking = imported.parts.iter().any(|p| catalog.find_redirecting(&p.designation).is_none());
+    if !lacking {
+        return None;
+    }
+    catalog.with_parts(&imported.part_files).filter(|(_, added)| !added.is_empty())
+}
+
 /// Replace the workspace's model with an imported one.
 pub fn into_workspace(
     workspace: &mut Workspace,
@@ -433,6 +452,35 @@ mod tests {
         assert!(!report.summary().contains("submodels"), "{}", report.summary());
         assert_eq!(w.model().submodels().len(), 1);
         assert!(w.model().iter().all(|i| i.submodel == SubmodelId::ROOT));
+    }
+
+    #[test]
+    fn a_part_the_file_carries_arrives_as_a_part() {
+        // The part is in the MPD under its own `0 FILE`, made of a library
+        // brick. With the catalog the file asks for it is placed, not a marker.
+        let Some(catalog) = catalog() else { return };
+        let text = "\
+0 FILE main.ldr
+1 4 0 -24 0 1 0 0 0 1 0 0 0 1 mine.dat
+1 4 40 -24 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 FILE mine.dat
+0 Brick 2 x 4 Mine
+0 !LDRAW_ORG Unofficial_Part
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat";
+        let imported = litor_io::from_ldr(text);
+        let mut w = Workspace::new();
+        assert_eq!(into_workspace(&mut w, catalog, &imported).missing(), 1, "without it, a marker");
+
+        let (more, added) = catalog_for(catalog, &imported).expect("the file has a part to add");
+        assert_eq!(added, vec!["mine".to_owned()]);
+        let mut w = Workspace::new();
+        let report = into_workspace(&mut w, &more, &imported);
+        assert_eq!((report.placed, report.missing()), (2, 0), "{}", report.summary());
+        // Shaped like the brick it is made of.
+        let extent = |d: &str| more.size(more.find(d).unwrap());
+        assert_eq!(extent("mine"), extent("3001"));
+        // A file whose parts are all here needs nothing added.
+        assert!(catalog_for(&more, &imported).is_none());
     }
 
     #[test]

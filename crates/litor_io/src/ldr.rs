@@ -45,6 +45,12 @@ pub struct Imported {
     /// its own custom colours above anything LDraw uses. The parts keep their
     /// place and take the colour they were placed with.
     pub unknown_colors: Vec<u32>,
+    /// Part files the model brought with it, for parts no library has: a
+    /// Studio archive's `CustomParts`, or the files beside an LDraw model
+    /// that LDraw's own search would find there. Each is a path as a parts
+    /// folder lays it out (`parts/x.dat`, `parts/s/x.dat`, `p/x.dat`) and
+    /// its text; see `litor_parts::Catalog::with_parts`.
+    pub part_files: Vec<(String, String)>,
 }
 
 /// One assembly, as the file nests them.
@@ -62,10 +68,44 @@ const INHERIT: u16 = 16;
 const MAX_DEPTH: usize = 32;
 
 struct Section {
+    /// The name its `0 FILE` line gave it, separators made `/`.
+    name: String,
     lines: Vec<String>,
+    /// Where it would sit in a library, when it is a part file rather than a
+    /// model: `parts` or `p`. See [`Section::library_folder`].
+    part: Option<&'static str>,
 }
 
 impl Section {
+    /// Whether this section is a part the file carries, not a submodel, and
+    /// where a library would keep it.
+    ///
+    /// An MPD can hold the unofficial parts its model uses: a file of
+    /// triangles under its own `0 FILE`, with a `!LDRAW_ORG` header saying it
+    /// is a part. Followed as a submodel, every primitive inside it came out
+    /// as a part this catalog has never heard of. The header is the
+    /// authority; a section without one is a part when it is named like one
+    /// and draws geometry of its own, which a model never does.
+    fn library_folder(name: &str, lines: &[String]) -> Option<&'static str> {
+        for line in lines.iter().take(20) {
+            let mut tokens = line.split_whitespace();
+            if tokens.next() != Some("0") || tokens.next() != Some("!LDRAW_ORG") {
+                continue;
+            }
+            let kind = tokens.next().unwrap_or("").to_ascii_lowercase();
+            return if kind.contains("subpart") || kind.contains("primitive") {
+                Some("p")
+            } else if kind.contains("part") || kind.contains("shortcut") {
+                Some("parts")
+            } else {
+                None
+            };
+        }
+        let named = name.ends_with(".dat");
+        let draws = lines.iter().any(|l| matches!(l.split_whitespace().next(), Some("3" | "4")));
+        (named && draws).then_some("parts")
+    }
+
     /// The lines cut at each `STEP`: one more step than there are step
     /// lines, the last one running to the end of the file.
     fn steps(&self) -> Vec<&[String]> {
@@ -127,6 +167,11 @@ pub fn from_ldr(text: &str) -> Imported {
     }
     let steps = walker.next_step;
     out.steps = steps;
+    for key in &order {
+        if let Some(Section { name, lines, part: Some(folder) }) = sections.get(key) {
+            out.part_files.push((format!("{folder}/{name}"), lines.join("\n")));
+        }
+    }
     out
 }
 
@@ -146,19 +191,27 @@ fn split_sections(text: &str) -> (Vec<String>, HashMap<String, Section>, String)
         if tokens.first() == Some(&"0")
             && tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("FILE"))
         {
-            current = tokens[2..].join(" ").to_ascii_lowercase();
+            let written = tokens[2..].join(" ").replace('\\', "/");
+            current = written.to_ascii_lowercase();
             if name.is_empty() {
                 name = tokens[2..].join(" ");
             }
             order.push(current.clone());
-            sections.insert(current.clone(), Section { lines: Vec::new() });
+            sections.insert(current.clone(), Section { name: written, lines: Vec::new(), part: None });
             continue;
         }
         let section = sections.entry(current.clone()).or_insert_with(|| {
             order.push(current.clone());
-            Section { lines: Vec::new() }
+            Section { name: current.clone(), lines: Vec::new(), part: None }
         });
         section.lines.push(line.to_owned());
+    }
+    // The first section is the model, whatever it looks like: a part file
+    // opened on its own is still the thing being opened.
+    for key in order.iter().skip(1) {
+        if let Some(section) = sections.get_mut(key) {
+            section.part = Section::library_folder(&section.name, &section.lines);
+        }
     }
     (order, sections, name)
 }
@@ -239,7 +292,9 @@ impl Walker<'_> {
                 continue;
             };
             let key = child_name.to_ascii_lowercase();
-            let is_submodel = self.sections.contains_key(&key);
+            // A part the file carries is a part like any other; it is in
+            // `part_files` for the catalog to read.
+            let is_submodel = self.sections.get(&key).is_some_and(|s| s.part.is_none());
             for placement in placements {
                 // 16 means the colour the caller asked for; so does a colour
                 // this build has no code for, since the alternative is to
@@ -536,6 +591,54 @@ mod tests {
         assert_eq!(steps_of(&m, "3023"), vec![0]);
         assert_eq!(steps_of(&m, "3024"), vec![1]);
         assert_eq!(steps_of(&m, "3070b"), vec![2], "the tip's last step, the wing's, the model's: one step");
+    }
+
+    #[test]
+    fn a_part_the_file_carries_is_a_part_not_a_submodel() {
+        // An MPD can hold its model's unofficial parts. Walked as submodels,
+        // their primitives came out as parts no catalog has; they are parts,
+        // for the catalog to read from `part_files`.
+        let text = "\
+0 FILE main.ldr
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 mine.dat
+1 4 40 0 0 1 0 0 0 1 0 0 0 1 loose.dat
+0 NOFILE
+0 FILE mine.dat
+0 My Part
+0 Name: mine.dat
+0 !LDRAW_ORG Unofficial_Part
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\mine s01.dat
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat
+0 NOFILE
+0 FILE s\\mine s01.dat
+0 ~My Part Sub
+0 !LDRAW_ORG Unofficial_Subpart
+4 16 0 0 0 1 0 0 1 0 1 0 0 1
+0 NOFILE
+0 FILE loose.dat
+0 No header at all
+3 16 0 0 0 1 0 0 0 0 1";
+        let m = from_ldr(text);
+        assert_eq!(m.submodels.len(), 1, "no submodels: {:?}", m.submodels);
+        let parts: Vec<&str> = m.parts.iter().map(|p| p.designation.as_str()).collect();
+        assert_eq!(parts, vec!["mine", "loose"], "not stud, not the subpart's quad");
+        let files: Vec<&str> = m.part_files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(files, vec!["parts/mine.dat", "p/s/mine s01.dat", "parts/loose.dat"]);
+        assert!(m.part_files[0].1.contains("!LDRAW_ORG Unofficial_Part"));
+    }
+
+    #[test]
+    fn a_model_section_named_like_a_part_is_still_a_submodel() {
+        let text = "\
+0 FILE main.ldr
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 wing.dat
+0 FILE wing.dat
+0 !LDRAW_ORG Unofficial_Model
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3023.dat";
+        let m = from_ldr(text);
+        assert_eq!(m.submodels.len(), 2);
+        assert_eq!(m.parts[0].designation, "3023");
+        assert!(m.part_files.is_empty());
     }
 
     #[test]

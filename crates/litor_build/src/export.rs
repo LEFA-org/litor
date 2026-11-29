@@ -85,6 +85,7 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
         submodels,
         skipped: Vec::new(),
         unknown_colors: Vec::new(),
+        part_files: Vec::new(),
     }
 }
 

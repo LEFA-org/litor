@@ -17,7 +17,7 @@
 //! * **Files are shared aggressively.** `p/stud.dat` is referenced by thousands
 //!   of parts, so parsed command lists are cached and reused.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -227,6 +227,13 @@ pub struct Library {
     fingerprint: scan_cache::Fingerprint,
     cache: Mutex<HashMap<String, Arc<ParsedFile>>>,
     colors: ColorTable,
+    /// Files a model brought with it rather than found on disk — a Studio
+    /// archive's custom parts — by the same lower-cased name the index uses.
+    /// Searched after every root, so they can add parts and never replace
+    /// one. See [`Library::with_files`].
+    memory: HashMap<String, Arc<str>>,
+    /// Which of those are parts rather than subparts or primitives.
+    memory_parts: HashSet<String>,
 }
 
 impl Library {
@@ -309,7 +316,63 @@ impl Library {
             fingerprint,
             cache: Mutex::new(HashMap::new()),
             colors,
+            memory: HashMap::new(),
+            memory_parts: HashSet::new(),
         })
+    }
+
+    /// This library, and these files besides: each a path as a model's own
+    /// parts folder lays it out (`parts/x.dat`, `parts/s/x.dat`, `p/x.dat`,
+    /// or a bare `x.dat`, which is a part) with its text.
+    ///
+    /// The same rule as an extra root: a name the library already has keeps
+    /// the library's file, so a part a model carries can fill a hole and
+    /// never change a part that was there. What it does add comes back as
+    /// headers, for a catalog to list.
+    ///
+    /// Everything already read is shared with the new library, so this costs
+    /// a copy of the name index and nothing is read again.
+    pub fn with_files(&self, files: &[(String, String)]) -> (Self, Vec<ScannedPart>) {
+        let mut memory = self.memory.clone();
+        let mut memory_parts = self.memory_parts.clone();
+        let mut added = Vec::new();
+        for (path, text) in files {
+            let path = path.replace('\\', "/").to_lowercase();
+            let path = path.trim_start_matches('/');
+            let (key, part) = if let Some(rest) = path.strip_prefix("parts/") {
+                (rest, !rest.contains('/'))
+            } else if let Some(rest) = path.strip_prefix("p/") {
+                (rest, false)
+            } else {
+                (path, !path.contains('/'))
+            };
+            let is_ldraw = key.ends_with(".dat") || key.ends_with(".ldr");
+            if !is_ldraw || self.index.contains_key(key) || memory.contains_key(key) {
+                continue;
+            }
+            memory.insert(key.to_owned(), Arc::from(text.as_str()));
+            if part {
+                memory_parts.insert(key.to_owned());
+                let header: Vec<String> = text.lines().take(HEADER_LINES).map(str::to_owned).collect();
+                if let Some(scanned) = scan_header(key, &header) {
+                    added.push(scanned);
+                }
+            }
+        }
+        added.sort();
+        let cache = self.cache.lock().expect("cache not poisoned").clone();
+        let library = Self {
+            root: self.root.clone(),
+            extras: self.extras.clone(),
+            parts_dirs: self.parts_dirs.clone(),
+            index: self.index.clone(),
+            fingerprint: self.fingerprint,
+            cache: Mutex::new(cache),
+            colors: self.colors.clone(),
+            memory,
+            memory_parts,
+        };
+        (library, added)
     }
 
     /// The further roots that were actually usable, in search order.
@@ -320,7 +383,10 @@ impl Library {
     /// Whether a file came from an extra root rather than the primary library.
     pub fn is_unofficial(&self, name: &str) -> bool {
         let key = parse::normalize_name(name);
-        self.index.get(&key).is_some_and(|path| !path.starts_with(&self.root))
+        match self.index.get(&key) {
+            Some(path) => !path.starts_with(&self.root),
+            None => self.memory.contains_key(&key),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -347,6 +413,7 @@ impl Library {
             .iter()
             .filter(|(name, path)| !name.contains('/') && self.is_top_level_part(path))
             .map(|(name, _)| name.clone())
+            .chain(self.memory_parts.iter().cloned())
             .collect();
         names.sort();
         names
@@ -359,7 +426,8 @@ impl Library {
     }
 
     pub fn contains(&self, name: &str) -> bool {
-        self.index.contains_key(&parse::normalize_name(name))
+        let key = parse::normalize_name(name);
+        self.index.contains_key(&key) || self.memory.contains_key(&key)
     }
 
     /// Read and parse one file, caching the result.
@@ -371,9 +439,13 @@ impl Library {
         if let Some(hit) = self.cache.lock().expect("cache not poisoned").get(&key) {
             return Ok(hit.clone());
         }
-        let path = self.index.get(&key).ok_or_else(|| Error::Missing(key.clone()))?;
-        let text = read_lossy(path).map_err(Error::Io)?;
-        let parsed = Arc::new(parse::parse_file(&text));
+        let parsed = match self.index.get(&key) {
+            Some(path) => Arc::new(parse::parse_file(&read_lossy(path).map_err(Error::Io)?)),
+            None => {
+                let text = self.memory.get(&key).ok_or_else(|| Error::Missing(key.clone()))?;
+                Arc::new(parse::parse_file(text))
+            }
+        };
         self.cache
             .lock()
             .expect("cache not poisoned")
@@ -447,6 +519,13 @@ impl Library {
     /// only the first call in a while pays for it. `LITOR_NO_SCAN_CACHE=1`
     /// turns that off; see the `scan_cache` module for how it is invalidated.
     pub fn scan_parts(&self) -> Vec<ScannedPart> {
+        self.scan_all_parts().into_iter().filter(ScannedPart::is_listable).collect()
+    }
+
+    /// Every top-level part's header, listable or not — what
+    /// [`Library::scan_parts`] chooses from. Only `~Moved to` stubs are left
+    /// out, being no part of their own. This is what is cached.
+    pub fn scan_all_parts(&self) -> Vec<ScannedPart> {
         if let Some(cached) = scan_cache::load(self.fingerprint) {
             return cached;
         }
@@ -458,9 +537,6 @@ impl Library {
     /// Read every part header, which is what the cache exists to avoid.
     fn scan_parts_uncached(&self) -> Vec<ScannedPart> {
         use std::io::{BufRead, BufReader};
-
-        /// `!CATEGORY` sits in the header; there is no need to read the body.
-        const HEADER_LINES: usize = 20;
 
         let mut out: Vec<ScannedPart> = self
             .index
@@ -475,37 +551,7 @@ impl Library {
                 let header: Vec<String> =
                     reader.lines().take(HEADER_LINES).map_while(Result::ok).collect();
 
-                let description = parse::description_in(&header.join("\n"))?;
-                // `~` marks redirects and parts that should not be built with.
-                if description.starts_with('~') {
-                    return None;
-                }
-
-                let (mut category, mut kind) = (None, None);
-                for line in &header {
-                    let line = line.trim();
-                    if let Some(rest) = line.strip_prefix("0 !CATEGORY") {
-                        let rest = rest.trim();
-                        if !rest.is_empty() {
-                            category = Some(rest.split_whitespace().collect::<Vec<_>>().join(" "));
-                        }
-                    } else if let Some(rest) = line.strip_prefix("0 !LDRAW_ORG") {
-                        // Drop the trailing `UPDATE 2004-03` or `ORIGINAL`.
-                        let words: Vec<&str> = rest
-                            .split_whitespace()
-                            .take_while(|w| !matches!(*w, "UPDATE" | "ORIGINAL"))
-                            .collect();
-                        if !words.is_empty() {
-                            kind = Some(words.join(" "));
-                        }
-                    }
-                    if category.is_some() && kind.is_some() {
-                        break;
-                    }
-                }
-
-                let part = ScannedPart { file: name.clone(), description, category, kind };
-                part.is_listable().then_some(part)
+                scan_header(name, &header)
             })
             .collect();
         out.sort();
@@ -672,6 +718,49 @@ fn needs_reverse(winding: Winding, invert: bool) -> bool {
 }
 
 /// Some library files carry stray non-UTF-8 bytes in their history lines.
+/// `!CATEGORY` sits in the header; there is no need to read the body.
+const HEADER_LINES: usize = 20;
+
+/// A part's header, as a catalog reads it; `None` for a file with no
+/// description, or a `~Moved to` stub — whose whole body is a reference to
+/// the part it was renumbered as, which is found by following it (see
+/// [`Library::redirect_target`]).
+///
+/// Everything else comes back, listable or not: an obsolete `~` part or a
+/// flexible hose's segment is no part to offer in a browser, and it is still
+/// a part a model file can use.
+fn scan_header(name: &str, header: &[String]) -> Option<ScannedPart> {
+    let description = parse::description_in(&header.join("\n"))?;
+    if description.starts_with("~Moved to") {
+        return None;
+    }
+
+    let (mut category, mut kind) = (None, None);
+    for line in header {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("0 !CATEGORY") {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                category = Some(rest.split_whitespace().collect::<Vec<_>>().join(" "));
+            }
+        } else if let Some(rest) = line.strip_prefix("0 !LDRAW_ORG") {
+            // Drop the trailing `UPDATE 2004-03` or `ORIGINAL`.
+            let words: Vec<&str> = rest
+                .split_whitespace()
+                .take_while(|w| !matches!(*w, "UPDATE" | "ORIGINAL"))
+                .collect();
+            if !words.is_empty() {
+                kind = Some(words.join(" "));
+            }
+        }
+        if category.is_some() && kind.is_some() {
+            break;
+        }
+    }
+
+    Some(ScannedPart { file: name.to_owned(), description, category, kind })
+}
+
 fn read_lossy(path: &Path) -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
 }

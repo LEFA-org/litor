@@ -320,6 +320,7 @@
 "v{n} is saved beside this model." = "v{n}을 이 모델 옆에 저장했어요."
 "{local} stays here as it is, still linked. Open the copy to look at it side by side." = "{local}은(는) 연결된 채 그대로 있어요. 사본을 열어 나란히 살펴보세요."
 "Choose what happens" = "어떻게 할지 고르세요"
+"Save LEFA v{n} as a separate local copy, \"{copy}\". {local} stays here as it is." = "LEFA의 v{n}을(를) 별도의 로컬 사본 \"{copy}\"(으)로 저장해요. {local}은(는) 여기 그대로 있어요."
 "Use the LEFA version" = "LEFA 버전 사용"
 "This copy becomes v{n}. What is here now is backed up first, beside it." = "이 사본이 v{n}이 돼요. 지금 있는 것은 먼저 옆에 백업해요."
 "Upload local as a new revision" = "로컬을 새 리비전으로 올리기"

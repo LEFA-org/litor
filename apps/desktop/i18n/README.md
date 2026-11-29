@@ -104,8 +104,8 @@ Then add `"English" = "한국어"` to your catalog for each key.
 - **Widths.** Korean is usually narrower than English per word but each
   syllable is a full em. Check fixed-width spots: segmented controls, the
   rail (48 px), tab rows, buttons in a 240 px dock, `kv` rows.
-- A string with no translation shows in English. That is fine while you work,
-  and the screen still works.
+- A string with no translation shows in English, and the screen still works,
+  but `every_wrapped_string_has_korean` fails until it has one.
 - **Mac words.** Write keys and places the Mac way, in English and in Korean:
   `Cmd+S`, `Shift+Cmd+Z`, `Show in Finder`, `this Mac` / `이 Mac`,
   `Finder에서`. On Windows and Linux every string from `t`/`tf`/`plural`
@@ -131,7 +131,7 @@ exactly: case, punctuation, `…` vs `...`, trailing full stop.
 
 ```sh
 cargo test -p litor-desktop --lib i18n          # the catalog tests
-cargo test -p litor-desktop --lib untranslated -- --nocapture | grep 'your_file.rs'
+cargo test -p litor-desktop --lib every_wrapped_string_has_korean   # lists what lacks Korean
 LITOR_LDRAW_PATH=$HOME/ldraw cargo tw --no-fail-fast   # before committing
 ```
 
@@ -142,8 +142,12 @@ LITOR_LDRAW_PATH=$HOME/ldraw cargo tw --no-fail-fast   # before committing
 - `every_catalog_key_is_a_string_in_the_source`: no stale keys — each key is
   a string literal somewhere in `apps/desktop/src` or `crates/*/src`. If the
   English changes, change the key.
-- `untranslated_strings_are_counted_not_failed`: prints, per file, the strings
-  wrapped in `t`/`tf`/`plural`/`lower` that have no Korean. Information only.
+- `every_wrapped_string_has_korean`: every string wrapped in
+  `t`/`tf`/`plural`/`lower` has a Korean entry, and the failure lists the
+  ones that do not, file by file. A new string ships with its Korean. A
+  template with no words in it (`"v{n}"`, `"{name} · {summary}"`) goes in
+  `SAME_IN_EVERY_LANGUAGE` in `i18n.rs` instead of the catalog;
+  `the_same_in_every_language_list_is_current` keeps that list honest.
 - `every_label_uses_a_character_the_font_has` (in `app.rs`): source strings
   stay ASCII plus `·×°—…`. Korean belongs in the catalog, never in `.rs`.
 

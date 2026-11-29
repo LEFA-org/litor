@@ -853,34 +853,62 @@ mod tests {
         assert!(stale.is_empty(), "keys no source string matches (the English changed?):\n{}", stale.join("\n"));
     }
 
-    #[test]
-    fn untranslated_strings_are_counted_not_failed() {
-        // Information, not a rule: how many strings wrapped in t()/tf()/
-        // plural()/lower() have no Korean yet. Run with `--nocapture` to see
-        // them, file by file.
-        let mut missing: Vec<String> = Vec::new();
+    /// Templates with no words in them: values, revision numbers and
+    /// separators, which Korean writes the same. They have no catalog entry
+    /// and are not missing one.
+    const SAME_IN_EVERY_LANGUAGE: &[&str] = &["v{n}", "v{n} · {label}", "{name} (LEFA v{n})", "{name} · {summary}"];
+
+    /// Every string wrapped in t()/tf()/plural()/lower() outside i18n.rs,
+    /// with the file it is in, sorted.
+    fn wrapped_in_source() -> Vec<(String, String)> {
+        let mut out = Vec::new();
         for (path, text) in sources() {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if name == "i18n.rs" {
                 continue;
             }
-            for literal in wrapped_literals(&text) {
-                if !has(Lang::Ko, &literal) {
-                    missing.push(format!("{name}: {literal:?}"));
-                }
-            }
+            out.extend(wrapped_literals(&text).into_iter().map(|literal| (name.clone(), literal)));
         }
-        missing.sort();
-        missing.dedup();
-        println!("i18n: {} Korean entries; {} wrapped strings without one", all_entries().len(), missing.len());
-        for m in &missing {
-            println!("  untranslated {m}");
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    #[test]
+    fn every_wrapped_string_has_korean() {
+        // A rule, now that every string has its Korean: a string wrapped in
+        // t()/tf()/plural()/lower() ships with a catalog entry, or the
+        // Korean interface goes half English. Add it to the area's catalog
+        // (i18n/README.md says which); a template with no words in it goes
+        // in SAME_IN_EVERY_LANGUAGE instead.
+        let missing: Vec<String> = wrapped_in_source()
+            .into_iter()
+            .filter(|(_, literal)| !has(Lang::Ko, literal) && !SAME_IN_EVERY_LANGUAGE.contains(&literal.as_str()))
+            .map(|(file, literal)| format!("  {file}: {literal:?}"))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "{} wrapped strings have no Korean — add them to i18n/ko/<area>.toml:\n{}",
+            missing.len(),
+            missing.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_same_in_every_language_list_is_current() {
+        // An exemption the source no longer needs, or one with a
+        // translation after all, is one nobody reads.
+        let wrapped: std::collections::HashSet<String> =
+            wrapped_in_source().into_iter().map(|(_, literal)| literal).collect();
+        for neutral in SAME_IN_EVERY_LANGUAGE {
+            assert!(wrapped.contains(*neutral), "{neutral:?} is wrapped nowhere in the source any more");
+            assert!(!has(Lang::Ko, neutral), "{neutral:?} has a Korean entry; take it off the list");
         }
     }
 
     /// The string literals each `t(`, `tf(`, `lower(` and `plural(` call is
-    /// given: what the code asks to have translated. Approximate on purpose;
-    /// it only counts.
+    /// given: what the code asks to have translated. Approximate on purpose:
+    /// it reads source text, not the syntax tree.
     fn wrapped_literals(source: &str) -> Vec<String> {
         let code: String = source
             .lines()

@@ -1076,9 +1076,6 @@ pub struct ManualView {
     pub pages: String,
     pub projects: Vec<(String, String)>,
     pub project: String,
-    /// "Make it the manual for v5", when the model is a synced revision.
-    pub version: Option<String>,
-    pub for_version: bool,
     /// "PDF · about 9 MB".
     pub footer: String,
     /// Over LEFA's limit: why it cannot go.
@@ -1092,7 +1089,6 @@ pub struct ManualView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ManualAction {
     Project(String),
-    ForVersion(bool),
     Upload,
     Cancel,
     View,
@@ -1133,19 +1129,13 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
                         action.set(Some(ManualAction::Project(id)));
                     }
                 });
-                if let Some(version) = &view.version {
-                    ui.horizontal_top(|ui| {
-                        row_label(ui, t("Version"));
-                        ui.vertical(|ui| {
-                            let mut on = view.for_version;
-                            if ui.add(ultima_egui::Checkbox::new(&mut on, version.as_str()).enabled(!view.busy)).changed() {
-                                action.set(Some(ManualAction::ForVersion(on)));
-                            }
-                            ui.label(muted(t("Builders find it on that version's page, next to the parts list.")));
-                        });
-                    });
-                }
-                callout(ui, lucide::INFO, t("It replaces the manual on LEFA. Up to 50 MB."));
+                // LEFA keeps one PDF per project (`PUT …/instructions`), so
+                // nothing here ties it to a version.
+                callout(
+                    ui,
+                    lucide::INFO,
+                    t("It becomes the project's instructions PDF on LEFA and replaces any earlier one: LEFA keeps one per project, not one per version. Up to 50 MB."),
+                );
                 if let Some(why) = &view.too_big {
                     error_line(ui, why);
                 }

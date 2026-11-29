@@ -1,6 +1,6 @@
 //! LEFA feedback and the exports to LEFA, drawn and pressed: the Feedback
 //! drawer over canned threads, resolve against a stand-in server, Get parts'
-//! numbers and Add to LEFA's photos.
+//! numbers, and Add to LEFA's photos and manual.
 
 #[path = "../../../crates/litor_lefa/tests/common/mod.rs"]
 mod mock;
@@ -13,7 +13,9 @@ use litor_desktop::app::lefa::Lefa;
 use litor_desktop::app::lefa::feedback::wanted::{self, Scope, Tally};
 use litor_desktop::app::lefa::feedback::{Context, Feedback};
 use litor_desktop::ui::lefa::AccountShown;
-use litor_desktop::ui::lefa_feedback::{self as view, DrawerAction, PartsAction, PartsView, PhotosAction, PhotosView, Thumb};
+use litor_desktop::ui::lefa_feedback::{
+    self as view, DrawerAction, ManualAction, ManualView, PartsAction, PartsView, PhotosAction, PhotosView, Thumb,
+};
 use litor_lefa::{FeedbackStatus, MediaTarget, TokenStore};
 use mock::{Mock, Reply};
 use serde_json::json;
@@ -311,4 +313,46 @@ fn the_photo_dialog_ticks_shots_and_says_what_goes_where() {
     harness.get_by_label("Upload 2 photos").click();
     harness.run();
     assert_eq!(harness.state().picked, Some(PhotosAction::Upload));
+}
+
+struct Manual {
+    view: ManualView,
+    picked: Option<ManualAction>,
+}
+
+#[test]
+fn the_manual_dialog_says_it_replaces_the_projects_one_pdf() {
+    let view = ManualView {
+        under: "Gao Icarus · exported instructions".into(),
+        file: "Gao Icarus - Full build.pdf".into(),
+        pages: "10 pages".into(),
+        projects: vec![("p1".into(), "Gao Icarus".into())],
+        project: "p1".into(),
+        footer: "PDF · about 9 MB".into(),
+        ..ManualView::default()
+    };
+    let mut harness = Harness::<Manual>::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut Manual| {
+                let ctx = &ui.ctx().clone();
+                if let Some(a) = view::manual_dialog(ctx, &s.view) {
+                    s.picked = Some(a);
+                }
+            },
+            Manual { view, picked: None },
+        );
+    harness.run();
+    assert!(has(&harness, "Gao Icarus - Full build.pdf"));
+    assert!(has(
+        &harness,
+        "It becomes the project's instructions PDF on LEFA and replaces any earlier one: LEFA keeps one per project, not one per version. Up to 50 MB."
+    ));
+    // LEFA keeps no manual per version, so nothing offers one.
+    assert!(harness.query_all_by_label_contains("manual for v").next().is_none());
+    assert!(harness.query_all_by_label_contains("version's page").next().is_none());
+    harness.get_by_label("Upload PDF").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(ManualAction::Upload));
 }

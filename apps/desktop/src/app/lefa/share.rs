@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use litor_lefa::{Client, Job, LefaLink, LinkState, Project, ProjectStatus, Revision, SyncPolicy};
 
-use super::sync::{self, PublishEnd, PublishPlan, PublishRun, SyncEnd, SyncPlan, SyncRun, Taken2};
+use super::sync::{self, CreateAttempt, Created, PublishEnd, PublishPlan, PublishRun, SyncEnd, SyncPlan, SyncRun, Taken2};
 use super::{LefaAction, now};
 use crate::app::{LitorApp, Pending};
 use crate::i18n::{plural, t, tf};
@@ -100,7 +100,13 @@ pub struct Share {
     failed: Option<SyncPlan>,
     then: Option<Then>,
     publish: Option<(PublishRun, Client)>,
-    creating: Option<Job<Project>>,
+    creating: Option<Job<Created>>,
+    /// The new project last asked for, while its answer is due or was lost:
+    /// Link project again looks on LEFA for it before asking for another.
+    create_attempt: Option<(CreateAttempt, bool)>,
+    /// Uploads that went out whole and got no answer, as (project, content
+    /// hash): the next sync of that project looks on LEFA for them first.
+    lost_uploads: Vec<(String, String)>,
     resolving: Option<Job<Resolved>>,
     restoring: Option<(u32, Job<PathBuf>)>,
     revisions: Revisions,
@@ -297,6 +303,11 @@ impl LitorApp {
     fn share_sync_ended(&mut self, run: SyncRun, end: SyncEnd) {
         let project = run.plan.project_id.clone();
         let path = run.plan.path.clone();
+        // LEFA answered about this upload, after looking for any lost one
+        // first: those are settled.
+        if !matches!(end, SyncEnd::Failed(_)) {
+            self.lefa.share.lost_uploads.retain(|(p, _)| *p != project);
+        }
         match end {
             SyncEnd::Ready { number, taken, .. } => {
                 self.lefa.share.failed = None;
@@ -334,6 +345,12 @@ impl LitorApp {
     }
 
     fn share_sync_failed(&mut self, run: &SyncRun, end: &SyncEnd) {
+        if let Some(hash) = run.unsure() {
+            let lost = (run.plan.project_id.clone(), hash.to_owned());
+            if !self.lefa.share.lost_uploads.contains(&lost) {
+                self.lefa.share.lost_uploads.push(lost);
+            }
+        }
         let words = run.failure_words(end);
         self.lefa.activity = Some(run.failed_activity(&words));
         self.lefa.share.failed = Some(run.plan.clone());
@@ -482,6 +499,11 @@ impl LitorApp {
             Some(LinkAction::Cancel) => {
                 if let Some(job) = &self.lefa.share.creating {
                     job.cancel();
+                    // The request may be at LEFA already, and its answer is
+                    // now thrown away: as good as lost.
+                    if let Some((_, lost)) = &mut self.lefa.share.create_attempt {
+                        *lost = true;
+                    }
                 }
                 self.lefa.share.creating = None;
                 self.lefa.share.dialog = None;
@@ -516,7 +538,19 @@ impl LitorApp {
                     return;
                 };
                 let title = draft.title.trim().to_owned();
-                self.lefa.share.creating = Some(self.lefa.jobs().run(move |_| client.create_project(&title)));
+                // The same title again after a try whose answer was lost:
+                // look for what that try made before making another.
+                let lost = match self.lefa.share.create_attempt.take() {
+                    Some((attempt, true)) if attempt.title == title => Some(attempt),
+                    _ => None,
+                };
+                let attempt = lost.clone().unwrap_or_else(|| CreateAttempt {
+                    title: title.clone(),
+                    at: now(),
+                    known: self.lefa.projects().map(|all| all.iter().map(|p| p.id.clone()).collect()).unwrap_or_default(),
+                });
+                self.lefa.share.create_attempt = Some((attempt, false));
+                self.lefa.share.creating = Some(self.lefa.jobs().run(move |_| sync::create_project(&client, &title, lost.as_ref())));
                 if let Some(Dialog::Link { busy, error, .. }) = &mut self.lefa.share.dialog {
                     *busy = true;
                     *error = None;
@@ -545,11 +579,30 @@ impl LitorApp {
         let Some(job) = &mut self.lefa.share.creating else { return };
         let Some(result) = job.poll() else { return };
         self.lefa.share.creating = None;
+        let attempt = self.lefa.share.create_attempt.take();
         match result {
-            Ok(project) => self.share_link_to(project),
+            Ok(Created::Made(project) | Created::Found(project)) => self.share_link_to(*project),
+            Ok(Created::Unsure) => {
+                // Not for certain ours: the builder looks, and Link project
+                // again makes a new one.
+                self.lefa.refresh_projects();
+                let title = attempt.map(|(a, _)| a.title).unwrap_or_default();
+                self.share_link_error(tf(
+                    "LEFA may have made {title} before the connection dropped. Look for it under Link an existing project, or press Link project again to make another.",
+                    &[("title", &title)],
+                ));
+            }
             Err(e) => {
                 self.lefa.note_error(&e);
-                self.share_link_error(tf("LEFA could not make the project — {e}", &[("e", &e.message())]));
+                if e.outcome_unknown() {
+                    self.lefa.share.create_attempt = attempt.map(|(a, _)| (a, true));
+                    self.share_link_error(tf(
+                        "LEFA did not answer, so it may have made the project — {e}. Link project again looks on LEFA first and does not make it twice.",
+                        &[("e", &e.message())],
+                    ));
+                } else {
+                    self.share_link_error(tf("LEFA could not make the project — {e}", &[("e", &e.message())]));
+                }
             }
         }
     }
@@ -752,6 +805,7 @@ impl LitorApp {
             local: (self.doc_revision_saved > 0).then_some(self.doc_revision_saved),
             expect: Some(self.lefa.latest_for(&link.project_id).max(link.base_revision).unwrap_or(0) + 1),
             auto,
+            unsure: self.lefa.share.lost_uploads.iter().filter(|(p, _)| *p == link.project_id).map(|(_, h)| h.clone()).collect(),
         };
         let run = SyncRun::start(plan, &client, self.lefa.jobs());
         self.lefa.activity = Some(run.activity());
@@ -1709,6 +1763,7 @@ mod tests {
             local: None,
             expect: Some(6),
             auto: true,
+            unsure: Vec::new(),
         };
         let mut run = SyncRun::start(plan, &client, &jobs);
         let start = Instant::now();
@@ -1758,6 +1813,7 @@ mod tests {
             local: Some(16),
             expect: Some(6),
             auto,
+            unsure: Vec::new(),
         };
         let finish = |auto| {
             let mut run = SyncRun::start(plan(auto), &client, &jobs);

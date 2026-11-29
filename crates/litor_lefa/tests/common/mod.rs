@@ -137,6 +137,13 @@ impl Reply {
         self.headers.push((k.to_owned(), v.to_owned()));
         self
     }
+
+    /// No answer at all: the request was read (and whatever the handler did
+    /// with it stands), then the connection closes. A response lost on the
+    /// way back.
+    pub fn hang_up() -> Self {
+        Self { status: 0, content_type: "text/plain", headers: Vec::new(), body: Vec::new() }
+    }
 }
 
 type Handler = dyn Fn(&Request) -> Reply + Send + Sync;
@@ -239,6 +246,10 @@ fn serve(stream: TcpStream, handler: &Handler, requests: &Mutex<Vec<Request>>) {
     let request = Request { method, target, headers, body };
     let reply = handler(&request);
     requests.lock().unwrap().push(request);
+    if reply.status == 0 {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return;
+    }
     let mut out = stream;
     let mut head = format!(
         "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",

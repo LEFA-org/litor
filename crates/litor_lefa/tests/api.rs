@@ -418,7 +418,7 @@ fn photos_go_up_as_files_with_where_they_go() {
 fn the_instructions_pdf_is_put() {
     let mock = Mock::start(|_| Reply::json(200, json!({ "instructions": { "id": "d1", "url": "/files/d1.pdf", "bytes": 9 } })));
     let pdf = b"%PDF-1.7\n";
-    let doc = mock.client(Some(TOKEN)).put_instructions(P, pdf, Some(4)).unwrap();
+    let doc = mock.client(Some(TOKEN)).put_instructions(P, pdf).unwrap();
     assert_eq!(doc, Instructions { id: "d1".into(), url: "/files/d1.pdf".into(), bytes: 9 });
     let r = mock.only();
     assert_authed(&r, "PUT", &format!("/api/litor/v1/projects/{P}/instructions"));
@@ -426,7 +426,7 @@ fn the_instructions_pdf_is_put() {
     let f = field(&form, "file").unwrap();
     assert_eq!(f.content_type.as_deref(), Some("application/pdf"));
     assert_eq!(f.body, pdf);
-    assert_eq!(field(&form, "revision").unwrap().text(), "4");
+    assert_eq!(form.len(), 1, "only the file: LEFA keeps one PDF per project, not one per revision");
 }
 
 #[test]

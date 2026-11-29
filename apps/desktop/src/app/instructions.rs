@@ -113,6 +113,8 @@ struct ExportJob {
     temp: PathBuf,
     target: PathBuf,
     started: Instant,
+    /// "Made from model rev 16", printed after the credit on every page.
+    made_from: String,
 }
 
 /// Where Export is.
@@ -859,6 +861,36 @@ impl LitorApp {
         }
     }
 
+    /// How the model has moved on since `doc` last followed its steps: the
+    /// amber line a card and the export carry. `None` while it is in step.
+    fn manual_stale_line(&self, doc: &InstructionDocument) -> Option<String> {
+        let model = self.workspace.model();
+        if doc.is_current(model) {
+            return None;
+        }
+        let changed: u32 = doc
+            .review(model)
+            .iter()
+            .map(|c| match c {
+                Change::Added { parts, .. } | Change::Gained { parts, .. } | Change::Lost { parts, .. } => *parts,
+                _ => 0,
+            })
+            .sum();
+        Some(view::stale_line(self.doc_revision_saved, doc.source.revision, changed as usize))
+    }
+
+    /// What the exported pages say they were made from, in the manual's
+    /// language: the revision the pictures are drawn from — the document's
+    /// own when they are frozen there, else the model's last save, and
+    /// "after" it while there are edits not saved yet.
+    fn manual_made_from(&mut self, doc: &InstructionDocument) -> String {
+        let lang = view::manual_lang(&doc.language);
+        if self.frozen_source(doc).is_some() {
+            return view::made_from(lang, doc.source.revision, false);
+        }
+        view::made_from(lang, self.doc_revision_saved, self.is_dirty())
+    }
+
     /// INS-04: every document for the model, and the ways to make one.
     fn documents_page(&mut self, ui: &mut egui::Ui) {
         view::documents_bar(ui, self.manuals.len());
@@ -871,18 +903,7 @@ impl LitorApp {
             .clone()
             .iter()
             .map(|doc| {
-                let model = self.workspace.model();
-                let stale = (!doc.is_current(model)).then(|| {
-                    let changed: u32 = doc
-                        .review(model)
-                        .iter()
-                        .map(|c| match c {
-                            Change::Added { parts, .. } | Change::Gained { parts, .. } | Change::Lost { parts, .. } => *parts,
-                            _ => 0,
-                        })
-                        .sum();
-                    view::stale_line(self.doc_revision_saved, doc.source.revision, changed as usize)
-                });
+                let stale = self.manual_stale_line(doc);
                 let cover = match self.manual_picture(None, None, COVER, 0, false) {
                     Picture::Ready(texture, size) => Some((texture, size)),
                     Picture::Pending => None,
@@ -1672,7 +1693,9 @@ impl LitorApp {
                 }
             }
         };
-        match open() {
+        let opened = open();
+        let made_from = self.manual_made_from(&doc);
+        match opened {
             Ok(pdf) => {
                 self.manual.export = ExportState::Running(Box::new(ExportJob {
                     doc: doc.id,
@@ -1685,6 +1708,7 @@ impl LitorApp {
                     temp,
                     target,
                     started: Instant::now(),
+                    made_from,
                 }));
             }
             Err(e) => {
@@ -1740,7 +1764,7 @@ impl LitorApp {
             },
         );
         let size_px = crate::print::page_px(sheet.size_mm, dpi);
-        let credit = job.settings.credit.clone();
+        let credit = view::footer_line(&job.settings.credit, &job.made_from);
         job.painter.draw(size_px, |p, rect| {
             view::paint_sheet(p, rect, &sheet, true);
             view::paint_credit(p, rect, sheet.size_mm, &credit);
@@ -1853,10 +1877,22 @@ impl LitorApp {
                     ExportFormat::Png => tf("{file} (folder of PNG pages)", &[("file", &file.trim_end_matches(".pdf"))]),
                 };
                 let under = format!("{} · {} · {}", self.model_name(), doc.title, view::pages(doc.page_count()));
-                let shown = print_view::ExportView { under: &under, pages: doc.page_count(), sections: &sections, blocking: &blocking, file: &file, size: &size };
+                // Out of date is only a Look at among the checks; here it is
+                // said outright, so a PDF of old pages is never a surprise.
+                let stale = self.manual_stale_line(&doc);
+                let shown = print_view::ExportView {
+                    under: &under,
+                    pages: doc.page_count(),
+                    sections: &sections,
+                    blocking: &blocking,
+                    stale: stale.as_deref(),
+                    file: &file,
+                    size: &size,
+                };
                 match print_view::export_dialog(ctx, &shown, &mut settings) {
                     Some(ExportAction::Export) => self.start_export(settings),
                     Some(ExportAction::Cancel) => {}
+                    Some(ExportAction::Review) => self.manual.review = Some(doc.id),
                     Some(ExportAction::OpenInSteps) => {
                         if let Some(target) = found.iter().find(|f| f.severity == ins::Severity::Blocking).and_then(|f| f.target) {
                             self.go_to_target(target);

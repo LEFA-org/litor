@@ -722,17 +722,24 @@ fn preview_shows_two_pages_and_flips() {
 struct ExportState {
     settings: print::ExportSettings,
     blocking: Vec<String>,
+    stale: Option<String>,
     asked: Option<print::ExportAction>,
 }
 
 fn export(blocking: Vec<String>, path: &str) -> Harness<'static, ExportState> {
+    export_with(blocking, None, path)
+}
+
+fn export_with(blocking: Vec<String>, stale: Option<&str>, path: &str) -> Harness<'static, ExportState> {
     let settings = print::ExportSettings { from: 1, to: 64, path: path.into(), credit: "Gao Icarus".into(), ..Default::default() };
-    harness(egui::vec2(1000.0, 800.0), ExportState { settings, blocking, asked: None }, |ui, s: &mut ExportState| {
+    let state = ExportState { settings, blocking, stale: stale.map(str::to_owned), asked: None };
+    harness(egui::vec2(1000.0, 800.0), state, |ui, s: &mut ExportState| {
         let shown = print::ExportView {
             under: "Gao Icarus · Full build · 64 pages",
             pages: 64,
             sections: &[],
             blocking: &s.blocking,
+            stale: s.stale.as_deref(),
             file: "Gao Icarus - Full build.pdf",
             size: "64 pages · about 48 MB",
         };
@@ -768,6 +775,22 @@ fn a_blocking_issue_disables_export_and_points_to_steps() {
     h.get_by_label("Open in Steps").click();
     h.run();
     assert_eq!(h.state().asked, Some(print::ExportAction::OpenInSteps));
+}
+
+#[test]
+fn an_out_of_date_document_is_said_but_does_not_stop_the_export() {
+    let mut h = export_with(Vec::new(), Some("The model is now rev 18 · 3 parts changed"), "/tmp/x.pdf");
+    assert!(has(&h, "This document is out of date with the model"));
+    assert!(has(&h, "The model is now rev 18 · 3 parts changed"));
+    assert!(has(&h, "It exports as it is unless you review the changes first."));
+    assert!(!h.get_by_label("Export").accesskit_node().is_disabled(), "a warning, not a block");
+    h.get_by_label("Review changes").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(print::ExportAction::Review));
+
+    // In step with the model: no warning.
+    let h = export(Vec::new(), "/tmp/x.pdf");
+    assert!(!has(&h, "This document is out of date with the model"));
 }
 
 #[test]

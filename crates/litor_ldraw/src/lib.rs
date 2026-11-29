@@ -428,6 +428,13 @@ impl Library {
         }
     }
 
+    /// Whether a part file came from [`Library::with_files`] — a model's own
+    /// parts — rather than from a library folder.
+    pub fn is_carried(&self, name: &str) -> bool {
+        let key = parse::normalize_name(name);
+        !self.index.contains_key(&key) && self.memory_parts.contains(&key)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

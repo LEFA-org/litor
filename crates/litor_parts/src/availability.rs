@@ -94,6 +94,8 @@ fn column(header: &[String], name: &str) -> Option<usize> {
 pub struct CrossReference {
     /// Normalised colour name → LDraw code.
     by_name: HashMap<String, u16>,
+    /// LDraw code → BrickLink's colour id, from the rows that give both.
+    bricklink: HashMap<u16, u32>,
 }
 
 impl CrossReference {
@@ -110,13 +112,23 @@ impl CrossReference {
         path.is_file().then_some(path)
     }
 
+    /// The table Studio installed on this machine, read once; empty when
+    /// there is none. Nothing is fetched: without Studio there is simply no
+    /// table.
+    pub fn installed() -> &'static Self {
+        static INSTALLED: std::sync::OnceLock<CrossReference> = std::sync::OnceLock::new();
+        INSTALLED.get_or_init(|| Self::default_path().and_then(|p| Self::load(&p)).unwrap_or_default())
+    }
+
     pub fn parse(text: &str) -> Self {
         let mut by_name = HashMap::new();
+        let mut bricklink = HashMap::new();
         let mut lines = text.lines();
         let header: Vec<String> =
             lines.next().unwrap_or_default().split('\t').map(|s| s.trim().to_owned()).collect();
         let column = |name: &str| header.iter().position(|h| h == name);
         let Some(code_col) = column("LDraw Color Code") else { return Self::default() };
+        let bl_col = column("BL Color Code");
         // Every name the table knows for the colour is a way in: Rebrickable's
         // names follow BrickLink's more closely than LDraw's.
         let name_cols: Vec<usize> = ["BL Color Name", "Studio Color Name", "LDraw Color Name"]
@@ -129,6 +141,13 @@ impl CrossReference {
             let Some(Ok(code)) = row.get(code_col).map(|c| c.trim().parse::<u16>()) else {
                 continue;
             };
+            // Studio writes `-1` or nothing where BrickLink has no such
+            // colour; the first row with a real id is the one meant.
+            if let Some(Ok(id)) = bl_col.and_then(|c| row.get(c)).map(|c| c.trim().parse::<u32>())
+                && id > 0
+            {
+                bricklink.entry(code).or_insert(id);
+            }
             for col in &name_cols {
                 let Some(name) = row.get(*col) else { continue };
                 let key = normalise(name);
@@ -137,11 +156,23 @@ impl CrossReference {
                 }
             }
         }
-        Self { by_name }
+        Self { by_name, bricklink }
     }
 
     pub fn len(&self) -> usize {
         self.by_name.len()
+    }
+
+    /// BrickLink's colour id for an LDraw colour code, where the table pairs
+    /// them. The numbers are not the same thing: LDraw's 4 is Red and
+    /// BrickLink's 4 is Orange.
+    pub fn bricklink_color(&self, ldraw: u16) -> Option<u32> {
+        self.bricklink.get(&ldraw).copied()
+    }
+
+    /// How many LDraw colours have a BrickLink id here.
+    pub fn bricklink_len(&self) -> usize {
+        self.bricklink.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -427,6 +458,17 @@ Studio Color Code\tBL Color Code\tLDraw Color Code\tStudio Color Name\tBL Color 
         );
         assert_eq!(b.colors_for("3001").unwrap().0, [0, 4, 34]);
         assert_eq!(b.cross_referenced(), 0);
+    }
+
+    #[test]
+    fn the_table_pairs_ldraw_codes_with_bricklinks_ids() {
+        let x = CrossReference::parse(XREF);
+        assert_eq!(x.bricklink_color(4), Some(5), "LDraw Red is BrickLink 5");
+        assert_eq!(x.bricklink_color(0), Some(11));
+        assert_eq!(x.bricklink_color(36), Some(82), "the first row for a code is the one kept");
+        assert_eq!(x.bricklink_color(71), None, "a code the table does not have");
+        let none = CrossReference::parse("LDraw Color Code\tBL Color Code\tBL Color Name\n16\t-1\tNone\n24\t\tEdge");
+        assert_eq!(none.bricklink_len(), 0, "-1 and blank are not ids");
     }
 
     #[test]

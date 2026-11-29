@@ -9,6 +9,7 @@
 //! uploads.
 
 use egui::{Margin, RichText, Sense, Stroke, Ui, vec2};
+use litor_build::bom::Scope;
 use ultima_egui::icons as lucide;
 
 use crate::i18n::{plural, t, tf};
@@ -43,8 +44,8 @@ impl Kind {
             Self::Mpd => ".mpd",
             Self::LitorCopy => t(".litor copy"),
             Self::Shots => t("Shots · PNG / WebP"),
-            Self::PartsCsv => t("Parts list CSV · later"),
-            Self::BrickLinkXml => t("BrickLink XML · later"),
+            Self::PartsCsv => t("Parts list CSV"),
+            Self::BrickLinkXml => "BrickLink XML",
             Self::ViewerPackage => t("Viewer package · later"),
         }
     }
@@ -52,8 +53,6 @@ impl Kind {
     /// Why it cannot be chosen yet, for the kinds that cannot.
     pub fn later(self) -> Option<&'static str> {
         match self {
-            Self::PartsCsv => Some(t("A parts list with quantities and colours is planned, not built yet")),
-            Self::BrickLinkXml => Some(t("A wanted list for BrickLink is planned, not built yet")),
             Self::ViewerPackage => {
                 Some(t("The public viewer package is its own export, and comes with LEFA, which is not connected yet"))
             }
@@ -89,7 +88,13 @@ impl Kind {
             Self::Shots => {
                 t("Saved shots, rendered by PHOTO's render queue at the format and size PHOTO's Output sets.")
             }
-            Self::PartsCsv | Self::BrickLinkXml | Self::ViewerPackage => t("Not built yet."),
+            Self::PartsCsv => t(
+                "One line per part and colour with how many, for a spreadsheet: part number, LDraw colour code and name, quantity and description.",
+            ),
+            Self::BrickLinkXml => t(
+                "A Wanted List to upload on BrickLink: each part and colour with how many, under BrickLink's numbers where Litor can tell them.",
+            ),
+            Self::ViewerPackage => t("Not built yet."),
         }
     }
 
@@ -99,6 +104,8 @@ impl Kind {
             Self::Ldr => Some("ldr"),
             Self::Mpd => Some("mpd"),
             Self::LitorCopy => Some("litor"),
+            Self::PartsCsv => Some("csv"),
+            Self::BrickLinkXml => Some("xml"),
             _ => None,
         }
     }
@@ -106,6 +113,11 @@ impl Kind {
     /// Whether it is an LDraw file, with the options that go with one.
     pub fn is_ldraw(self) -> bool {
         matches!(self, Self::Ldr | Self::Mpd)
+    }
+
+    /// Whether it is a parts list, with a choice of which parts.
+    pub fn is_list(self) -> bool {
+        matches!(self, Self::PartsCsv | Self::BrickLinkXml)
     }
 }
 
@@ -121,14 +133,39 @@ pub struct ExportForm {
     pub steps: bool,
     /// Drop the parts shown as placeholders.
     pub leave_out_placeholders: bool,
+    /// For a parts list: which parts, as Get parts on LEFA asks.
+    pub scope: Scope,
     /// Where it goes, as typed or picked.
     pub path: String,
 }
 
 impl Default for ExportForm {
     fn default() -> Self {
-        Self { kind: Kind::Ldr, mpd_flatten: false, steps: true, leave_out_placeholders: false, path: String::new() }
+        Self {
+            kind: Kind::Ldr,
+            mpd_flatten: false,
+            steps: true,
+            leave_out_placeholders: false,
+            scope: Scope::All,
+            path: String::new(),
+        }
     }
+}
+
+/// What a parts list will hold, for the dialog to say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListSummary {
+    pub parts: usize,
+    pub lines: usize,
+    /// Lines of custom parts the model file carries.
+    pub custom: usize,
+    /// Lines of parts no library here has.
+    pub missing: usize,
+    /// For BrickLink: items written, and how many of them want checking.
+    pub items: usize,
+    pub to_check: usize,
+    /// Whether a BrickLink colour table was found (Studio's).
+    pub color_table: bool,
 }
 
 /// How the export is getting on.
@@ -153,6 +190,12 @@ pub struct ExportView<'a> {
     pub result_detail: &'a str,
     /// Saved shots, for Media.
     pub shots: usize,
+    /// Each scope's words after it, or `None` when it has nothing to take
+    /// ("2,317 parts", "1 part · Brick 2 x 4", "Chest"): All, Selected,
+    /// Submodel.
+    pub scopes: [Option<String>; 3],
+    /// What the chosen parts list holds; `None` when it holds nothing.
+    pub list: Option<ListSummary>,
     /// Whether there is anything to export.
     pub has_model: bool,
     pub progress: &'a Progress,
@@ -246,14 +289,17 @@ pub fn can_export(kind: Kind, view: &ExportView<'_>) -> bool {
     match kind {
         Kind::Ldr | Kind::Mpd | Kind::LitorCopy => view.has_model,
         Kind::Shots => view.shots > 0,
-        _ => false,
+        Kind::PartsCsv | Kind::BrickLinkXml => view.list.as_ref().is_some_and(|l| l.parts > 0),
+        Kind::ViewerPackage => false,
     }
 }
 
 fn blocked_reason(kind: Kind, view: &ExportView<'_>) -> &'static str {
     match kind {
         Kind::Shots if view.shots == 0 => t("Save a shot in PHOTO first"),
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy => t("There are no parts to export"),
+        Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml => {
+            t("There are no parts to export")
+        }
         _ => kind.later().unwrap_or_default(),
     }
 }
@@ -308,7 +354,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     ui.add_space(theme::space::XS);
 
     match form.kind {
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy => {}
+        Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml => {}
         Kind::Shots => {
             shots(ui, view);
             return;
@@ -366,11 +412,114 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
             placeholder_note(ui, form, view.placeholders);
         }
     }
+    if form.kind.is_list() {
+        field_row(ui, t("Parts"), |ui| {
+            if let Some(scope) = scope_choice(ui, form.scope, &view.scopes, true) {
+                form.scope = scope;
+            }
+        });
+        if let Some(list) = &view.list {
+            list_notes(ui, form.kind, list);
+        }
+    }
 
     ui.add_space(theme::space::XS);
     ui.label(muted(t("You will get")));
     result_line(ui, view.result_name, view.result_detail);
     progress(ui, view.progress);
+}
+
+/// Which parts a list takes: all, the selection, or the current submodel,
+/// each with what it would take after it. The same choice Get parts on LEFA
+/// offers, drawn by the same code. A scope with nothing to take cannot be
+/// chosen.
+pub fn scope_choice(ui: &mut Ui, current: Scope, words: &[Option<String>; 3], enabled: bool) -> Option<Scope> {
+    let mut picked = None;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = theme::space::MD;
+        let scopes = [
+            (Scope::All, t("All parts in model")),
+            (Scope::Selected, t("Selected parts only")),
+            (Scope::Submodel, t("Current submodel")),
+        ];
+        for ((scope, label), words) in scopes.into_iter().zip(words) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::MD;
+                let can = words.is_some() && enabled;
+                let radio = ui.add(ultima_egui::Radio::new(current == scope, label).enabled(can));
+                if radio.clicked() && can {
+                    picked = Some(scope);
+                }
+                let words = match (words, scope) {
+                    (Some(words), _) => words.as_str(),
+                    (None, Scope::Selected) => t("nothing selected"),
+                    (None, _) => t("no submodel open"),
+                };
+                ui.label(muted(words));
+            });
+        }
+    });
+    picked
+}
+
+/// What a parts list says about itself: the lines that are not plain library
+/// parts, and for BrickLink, how many lines may want checking there.
+fn list_notes(ui: &mut Ui, kind: Kind, list: &ListSummary) {
+    let marked = list.custom + list.missing;
+    if kind == Kind::PartsCsv {
+        if marked > 0 {
+            let title = plural(marked, "{n} line is marked in Description", "{n} lines are marked in Description");
+            let detail = t(
+                "Custom parts the model file carries, and parts no library here has, are listed by their LDraw number and marked, so they are counted and easy to find.",
+            );
+            note_block(ui, lucide::INFO, theme::INK_MUTED, &title, detail);
+        }
+        return;
+    }
+    if list.to_check == 0 {
+        note_block(
+            ui,
+            lucide::CIRCLE_CHECK,
+            theme::GOOD,
+            t("Every line has a BrickLink part number and colour"),
+            t("Upload it on BrickLink under Wanted List · Upload · BrickLink XML."),
+        );
+        return;
+    }
+    let title = tf(
+        "{n} of {m} lines may need checking on BrickLink",
+        &[("n", &crate::ui::thousands(list.to_check as u64)), ("m", &crate::ui::thousands(list.items as u64))],
+    );
+    let detail = if list.color_table {
+        t(
+            "Their part number or colour has no confirmed BrickLink match, so the LDraw number is kept and a remark on each line says what to check.",
+        )
+    } else {
+        t(
+            "No BrickLink colour table on this Mac (Studio installs one), so colours are left for you to set: a remark on each line names the LDraw colour. Part numbers Litor cannot confirm stay as LDraw's.",
+        )
+    };
+    note_block(ui, lucide::TRIANGLE_ALERT, theme::WARN, &title, detail);
+}
+
+/// An icon, a line in body text and a muted line under it.
+fn note_block(ui: &mut Ui, icon: char, ink: egui::Color32, title: &str, detail: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::LG;
+        let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON, 20.0), Sense::hover());
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon,
+            ultima_egui::icon_font(theme::metric::ICON_SM),
+            ink,
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
+            ui.add(egui::Label::new(muted(detail)).wrap());
+        });
+    });
 }
 
 /// Media: the shots, handed to PHOTO.
@@ -526,13 +675,19 @@ mod tests {
         form.kind = Kind::Mpd;
         swap_extension(&mut form);
         assert_eq!(form.path, "/Models/Export/Voltron.mpd");
+        form.kind = Kind::PartsCsv;
+        swap_extension(&mut form);
+        assert_eq!(form.path, "/Models/Export/Voltron.csv");
+        form.kind = Kind::BrickLinkXml;
+        swap_extension(&mut form);
+        assert_eq!(form.path, "/Models/Export/Voltron.xml");
     }
 
     #[test]
     fn only_the_built_kinds_can_be_chosen() {
         for (_, kinds) in Kind::GROUPS {
             for kind in kinds.iter() {
-                let built = matches!(kind, Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::Shots);
+                let built = !matches!(kind, Kind::ViewerPackage);
                 assert_eq!(kind.later().is_none(), built, "{kind:?}");
             }
         }

@@ -1,6 +1,6 @@
 //! The export center (U07), as the app runs it. The drawing is
 //! `ui/export.rs`; the LDraw writing is `litor_io::write`, fed by
-//! `litor_build::export`.
+//! `litor_build::export`; the parts lists are `litor_build::bom`.
 //!
 //! Every kind writes one file on this Mac, or — for shots — hands the work
 //! to PHOTO's render queue, which writes its own. Nothing is uploaded, and
@@ -13,16 +13,18 @@ use super::LitorApp;
 use super::command::Command;
 use super::shell::BottomTab;
 use crate::i18n::{plural, t, tf};
-use crate::ui::export::{self as view, ExportAction, ExportForm, ExportView, Kind, Progress};
+use crate::ui::export::{self as view, ExportAction, ExportForm, ExportView, Kind, ListSummary, Progress};
+use litor_build::bom::{self, Scope};
+use litor_model::{PartInstanceId, SubmodelId};
 
 /// Everything the dialog keeps while the app runs.
 #[derive(Default)]
 pub(super) struct ExportCenter {
     pub(super) open: bool,
     form: ExportForm,
-    /// What the chosen kind would write, worked out for a form and a
-    /// document revision.
-    estimate: Option<(ExportForm, u64, Estimate)>,
+    /// What the chosen kind would write, worked out for a form, a document
+    /// revision and the parts a list's scope reads.
+    estimate: Option<(EstimateKey, Estimate)>,
     progress: Progress,
 }
 
@@ -31,7 +33,13 @@ struct Estimate {
     bytes: u64,
     parts: usize,
     steps: usize,
+    /// For a parts list: what it holds.
+    list: Option<ListSummary>,
 }
+
+/// What an estimate was worked out for. The selection and the submodel are
+/// in it because a list's scope reads them and neither is a revision.
+type EstimateKey = (ExportForm, u64, Vec<PartInstanceId>, Option<SubmodelId>);
 
 impl LitorApp {
     /// **The hook the menu and the shortcut call.**
@@ -42,6 +50,20 @@ impl LitorApp {
             let ext = self.export.form.kind.extension().unwrap_or("ldr");
             self.export.form.path = self.export_folder().join(format!("{}.{ext}", self.export_name())).display().to_string();
         }
+    }
+
+    /// For `headless.rs`: the form set as the dialog would set it.
+    pub(super) fn headless_export_form(&mut self, kind: Kind, scope: Scope, path: &Path) {
+        self.export.form.kind = kind;
+        self.export.form.scope = scope;
+        self.export.form.path = path.display().to_string();
+        self.export.progress = Progress::NotStarted;
+    }
+
+    /// For `headless.rs`: Export pressed.
+    pub(super) fn headless_export_press(&mut self) -> Progress {
+        self.export_now();
+        self.export.progress.clone()
     }
 
     /// The model's name, for the file and its header.
@@ -82,10 +104,24 @@ impl LitorApp {
         litor_io::WriteOptions { name: self.export_name(), assemblies, steps: form.steps }
     }
 
+    /// The parts list for the form's scope. `None` when it takes nothing.
+    fn export_bom(&self, form: &ExportForm) -> Option<bom::Bom> {
+        let selection: Vec<PartInstanceId> = self.selection.iter().collect();
+        bom::bom(self.workspace.model(), &self.catalog, &self.missing_parts, form.scope, &selection, self.parts_submodel())
+    }
+
+    /// The BrickLink list, and the colour table it was mapped with: Studio's,
+    /// read where Studio installed it, or none. Nothing is fetched.
+    fn wanted_list(list: &bom::Bom) -> bom::WantedList {
+        bom::to_bricklink_xml(list, litor_parts::availability::CrossReference::installed())
+    }
+
     /// The bytes the chosen kind would write. `None` for the kinds that do
     /// not write one file.
     fn export_bytes(&self, form: &ExportForm) -> Option<Vec<u8>> {
         match form.kind {
+            Kind::PartsCsv => Some(bom::to_csv(&self.export_bom(form)?).into_bytes()),
+            Kind::BrickLinkXml => Some(Self::wanted_list(&self.export_bom(form)?).xml.into_bytes()),
             Kind::Ldr | Kind::Mpd => {
                 Some(litor_io::to_ldr(&self.exchange(form), &self.write_options(form)).into_bytes())
             }
@@ -101,24 +137,49 @@ impl LitorApp {
 
     /// The estimate, worked out once per form and document revision.
     fn export_estimate(&mut self) -> Estimate {
-        let revision = self.document_revision();
-        if let Some((form, at, estimate)) = &self.export.estimate
-            && *form == self.export.form
-            && *at == revision
+        let key: EstimateKey =
+            (self.export.form.clone(), self.document_revision(), self.selection.iter().collect(), self.parts_submodel());
+        if let Some((at, estimate)) = &self.export.estimate
+            && *at == key
         {
             return estimate.clone();
         }
         let form = self.export.form.clone();
-        let bytes = self.export_bytes(&form).map_or(0, |b| b.len() as u64);
-        let (parts, steps) = match form.kind {
-            Kind::Ldr | Kind::Mpd => {
-                let exchange = self.exchange(&form);
-                (exchange.parts.len(), litor_io::write::written_steps(&exchange, &self.write_options(&form)))
+        let estimate = if form.kind.is_list() {
+            match self.export_bom(&form) {
+                Some(list) => {
+                    let mut summary = ListSummary {
+                        parts: list.parts(),
+                        lines: list.lines.len(),
+                        custom: list.lines_of(bom::Origin::Custom),
+                        missing: list.lines_of(bom::Origin::Missing),
+                        ..ListSummary::default()
+                    };
+                    let bytes = if form.kind == Kind::BrickLinkXml {
+                        let wanted = Self::wanted_list(&list);
+                        summary.items = wanted.items;
+                        summary.to_check = wanted.to_check;
+                        summary.color_table = wanted.has_color_table;
+                        wanted.xml.len()
+                    } else {
+                        bom::to_csv(&list).len()
+                    };
+                    Estimate { bytes: bytes as u64, parts: summary.parts, steps: 0, list: Some(summary) }
+                }
+                None => Estimate::default(),
             }
-            _ => (self.workspace.model().len(), self.workspace.model().steps().len()),
+        } else {
+            let bytes = self.export_bytes(&form).map_or(0, |b| b.len() as u64);
+            let (parts, steps) = match form.kind {
+                Kind::Ldr | Kind::Mpd => {
+                    let exchange = self.exchange(&form);
+                    (exchange.parts.len(), litor_io::write::written_steps(&exchange, &self.write_options(&form)))
+                }
+                _ => (self.workspace.model().len(), self.workspace.model().steps().len()),
+            };
+            Estimate { bytes, parts, steps, list: None }
         };
-        let estimate = Estimate { bytes, parts, steps };
-        self.export.estimate = Some((form, revision, estimate.clone()));
+        self.export.estimate = Some((key, estimate.clone()));
         estimate
     }
 
@@ -126,6 +187,13 @@ impl LitorApp {
     pub(super) fn export_dialog(&mut self, ctx: &egui::Context) {
         if !self.export.open {
             return;
+        }
+        // A list's scope that can no longer take anything falls back to all,
+        // as Get parts' does.
+        let scopes = self.parts_scope_words();
+        let form = &mut self.export.form;
+        if (form.scope == Scope::Selected && scopes[1].is_none()) || (form.scope == Scope::Submodel && scopes[2].is_none()) {
+            form.scope = Scope::All;
         }
         let estimate = self.export_estimate();
         let under = if self.doc_revision_saved > 0 {
@@ -136,12 +204,23 @@ impl LitorApp {
         let result_name = Path::new(&self.export.form.path)
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let mut detail = format!(
-            "{} · {} · {}",
-            view::size_words(estimate.bytes),
-            plural(estimate.parts, "{n} part", "{n} parts"),
-            plural(estimate.steps, "{n} step", "{n} steps")
-        );
+        let mut detail = match &estimate.list {
+            Some(list) => {
+                let lines = if self.export.form.kind == Kind::BrickLinkXml { list.items } else { list.lines };
+                format!(
+                    "{} · {} · {}",
+                    view::size_words(estimate.bytes),
+                    plural(estimate.parts, "{n} part", "{n} parts"),
+                    plural(lines, "{n} line", "{n} lines")
+                )
+            }
+            None => format!(
+                "{} · {} · {}",
+                view::size_words(estimate.bytes),
+                plural(estimate.parts, "{n} part", "{n} parts"),
+                plural(estimate.steps, "{n} step", "{n} steps")
+            ),
+        };
         if self.export.form.kind == Kind::LitorCopy {
             detail.push_str(t(" · rig, poses and shots"));
         }
@@ -153,6 +232,8 @@ impl LitorApp {
             result_name: &result_name,
             result_detail: &detail,
             shots: self.shots.len(),
+            scopes,
+            list: estimate.list.clone(),
             has_model: !self.workspace.model().is_empty(),
             progress: &progress,
         };

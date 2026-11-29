@@ -38,7 +38,9 @@ use litor_desktop::ui::build::LeftTab;
 use litor_desktop::ui::inspector::Tab as DockTab;
 use litor_desktop::ui::instructions::{BarAction, DocsAction, Mode, PageTool};
 use litor_desktop::ui::instructions_print::{ExportFormat, Quality};
+use litor_build::bom::Scope;
 use litor_build::instructions::{DocumentId, Template};
+use litor_desktop::ui::export::Kind as ExportKind;
 
 /// The window, in points: the design's 1440 × 900, or what
 /// `LITOR_SCREENS_SIZE` asks for (`900x600` is the smallest window
@@ -525,6 +527,28 @@ const SCENARIOS: &[Scenario] = &[
             linked_sample(app);
             app.headless_select_part(SELECTED_PART);
             app.headless_get_parts();
+        },
+    },
+    // The parts lists in the export center. Each writes its file into
+    // `exports/` too, so the capture comes with what it describes.
+    Scenario {
+        file: "export-parts-csv.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            let to = out_dir().join("exports").join("Voltron.csv");
+            app.headless_export_center(ExportKind::PartsCsv, Scope::All, &to);
+            app.headless_export_now();
+        },
+    },
+    Scenario {
+        file: "export-bricklink.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            let to = out_dir().join("exports").join("Voltron.xml");
+            app.headless_export_center(ExportKind::BrickLinkXml, Scope::All, &to);
+            app.headless_export_now();
         },
     },
 ];

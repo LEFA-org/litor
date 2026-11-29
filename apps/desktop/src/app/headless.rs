@@ -335,6 +335,18 @@ impl LitorApp {
     pub fn headless_crash_log(&mut self, path: &Path) {
         self.crash_log = Some(path.to_path_buf());
     }
+
+    /// Open Export on a kind and scope, saving to `path`, as picking them in
+    /// the dialog would.
+    pub fn headless_export_center(&mut self, kind: crate::ui::export::Kind, scope: litor_build::bom::Scope, path: &Path) {
+        self.open_export();
+        self.headless_export_form(kind, scope, path);
+    }
+
+    /// Press Export, and say what came of it.
+    pub fn headless_export_now(&mut self) -> crate::ui::export::Progress {
+        self.headless_export_press()
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

@@ -1286,30 +1286,10 @@ pub fn parts_dialog(ctx: &egui::Context, view: &PartsView) -> Option<PartsAction
                 });
                 ui.horizontal_top(|ui| {
                     row_label(ui, t("Parts to send"));
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = theme::space::MD;
-                        for (scope, label, words) in [
-                            (Scope::All, t("All parts in model"), &view.all),
-                            (Scope::Selected, t("Selected parts only"), &view.selected),
-                            (Scope::Submodel, t("Current submodel"), &view.submodel),
-                        ] {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = theme::space::MD;
-                                let can = words.is_some() && !view.busy;
-                                let radio = ui.add(ultima_egui::Radio::new(view.scope == scope, label).enabled(can));
-                                if radio.clicked() && can {
-                                    action.set(Some(PartsAction::Scope(scope)));
-                                }
-                                match words {
-                                    Some(words) => ui.label(muted(words)),
-                                    None => ui.label(muted(match scope {
-                                        Scope::Selected => t("nothing selected"),
-                                        _ => t("no submodel open"),
-                                    })),
-                                };
-                            });
-                        }
-                    });
+                    let words = [view.all.clone(), view.selected.clone(), view.submodel.clone()];
+                    if let Some(scope) = crate::ui::export::scope_choice(ui, view.scope, &words, !view.busy) {
+                        action.set(Some(PartsAction::Scope(scope)));
+                    }
                 });
                 callout(ui, lucide::LIST, t("Litor sends only the list: part, colour and count. Owned parts, quote, shipping and payment are all on LEFA."));
                 if !view.linked {

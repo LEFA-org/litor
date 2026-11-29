@@ -1226,14 +1226,11 @@ pub struct PartsLine {
 /// What a step adds, or with `None` the whole build: one line per part and
 /// colour, most first.
 pub fn parts_list(model: &Model, step: Option<StepId>) -> Vec<PartsLine> {
-    let mut counts: HashMap<(PartId, u16), usize> = HashMap::new();
-    for inst in model.iter() {
-        if step.is_none_or(|s| inst.step == s) {
-            *counts.entry((inst.part, inst.color)).or_default() += 1;
-        }
-    }
-    let mut lines: Vec<PartsLine> =
-        counts.into_iter().map(|((part, color), count)| PartsLine { part, color, count }).collect();
+    let picked = model.iter().filter(|i| step.is_none_or(|s| i.step == s)).map(|i| (i.part.0, i.color));
+    let mut lines: Vec<PartsLine> = crate::bom::count(picked)
+        .into_iter()
+        .map(|((part, color), count)| PartsLine { part: PartId(part), color, count: count as usize })
+        .collect();
     lines.sort_by(|a, b| b.count.cmp(&a.count).then(a.part.0.cmp(&b.part.0)).then(a.color.cmp(&b.color)));
     lines
 }

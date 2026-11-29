@@ -105,8 +105,21 @@ Exporting writes files on this computer and uploads nothing.
 
 - **File › Export…**: LDraw model (`.ldr`), LDraw multi-part model
   (`.mpd`), a `.litor` copy, and saved shots via the render queue. Rig, poses
-  and shots are not part of LDraw files. A parts list CSV, BrickLink XML and
-  a viewer package are not built yet.
+  and shots are not part of LDraw files. A viewer package is not built yet.
+- **Parts lists** (also in Export…): one line per part and colour with the
+  quantity, for the whole model, the selection or the current submodel — the
+  same count Get parts on LEFA sends. Custom parts the model file carries and
+  parts missing from the library are included and marked, never dropped.
+  - **Parts list CSV**: columns Part, Colour code, Colour, Quantity,
+    Description; UTF-8 with a byte-order mark so Excel on Windows reads it
+    right, quoted per RFC 4180.
+  - **BrickLink XML**: a Wanted List to upload under Wanted List › Upload.
+    Part numbers use the library's `Bricklink` keywords (`3070b` → `3070`);
+    a plain number without one is taken as the same on BrickLink. Colours are
+    mapped with BrickLink Studio's colour table when Studio is installed;
+    without it no colour is guessed. Lines that are not certain carry a
+    remark saying what to check, and the dialog says how many there are.
+    Nothing is fetched from the internet.
 - **Photos**: PNG or WebP, sizes from 720p to 4K and print, transparent
   background, from PHOTO's Output tab.
 - **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /

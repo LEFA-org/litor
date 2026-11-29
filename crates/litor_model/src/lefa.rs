@@ -45,6 +45,17 @@ pub struct LefaLink {
     pub last_synced_hash: Option<String>,
     #[serde(default, skip_serializing_if = "is_manual")]
     pub sync_policy: SyncPolicy,
+    /// The LEFA account that linked it: its user id, as `GET /me` says. A
+    /// project is only its owner's (anyone else gets 404), so a document
+    /// opened while another account is signed in says so and sends nothing,
+    /// instead of failing as if the project were gone. Absent in a file
+    /// linked before Litor recorded it; the first account to sync it then
+    /// claims it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    /// That account's handle when it linked, to say whose it is: `mira`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_handle: Option<String>,
 }
 
 fn is_manual(p: &SyncPolicy) -> bool {
@@ -62,7 +73,22 @@ impl LefaLink {
             last_synced_at: None,
             last_synced_hash: None,
             sync_policy: SyncPolicy::Manual,
+            user_id: None,
+            user_handle: None,
         }
+    }
+
+    /// The same link, as `user_id` (`@handle`)'s.
+    pub fn owned_by(mut self, user_id: impl Into<String>, handle: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self.user_handle = Some(handle.into()).filter(|h: &String| !h.is_empty());
+        self
+    }
+
+    /// Linked by an account other than `user_id`, as far as the link knows.
+    /// A link that never recorded its account is nobody else's.
+    pub fn is_other_account(&self, user_id: &str) -> bool {
+        self.user_id.as_deref().is_some_and(|mine| mine != user_id)
     }
 }
 
@@ -91,5 +117,22 @@ mod tests {
         let json = serde_json::to_string(&link).unwrap();
         assert!(json.contains(r#""sync_policy":"after_save""#), "{json}");
         assert_eq!(serde_json::from_str::<LefaLink>(&json).unwrap(), link);
+        let owned = link.clone().owned_by("u-17", "mira");
+        let json = serde_json::to_string(&owned).unwrap();
+        assert!(json.contains(r#""user_id":"u-17","user_handle":"mira""#), "{json}");
+        assert_eq!(serde_json::from_str::<LefaLink>(&json).unwrap(), owned);
+    }
+
+    #[test]
+    fn a_link_from_before_accounts_were_recorded_loads_as_nobodys() {
+        // What Litor wrote before the account was recorded.
+        let old = r#"{"server":"http://localhost:3000","project_id":"p1","base_revision":4,"last_synced_hash":"fnv1a64:00"}"#;
+        let link: LefaLink = serde_json::from_str(old).unwrap();
+        assert_eq!((link.user_id.as_deref(), link.user_handle.as_deref()), (None, None));
+        assert!(!link.is_other_account("anyone"), "nobody else's: the first to sync claims it");
+        assert_eq!(serde_json::to_string(&link).unwrap(), old, "and it writes what it read");
+        let mine = link.owned_by("u1", "");
+        assert!(mine.user_handle.is_none(), "no handle is none");
+        assert!(!mine.is_other_account("u1") && mine.is_other_account("u2"));
     }
 }

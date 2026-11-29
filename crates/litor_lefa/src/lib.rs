@@ -13,7 +13,8 @@
 //!   frame; [`Progress`] counts an upload's bytes.
 //! - [`SignIn`]: the browser sign-in over a loopback redirect; ends in a
 //!   token.
-//! - [`TokenStore`]: the token in the OS keychain, by server.
+//! - [`TokenStore`]: the token in the OS keychain (or the Secret Service on
+//!   Linux), by server; [`StoreKind`] says which store is in use.
 //! - [`LinkState`]: what a linked document's badge says, from its
 //!   [`LefaLink`] (saved in the `.litor` file), its content hash, and the
 //!   server's newest revision.
@@ -50,10 +51,10 @@ pub mod token;
 pub mod types;
 pub mod util;
 
-pub use client::{API_PREFIX, Client};
+pub use client::{API_PREFIX, Client, is_secure_server};
 pub use error::LefaError;
 pub use jobs::{Job, Jobs, Progress};
 pub use link::{LefaLink, LinkState, Local, SyncPolicy};
 pub use signin::{DEFAULT_TIMEOUT, SignIn, SignInError, device_name};
-pub use token::{TokenError, TokenStore};
+pub use token::{StoreKind, TokenError, TokenStore};
 pub use types::*;

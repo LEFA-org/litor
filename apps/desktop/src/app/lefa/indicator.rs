@@ -28,6 +28,9 @@ pub enum Indicator {
     Offline,
     /// Signed in, but the server refused the token.
     Reconnect,
+    /// The document is linked by another LEFA account: nothing to sync
+    /// from here as this one.
+    OtherAccount,
     Synced,
     NotLinked,
 }
@@ -42,7 +45,7 @@ impl Indicator {
             Self::Syncing(_) => 3,
             Self::UpdateAvailable => 4,
             Self::LocalChanges => 5,
-            Self::Offline | Self::Reconnect => 6,
+            Self::Offline | Self::Reconnect | Self::OtherAccount => 6,
             Self::Synced => 7,
             Self::NotLinked => 8,
         }
@@ -85,6 +88,7 @@ pub fn indicator(account: &AccountState, link: LinkState, activity: Option<&Acti
         LinkState::LocalChanges => Indicator::LocalChanges,
         LinkState::UpdateAvailable => Indicator::UpdateAvailable,
         LinkState::Conflict => Indicator::Conflict,
+        LinkState::OtherAccount => Indicator::OtherAccount,
     })
 }
 
@@ -142,6 +146,9 @@ mod tests {
         assert_eq!(indicator(&AccountState::Offline, LinkState::Synced, None), Some(Indicator::Offline));
         assert_eq!(indicator(&AccountState::Offline, LinkState::LocalChanges, None), Some(Indicator::LocalChanges));
         assert_eq!(indicator(&AccountState::ReconnectNeeded, LinkState::Synced, None), Some(Indicator::Reconnect));
+        assert_eq!(indicator(&on, LinkState::OtherAccount, None), Some(Indicator::OtherAccount));
+        assert_eq!(indicator(&AccountState::Offline, LinkState::OtherAccount, None), Some(Indicator::Offline));
+        assert!(!Indicator::OtherAccount.beats_findings(), "nothing is wrong with the model");
         let order = [
             Indicator::SyncFailed,
             Indicator::Conflict,

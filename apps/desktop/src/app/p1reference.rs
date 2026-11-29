@@ -69,12 +69,7 @@ impl LitorApp {
     /// Decode an image file and hand it to the renderer. Returns its size in
     /// pixels as the file has it.
     fn upload_reference(&mut self, plane: Plane, path: &std::path::Path) -> Result<(u32, u32), String> {
-        let decoded = image::ImageReader::open(path)
-            .map_err(|e| e.to_string())?
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?
-            .decode()
-            .map_err(|e| e.to_string())?;
+        let decoded = crate::reference::decode_image(path)?;
         let size = (decoded.width(), decoded.height());
         let decoded = if size.0.max(size.1) > MAX_SIDE {
             decoded.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle)

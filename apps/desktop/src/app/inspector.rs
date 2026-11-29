@@ -951,7 +951,7 @@ impl LitorApp {
     fn many_details(&self, ui: &mut egui::Ui, insts: &[PartInstance]) {
         let model = self.workspace.model();
         let weight: f32 =
-            insts.iter().map(|i| litor_build::analyze::effective_weight_g(model, &self.catalog, i.part)).sum();
+            insts.iter().map(|i| litor_build::analyze::effective_weight_g(model, &*self.catalog, i.part)).sum();
         super::kv(ui, t("Weight"), &super::format_weight(weight));
         let bounds = insts
             .iter()

@@ -136,6 +136,31 @@ pub fn shown<'a>(
     out
 }
 
+/// "Written on v3 · you're on v5": a thread written on another revision
+/// than the one this copy was last synced from (`base`). `None` when they
+/// match, or when this copy has never been synced.
+pub fn written_elsewhere(f: &Feedback, base: Option<u32>) -> Option<String> {
+    let base = base?;
+    (f.revision != base).then(|| {
+        crate::i18n::tf("Written on v{n} · you're on v{base}", &[("n", &f.revision), ("base", &base)])
+    })
+}
+
+/// The threads whose pin has nowhere to go in this model: pinned to a part
+/// that is not in it, still open, and not kept as a general comment. They
+/// are never drawn on another part; the viewport says how many there are.
+pub fn without_a_part<'a>(rows: &'a [Feedback], present: &dyn Fn(u64) -> bool, general: &dyn Fn(&str) -> bool) -> Vec<&'a Feedback> {
+    rows.iter().filter(|f| needs_review(f, present, general(&f.comment_id)) == Some(Review::PartGone)).collect()
+}
+
+/// Whether a comment's camera stands anywhere: its eye apart from what it
+/// looked at. "Show where it was" looks through it.
+pub fn has_camera(f: &Feedback) -> bool {
+    let (p, t) = (f.camera.position, f.camera.target);
+    let d = (0..3).map(|i| (p[i] - t[i]).powi(2)).sum::<f32>();
+    d.is_finite() && d > 1e-6
+}
+
 /// When a comment was written, in seconds; 0 when it cannot be read.
 pub fn when(f: &Feedback) -> u64 {
     crate::app::lefa::remote::iso_seconds(&f.created_at).unwrap_or(0)
@@ -186,6 +211,32 @@ pub(crate) mod tests {
         assert_eq!(needs_review(&r[4], &present, false), None, "resolved stays resolved");
         assert_eq!(needs_review(&r[5], &present, false), None, "a surface pin has no part to lose");
         assert_eq!(needs_review(&r[3], &present, true), None, "kept as a general comment");
+    }
+
+    #[test]
+    fn a_thread_on_another_revision_says_so() {
+        let r = rows();
+        // Every canned row is on v4.
+        assert_eq!(written_elsewhere(&r[0], Some(4)), None, "the same revision says nothing");
+        assert_eq!(written_elsewhere(&r[0], Some(6)).as_deref(), Some("Written on v4 · you're on v6"));
+        assert_eq!(written_elsewhere(&r[0], Some(2)).as_deref(), Some("Written on v4 · you're on v2"), "an older copy too");
+        assert_eq!(written_elsewhere(&r[0], None), None, "never synced: nothing to compare with");
+    }
+
+    #[test]
+    fn a_pin_whose_part_is_gone_goes_on_no_other_part() {
+        let r = rows();
+        let none = |_: &str| false;
+        let gone: Vec<&str> = without_a_part(&r, &present, &none).iter().map(|f| f.comment_id.as_str()).collect();
+        // c4: open, part 99 is not here. c5 is resolved; c3's part is here
+        // (LEFA's own review); c6 has no part at all.
+        assert_eq!(gone, ["c4"]);
+        let kept = |id: &str| id == "c4";
+        assert!(without_a_part(&r, &present, &kept).is_empty(), "kept as a general comment");
+        assert!(has_camera(&r[3]));
+        let mut blind = r[3].clone();
+        blind.camera.position = blind.camera.target;
+        assert!(!has_camera(&blind), "a camera that stands on its target shows nothing");
     }
 
     #[test]

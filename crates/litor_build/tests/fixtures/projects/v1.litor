@@ -1,0 +1,30 @@
+{
+  "name": "First tower",
+  "parts": [
+    {
+      "color": 4,
+      "part": "3001",
+      "rot": "Deg0",
+      "x": 0,
+      "y": 0,
+      "z": 0
+    },
+    {
+      "color": 4,
+      "part": "3001",
+      "rot": "Deg0",
+      "x": 0,
+      "y": 1,
+      "z": 0
+    },
+    {
+      "color": 4,
+      "part": "3001",
+      "rot": "Deg90",
+      "x": -2,
+      "y": 0,
+      "z": -1
+    }
+  ],
+  "schema_version": 1
+}

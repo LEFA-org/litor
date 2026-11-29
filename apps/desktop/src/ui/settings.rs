@@ -151,6 +151,8 @@ pub struct AccountView {
     pub last_synced: Option<String>,
     /// The server, when `LEFA_URL` sets it rather than this page.
     pub server_from_env: Option<String>,
+    /// Why the server written is not used: plain http to another machine.
+    pub server_warning: Option<String>,
     /// The last word after a disconnect.
     pub note: Option<String>,
 }
@@ -161,6 +163,10 @@ pub enum Action {
     ChooseProjectsFolder,
     ChoosePhotoFolder,
     ChooseLdraw,
+    /// Choose the extra parts folder.
+    ChooseParts,
+    /// Read no extra parts folder.
+    NoParts,
     /// Go back to the library found by itself.
     DefaultLdraw,
     ClearCache,
@@ -880,13 +886,26 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
         None => t("No LDraw library found · the built-in stand-in parts are in use").to_owned(),
     };
     let chosen = !f.ldraw_path.trim().is_empty();
-    let description = if chosen { format!("{library}\n{}", tf("Next launch reads {path}", &[("path", &f.ldraw_path.trim())])) } else { library };
-    setting(ui, t("LDraw library"), &description, |ui| {
+    setting(ui, t("LDraw library"), &library, |ui| {
         if button(ui, t("Change…")).clicked() {
             actions.push(Action::ChooseLdraw);
         }
         if chosen && button(ui, t("Use default")).clicked() {
             actions.push(Action::DefaultLdraw);
+        }
+    });
+    let extra = f.parts_path.trim();
+    let description = if extra.is_empty() {
+        t("Unofficial parts you keep, read after the library · none").to_owned()
+    } else {
+        tf("Unofficial parts you keep, read after the library · {path}", &[("path", &extra)])
+    };
+    setting(ui, t("Extra parts folder"), &description, |ui| {
+        if button(ui, t("Choose…")).clicked() {
+            actions.push(Action::ChooseParts);
+        }
+        if !extra.is_empty() && button(ui, t("Remove")).clicked() {
+            actions.push(Action::NoParts);
         }
     });
 }
@@ -956,6 +975,9 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
         None => setting(ui, t("Server"), t("The LEFA Litor signs in to. Each server keeps its own token."), |ui| {
             ui.add(kit::TextEdit::singleline(&mut l.server).hint_text(crate::settings::Lefa::DEFAULT_SERVER).desired_width(260.0));
         }),
+    }
+    if let Some(warning) = &view.server_warning {
+        note(ui, warning);
     }
     setting(ui, t("Last synced"), "", |ui| fixed(ui, view.last_synced.as_deref().unwrap_or(t("Not yet"))));
     setting(ui, t("Sign out on this Mac"), t("Your projects on this Mac stay. Nothing on LEFA is deleted."), |ui| {

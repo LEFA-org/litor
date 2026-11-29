@@ -17,9 +17,20 @@ serde_json.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 # The sign-in `state`: unguessable, from the OS. Already in the tree.
 getrandom = "0.3"
+# PKCE: the sign-in's code_challenge is the SHA-256 of its verifier. Already in
+# the tree through litor_pack.
+sha2 = "0.10"
 
-# The OS keychain where there is one worth trusting with no extra service:
-# Keychain on the Mac, Credential Manager on Windows. Elsewhere tokens go to a
-# 0600 file (see `token.rs`), rather than pull in D-Bus for Secret Service.
+# The OS keychain: Keychain on the Mac, Credential Manager on Windows, and
+# the Secret Service (GNOME Keyring, KWallet) on Linux. On Linux a desktop
+# without a Secret Service falls back to a 0600 file (see `token.rs`).
+#
+# Linux uses the blocking D-Bus client (`sync-secret-service`), not the zbus
+# one, so no async runtime comes with it; `crypto-rust` encrypts the secret
+# on the bus without OpenSSL, and `vendored` builds libdbus from source so a
+# checkout needs no dbus headers. The features are per target, so the Mac
+# and Windows builds pull in none of it.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }

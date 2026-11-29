@@ -53,6 +53,9 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod library_swap;
+mod open_flow;
+mod background;
 mod file_notes;
 mod reasons;
 pub mod lefa;
@@ -382,7 +385,12 @@ pub struct LitorApp {
     viewport_tex: Option<egui::TextureId>,
     thumbnails: Thumbnails,
 
-    catalog: Catalog,
+    /// Shared so that work moved off the UI thread — opening, importing,
+    /// the collision check — can read parts while the app goes on drawing.
+    /// Swapped whole when the library lands, never changed in place, so a
+    /// job still holding the old one keys its result to it and is dropped
+    /// (see `background.rs`).
+    catalog: Arc<Catalog>,
     workspace: Workspace,
     renderer: litor_render::Renderer,
     camera: OrbitCamera,
@@ -465,6 +473,9 @@ pub struct LitorApp {
     build_log: Vec<litor_build::revision::BuildLogRecord>,
     /// The part library being read on another thread, until it arrives.
     loading: Option<std::sync::mpsc::Receiver<Catalog>>,
+    /// Set while a library chosen in Preferences is read; see
+    /// `app/library_swap.rs`.
+    library_reload: Option<library_swap::Reload>,
     /// A session that did not end cleanly, offered once at startup.
     recovery: Option<Recovered>,
     photo_draft: ui::photo::Draft,
@@ -503,6 +514,15 @@ pub struct LitorApp {
     /// An import being previewed, its dialogs, and the open project's
     /// import record. See `import_flow.rs`.
     import_flow: import_flow::ImportFlow,
+    /// A project being opened, or one that would not open and the copies
+    /// on offer. See `open_flow.rs`.
+    open_flow: open_flow::OpenFlow,
+    /// The collision check and the pose comparison, when they run on a
+    /// worker. See `background.rs`.
+    background: background::Background,
+    /// The crash log the last session left, until the builder has seen the
+    /// notice about it. See `p1diag.rs`.
+    crash_log: Option<std::path::PathBuf>,
     /// What the open project's file held that the model could not, carried
     /// to every save, and what was off about it. See `file_notes.rs`.
     opened: file_notes::Opened,
@@ -732,11 +752,12 @@ impl LitorApp {
         let lefa = lefa::Lefa::new(settings.lefa.resolved_server());
         // The library chosen in Preferences, Files, if there is one.
         let ldraw = settings.files.ldraw_override();
+        let extra = settings.files.extra_parts();
         let (send, loading) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(ldraw.map_or_else(Catalog::with_default_ldraw, Catalog::with_ldraw));
+            let _ = send.send(crate::settings::Files::open_catalog(ldraw, &extra));
         });
-        let catalog = Catalog::new();
+        let catalog = Arc::new(Catalog::new());
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
@@ -811,6 +832,9 @@ impl LitorApp {
             rig_edits: litor_build::rig::RigEdits::default(),
             missing_parts: Vec::new(),
             import_flow: import_flow::ImportFlow::default(),
+            open_flow: open_flow::OpenFlow::default(),
+            background: background::Background::default(),
+            crash_log: crate::logs::unseen_crash(),
             opened: file_notes::Opened::default(),
             posed: std::collections::HashMap::new(),
             document: None,
@@ -838,6 +862,7 @@ impl LitorApp {
             model_bounds: None,
             status: t("Reading the part library…").into(),
             loading: Some(loading),
+            library_reload: None,
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
             rig_at: u64::MAX,
@@ -890,7 +915,12 @@ impl LitorApp {
         let Some(rx) = &self.loading else { return false };
         let Ok(catalog) = rx.try_recv() else { return false };
         self.loading = None;
-        self.catalog = catalog;
+        // A library changed in Preferences, not the one read at launch.
+        if let Some(reload) = self.library_reload.take() {
+            self.install_reloaded(catalog, reload);
+            return false;
+        }
+        self.catalog = Arc::new(catalog);
         self.active_part = self.catalog.find("3001").unwrap_or(PartId(0));
         self.thumbnails.forget_all();
         // **The search cache is keyed by the question, and the catalogue is
@@ -906,11 +936,24 @@ impl LitorApp {
         true
     }
 
+    /// Swap in this catalog with parts a model brought added
+    /// (`Catalog::with_parts`). Every id the old one had means the same part
+    /// in it, so nothing open has to change; only the browser asks again,
+    /// since it now has more to offer.
+    fn adopt_larger_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = catalog;
+        self.results_key = None;
+        self.refresh_results();
+    }
+
     // -- scene ---------------------------------------------------------------
 
     /// Load the sample model (see `litor_build::demo`).
     fn load_demo(&mut self) {
         let sample = litor_build::demo::sample(&self.catalog);
+        if let Some(catalog) = sample.catalog {
+            self.adopt_larger_catalog(Arc::new(catalog));
+        }
         self.workspace = sample.workspace;
         self.missing_parts = sample.missing;
         self.forget_import();
@@ -2052,7 +2095,7 @@ impl LitorApp {
             let mut weight = 0.0;
             for inst in self.workspace.model().parts_through(index) {
                 parts += 1;
-                weight += litor_build::analyze::effective_weight_g(self.workspace.model(), &self.catalog, inst.part);
+                weight += litor_build::analyze::effective_weight_g(self.workspace.model(), &*self.catalog, inst.part);
             }
             self.step_totals = Some((key, (parts, weight)));
         }
@@ -3327,7 +3370,7 @@ impl LitorApp {
                 self.analysis =
                     self.workspace.analyze_posed_with(&self.catalog, &view, &joined);
                 // Weight by body, from the same posed model.
-                self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &self.catalog);
+                self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &*self.catalog);
                 self.diag.timings.record("analysis", started.elapsed());
             }
 
@@ -3479,8 +3522,12 @@ impl LitorApp {
                         to[u] = a;
                         from[v] = b;
                         to[v] = b;
-                        lines.push(LineVertex::new(missing.at + from, c));
-                        lines.push(LineVertex::new(missing.at + to, c));
+                        // Turned as the part was, so the marker says which
+                        // way it went on as well as where.
+                        let [x, y, z] = missing.rotation.map(Vec3::from);
+                        let turn = |v: Vec3| x * v.x + y * v.y + z * v.z;
+                        lines.push(LineVertex::new(missing.at + turn(from), c));
+                        lines.push(LineVertex::new(missing.at + turn(to), c));
                     }
                 }
             }
@@ -3864,8 +3911,9 @@ impl LitorApp {
         let json = self.document_json_named(&name);
         // Never `fs::write` over somebody's project: it truncates first, and a
         // crash inside that window takes the model with it. See
-        // [`crate::storage::write_atomic`].
-        self.status = match crate::storage::write_atomic(path, json.as_bytes()) {
+        // [`crate::storage::write_atomic`]; and keep the version it replaces,
+        // [`crate::storage::save_document`].
+        self.status = match crate::storage::save_document(path, json.as_bytes()) {
             Ok(()) => {
                 self.document = Some(path.to_path_buf());
                 self.saved_revision = self.workspace.revision() + self.side_revision;
@@ -3907,95 +3955,102 @@ impl LitorApp {
             return;
         }
 
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.status = tf("Open failed — {e}", &[("e", &reasons::io(&e))]);
-                return;
-            }
-        };
-        self.load_json(&text, Some(path.to_path_buf()));
+        // Read and parsed on a worker; made the document when it lands. See
+        // `open_flow.rs`.
+        self.start_open(path);
     }
 
     /// Open a project from its JSON, however it was obtained — a file, or the
-    /// recovery snapshot.
-    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) {
+    /// recovery snapshot. On `Err` the status line has said why and nothing
+    /// open has changed.
+    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) -> Result<(), project::LoadError> {
         match project::from_json_full(
             text,
             |d| self.catalog.find(d),
             |p| self.catalog.size(p).extent(),
         ) {
             Ok(loaded) => {
-                let project::Loaded { mut model, name, poses, edits, scene, shots, instructions, lefa, carried, notes } =
-                    loaded;
-                let file = path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
-                let noted = self.take_file_notes(&mut model, carried, &notes, file);
-                self.manuals = instructions;
-                self.lefa_link = lefa;
-                self.manual = instructions::ManualView::default();
-                self.workspace.load_model(&self.catalog, model);
-                self.undo_log.clear(&self.workspace);
-                self.rig_edits = edits;
-                // Hang the model from the part it was hung from last time.
-                self.held_part = self.rig_edits.root;
-                // A file from before version 8 has no scene, and the default
-                // is what it meant.
-                self.stage = scene
-                    .as_ref()
-                    .and_then(|v| v.get("stage").cloned())
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.references = scene
-                    .as_ref()
-                    .and_then(|v| v.get("references").cloned())
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.restore_import(scene.as_ref());
-                // The parts the file keeps that this library does not have,
-                // drawn where they stand as an import's would be.
-                let markers = self.carried_markers();
-                self.missing_parts.extend(markers);
-                self.reload_references();
-                let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
-                self.set_hdri(hdri);
-                self.scene = scene
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.camera.take_photo_camera(&self.scene.camera);
-                self.camera_written = self.scene.camera;
-                self.shots =
-                    shots.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-                self.selection.clear();
-                self.hover = None;
-                self.current_step = self.workspace.model().last_step();
-                self.step_name_for = None;
-                self.step_view = StepView::Whole;
-                self.active_submodel = None;
-                self.document = path;
-                self.rebuild_rig_quietly();
-                self.poses = poses;
-                self.frame_loaded();
-                self.mark_saved();
-                self.reload_log();
-                self.last_written = Some(self.workspace.model().clone());
-                self.begin_session();
-                let n = self.workspace.model().len();
-                self.status = if noted == 0 {
-                    tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &n)])
-                } else {
-                    tf(
-                        "Opened '{name}' ({n} parts) · {notes} — click the health line to see them.",
-                        &[("name", &name), ("n", &n), ("notes", &plural(noted, "{n} note", "{n} notes"))],
-                    )
-                };
-                let opened = self.document.clone();
-                self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
+                self.apply_loaded(loaded, path);
+                Ok(())
             }
-            Err(e) => self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]),
+            Err(e) => {
+                self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]);
+                Err(e)
+            }
         }
+    }
+
+    /// Make what a project file held the document: the half of
+    /// [`Self::load_json`] after the parsing, which an open run off the UI
+    /// thread (`open_flow.rs`) lands in once its worker has parsed the file.
+    fn apply_loaded(&mut self, loaded: project::Loaded, path: Option<std::path::PathBuf>) {
+        let project::Loaded { mut model, name, poses, edits, scene, shots, instructions, lefa, carried, notes } =
+            loaded;
+        let file = path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+        let noted = self.take_file_notes(&mut model, carried, &notes, file);
+        self.manuals = instructions;
+        self.lefa_link = lefa;
+        self.manual = instructions::ManualView::default();
+        self.workspace.load_model(&self.catalog, model);
+        self.undo_log.clear(&self.workspace);
+        self.rig_edits = edits;
+        // Hang the model from the part it was hung from last time.
+        self.held_part = self.rig_edits.root;
+        // A file from before version 8 has no scene, and the default
+        // is what it meant.
+        self.stage = scene
+            .as_ref()
+            .and_then(|v| v.get("stage").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.references = scene
+            .as_ref()
+            .and_then(|v| v.get("references").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.restore_import(scene.as_ref());
+        // The parts the file keeps that this library does not have,
+        // drawn where they stand as an import's would be.
+        let markers = self.carried_markers();
+        self.missing_parts.extend(markers);
+        self.reload_references();
+        let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
+        self.set_hdri(hdri);
+        self.scene = scene
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.camera.take_photo_camera(&self.scene.camera);
+        self.camera_written = self.scene.camera;
+        self.shots =
+            shots.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        self.selection.clear();
+        self.hover = None;
+        self.current_step = self.workspace.model().last_step();
+        self.step_name_for = None;
+        self.step_view = StepView::Whole;
+        self.active_submodel = None;
+        self.document = path;
+        self.rebuild_rig_quietly();
+        self.poses = poses;
+        self.frame_loaded();
+        self.mark_saved();
+        self.reload_log();
+        self.last_written = Some(self.workspace.model().clone());
+        self.begin_session();
+        let n = self.workspace.model().len();
+        self.status = if noted == 0 {
+            tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &n)])
+        } else {
+            tf(
+                "Opened '{name}' ({n} parts) · {notes} — click the health line to see them.",
+                &[("name", &name), ("n", &n), ("notes", &plural(noted, "{n} note", "{n} notes"))],
+            )
+        };
+        let opened = self.document.clone();
+        self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
     }
 }
 
@@ -4197,6 +4252,9 @@ impl LitorApp {
         }
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
+        self.poll_background(ui.ctx());
+        self.open_dialogs(ui.ctx());
+        self.crash_notice(ui.ctx());
         self.export_dialog(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
@@ -4909,6 +4967,8 @@ mod tests {
         ("app/onboarding.rs", include_str!("app/onboarding.rs")),
         ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
         ("app/import_flow.rs", include_str!("app/import_flow.rs")),
+        ("app/open_flow.rs", include_str!("app/open_flow.rs")),
+        ("app/background.rs", include_str!("app/background.rs")),
         ("ui/dialogs.rs", include_str!("ui/dialogs.rs")),
         ("ui/history.rs", include_str!("ui/history.rs")),
         ("ui/export.rs", include_str!("ui/export.rs")),

@@ -71,7 +71,13 @@ impl Log {
         if text.trim().is_empty() || self.entries.front().is_some_and(|e| e.text == text) {
             return;
         }
-        self.entries.push_front(Entry { text: text.to_owned(), kind: classify(text), at: now });
+        let kind = classify(text);
+        // A failure is what a log is for: the sentence the builder saw, kept
+        // after the status line has moved on (redacted; see `logs.rs`).
+        if kind == Kind::Error {
+            crate::logs::line(crate::logs::Level::Warn, text);
+        }
+        self.entries.push_front(Entry { text: text.to_owned(), kind, at: now });
         self.entries.truncate(Self::KEEP);
     }
 

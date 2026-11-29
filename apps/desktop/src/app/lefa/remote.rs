@@ -643,7 +643,7 @@ mod tests {
         );
         assert_eq!(rows[0].detail, "v5 · updated yesterday");
         assert_eq!(rows[2].detail, "since v5");
-        assert_eq!(rows[3].detail, "v3 on LEFA · v2 on this Mac");
+        assert_eq!(rows[3].detail, crate::i18n::native("v3 on LEFA · v2 on this Mac"));
         assert_eq!(rows[5].detail, "12 photos, no model");
         assert_eq!(rows[5].action(), LefaAction::Link { project: Some(projects[5].clone()) });
         assert_eq!(rows[1].action(), LefaAction::OpenRemote(projects[1].clone()));

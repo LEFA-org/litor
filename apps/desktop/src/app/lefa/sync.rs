@@ -828,7 +828,8 @@ mod tests {
         let words = run.failure_words(&end);
         let activity = run.failed_activity(&words);
         assert_eq!(activity.retry, Some(LefaAction::Sync));
-        assert!(activity.error.as_deref().is_some_and(|e| e.contains("Revision 16 is safe on this Mac")), "{activity:?}");
+        let safe = crate::i18n::native("Revision 16 is safe on this Mac");
+        assert!(activity.error.as_deref().is_some_and(|e| e.contains(&*safe)), "{activity:?}");
         assert_eq!(activity.steps[1].state, StepState::Failed);
         assert_eq!(activity.steps[1].note, "Connection lost");
         assert_eq!(activity.steps[2].state, StepState::Waiting);

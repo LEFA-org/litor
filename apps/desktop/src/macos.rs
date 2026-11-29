@@ -13,6 +13,8 @@
 //! full screen, so [`place_traffic_lights`] runs every frame. It writes
 //! only when a frame differs, so a settled window costs a few reads.
 
+pub mod menu;
+
 use objc2_app_kit::{NSView, NSWindowButton, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

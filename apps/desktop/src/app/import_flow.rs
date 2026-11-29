@@ -40,7 +40,6 @@ use crate::ui::dialogs::{
     ReplaceChoice, ReplaceView, ReportAction, ReportLine, ReportView, SaveChangesView, Tone, Use, Why,
 };
 use crate::i18n::{plural, t, tf};
-use crate::ui::kit::{self, Tip};
 
 /// Where an import's record rides inside the project's scene object.
 const SCENE_KEY: &str = "import";
@@ -945,31 +944,10 @@ impl LitorApp {
         }
     }
 
-    /// The Project menu: the import's report and its missing parts.
-    pub(super) fn project_menu(&mut self, ui: &mut egui::Ui) {
-        kit::menu_button(ui, t("Project"), |ui| {
-            if self.command_item(ui, super::command::Command::History) {
-                self.run(super::command::Command::History);
-                ui.close();
-            }
-            kit::separator(ui);
-            let has_report = self.import_flow.record.as_ref().is_some_and(|r| !r.lines.is_empty());
-            if ui
-                .add_enabled(has_report, kit::Button::new(t("Import report")))
-                .disabled_tip(t("This project was not imported from a model file"))
-                .clicked()
-            {
-                self.open_import_report();
-                ui.close();
-            }
-            if kit::button(ui, t("Missing parts…"))
-                .tip(t("Parts this model cannot draw as themselves, and what to do with each"))
-                .clicked()
-            {
-                self.open_missing_parts();
-                ui.close();
-            }
-        });
+    /// Whether Project, Import report has anything to show: the project came
+    /// from a model file. The menu greys the row otherwise.
+    pub(super) fn has_import_report(&self) -> bool {
+        self.import_flow.record.as_ref().is_some_and(|r| !r.lines.is_empty())
     }
 
     // -- saved with the project ------------------------------------------------

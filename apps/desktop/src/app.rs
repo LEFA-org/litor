@@ -18,7 +18,7 @@ use egui::{Color32, RichText};
 use glam::Vec3;
 use litor_build::{BuildError, Workspace, camera_ray, pick, project, resolve_placement};
 use litor_model::{
-    LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstance, PartInstanceId, Pos, StepId,
+    LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstanceId, Pos, StepId,
 };
 use litor_parts::{Catalog, CategoryId, ColorGroup};
 use litor_render::{FLAG_HOVERED, FLAG_INVALID, FLAG_SELECTED, Instance, LineVertex};
@@ -220,9 +220,12 @@ struct Gizmo {
     centre: Vec3,
     reach: f32,
     radius: f32,
-    /// The line the ring turns about: +Y, or the connector Rotate turns
-    /// about.
+    /// The line the ring turns about: the option bar's axis, or the
+    /// connector Rotate turns about.
     axis: Vec3,
+    /// The arrows' directions, X Y Z: the world's, or the part in hand's own
+    /// when the option bar says Local.
+    axes: [Vec3; 3],
 }
 
 /// A handle of the gizmo. `Axis(0)` is X, `1` is Y, `2` is Z.
@@ -259,6 +262,10 @@ struct GizmoDrag {
     /// exact point, line and kind. `applied` then counts the kind's
     /// smallest step.
     about: Option<viewport_chrome::ConnectorTurn>,
+    /// The gizmo's arrows and ring line when the drag began, frozen for the
+    /// same reason the pivot is.
+    axes: [Vec3; 3],
+    ring_axis: Vec3,
 }
 
 /// Shortest distance from a ray to a segment.
@@ -410,12 +417,17 @@ pub struct LitorApp {
     /// Where the pointer was last seen in the viewport, so a drag that ends
     /// off the edge still has a second corner.
     last_pointer: Option<egui::Pos2>,
-    /// Parts taken with Copy, and the point their offsets are measured from.
+    /// Parts taken with Copy, with the groups they hold whole. What a copy
+    /// carries and what it leaves is written down in `litor_build::clip`.
     ///
-    /// In-process only. Pasting between two Litor windows wants the same
-    /// shape written as text onto the system clipboard, which is why this
-    /// keeps whole instances rather than a diff.
-    clipboard: Vec<PartInstance>,
+    /// Pasted from here, in-process. The system clipboard gets the same
+    /// parts as LDraw text ([`Self::clip_text`]), for other tools and so that
+    /// Ctrl+V reaches Litor at all on Windows and Linux: egui-winit sends no
+    /// paste event for a clipboard holding neither text nor an image.
+    clipboard: litor_build::clip::Clip,
+    /// Text waiting to go onto the system clipboard, written at the next
+    /// frame that has a context to write it with.
+    clip_text: Option<String>,
     /// The gizmo handle under the cursor, if any.
     /// What was last written into `scene.camera`, so an edit made in the
     /// panel can be told apart from the orbit camera's own movement.
@@ -762,7 +774,8 @@ impl LitorApp {
             selection: crate::selection::Selection::default(),
             marquee: None,
             last_pointer: None,
-            clipboard: Vec::new(),
+            clipboard: litor_build::clip::Clip::default(),
+            clip_text: None,
             camera_written: litor_photo::Camera::default(),
             reframe: None,
             shots: Vec::new(),
@@ -1529,7 +1542,7 @@ impl LitorApp {
     /// Take hold of a gizmo handle.
     fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray) {
         let Some(g) = self.gizmo() else { return };
-        let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis) else { return };
+        let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis, g.axes) else { return };
         let model = self.workspace.model();
         let from: Vec<_> = self
             .selection
@@ -1557,15 +1570,17 @@ impl LitorApp {
             from,
             applied: 0,
             about: if handle == Handle::Ring { self.connector_turn() } else { None },
+            axes: g.axes,
+            ring_axis: g.axis,
         });
     }
 
     /// Where the cursor is along the handle: LDU for an axis, radians for the
     /// ring.
-    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3, ring_axis: Vec3) -> Option<f32> {
+    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3, ring_axis: Vec3, axes: [Vec3; 3]) -> Option<f32> {
         match handle {
             Handle::Axis(index) => {
-                let axis = [Vec3::X, Vec3::Y, Vec3::Z][index];
+                let axis = axes[index];
                 // Drag in the plane that holds the axis and faces the camera
                 // most squarely. Looking straight down the axis there is no
                 // such plane, and the honest answer is to refuse the drag
@@ -1596,9 +1611,9 @@ impl LitorApp {
         let pivot = Vec3::new(drag.pivot.x as f32, drag.pivot.y as f32, drag.pivot.z as f32);
         let (pivot, ring_axis) = match drag.about {
             Some(about) => (about.at, about.axis),
-            None => (pivot, Vec3::Y),
+            None => (pivot, drag.ring_axis),
         };
-        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot, ring_axis) else { return };
+        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot, ring_axis, drag.axes) else { return };
 
         let steps = match drag.handle {
             Handle::Axis(index) => {
@@ -1655,19 +1670,17 @@ impl LitorApp {
                         let (across, up) = self.nudge_step();
                         let step = if index == 1 { up } else { across };
                         let step = if self.fine_drag { 1 } else { step };
-                        let mut d = Pos::new(0, 0, 0);
-                        match index {
-                            0 => d.x = steps * step,
-                            1 => d.y = steps * step,
-                            _ => d.z = steps * step,
-                        }
+                        // Along the arrow as the drag began: the world's, or
+                        // the part's own. A grid part's own axes are lattice
+                        // directions, so it stays on the grid either way.
+                        let d = drag.axes[index] * (steps * step) as f32;
+                        let whole = (d - d.round()).abs().max_element() < 1e-4;
                         match *was {
-                            litor_model::Placement::Grid { pos, orient } => {
-                                litor_model::Placement::Grid { pos: pos + d, orient }
+                            litor_model::Placement::Grid { pos, orient } if whole => {
+                                let d = d.round();
+                                litor_model::Placement::Grid { pos: pos + Pos::new(d.x as i32, d.y as i32, d.z as i32), orient }
                             }
-                            litor_model::Placement::Free(t) => litor_model::Placement::Free(
-                                t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)),
-                            ),
+                            other => litor_model::Placement::from_transform(other.transform().translated(d)),
                         }
                     }
                     Handle::Ring if drag.about.is_some() => {
@@ -1685,7 +1698,7 @@ impl LitorApp {
                         // back on the grid exactly; anything finer leaves it.
                         let angle = steps as f32 * self.tool_options.step.drag_radians();
                         let at = Vec3::new(pivot.x as f32, pivot.y as f32, pivot.z as f32);
-                        viewport_chrome::turned(*was, at, angle)
+                        litor_build::pivot::turned_about(*was, at, drag.ring_axis, angle)
                     }
                 };
                 (*id, to)
@@ -1734,24 +1747,27 @@ impl LitorApp {
         self.status = tf("{n} parts selected.", &[("n", &ids.len())]);
     }
 
-    /// Take a copy of the selection.
+    /// Take a copy of the selection, and put it on the system clipboard as
+    /// LDraw text.
     fn copy_selection(&mut self) {
-        let model = self.workspace.model();
-        self.clipboard = self.selection.iter().filter_map(|id| model.get(id).cloned()).collect();
+        self.clipboard = litor_build::clip::Clip::capture(self.workspace.model(), self.selection.iter());
+        if !self.clipboard.is_empty() {
+            self.clip_text = Some(self.clipboard.ldraw_text(&self.catalog));
+        }
         self.status = match self.clipboard.len() {
             0 => t("Nothing to copy.").into(),
             n => plural(n, "Copied {n} part.", "Copied {n} parts."),
         };
     }
 
-    /// Put a copy of `parts` into the model, shifted by `offset`, and select it.
+    /// Put a copy of `clip` into the model, shifted by `offset`, and select it.
     ///
     /// The step is the one being built in, not the one the originals came
     /// from: a roof copied out of step 2 and pasted while working in step 14
     /// belongs to step 14, and preserving the original would scatter one copy
     /// across the build order. The assembly in focus wins for the same reason.
-    fn paste_parts(&mut self, parts: &[PartInstance], offset: Pos) {
-        if parts.is_empty() {
+    fn paste_parts(&mut self, clip: &litor_build::clip::Clip, offset: Pos) {
+        if clip.is_empty() {
             self.status = t("Nothing to paste.").into();
             return;
         }
@@ -1760,29 +1776,8 @@ impl LitorApp {
             crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
         };
         let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
-        let made: Vec<PartInstance> = parts
-            .iter()
-            .map(|p| {
-                let placement = match p.placement {
-                    litor_model::Placement::Grid { pos, orient } => {
-                        litor_model::Placement::Grid { pos: pos + offset, orient }
-                    }
-                    litor_model::Placement::Free(t) => litor_model::Placement::Free(t.translated(
-                        Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32),
-                    )),
-                };
-                PartInstance {
-                    placement,
-                    step,
-                    submodel,
-                    // Pasting something you cannot see is the same trap as
-                    // selecting something you cannot see.
-                    hidden: false,
-                    ..p.clone()
-                }
-            })
-            .collect();
-        match self.workspace.add_parts(&self.catalog, made) {
+        let at = litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel };
+        match self.workspace.paste(&self.catalog, clip, at) {
             Ok(ids) => {
                 self.selection.clear();
                 self.selection.extend(ids.iter().copied());
@@ -1804,21 +1799,27 @@ impl LitorApp {
         self.delete_selection();
     }
 
+    /// Write a copy's text onto the system clipboard. A frame late at most:
+    /// Copy is a command, and commands run where no context is to hand.
+    fn flush_clip_text(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.clip_text.take() {
+            ctx.copy_text(text);
+        }
+    }
+
     fn paste_clipboard(&mut self) {
-        let parts = std::mem::take(&mut self.clipboard);
+        let clip = std::mem::take(&mut self.clipboard);
         let offset = self.paste_offset();
-        self.paste_parts(&parts, offset);
-        self.clipboard = parts;
+        self.paste_parts(&clip, offset);
+        self.clipboard = clip;
     }
 
     fn duplicate_selection(&mut self) {
-        let model = self.workspace.model();
         // Deliberately not through the clipboard: clobbering what somebody
         // copied because they pressed Duplicate is a small betrayal.
-        let parts: Vec<PartInstance> =
-            self.selection.iter().filter_map(|id| model.get(id).cloned()).collect();
+        let clip = litor_build::clip::Clip::capture(self.workspace.model(), self.selection.iter());
         let offset = self.paste_offset();
-        self.paste_parts(&parts, offset);
+        self.paste_parts(&clip, offset);
     }
 
     fn hide_selection(&mut self) {
@@ -3697,8 +3698,9 @@ impl LitorApp {
             _ => (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5,
         };
         let reach = (Vec3::from(aabb.max) - Vec3::from(aabb.min)).max_element() * 0.5 + 26.0;
+        let axes = self.gizmo_axes();
         let axis = if self.tool == Tool::Rotate { self.turn_axis() } else { Vec3::Y };
-        Some(Gizmo { centre, reach, radius: reach * 0.72, axis })
+        Some(Gizmo { centre, reach, radius: reach * 0.72, axis, axes })
     }
 
     /// Which handle a ray is close enough to grab, if any.
@@ -3715,7 +3717,7 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let tolerance = 8.0 / self.camera.pixels_per_ldu(viewport_height).max(1e-6);
 
-        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        for (index, axis) in g.axes.into_iter().enumerate() {
             if shows.axes[index] && ray_to_segment(ray, g.centre, g.centre + axis * g.reach) < tolerance {
                 return Some(Handle::Axis(index));
             }
@@ -3738,7 +3740,7 @@ impl LitorApp {
     }
 
     fn gizmo_lines(&self) -> Vec<LineVertex> {
-        let Some(Gizmo { centre, reach, radius, axis: ring_axis }) = self.gizmo() else {
+        let Some(Gizmo { centre, reach, radius, axis: ring_axis, axes: frame }) = self.gizmo() else {
             return Vec::new();
         };
         // The handle under the cursor, or the one being dragged, brightens.
@@ -3754,9 +3756,9 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let mut lines = Vec::new();
         let axes = [
-            (Vec3::X, theme::line(theme::viewport::AXIS_X, 0.9)),
-            (Vec3::Y, theme::line(theme::viewport::AXIS_Y, 0.9)),
-            (Vec3::Z, theme::line(theme::viewport::AXIS_Z, 0.9)),
+            (frame[0], theme::line(theme::viewport::AXIS_X, 0.9)),
+            (frame[1], theme::line(theme::viewport::AXIS_Y, 0.9)),
+            (frame[2], theme::line(theme::viewport::AXIS_Z, 0.9)),
         ];
         for (index, (axis, color)) in axes.into_iter().enumerate() {
             if !shows.axes[index] {
@@ -3766,8 +3768,9 @@ impl LitorApp {
             let tip = centre + axis * reach;
             lines.push(LineVertex::new(centre, color));
             lines.push(LineVertex::new(tip, color));
-            // A two-line arrowhead, in the plane of the other two axes.
-            let side = if axis == Vec3::Y { Vec3::X } else { Vec3::Y };
+            // A two-line arrowhead, square to the arrow.
+            let side = if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let side = (side - axis * axis.dot(side)).normalize_or(Vec3::X);
             for sign in [-1.0, 1.0] {
                 lines.push(LineVertex::new(tip, color));
                 lines.push(LineVertex::new(tip - axis * 7.0 + side * 4.0 * sign, color));
@@ -4236,6 +4239,7 @@ impl LitorApp {
         self.workspace.set_held_connections(&self.rig_edits.connections.locked);
         self.run_shortcuts(ui.ctx(), typing);
         self.run_clipboard_keys(ui.ctx(), typing);
+        self.flush_clip_text(ui.ctx());
         self.undo_log.sync(&self.workspace);
         self.palette_window(ui.ctx());
         if self.batch.is_some() {
@@ -4580,6 +4584,98 @@ fn piece_color(segment: Option<litor_build::rig::SegmentId>) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_arrows_and_ring_follow_the_part_and_keep_it_on_the_grid() {
+        let Some(mut app) = super::p1photo::tests::app() else { return };
+        let brick = app.catalog.find("3001").expect("the library has the brick");
+        // On its side: turned a quarter about Z, so its own up is the world's
+        // X (one way or the other).
+        let side = Orientation::from_matrix([0, 1, 0, -1, 0, 0, 0, 0, 1]).expect("a lattice turn");
+        let id = app.workspace.add_part(&app.catalog, brick, 4, Pos::new(0, 0, 0), side, StepId::FIRST).expect("room");
+        app.selection.set_one(Some(id));
+        let was = app.workspace.model().get(id).expect("there").placement;
+        let drag = |app: &LitorApp, handle| GizmoDrag {
+            handle,
+            grab: 0.0,
+            pivot: Pos::new(0, 0, 0),
+            from: vec![(id, was)],
+            applied: 0,
+            about: None,
+            axes: app.gizmo_axes(),
+            ring_axis: app.turn_axis(),
+        };
+
+        app.tool = Tool::Move;
+        app.tool_options.space = litor_build::turn::Space::World;
+        assert_eq!(app.gizmo_axes(), [Vec3::X, Vec3::Y, Vec3::Z]);
+        app.tool_options.space = litor_build::turn::Space::Local;
+        let up = app.gizmo_axes()[1];
+        assert!((up.abs() - Vec3::X).length() < 1e-6, "the part's up is the world's X: {up}");
+        // One step along its own up: across the world, and still on the grid.
+        let moved = app.gizmo_placements(&drag(&app, Handle::Axis(1)), 1);
+        let (pos, orient) = moved[0].1.grid().expect("on the grid");
+        assert_eq!(orient, side);
+        assert_eq!((pos.y, pos.z), (0, 0));
+        assert_ne!(pos.x, 0);
+
+        // The ring about its own up: four quarter turns come home exactly.
+        app.tool = Tool::Rotate;
+        app.tool_options.turn_axis = viewport_chrome::TurnAxis::Y;
+        let turn = drag(&app, Handle::Ring);
+        assert!((turn.ring_axis.abs() - Vec3::X).length() < 1e-6);
+        let quarter = (std::f32::consts::FRAC_PI_2 / app.tool_options.step.drag_radians()).round() as i32;
+        assert_eq!(app.gizmo_placements(&turn, 4 * quarter)[0].1, was);
+        let once = app.gizmo_placements(&turn, quarter)[0].1;
+        assert_eq!(once.grid().map(|(p, _)| p), Some(Pos::new(0, 0, 0)), "turned in place");
+        assert_ne!(once, was);
+    }
+
+    #[test]
+    fn a_copy_goes_onto_the_system_clipboard_so_that_ctrl_v_reaches_the_paste() {
+        // egui-winit turns Ctrl+V into a paste event only when the system
+        // clipboard holds text or an image. A copy of parts writes LDraw text
+        // there, so the event comes; and any paste event outside a text field
+        // pastes the parts.
+        let Some(mut app) = super::p1photo::tests::app() else { return };
+        app.home_open = false;
+        app.tab = Tab::Build;
+        // A 1 x 1, so the copy one stud across lands beside it, not in it.
+        let brick = app.catalog.find("3005").expect("the library has the brick");
+        let id = app
+            .workspace
+            .add_part(&app.catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+            .expect("room");
+        app.selection.set_one(Some(id));
+        app.run(command::Command::Copy);
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.flush_clip_text(ui.ctx()));
+        out.textures_delta.clear();
+        let written: Vec<String> = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].lines().any(|l| l.starts_with("1 4 ") && l.ends_with("3005.dat")), "{}", written[0]);
+
+        let before = app.workspace.model().len();
+        let paste = egui::RawInput { events: vec![egui::Event::Paste(written[0].clone())], ..Default::default() };
+        ctx.run_ui(paste, |ui| app.run_clipboard_keys(ui.ctx(), false)).textures_delta.clear();
+        assert_eq!(app.workspace.model().len(), before + 1, "pasted");
+        let pasted = app.selection.primary().expect("the copy is selected");
+        assert_ne!(pasted, id, "under a new id");
+
+        // In a text field the paste is the field's.
+        let paste = egui::RawInput { events: vec![egui::Event::Paste("x".into())], ..Default::default() };
+        ctx.run_ui(paste, |ui| app.run_clipboard_keys(ui.ctx(), true)).textures_delta.clear();
+        assert_eq!(app.workspace.model().len(), before + 1);
+    }
 
     #[test]
     fn weight_switches_to_kilograms() {

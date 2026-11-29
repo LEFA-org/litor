@@ -118,6 +118,41 @@ pub struct State {
     pub weight: WeightDraft,
 }
 
+/// The axis the inspector's turn buttons, and Rotate's ring, turn about:
+/// X, Y or Z, of the world or of the part. Y of the world unless the
+/// builder says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnAbout {
+    /// 0 is X, 1 is Y, 2 is Z.
+    pub axis: usize,
+    pub space: litor_build::turn::Space,
+}
+
+impl Default for TurnAbout {
+    fn default() -> Self {
+        Self { axis: 1, space: litor_build::turn::Space::World }
+    }
+}
+
+impl TurnAbout {
+    /// Y of the world: what R and Shift+R turn about.
+    pub fn is_yaw(self) -> bool {
+        self == Self::default()
+    }
+
+    pub fn axis_name(self) -> &'static str {
+        ["X", "Y", "Z"][self.axis.min(2)]
+    }
+}
+
+/// "World" or "Local", for the axes a turn or a move is about.
+pub fn space_label(space: litor_build::turn::Space) -> &'static str {
+    match space {
+        litor_build::turn::Space::World => t("World"),
+        litor_build::turn::Space::Local => t("Local"),
+    }
+}
+
 impl State {
     /// Whether a step's parts are showing.
     pub fn is_open(&self, step: StepId, current: bool) -> bool {
@@ -765,8 +800,35 @@ pub enum Turn {
     Reset,
 }
 
-/// -90° · +90° · Reset.
-pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool) -> Option<Turn> {
+/// "Turn about" X | Y | Z and World | Local, for the buttons below it.
+/// Returns whether it changed.
+pub fn turn_about(ui: &mut Ui, about: &mut TurnAbout) -> bool {
+    use litor_build::turn::Space;
+    ui.add_space(theme::space::SM);
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::SM;
+        let (rect, _) = ui.allocate_exact_size(vec2(56.0, theme::metric::ROW), Sense::hover());
+        ui.painter().text(
+            egui::pos2(rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            t("Turn about"),
+            egui::FontId::proportional(theme::text::LABEL),
+            theme::INK_MUTED,
+        );
+        let rest = ui.available_width();
+        ui.allocate_ui(vec2(rest * 0.5, theme::metric::ROW + 6.0), |ui| {
+            changed |= theme::segmented(ui, &mut about.axis, &[0, 1, 2], |a| ["X", "Y", "Z"][a]);
+        });
+        ui.allocate_ui(vec2(ui.available_width(), theme::metric::ROW + 6.0), |ui| {
+            changed |= theme::segmented(ui, &mut about.space, &[Space::World, Space::Local], space_label);
+        });
+    });
+    changed
+}
+
+/// -90° · +90° · Reset, about the axis [`turn_about`] chose.
+pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool, about: TurnAbout) -> Option<Turn> {
     ui.add_space(theme::space::SM);
     let mut turn = None;
     ui.horizontal(|ui| {
@@ -778,9 +840,19 @@ pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool) -> Option<Turn
                 .leading_icon(glyph)
                 .enabled(can_turn)
         };
+        let back_tip = if about.is_yaw() {
+            t("A quarter turn back about Y · Shift+R").to_owned()
+        } else {
+            crate::i18n::tf("A quarter turn back about {axis} ({space})", &[("axis", &about.axis_name()), ("space", &space_label(about.space))])
+        };
+        let tip = if about.is_yaw() {
+            t("A quarter turn about Y · R").to_owned()
+        } else {
+            crate::i18n::tf("A quarter turn about {axis} ({space})", &[("axis", &about.axis_name()), ("space", &space_label(about.space))])
+        };
         if ui
             .add(button(lucide::ROTATE_CCW, "-90°"))
-            .tip(t("A quarter turn back about Y · Shift+R"))
+            .tip(back_tip)
             .disabled_tip(t("Select one or more parts first"))
             .clicked()
         {
@@ -788,7 +860,7 @@ pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool) -> Option<Turn
         }
         if ui
             .add(button(lucide::ROTATE_CW, "+90°"))
-            .tip(t("A quarter turn about Y · R"))
+            .tip(tip)
             .disabled_tip(t("Select one or more parts first"))
             .clicked()
         {

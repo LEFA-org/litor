@@ -5,6 +5,7 @@
 //! — the renderer is a leaf that receives instance data (v0.2 §15).
 
 pub mod analyze;
+pub mod clip;
 pub mod connect;
 pub mod decisions;
 pub mod demo;
@@ -28,6 +29,7 @@ pub mod replace;
 pub mod revision;
 pub mod select;
 pub mod stability;
+pub mod turn;
 pub mod unionfind;
 
 pub use analyze::{Analysis, Balance, Connection, PartMetrics};

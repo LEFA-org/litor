@@ -16,9 +16,9 @@
 //! A turn that leaves the lattice gives the part a free transform, the way a
 //! 22.5° turn about the part centre already does.
 
-use glam::{Mat3, Vec3};
+use glam::Vec3;
 use litor_ldraw::ConnectorKind;
-use litor_model::{Model, Orientation, PartInstance, PartInstanceId, Placement, Transform};
+use litor_model::{Model, Orientation, PartInstance, PartInstanceId, Placement};
 use litor_parts::Catalog;
 use litor_parts::joints::Port;
 
@@ -263,15 +263,11 @@ fn sense() -> f32 {
 /// About +Y this is a [`Orientation::yaw_cw`] for a positive angle. A turn
 /// that lands on a lattice rotation at whole LDU comes back as a grid
 /// placement; anything else is a free transform.
+///
+/// Worked out in [`crate::turn`], in `f64` and exactly for a quarter turn
+/// about a lattice axis, so turning back and forth does not drift.
 pub fn turned_about(was: Placement, pivot: Vec3, axis: Vec3, angle: f32) -> Placement {
-    let r = Mat3::from_axis_angle(axis.normalize_or(Vec3::Y), sense() * angle);
-    let t = was.transform();
-    let mut out = Transform::IDENTITY;
-    for k in 0..3 {
-        out.cols[k] = (r * Vec3::from(t.cols[k])).to_array();
-    }
-    out.cols[3] = (pivot + r * (t.translation() - pivot)).to_array();
-    Placement::from_transform(out)
+    crate::turn::turned_about(was, pivot, axis.normalize_or(Vec3::Y), f64::from(sense() * angle))
 }
 
 /// How a turn about a connector went.
@@ -362,7 +358,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use litor_model::{Pos, StepId};
+    use litor_model::{Pos, StepId, Transform};
 
     fn catalog() -> Option<&'static Catalog> {
         let c = Catalog::shared();

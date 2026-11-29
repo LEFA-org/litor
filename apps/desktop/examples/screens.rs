@@ -103,6 +103,17 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        // Rotate about the part's own X: the option bar's About and Local,
+        // the ring on the part's axis, every rotation field typeable.
+        file: "build_transform.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            app.headless_rotate_tool(0, true);
+            app.headless_build_docks(LeftTab::Structure, DockTab::Selection);
+        },
+    },
+    Scenario {
         // A locked part selected, and a submodel locked and moved inside
         // another: the lock in the tree and the inspector, the edits greyed.
         file: "build_locked.png",

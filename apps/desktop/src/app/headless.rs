@@ -84,6 +84,16 @@ impl LitorApp {
         }
     }
 
+    /// Pick up Rotate with the option bar on this axis, in the part's own
+    /// axes or the world's, and the inspector's turn row the same.
+    pub fn headless_rotate_tool(&mut self, axis: usize, local: bool) {
+        use litor_build::turn::Space;
+        self.set_tool(super::Tool::Rotate);
+        let space = if local { Space::Local } else { Space::World };
+        self.tool_options.space = space;
+        self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[axis.min(2)];
+    }
+
     /// Do what a click in the Structure tree asks for.
     pub fn headless_structure(&mut self, action: crate::ui::structure::StructureAction) {
         self.structure_action(action);

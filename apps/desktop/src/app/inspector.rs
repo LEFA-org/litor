@@ -11,7 +11,7 @@ use litor_build::connect::{RelationState, Seating};
 use litor_build::decisions::Decisions;
 use litor_build::rig::{LinkKind, LinkVerdict};
 use litor_build::select::SelectBy;
-use litor_model::{LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartInstance, PartInstanceId, Placement, StepId, SubmodelId};
+use litor_model::{LDU_PER_PLATE, LDU_PER_STUD, PartInstance, PartInstanceId, Placement, StepId, SubmodelId};
 use ultima_egui::icons as lucide;
 
 use crate::i18n::{plural, t, tf};
@@ -545,8 +545,13 @@ impl LitorApp {
             self.inspector.state.unit = unit;
             self.position_fields(ui, &insts);
             self.rotation_fields(ui, &insts);
-            let can_reset = insts.iter().any(|i| i.grid().is_some_and(|(_, o)| o != Orientation::IDENTITY));
-            match dock::turn_buttons(ui, true, can_reset) {
+            let can_reset = insts.iter().any(|i| litor_build::turn::angles(&i.placement) != [0.0; 3]);
+            let mut about = self.turn_about();
+            if dock::turn_about(ui, &mut about) {
+                self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[about.axis.min(2)];
+                self.tool_options.space = about.space;
+            }
+            match dock::turn_buttons(ui, true, can_reset, about) {
                 Some(dock::Turn::Back) => self.turn_quarters(-1),
                 Some(dock::Turn::Forward) => self.turn_quarters(1),
                 Some(dock::Turn::Reset) => self.reset_rotation(),
@@ -708,44 +713,36 @@ impl LitorApp {
         }
     }
 
-    /// Rotation. Only a turn about Y can be typed — the build lattice turns
-    /// about Y — but all three are shown.
+    /// Rotation: the part's turn about each world axis, in degrees, any of
+    /// them typed or dragged to any angle. A value the selection disagrees
+    /// on shows a dash and leaves each part's own alone.
     fn rotation_fields(&mut self, ui: &mut egui::Ui, insts: &[PartInstance]) {
-        let angles: Vec<([f32; 3], bool)> = insts.iter().map(euler).collect();
+        let angles: Vec<[f64; 3]> = insts.iter().map(|i| litor_build::turn::angles(&i.placement)).collect();
         let common = |axis: usize| {
-            let v = angles[0].0[axis];
-            angles.iter().all(|(a, _)| (a[axis] - v).abs() < 0.5).then_some(v)
+            let v = angles[0][axis];
+            // To a hundredth of a degree, which is all the field shows.
+            angles.iter().all(|a| (a[axis] - v).abs() < 0.01).then_some(((v * 100.0).round() / 100.0 + 0.0) as f32)
         };
-        let yaw_only = angles.iter().all(|(_, yaw)| *yaw);
-        let why = t("Only a turn about Y can be typed; the build grid turns about Y");
-        let field = |name, axis: usize, editable| dock::Axis {
+        let field = |name, axis: usize| dock::Axis {
             name,
             value: common(axis),
             suffix: "°",
-            speed: 90.0,
-            decimals: 0,
-            editable,
-            tip: t("A turn about Y, snapped to a quarter"),
-            why_not: why,
+            speed: 1.0,
+            decimals: 2,
+            editable: true,
+            tip: t("The turn about this world axis, in degrees · type any angle"),
+            why_not: "",
         };
-        let fields = [field("X", 0, false), field("Y", 1, yaw_only), field("Z", 2, false)];
-        let current = fields[1].value;
-        if let Some(values) = dock::axes(ui, t("Rotation"), fields)
-            && let Some(was) = current
-        {
-            let quarters = ((values[1] - was) / 90.0).round() as i32;
-            if quarters != 0 {
-                self.turn_quarters(quarters);
-            }
-        }
-    }
-
-    /// Turn every selected part about its own origin by quarter turns about
-    /// Y, as one gesture.
-    fn turn_quarters(&mut self, quarters: i32) {
-        let mut turn = Orientation::IDENTITY;
-        for _ in 0..quarters.rem_euclid(4) {
-            turn = turn.yaw_cw();
+        let fields = [field("X", 0), field("Y", 1), field("Z", 2)];
+        let shown = fields.map(|f| f.value);
+        let Some(values) = dock::axes(ui, t("Rotation"), fields) else { return };
+        // Only the axes that were changed; each part keeps its own value on
+        // the others, so a selection that disagrees is not flattened.
+        let changed: Vec<Option<f64>> = (0..3)
+            .map(|k| shown[k].filter(|was| (values[k] - was).abs() > 1e-4).map(|_| f64::from(values[k])))
+            .collect();
+        if changed.iter().all(Option::is_none) {
+            return;
         }
         let model = self.workspace.model();
         let moves: Vec<(PartInstanceId, Placement)> = self
@@ -753,26 +750,61 @@ impl LitorApp {
             .iter()
             .filter_map(|id| {
                 let inst = model.get(id)?;
-                Some((id, match inst.placement {
-                    Placement::Grid { pos, orient } => Placement::Grid { pos, orient: turn.compose(orient) },
-                    Placement::Free(t) => Placement::Free(t.rotated(turn)),
-                }))
+                let mut to = litor_build::turn::angles(&inst.placement);
+                for k in 0..3 {
+                    if let Some(v) = changed[k] {
+                        to[k] = v;
+                    }
+                }
+                Some((id, litor_build::turn::with_angles(inst.placement, to)))
             })
             .collect();
-        self.active_orient = if quarters < 0 { self.active_orient.yaw_ccw() } else { self.active_orient.yaw_cw() };
         let r = self.workspace.transform_many(&self.catalog, &moves);
-        self.report(r, if quarters < 0 { t("Turned -90°.") } else { t("Turned +90°.") });
+        self.report(r, t("Rotation set."));
     }
 
-    /// Back to no rotation, for the parts on the grid.
+    /// Turn every selected part about its own origin by quarter turns, about
+    /// the axis the Turn about row chose, as one gesture.
+    fn turn_quarters(&mut self, quarters: i32) {
+        let about = self.turn_about();
+        let degrees = 90.0 * f64::from(quarters);
+        let model = self.workspace.model();
+        let moves: Vec<(PartInstanceId, Placement)> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let inst = model.get(id)?;
+                Some((id, litor_build::turn::turned(inst.placement, about.axis, degrees, about.space)))
+            })
+            .collect();
+        // The next part placed turns with the last one turned about Y, as R
+        // and Shift+R always did.
+        if about.is_yaw() {
+            self.active_orient = if quarters < 0 { self.active_orient.yaw_ccw() } else { self.active_orient.yaw_cw() };
+        }
+        let r = self.workspace.transform_many(&self.catalog, &moves);
+        let ok = if quarters < 0 {
+            tf("Turned -90° about {axis}.", &[("axis", &about.axis_name())])
+        } else {
+            tf("Turned +90° about {axis}.", &[("axis", &about.axis_name())])
+        };
+        self.report(r, &ok);
+    }
+
+    /// What the turn buttons turn about, which is what Rotate's ring does.
+    fn turn_about(&self) -> dock::TurnAbout {
+        dock::TurnAbout { axis: self.tool_options.turn_axis.index(), space: self.tool_options.space }
+    }
+
+    /// Back to no rotation, where each part stands: on the grid or off it.
     fn reset_rotation(&mut self) {
         let model = self.workspace.model();
         let moves: Vec<(PartInstanceId, Placement)> = self
             .selection
             .iter()
             .filter_map(|id| {
-                let (pos, _) = model.get(id)?.grid()?;
-                Some((id, Placement::Grid { pos, orient: Orientation::IDENTITY }))
+                let inst = model.get(id)?;
+                Some((id, litor_build::turn::with_angles(inst.placement, [0.0; 3])))
             })
             .collect();
         let r = self.workspace.transform_many(&self.catalog, &moves);
@@ -1290,20 +1322,6 @@ fn name_of_owned(model: &litor_model::Model, id: SubmodelId) -> String {
     model.submodel(id).map_or_else(|| "?".to_owned(), |s| s.name.clone())
 }
 
-/// A part's rotation as three angles, degrees, and whether it is a turn
-/// about Y alone — the one the inspector can type.
-fn euler(inst: &PartInstance) -> ([f32; 3], bool) {
-    if let Some((_, orient)) = inst.grid()
-        && let Some(yaw) = orient.yaw()
-    {
-        return ([0.0, yaw.radians().to_degrees().rem_euclid(360.0).round(), 0.0], true);
-    }
-    let t = inst.transform();
-    let m = glam::Mat3::from_cols(t.cols[0].into(), t.cols[1].into(), t.cols[2].into());
-    let (x, y, z) = glam::Quat::from_mat3(&m).to_euler(glam::EulerRot::XYZ);
-    ([x, y, z].map(|a| a.to_degrees().round()), false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1315,15 +1333,11 @@ mod tests {
             litor_model::PartId(0),
             4,
             litor_model::Pos::new(0, 0, 0),
-            Orientation::IDENTITY.yaw_cw(),
+            litor_model::Orientation::IDENTITY.yaw_cw(),
             StepId::FIRST,
         );
-        let (angles, yaw) = euler(&inst);
-        assert!(yaw);
-        assert_eq!(angles[0], 0.0);
-        assert_eq!(angles[2], 0.0);
-        assert!(angles[1] == 90.0 || angles[1] == 270.0, "{angles:?}");
-        inst.placement = Placement::Grid { pos: litor_model::Pos::new(0, 0, 0), orient: Orientation::IDENTITY };
-        assert_eq!(euler(&inst), ([0.0, 0.0, 0.0], true));
+        assert_eq!(litor_build::turn::angles(&inst.placement), [0.0, 90.0, 0.0]);
+        inst.placement = Placement::Grid { pos: litor_model::Pos::new(0, 0, 0), orient: litor_model::Orientation::IDENTITY };
+        assert_eq!(litor_build::turn::angles(&inst.placement), [0.0, 0.0, 0.0]);
     }
 }

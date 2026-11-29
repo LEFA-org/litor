@@ -24,6 +24,7 @@ use egui::{Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use glam::{Vec3, Vec4};
 use litor_build::pivot::{PivotConnector, PivotKind, TurnRule};
 use litor_build::select::SelectBy;
+use litor_build::turn::Space;
 use litor_model::{PartInstanceId, Placement};
 use ultima_egui::icons as lucide;
 
@@ -147,6 +148,34 @@ impl TurnStep {
     }
 }
 
+/// The axis Rotate's ring turns about, when no connector is picked — chosen
+/// in the inspector's Turn about row, with its World or Local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum TurnAxis {
+    X,
+    /// Up: what the ring always turned about.
+    #[default]
+    Y,
+    Z,
+}
+
+impl TurnAxis {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
+}
+
+/// "World" or "Local", as the option bar says it.
+fn space_label(space: Space) -> &'static str {
+    crate::ui::inspector::space_label(space)
+}
+
 /// What a click in the viewport picks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Pick {
@@ -189,6 +218,14 @@ pub(super) struct ToolOptions {
     pub pivot: Pivot,
     pub step: TurnStep,
     pub pick: Pick,
+    /// What Rotate's ring and the inspector's turn buttons turn about, when
+    /// no connector is picked. Set in the inspector's Turn about row: the
+    /// option bar is already as wide as the viewport lets it be.
+    pub turn_axis: TurnAxis,
+    /// Whether Move's arrows, Rotate's ring and the inspector's turns follow
+    /// the world's axes or the part in hand's own. One setting, so the two
+    /// places that show it never disagree.
+    pub space: Space,
 }
 
 /// The horizontal steps a builder can choose, in studs.
@@ -827,6 +864,7 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                     }
                     Bar::Move => {
                         changed |= choose(ui, "axis", &mut opts.axis, &MoveAxis::ALL, MoveAxis::label, |_| None);
+                        changed |= choose(ui, "space", &mut opts.space, &[Space::World, Space::Local], space_label, |_| None);
                         bar_label(ui, increment_word());
                         changed |= grid_select(ui, build);
                     }
@@ -1111,9 +1149,23 @@ impl LitorApp {
         }
     }
 
-    /// The line Rotate's ring turns about: the picked connector's, or +Y.
+    /// The line Rotate's ring turns about: the picked connector's, or the
+    /// option bar's axis — the world's or the part's own.
     pub(super) fn turn_axis(&self) -> Vec3 {
-        self.connector_turn().map_or(Vec3::Y, |t| t.axis)
+        self.connector_turn().map_or_else(|| self.gizmo_axes()[self.tool_options.turn_axis.index()], |t| t.axis)
+    }
+
+    /// The gizmo's X, Y and Z: the world's, or — Local in the option bar —
+    /// the axes of the part picked last, as it is turned now.
+    pub(super) fn gizmo_axes(&self) -> [Vec3; 3] {
+        let world = [Vec3::X, Vec3::Y, Vec3::Z];
+        if self.tool_options.space == Space::World {
+            return world;
+        }
+        let model = self.workspace.model();
+        let Some(inst) = self.selection.primary().and_then(|id| model.get(id)) else { return world };
+        let t = inst.transform();
+        [0, 1, 2].map(|k| Vec3::from(t.cols[k]).normalize_or(world[k]))
     }
 
     /// Whether the viewport is offering the part's connectors as pivots:

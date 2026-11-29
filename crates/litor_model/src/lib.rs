@@ -1138,6 +1138,12 @@ impl Model {
     /// Replace the whole set: loading a project, or undoing a group edit.
     /// The id counter never goes back, so a group made after an undo cannot
     /// take an id a redo still wants.
+    /// The id the next new group will get. Not taken until a group with it
+    /// is put in with [`Self::set_groups`]; ids are never reused.
+    pub fn next_group_id(&self) -> GroupId {
+        GroupId(self.next_group)
+    }
+
     pub fn set_groups(&mut self, groups: Vec<Group>) {
         self.next_group = groups.iter().map(|g| g.id.0 + 1).max().unwrap_or(0).max(self.next_group);
         self.groups = groups;

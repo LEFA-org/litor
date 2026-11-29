@@ -755,11 +755,14 @@ impl InstructionDocument {
     fn derive_sections(&mut self, model: &Model) -> Vec<Section> {
         let mut runs: Vec<(StepId, Option<SubmodelId>)> = Vec::new();
         let mut last: Option<SubmodelId> = None;
+        let mut by_step: HashMap<StepId, BTreeMap<SubmodelId, usize>> = HashMap::new();
+        for inst in model.iter() {
+            *by_step.entry(inst.step).or_default().entry(top_level(model, inst.submodel)).or_default() += 1;
+        }
         for step in model.steps() {
-            let mut counts: BTreeMap<SubmodelId, usize> = BTreeMap::new();
-            for inst in model.parts_in_step(step.id) {
-                *counts.entry(top_level(model, inst.submodel)).or_default() += 1;
-            }
+            // A step that adds nothing gets no page, so no section starts
+            // at it: one would be a heading over nothing.
+            let Some(counts) = by_step.get(&step.id) else { continue };
             let dominant = counts
                 .iter()
                 .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
@@ -938,10 +941,17 @@ impl InstructionDocument {
     /// about steps that are gone are taken off their pages, step pages left
     /// empty go, and each step no page shows gets one, after the page of the
     /// step before it. Everything the builder arranged otherwise stays.
+    ///
+    /// A step that adds no parts is treated as gone: its step block comes
+    /// off, and it gets no page, as when the document was made.
     pub fn relink(&mut self, model: &Model, revision: u64) {
         let present: HashSet<StepId> = model.steps().iter().map(|s| s.id).collect();
+        let adding = steps_adding(model);
         for page in &mut self.pages {
-            page.blocks.retain(|b| b.kind.step().is_none_or(|s| present.contains(&s)));
+            page.blocks.retain(|b| match b.kind {
+                BlockKind::Step { step } => adding.contains(&step),
+                _ => b.kind.step().is_none_or(|s| present.contains(&s)),
+            });
         }
         self.pages.retain(|p| !(p.layout.is_steps() && p.blocks.is_empty()));
         self.sections.retain(|s| present.contains(&s.first));
@@ -951,7 +961,7 @@ impl InstructionDocument {
 
         let shown: HashSet<StepId> = self.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
         let mut pending: Vec<StepId> = Vec::new();
-        let steps: Vec<StepId> = model.steps().iter().map(|s| s.id).collect();
+        let steps: Vec<StepId> = model.steps().iter().map(|s| s.id).filter(|s| adding.contains(s)).collect();
         for (index, id) in steps.iter().enumerate() {
             if shown.contains(id) {
                 continue;
@@ -1060,9 +1070,15 @@ impl InstructionDocument {
     }
 
     /// Cut the steps into step pages: `per_page` to a sheet, a new sheet at
-    /// each section.
+    /// each section. Steps that add no parts are left out; see
+    /// [`empty_steps`].
     fn lay_out_steps(&mut self, model: &Model, styles: Option<&HashMap<StepId, BlockStyle>>) -> Vec<InstructionPage> {
-        let runs: Vec<Vec<StepId>> = self.outline(model).into_iter().map(|(_, steps)| steps).collect();
+        let adding = steps_adding(model);
+        let runs: Vec<Vec<StepId>> = self
+            .outline(model)
+            .into_iter()
+            .map(|(_, steps)| steps.into_iter().filter(|s| adding.contains(s)).collect())
+            .collect();
         let per_page = self.template.per_page();
         let mut pages = Vec::new();
         for run in runs {
@@ -1131,8 +1147,54 @@ fn top_level(model: &Model, mut id: SubmodelId) -> SubmodelId {
     id
 }
 
+/// The steps that add at least one part.
+fn steps_adding(model: &Model) -> HashSet<StepId> {
+    model.iter().map(|i| i.step).collect()
+}
+
+/// The model's steps that add no parts, in build order.
+///
+/// A file read from LDraw has them wherever two `0 STEP` lines have nothing
+/// between them — the shipped sample opens with seven in a row and ends on
+/// one — and a step whose parts were all moved on is one too. On paper such
+/// a step would be a number over a picture that has not changed, so a
+/// document made from the steps leaves them out, and Update document takes
+/// them off. They stay in the model: build order is the model's, and a
+/// manual is only made from it.
+pub fn empty_steps(model: &Model) -> Vec<StepId> {
+    let adding = steps_adding(model);
+    model.steps().iter().map(|s| s.id).filter(|s| !adding.contains(s)).collect()
+}
+
+/// The number each step is printed with: its place among the steps that
+/// add parts, from 1.
+///
+/// The same as its place in the build whenever no step is empty. When some
+/// are, the printed numbers still run 1, 2, 3 — a reader who finds step 8 on
+/// the first page goes looking for the seven before it. Everything that
+/// takes the builder to a step in Steps keeps the build's own number, since
+/// that is the one Steps shows. An empty step that is on a page anyway
+/// (which blocks export) shares the number of the step after it.
+pub fn printed_numbers(model: &Model) -> HashMap<StepId, usize> {
+    let adding = steps_adding(model);
+    let mut n = 0;
+    model
+        .steps()
+        .iter()
+        .map(|s| {
+            let number = n + 1;
+            if adding.contains(&s.id) {
+                n += 1;
+            }
+            (s.id, number)
+        })
+        .collect()
+}
+
 /// A new document laid out from the model's steps under a template: a cover,
-/// a parts list, then the steps, a new page at each section.
+/// a parts list, then the steps, a new page at each section. Steps that add
+/// no parts are left out ([`empty_steps`] says which, for the caller to
+/// mention).
 pub fn create_from_steps(model: &Model, template: Template) -> InstructionDocument {
     create_from_steps_on(model, template, PagePreset::default())
 }
@@ -1339,12 +1401,76 @@ mod tests {
         m.remove_step(ids[1]);
         let new = m.add_step("Step 5");
         m.move_step(new, 1);
+        let id = m.allocate_id();
+        m.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::from_cells(60, 0, 0), Orientation::IDENTITY, new));
+        let blank = m.add_step("Nothing yet");
         doc.relink(&m, 17);
+        assert!(doc.page_of_step(blank).is_none(), "a step that adds nothing gets no page");
         assert!(doc.is_current(&m));
         assert_eq!(doc.source.revision, 17);
         assert!(doc.page_of_step(ids[1]).is_none(), "a gone step's block goes");
         let after_first = doc.page_of_step(ids[0]).unwrap();
         assert_eq!(doc.page_of_step(new), Some(after_first + 1), "a new step lands after the step before it");
+        assert!(doc.pages.iter().all(|p| !p.layout.is_steps() || !p.blocks.is_empty()));
+    }
+
+    /// A main model that opens and ends on bare `0 STEP` lines, has two in
+    /// a row in the middle, and places a two-brick wing in one step.
+    const STEPS_AND_A_WING: &str = "\
+0 FILE main.ldr
+0 STEP
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 STEP
+0 STEP
+1 16 0 -24 0 1 0 0 0 1 0 0 0 1 wing.ldr
+0 STEP
+0 NOFILE
+0 FILE wing.ldr
+1 1 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 STEP
+1 1 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 NOFILE
+";
+
+    #[test]
+    fn empty_steps_are_left_out_and_a_placed_submodel_is_a_step_of_its_own() {
+        let catalog = litor_parts::Catalog::new();
+        let mut w = crate::Workspace::new();
+        crate::import::into_workspace(&mut w, &catalog, &litor_io::ldr::from_ldr(STEPS_AND_A_WING));
+        let m = w.model();
+        let steps: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        assert_eq!(steps.len(), 5, "every STEP line is a step of the model");
+        assert_eq!(empty_steps(&m), vec![steps[0], steps[2], steps[4]]);
+
+        let doc = create_from_steps(m, Template::OnePerPage);
+        let shown: Vec<StepId> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+        assert_eq!(shown, vec![steps[1], steps[3]], "only the steps that add parts get pages");
+        assert!(!doc.blocks_export(m), "{:?}", doc.checks(m, true));
+        // The step that places the wing adds the wing's parts.
+        let wing: usize = parts_list(m, Some(steps[3])).iter().map(|l| l.count).sum();
+        assert_eq!(wing, 2);
+        // Printed 1 and 2, not 2 and 4.
+        let numbers = printed_numbers(m);
+        assert_eq!((numbers[&steps[1]], numbers[&steps[3]]), (1, 2));
+        // The wing starts a section of its own; nothing starts at an empty step.
+        let names: Vec<&str> = doc.sections.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["Main build", "wing"]);
+        assert!(doc.sections.iter().all(|s| !empty_steps(m).contains(&s.first)));
+    }
+
+    #[test]
+    fn update_takes_a_step_that_was_emptied_off_its_page() {
+        let mut m = model(3, 2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let steps: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        let ids: Vec<_> = m.parts_in_step(steps[1]).map(|i| i.id).collect();
+        for id in ids {
+            m.get_mut(id).unwrap().step = steps[2];
+        }
+        assert!(doc.blocks_export(&m), "an empty step on a page blocks export");
+        doc.relink(&m, 3);
+        assert!(doc.page_of_step(steps[1]).is_none());
+        assert!(!doc.blocks_export(&m));
         assert!(doc.pages.iter().all(|p| !p.layout.is_steps() || !p.blocks.is_empty()));
     }
 

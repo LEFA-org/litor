@@ -281,6 +281,34 @@ mod sample_tests {
     }
 
     #[test]
+    fn the_samples_manual_has_nothing_blocking_its_export() {
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let model = w.model();
+        // The file's main model has eleven `0 STEP` lines with nothing
+        // between them: seven before the first part, three in a row in the
+        // middle, one at the end. Each is a step of the model, and none of
+        // them is a page of the manual.
+        let empty = crate::instructions::empty_steps(model);
+        let at: Vec<usize> = empty.iter().filter_map(|s| model.step_index(*s).map(|i| i + 1)).collect();
+        assert_eq!(at, vec![1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 19]);
+        let doc = crate::instructions::create_from_steps(model, crate::instructions::Template::TwoPerPage);
+        let found = doc.checks(model, true);
+        let blocking: Vec<_> = found.iter().filter(|f| f.severity == crate::instructions::Severity::Blocking).collect();
+        assert!(blocking.is_empty(), "{blocking:?}");
+        assert!(!doc.blocks_export(model));
+        // Every step that adds parts is on a page, numbered 1 to 8.
+        let shown: Vec<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+        assert_eq!(shown.len(), 8);
+        let numbers = crate::instructions::printed_numbers(model);
+        let printed: Vec<usize> = shown.iter().map(|s| numbers[s]).collect();
+        assert_eq!(printed, (1..=8).collect::<Vec<_>>());
+        // A note names the step as Steps does, and says what the page prints.
+        let big = found.iter().find(|f| f.title.starts_with("Step 8 adds ")).expect("a big step");
+        assert_eq!(big.detail, "Printed as step 1 · Consider splitting it");
+    }
+
+    #[test]
     fn without_a_library_it_says_so_and_builds_the_tower() {
         // A procedural catalog knows a couple of dozen shapes, so almost
         // nothing in a 185-part build resolves. Handing back a tenth of a
@@ -362,3 +390,4 @@ mod step_tests {
         assert!(w.revision() > revision, "the viewport has to redraw");
     }
 }
+

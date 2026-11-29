@@ -330,6 +330,9 @@
 
 # --- status messages (app/instructions.rs) -----------------------------------------
 "{title} made from {n} steps." = "{n}단계로 {title}을(를) 만들었어요."
+"{title} made from {n} steps · {left}." = "{n}단계로 {title}을(를) 만들었어요 · {left}."
+"{n} empty step left out" = "빈 단계 {n}개는 뺐어요"
+"{n} empty steps left out" = "빈 단계 {n}개는 뺐어요"
 "Deleted {name} · Cmd+Z brings it back." = "{name}을(를) 삭제했어요 · Cmd+Z로 되돌려요."
 "Step pages cut again · {layout}." = "단계 페이지를 다시 나눴어요 · {layout}."
 "Pages on {paper}." = "페이지를 {paper}(으)로 바꿨어요."

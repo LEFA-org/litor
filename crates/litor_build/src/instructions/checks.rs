@@ -256,13 +256,20 @@ impl InstructionDocument {
                 }
             }
         }
+        // A step is named by the number Steps shows, since that is where
+        // the link goes; when the pages print another, the detail says so.
+        let printed = super::printed_numbers(model);
         for (i, step) in model.steps().iter().enumerate() {
             let n = counts.get(&step.id).copied().unwrap_or(0);
             if n > BIG_STEP {
+                let on_paper = printed.get(&step.id).copied().filter(|p| *p != i + 1 && self.page_of_step(step.id).is_some());
                 out.push(Finding {
                     severity: Severity::Note,
                     title: format!("Step {} adds {n} parts", i + 1),
-                    detail: "Consider splitting it".into(),
+                    detail: match on_paper {
+                        Some(p) => format!("Printed as step {p} · Consider splitting it"),
+                        None => "Consider splitting it".into(),
+                    },
                     target: Some(Target::Step(step.id)),
                 });
             }
@@ -321,6 +328,35 @@ mod tests {
         m
     }
 
+    /// A document made while every step had parts, then the steps whose
+    /// count is 0 here emptied into the last step: their blocks are still
+    /// on the pages, showing nothing.
+    fn emptied_after(parts: &[usize]) -> (Model, InstructionDocument) {
+        let full: Vec<usize> = parts.iter().map(|n| (*n).max(1)).collect();
+        let mut m = model(&full);
+        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let last = m.steps().last().expect("a step").id;
+        let steps: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
+        for (s, n) in parts.iter().enumerate() {
+            if *n == 0 {
+                let ids: Vec<_> = m.parts_in_step(steps[s]).map(|i| i.id).collect();
+                for id in ids {
+                    m.get_mut(id).expect("there").step = last;
+                }
+            }
+        }
+        (m, doc)
+    }
+
+    #[test]
+    fn a_document_made_from_steps_leaves_the_empty_ones_out() {
+        let m = model(&[0, 0, 8, 0, 8, 0]);
+        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let found = doc.checks(&m, true);
+        assert!(found.iter().all(|f| f.severity != Severity::Blocking), "{found:?}");
+        assert!(!found.iter().any(|f| f.title.contains("on no page")), "an empty step is not missing: {found:?}");
+    }
+
     #[test]
     fn a_fresh_document_from_good_steps_has_nothing_blocking() {
         let m = model(&[8, 8, 8, 8]);
@@ -332,8 +368,7 @@ mod tests {
 
     #[test]
     fn an_empty_step_on_a_page_blocks_export() {
-        let m = model(&[8, 0, 8]);
-        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let (m, doc) = emptied_after(&[8, 0, 8]);
         let found = doc.checks(&m, true);
         let empty = found.iter().find(|f| f.title == "Step 2 has no parts").expect("found");
         assert_eq!(empty.severity, Severity::Blocking);
@@ -345,8 +380,7 @@ mod tests {
 
     #[test]
     fn a_run_of_empty_steps_is_one_finding() {
-        let m = model(&[0, 0, 0, 8, 0, 8]);
-        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let (m, doc) = emptied_after(&[0, 0, 0, 8, 0, 8]);
         let titles: Vec<String> =
             doc.checks(&m, true).into_iter().filter(|f| f.severity == Severity::Blocking).map(|f| f.title).collect();
         assert_eq!(titles, vec!["Steps 1-3 have no parts".to_owned(), "Step 5 has no parts".to_owned()]);

@@ -280,6 +280,13 @@ impl LitorApp {
         self.workspace.model().step_index(step).map(|i| i + 1)
     }
 
+    /// The number the pages print for each step: the build's own, less the
+    /// steps that add nothing and so have no page. See
+    /// [`ins::printed_numbers`].
+    fn printed_numbers(&self) -> HashMap<StepId, usize> {
+        ins::printed_numbers(self.workspace.model())
+    }
+
     /// Open a step in Steps: the current step, seen from its saved view, or
     /// framed on what is built by then from the angle its picture is taken
     /// from — what the viewport shows is what the page prints.
@@ -359,7 +366,20 @@ impl LitorApp {
                 {
                     *text = self.model_name();
                 }
+                let laid = doc.pages.iter().map(|p| p.steps().count()).sum::<usize>();
+                let empty = ins::empty_steps(self.workspace.model()).len();
                 self.manual_add(doc, Mode::Pages);
+                // Said once, here: the outline still marks each of them.
+                if empty > 0 {
+                    self.status = tf(
+                        "{title} made from {n} steps · {left}.",
+                        &[
+                            ("title", &self.manuals.last().map(|d| d.title.clone()).unwrap_or_default()),
+                            ("n", &laid),
+                            ("left", &plural(empty, "{n} empty step left out", "{n} empty steps left out")),
+                        ],
+                    );
+                }
             }
             DocsAction::Blank => {
                 let mut doc = InstructionDocument::blank(self.workspace.model());
@@ -630,17 +650,18 @@ impl LitorApp {
     fn plan_sheet(&self, doc: &InstructionDocument, index: usize, model: &Model) -> Vec<(BlockId, RectMm, Want)> {
         let page = &doc.pages[index];
         let editing = self.manual.editing.as_ref().map(|(id, _)| *id);
+        let numbers = ins::printed_numbers(model);
         page.blocks
             .iter()
             .map(|block| {
                 let want = match &block.kind {
-                    BlockKind::Step { step } => match model.step_index(*step) {
+                    BlockKind::Step { step } => match numbers.get(step).copied() {
                         None => Want::Ready(BlockWhat::Missing),
-                        Some(i) => {
+                        Some(number) => {
                             let parts = ins::parts_list(model, Some(*step));
-                            let layout = view::step_layout(block.rect, &block.style, i + 1, parts.len());
+                            let layout = view::step_layout(block.rect, &block.style, number, parts.len());
                             let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
-                            Want::Step { number: i + 1, style: block.style, parts, picture: layout.picture, camera, step: *step }
+                            Want::Step { number, style: block.style, parts, picture: layout.picture, camera, step: *step }
                         }
                     },
                     BlockKind::Text { text } => Want::Ready(BlockWhat::Text {
@@ -723,14 +744,15 @@ impl LitorApp {
         )
     }
 
-    /// "Cover", "Parts list", "Steps 8-9", "Step 10".
-    fn page_caption(&self, doc: &InstructionDocument, index: usize) -> String {
+    /// "Cover", "Parts list", "Steps 8-9", "Step 10", by the numbers the
+    /// pages print.
+    fn page_caption(&self, doc: &InstructionDocument, index: usize, printed: &HashMap<StepId, usize>) -> String {
         let page = &doc.pages[index];
         let what = match page.layout {
             PageLayout::Cover => t("Cover").to_owned(),
             PageLayout::PartsList => t("Parts list").to_owned(),
             PageLayout::Steps { .. } | PageLayout::Blank => {
-                let numbers: Vec<usize> = page.steps().filter_map(|s| self.step_number(s)).collect();
+                let numbers: Vec<usize> = page.steps().filter_map(|s| printed.get(&s).copied()).collect();
                 match (numbers.iter().min(), numbers.iter().max()) {
                     (Some(a), Some(b)) if a == b => tf("Step {n}", &[("n", a)]),
                     (Some(a), Some(b)) => tf("Steps {a}-{b}", &[("a", a), ("b", b)]),
@@ -1230,6 +1252,7 @@ impl LitorApp {
     fn manual_page_list(&mut self, ui: &mut egui::Ui) {
         let Some(doc) = self.manual_doc().cloned() else { return };
         let current = self.current_page(&doc);
+        let printed = self.printed_numbers();
         let mut groups: Vec<view::PageGroup> = Vec::new();
         for index in 0..doc.pages.len() {
             let page = &doc.pages[index];
@@ -1239,14 +1262,14 @@ impl LitorApp {
                     let model = self.workspace.model();
                     let section = doc.section_of(model, step)?;
                     let steps = doc.outline(model).into_iter().find(|(s, _)| s.id == section.id).map(|(_, s)| s)?;
-                    let first = steps.first().and_then(|s| self.step_number(*s))?;
-                    let last = steps.last().and_then(|s| self.step_number(*s))?;
+                    let shown: Vec<usize> = steps.iter().filter_map(|s| doc.page_of_step(*s).and(printed.get(s).copied())).collect();
+                    let (first, last) = (*shown.first()?, *shown.last()?);
                     Some(tf("{name} · steps {range}", &[("name", &section.name), ("range", &view::range(first, last))]))
                 }),
             };
             let thumb = view::PageThumb {
                 id: page.id,
-                caption: self.page_caption(&doc, index),
+                caption: self.page_caption(&doc, index, &printed),
                 sheet: self.sheet_view(&doc, index, false),
                 selected: Some(index) == current,
             };
@@ -1347,7 +1370,7 @@ impl LitorApp {
         let Some(index) = self.current_page(&doc) else { return };
         let page = &doc.pages[index];
         let Some(block) = self.manual.block.and_then(|b| page.block(b)).cloned() else {
-            let caption = self.page_caption(&doc, index);
+            let caption = self.page_caption(&doc, index, &self.printed_numbers());
             let layout = match page.layout {
                 PageLayout::Cover => t("The cover").to_owned(),
                 PageLayout::PartsList => t("Every part the build uses").to_owned(),
@@ -1397,7 +1420,7 @@ impl LitorApp {
                 .filter(|b| matches!(b.kind, BlockKind::Step { .. }))
                 .find(|b| to[0] >= b.rect.x && to[0] <= b.rect.x + b.rect.w && to[1] >= b.rect.y && to[1] <= b.rect.y + b.rect.h)
                 .and_then(|b| b.kind.step())
-                .and_then(|s| self.step_number(s))
+                .and_then(|s| self.printed_numbers().get(&s).copied())
                 .map_or(place, |n| tf("points at step {n}", &[("n", &n)])),
             _ => place,
         };

@@ -62,6 +62,8 @@ pub struct View<'a> {
     pub sample_blocked: Option<&'static str>,
     /// The model still open behind Home, when there is one to go back to.
     pub back_to: Option<String>,
+    /// The LEFA account, and the LEFA page's projects.
+    pub lefa: crate::ui::lefa::LefaHome,
 }
 
 /// The recovery card's two lines.
@@ -76,10 +78,24 @@ pub struct Recovery {
 pub struct Draft {
     pub filter: String,
     pub show_all: bool,
+    /// Which page of Home shows.
+    pub page: Page,
+    /// The LEFA page's filter and search.
+    pub lefa_filter: crate::ui::lefa::Filter,
+    pub lefa_search: String,
+}
+
+/// Home's pages, down the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Home,
+    /// The account's projects on LEFA (LF-03).
+    Lefa,
 }
 
 /// What was asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     New,
     Open,
@@ -102,6 +118,8 @@ pub enum Action {
     Discard,
     /// Recovery: open the autosave as an unsaved document.
     Restore,
+    /// Something of LEFA's: connect, open a project, a page on the web.
+    Lefa(crate::app::lefa::LefaAction),
 }
 
 /// Draw Home over `ui`'s whole rectangle.
@@ -119,7 +137,7 @@ pub fn show(ui: &mut Ui, view: &View<'_>, draft: &mut Draft) -> Option<Action> {
     let mut side_ui = ui.new_child(
         egui::UiBuilder::new().id_salt("litor.home.side").max_rect(side).layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    sidebar(&mut side_ui, view, &mut action);
+    sidebar(&mut side_ui, view, draft, &mut action);
 
     let mut main_ui = ui.new_child(
         egui::UiBuilder::new().id_salt("litor.home.main").max_rect(main).layout(egui::Layout::top_down(egui::Align::Min)),
@@ -130,7 +148,16 @@ pub fn show(ui: &mut Ui, view: &View<'_>, draft: &mut Draft) -> Option<Action> {
         .show(&mut main_ui, |ui| {
             egui::Frame::NONE
                 .inner_margin(egui::Margin::symmetric(PAGE_X as i8, PAGE_Y as i8))
-                .show(ui, |ui| page(ui, view, draft, &mut action));
+                .show(ui, |ui| match draft.page {
+                    Page::Home => page(ui, view, draft, &mut action),
+                    Page::Lefa => {
+                        if let Some(picked) =
+                            crate::ui::lefa::lefa_page(ui, &view.lefa, &mut draft.lefa_filter, &mut draft.lefa_search)
+                        {
+                            action = Some(picked);
+                        }
+                    }
+                });
         });
     ui.advance_cursor_after_rect(full);
     action
@@ -140,7 +167,7 @@ pub fn show(ui: &mut Ui, view: &View<'_>, draft: &mut Draft) -> Option<Action> {
 // the sidebar
 // ---------------------------------------------------------------------------
 
-fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
+fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Action>) {
     let rect = ui.max_rect();
     ui.painter().rect_filled(rect, 0, theme::PANEL);
     ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, theme::HAIRLINE));
@@ -150,15 +177,18 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     let body = Rect::from_min_max(inner.min, egui::pos2(inner.right(), rect.bottom() - account_h));
     let mut ui_top = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(egui::Layout::top_down(egui::Align::Min)));
     ui_top.spacing_mut().item_spacing.y = theme::space::XXS;
-    nav_row(&mut ui_top, lucide::HOUSE, t("Home"), None, true); // where you are
+    if nav_row(&mut ui_top, lucide::HOUSE, t("Home"), None, draft.page == Page::Home).clicked() {
+        draft.page = Page::Home;
+    }
     ui_top
         .add_enabled_ui(false, |ui| nav_row(ui, lucide::FOLDER, t("Projects"), None, false))
         .response
         .disabled_tip(t("Coming soon — for now, Recent lists everything opened on this Mac"));
-    ui_top
-        .add_enabled_ui(false, |ui| nav_row(ui, lucide::LAYOUT_GRID, "LEFA", None, false))
-        .response
-        .disabled_tip(t("Coming soon — Litor is not connected to LEFA yet"));
+    // There with or without an account, so LEFA can be found without being
+    // pushed: signed out, the page says what connecting would do.
+    if nav_row(&mut ui_top, lucide::LAYOUT_GRID, "LEFA", None, draft.page == Page::Lefa).clicked() {
+        draft.page = Page::Lefa;
+    }
 
     // Help sits at the bottom of the navigation, above the account.
     let help_h = theme::metric::FIELD * 3.0 + theme::space::XXS * 2.0 + 28.0;
@@ -193,12 +223,17 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
             .max_rect(account.shrink2(vec2(theme::space::XXL, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    let signed_in = view.lefa.account.has_account() && !view.lefa.handle.is_empty();
     let (avatar, _) = ui_account.allocate_exact_size(egui::Vec2::splat(32.0), Sense::hover());
     ui_account.painter().circle_filled(avatar.center(), 16.0, theme::SLOT);
+    let letter: String = match view.lefa.handle.chars().next() {
+        Some(c) if signed_in => c.to_uppercase().collect(),
+        _ => "?".into(),
+    };
     ui_account.painter().text(
         avatar.center(),
         egui::Align2::CENTER_CENTER,
-        "?",
+        letter,
         egui::FontId::proportional(theme::text::BODY),
         theme::INK_MUTED,
     );
@@ -206,12 +241,22 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
     ui_account.vertical(|ui| {
         ui.add_space(theme::space::MD + theme::space::XS);
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.label(RichText::new(t("Not signed in")).size(theme::text::BODY).color(theme::INK));
-        ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::INK_MUTED));
+        if signed_in {
+            ui.label(RichText::new(format!("@{}", view.lefa.handle)).size(theme::text::BODY).color(theme::INK));
+            let state = match view.lefa.account {
+                crate::ui::lefa::AccountShown::Connected => t("Connected to LEFA"),
+                other => other.label(),
+            };
+            ui.label(RichText::new(state).size(theme::text::LABEL).color(theme::INK_MUTED));
+        } else {
+            ui.label(RichText::new(t("Not signed in")).size(theme::text::BODY).color(theme::INK));
+            ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::INK_MUTED));
+        }
     });
     ui_account.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         if crate::icon::button(ui, crate::icon::Icon::Gear, &Command::Preferences.with_key(t("Preferences")), false).clicked() {
-            *action = Some(Action::Preferences);
+            // Signed in, the account's own page: it is what the row is.
+            *action = Some(if signed_in { Action::Lefa(crate::app::lefa::LefaAction::OpenPreferences) } else { Action::Preferences });
         }
     });
 }
@@ -371,7 +416,7 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     right.spacing_mut().item_spacing.y = GAP;
-    lefa_card(&mut right);
+    lefa_card(&mut right, view, draft, action);
     if view.first_launch || view.recent.is_empty() {
         sample_card(&mut right, view, action);
     }
@@ -828,41 +873,52 @@ pub(crate) fn civil(days: u64) -> (i64, u32, u32) {
 // the right column
 // ---------------------------------------------------------------------------
 
-/// LEFA, which Litor is not connected to yet. The card says what connecting
-/// would do and what it never does.
-fn lefa_card(ui: &mut Ui) {
+/// LEFA: what connecting would do and what it never does, or the account
+/// and the way to its projects.
+fn lefa_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Action>) {
+    use crate::app::lefa::LefaAction;
+    use crate::ui::lefa::AccountShown;
+    let account = view.lefa.account;
     card(ui, None, |ui| {
         ui.horizontal(|ui| {
             heading(ui, "LEFA");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                status_badge(ui, t("Not connected"));
+                status_badge(ui, account.label());
             });
         });
-        ui.add(
-            egui::Label::new(
-                RichText::new(t(
-                    "Connect your LEFA account to sync models between Macs and read 3D feedback here. Litor never publishes anything on its own.",
-                ))
-                .size(theme::text::LABEL)
-                .color(theme::INK_MUTED),
+        let text = if account.has_account() {
+            tf(
+                "@{handle} · {projects}. Open your projects on this Mac, or keep working on one you have.",
+                &[("handle", &view.lefa.handle), ("projects", &crate::i18n::plural(view.lefa.rows.len(), "{n} project", "{n} projects"))],
             )
-            .wrap(),
-        );
+        } else {
+            t("Connect your LEFA account to sync models between Macs and read 3D feedback here. Litor never publishes anything on its own.")
+                .to_owned()
+        };
+        ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
         ui.add_space(theme::space::XS);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XL;
-            let _ = ui
-                .add_enabled(
-                    false,
-                    ultima_egui::Button::new(t("Connect LEFA")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::LOG_IN),
-                )
-                .disabled_tip(t("Coming soon"));
-            let _ = ui
-                .add_enabled(
-                    false,
-                    ultima_egui::Button::new(t("What is LEFA?")).ghost().size(ultima_egui::Size::Sm).trailing_icon(lucide::EXTERNAL_LINK),
-                )
-                .disabled_tip(t("Coming soon"));
+            match account {
+                AccountShown::Connected | AccountShown::Offline => {
+                    let open = ultima_egui::Button::new(t("Open LEFA")).secondary().size(ultima_egui::Size::Sm).trailing_icon(lucide::ARROW_RIGHT);
+                    if ui.add(open).clicked() {
+                        draft.page = Page::Lefa;
+                    }
+                }
+                AccountShown::Checking => {}
+                AccountShown::SignedOut | AccountShown::Reconnect => {
+                    let label = if account == AccountShown::Reconnect { t("Reconnect") } else { t("Connect LEFA") };
+                    let connect = ultima_egui::Button::new(label).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::LOG_IN);
+                    if ui.add(connect).clicked() {
+                        *action = Some(Action::Lefa(LefaAction::Connect));
+                    }
+                    let what = ultima_egui::Button::new(t("What is LEFA?")).ghost().size(ultima_egui::Size::Sm).trailing_icon(lucide::EXTERNAL_LINK);
+                    if ui.add(what).clicked() {
+                        *action = Some(Action::Lefa(LefaAction::OpenWeb("/about".into())));
+                    }
+                }
+            }
         });
     });
 }

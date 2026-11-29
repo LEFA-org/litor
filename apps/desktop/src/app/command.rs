@@ -253,6 +253,8 @@ pub enum Command {
     ToggleContext,
     /// Show or hide the panel on the right.
     ToggleInspector,
+    /// Connect a LEFA account, or see the one connected.
+    ConnectLefa,
 }
 
 impl Command {
@@ -286,6 +288,7 @@ impl Command {
             Self::Export,
             Self::History,
             Self::Preferences,
+            Self::ConnectLefa,
             Self::FindParts,
         ]);
         out.extend(Tab::ALL.into_iter().map(Self::Mode));
@@ -353,6 +356,7 @@ impl Command {
             Self::KeyboardHelp => t("Keyboard and mouse…").into(),
             Self::ToggleContext => t("Toggle context panel").into(),
             Self::ToggleInspector => t("Toggle inspector").into(),
+            Self::ConnectLefa => t("Connect LEFA account…").into(),
         }
     }
 
@@ -536,6 +540,7 @@ impl Command {
             Self::KeyboardHelp => "keyboard_help",
             Self::ToggleContext => "toggle_context",
             Self::ToggleInspector => "toggle_inspector",
+            Self::ConnectLefa => "connect_lefa",
         }
     }
 
@@ -686,6 +691,12 @@ impl LitorApp {
             Command::Save => self.save_project(),
             Command::SaveAs => self.save_project_as(),
             Command::Preferences => self.settings_window.open = !self.settings_window.open,
+            Command::ConnectLefa => {
+                use super::lefa::LefaAction;
+                // Connected, the account's page is where it is seen.
+                let action = if self.lefa.is_connected() { LefaAction::OpenPreferences } else { LefaAction::Connect };
+                self.lefa.request(action);
+            }
             Command::Palette => self.palette.toggle(),
             Command::FindParts => {
                 self.tab = Tab::Build;

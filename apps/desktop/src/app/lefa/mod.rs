@@ -1,0 +1,971 @@
+//! LEFA, as the app runs it: the account, the calls in the background, and
+//! the one queue every LEFA button goes through. The drawing is
+//! `ui/lefa.rs`; the client is the `litor_lefa` crate.
+//!
+//! LEFA is optional. With no account nothing here talks to the network,
+//! the status bar says nothing about LEFA, and every screen still works.
+//! Save, Sync and Publish stay three acts: Save is `LitorApp::save_project`
+//! and never leaves the machine; Sync and Publish are requests in the queue
+//! below, carried out by `share.rs`.
+//!
+//! # The core API
+//!
+//! For the share/sync/publish work (`share.rs`) and the feedback/export work
+//! (`feedback.rs`). Everything else in this folder is the core's own.
+//!
+//! On [`Lefa`], held as `self.lefa` by `LitorApp`:
+//!
+//! - [`Lefa::client`] `-> Option<Client>`: a client signed in as the account,
+//!   or `None` when there is no usable token (signed out, or the token was
+//!   refused). Cheap to clone; move it into a job.
+//! - [`Lefa::account`] `-> &AccountState`, [`Lefa::is_connected`],
+//!   [`Lefa::me`] (the account as last seen, kept while offline).
+//! - [`Lefa::jobs`] `-> &Jobs`: run every call through it. Its waker redraws
+//!   the window when a job ends, so poll your `Job` each frame.
+//! - [`Lefa::server_url`]: the LEFA in use (`LEFA_URL`, else Preferences).
+//! - [`Lefa::request`]`(LefaAction::…)`: ask for something. The queue is
+//!   drained at the start of the next frame by `LitorApp::lefa_dispatch`,
+//!   which calls the method named for each action.
+//! - [`Lefa::note_error`]`(&LefaError)`: hand back any error a call ended
+//!   in. A 401 turns the account to Reconnect needed, an unreachable server
+//!   to Offline; the status bar and the Share menu follow.
+//! - [`Lefa::note_latest`]`(project_id, n)` / [`Lefa::latest_for`]: the
+//!   newest revision number the server has, which `lefa_link_state` reads.
+//!   Call it after an upload or a revision list.
+//! - [`Lefa::activity`] (a public field): set it to an [`Activity`] while a
+//!   sync or an upload runs, with its steps; set its `error` when it fails,
+//!   and `None` when it is done. The status bar and its popover draw it.
+//! - [`Lefa::notice`]`(text)`: a line for the status bar.
+//! - [`Lefa::ctx`]: the `egui::Context`, for `copy_text` and repaints.
+//!
+//! On `LitorApp`:
+//!
+//! - `self.lefa_link_state() -> LinkState`: the open document against its
+//!   project, from `self.lefa_link`, the content hash of the document as
+//!   last saved (cached here, worked out once per save) and whether it has
+//!   unsaved edits, and the server's newest revision.
+//! - `self.lefa_require_connection() -> bool`: true when connected;
+//!   otherwise opens the Connect dialog (or retries, when offline) and
+//!   returns false. Call it first in every action that needs the account.
+//! - `self.lefa_open_web(path)`: open a LEFA page (a path such as
+//!   `/projects/<id>`, or a whole URL) in the browser.
+//! - `self.lefa_remember_link()`: after changing `self.lefa_link` and saving,
+//!   so Home's LEFA page knows where the project lives on this machine
+//!   (see `index.rs`). Saves and opens call it already.
+//!
+//! # Who does what
+//!
+//! The dispatcher (`lefa_dispatch`, below) is the core's. The core actions
+//! are carried out here; the others call a method with an empty body in
+//! `share.rs` or `feedback.rs`, which their owners fill in. Those two files
+//! hold nothing else, so the three pieces of work never edit one file.
+
+pub mod connect;
+mod feedback;
+pub mod index;
+pub mod indicator;
+pub mod remote;
+mod share;
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use litor_lefa::{Client, Job, Jobs, LefaError, LinkState, Local, Me, Project, TokenStore};
+
+use super::LitorApp;
+use crate::i18n::{t, tf};
+
+/// How long an unreachable server is left before it is asked again.
+const OFFLINE_RETRY: Duration = Duration::from_secs(60);
+/// How long the server field in Preferences must sit still before Litor
+/// switches to the server typed there.
+const SERVER_SETTLE: Duration = Duration::from_millis(900);
+
+// ---------------------------------------------------------------------------
+// the account
+// ---------------------------------------------------------------------------
+
+/// Where the account stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountState {
+    /// No token on this machine for this server.
+    SignedOut,
+    /// Reading the token and asking the server whose it is.
+    Checking,
+    /// The server knows the token.
+    Connected(Me),
+    /// The server refused the token (401): revoked, or expired. It is kept
+    /// until the person connects again or disconnects.
+    ReconnectNeeded,
+    /// A token, and no answer from the server. Saving works as always;
+    /// LEFA is asked again every minute.
+    Offline,
+}
+
+impl AccountState {
+    pub fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected(_))
+    }
+}
+
+/// What the startup check found.
+#[derive(Debug)]
+enum Check {
+    NoToken,
+    Answer { token: String, me: Result<Me, LefaError> },
+}
+
+/// Something to do with LEFA, asked for from anywhere: a button, a menu,
+/// the palette. See [`Lefa::request`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum LefaAction {
+    // -- the core's ---------------------------------------------------------
+    /// Open the Connect dialog (LF-01).
+    Connect,
+    /// Revoke the token, forget it here, and sign out.
+    Disconnect,
+    /// Ask the server again whose the token is.
+    Retry,
+    /// Preferences, on Account & LEFA.
+    OpenPreferences,
+    /// Open a project of the account's: its copy on this machine if there is
+    /// one, or the Download & open dialog (LF-04).
+    OpenRemote(Project),
+    /// List the account's projects again.
+    RefreshProjects,
+    /// A LEFA page in the browser: a path (`/settings/connections`) or a URL.
+    OpenWeb(String),
+
+    // -- the share agent's (`share.rs`) --------------------------------------
+    /// Link the open document to a project: a new one, or `project` when one
+    /// was picked already (Home's "Attach local model").
+    Link { project: Option<Project> },
+    /// Upload the document as a private revision.
+    Sync,
+    /// Make a revision the one others see.
+    Publish,
+    /// The linked project's page in the browser.
+    ViewOnLefa,
+    /// The linked project's address, onto the clipboard.
+    CopyLink,
+    /// The link's own settings: which project, sync after save, unlink.
+    ProjectSettings,
+
+    // -- the feedback agent's (`feedback.rs`) --------------------------------
+    /// The feedback dock: comments pinned to parts.
+    OpenFeedback,
+    /// Photos to the project's gallery, cover or a draft post.
+    ExportPhotos,
+    /// The instructions PDF to the project.
+    ExportManual,
+    /// A Wanted list from the parts, opened on LEFA.
+    GetParts,
+}
+
+/// One line of a sync, publish or download checklist (the SyncStep
+/// component). The current one is the only orange mark; a failed one says
+/// what failed in `note`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub label: String,
+    pub state: StepState,
+    /// At the right: `38.4 MB`, `68%`, `Connection lost`.
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepState {
+    Done,
+    Current,
+    Waiting,
+    Failed,
+}
+
+impl Step {
+    pub fn new(label: impl Into<String>, state: StepState) -> Self {
+        Self { label: label.into(), state, note: String::new() }
+    }
+
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = note.into();
+        self
+    }
+}
+
+/// Work with LEFA under way, which the status bar shows (LF-16). Filled in
+/// by whoever runs it — the share agent's sync — and drawn by the core.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Activity {
+    /// "Syncing Gao Icarus", "Sync failed".
+    pub label: String,
+    /// The sentence under it: "Revision 16 goes up as a private revision.
+    /// Everyone still sees v4."
+    pub detail: String,
+    /// 0 to 1 while it moves; `None` when there is no fraction to show.
+    pub progress: Option<f32>,
+    pub steps: Vec<Step>,
+    /// Set when it failed: the status bar then says "Sync failed · Retry"
+    /// in red, above everything else, and the popover says this.
+    pub error: Option<String>,
+    /// What Retry asks for when it failed.
+    pub retry: Option<LefaAction>,
+}
+
+// ---------------------------------------------------------------------------
+// the state
+// ---------------------------------------------------------------------------
+
+type Opener = Box<dyn Fn(&str) -> std::io::Result<()>>;
+
+/// LEFA's state while the app runs. See the module docs for the API.
+pub struct Lefa {
+    server: String,
+    store: TokenStore,
+    /// Signed in with the account's token when there is one to use.
+    client: Client,
+    jobs: Jobs,
+    ctx: Option<egui::Context>,
+    started: bool,
+    account: AccountState,
+    me: Option<Me>,
+    check: Option<Job<Check>>,
+    checked_at: Option<Instant>,
+    revoking: Option<Job<()>>,
+    queue: VecDeque<LefaAction>,
+    /// A sync or upload running, or one that failed. See [`Activity`].
+    pub activity: Option<Activity>,
+    pub(crate) connect: Option<connect::ConnectFlow>,
+    pub(crate) remote: remote::Remote,
+    pub(crate) index: index::LinkIndex,
+    /// The content hash of the document as last saved: `None` until it has
+    /// been worked out since the last save or open.
+    saved_hash: Option<Option<String>>,
+    notices: Vec<String>,
+    /// The account page's last word, after a disconnect.
+    pub(crate) note: Option<String>,
+    opener: Opener,
+    /// A server typed in Preferences, and since when, until it settles.
+    typed_server: Option<(String, Instant)>,
+    /// Open the Share button's menu on the next frame (headless captures).
+    pub(crate) show_share_menu: bool,
+}
+
+impl std::fmt::Debug for Lefa {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Lefa").field("server", &self.server).field("account", &self.account).finish_non_exhaustive()
+    }
+}
+
+impl Lefa {
+    /// LEFA at `server`, with the token in this machine's keychain and the
+    /// link index beside the preferences. Nothing is read until the first
+    /// frame: [`Lefa::poll`] starts the check on a worker thread.
+    pub fn new(server: impl Into<String>) -> Self {
+        let mut lefa = Self::with_store(server, crate::settings::Lefa::token_store());
+        lefa.index = index::LinkIndex::load();
+        lefa
+    }
+
+    /// The same, with tokens kept in `store` and the link index in memory:
+    /// for tests and headless screenshots.
+    pub fn with_store(server: impl Into<String>, store: TokenStore) -> Self {
+        let server = server.into();
+        Self {
+            client: Client::new(&server, None),
+            server,
+            store,
+            jobs: Jobs::new(),
+            ctx: None,
+            started: false,
+            account: AccountState::Checking,
+            me: None,
+            check: None,
+            checked_at: None,
+            revoking: None,
+            queue: VecDeque::new(),
+            activity: None,
+            connect: None,
+            remote: remote::Remote::default(),
+            index: index::LinkIndex::default(),
+            saved_hash: None,
+            notices: Vec::new(),
+            note: None,
+            opener: Box::new(|url| crate::reveal::open(url)),
+            typed_server: None,
+            show_share_menu: false,
+        }
+    }
+
+    /// What opens a page in the browser. Tests record instead.
+    pub fn set_opener(&mut self, open: impl Fn(&str) -> std::io::Result<()> + 'static) {
+        self.opener = Box::new(open);
+    }
+
+    /// Hand over the context, once: jobs then redraw the window when they
+    /// end, and requests redraw it when they are made.
+    pub fn attach(&mut self, ctx: &egui::Context) {
+        if self.ctx.is_some() {
+            return;
+        }
+        let wake = ctx.clone();
+        self.jobs = Jobs::with_waker(move || wake.request_repaint());
+        self.ctx = Some(ctx.clone());
+    }
+
+    pub fn ctx(&self) -> Option<&egui::Context> {
+        self.ctx.as_ref()
+    }
+
+    // -- reading -------------------------------------------------------------
+
+    /// The LEFA in use, without a trailing slash.
+    pub fn server_url(&self) -> &str {
+        &self.server
+    }
+
+    /// A client signed in as the account; `None` when there is no token to
+    /// use. Also `Some` while offline, so a retry can go ahead.
+    pub fn client(&self) -> Option<Client> {
+        match self.account {
+            AccountState::Connected(_) | AccountState::Offline => Some(self.client.clone()),
+            AccountState::Checking if self.client.has_token() => Some(self.client.clone()),
+            _ => None,
+        }
+    }
+
+    /// A client for pages and the sign-in, whatever the account.
+    pub fn anonymous(&self) -> Client {
+        self.client.with_token(None)
+    }
+
+    pub fn account(&self) -> &AccountState {
+        &self.account
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.account.is_connected()
+    }
+
+    /// The account as last seen: kept through Offline and Reconnect needed,
+    /// so a card can still say whose it was.
+    pub fn me(&self) -> Option<&Me> {
+        match &self.account {
+            AccountState::Connected(me) => Some(me),
+            AccountState::SignedOut => None,
+            _ => self.me.as_ref(),
+        }
+    }
+
+    pub fn jobs(&self) -> &Jobs {
+        &self.jobs
+    }
+
+    /// The account's projects, as last listed; `None` before the first list.
+    pub fn projects(&self) -> Option<&[Project]> {
+        self.remote.projects.as_deref()
+    }
+
+    /// The newest revision number of a project, as last heard.
+    pub fn latest_for(&self, project_id: &str) -> Option<u32> {
+        self.remote.latest.get(project_id).copied()
+    }
+
+    /// Record a project's newest revision number: after an upload, a
+    /// revision list, a project read.
+    pub fn note_latest(&mut self, project_id: &str, number: u32) {
+        let slot = self.remote.latest.entry(project_id.to_owned()).or_insert(number);
+        *slot = (*slot).max(number);
+    }
+
+    // -- asking --------------------------------------------------------------
+
+    /// Ask for something; it is done at the start of the next frame.
+    pub fn request(&mut self, action: LefaAction) {
+        self.queue.push_back(action);
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn next_request(&mut self) -> Option<LefaAction> {
+        self.queue.pop_front()
+    }
+
+    /// Requests waiting: for tests.
+    pub fn pending_requests(&self) -> Vec<LefaAction> {
+        self.queue.iter().cloned().collect()
+    }
+
+    /// A line for the status bar.
+    pub fn notice(&mut self, text: impl Into<String>) {
+        self.notices.push(text.into());
+    }
+
+    pub(crate) fn take_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Hand back an error a call ended in. A refused token turns the account
+    /// to Reconnect needed; an unreachable server to Offline.
+    pub fn note_error(&mut self, error: &LefaError) {
+        match error {
+            LefaError::Unauthorized { .. } => {
+                if let AccountState::Connected(me) = &self.account {
+                    self.me = Some(me.clone());
+                }
+                if !matches!(self.account, AccountState::SignedOut) {
+                    self.account = AccountState::ReconnectNeeded;
+                    self.client = self.client.with_token(None);
+                }
+            }
+            LefaError::Offline { .. } => {
+                if let AccountState::Connected(me) = &self.account {
+                    self.me = Some(me.clone());
+                    self.account = AccountState::Offline;
+                    self.checked_at = Some(Instant::now());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Open a LEFA page in the browser: a path on the server, or a URL.
+    pub fn open_web(&mut self, path: &str) {
+        let url = self.client.absolute(path);
+        if let Err(e) = (self.opener)(&url) {
+            self.notice(tf("Could not open the browser — {e}", &[("e", &e)]));
+        }
+    }
+
+    // -- the account, over time ----------------------------------------------
+
+    /// Read the token and ask the server whose it is, on a worker thread.
+    fn start_check(&mut self) {
+        self.started = true;
+        if !matches!(self.account, AccountState::Offline | AccountState::Connected(_)) {
+            self.account = AccountState::Checking;
+        }
+        let store = self.store.clone();
+        let server = self.server.clone();
+        let anonymous = self.anonymous();
+        self.checked_at = Some(Instant::now());
+        self.check = Some(self.jobs.run(move |_| match store.load(&server) {
+            Ok(None) => Ok(Check::NoToken),
+            Ok(Some(token)) => {
+                let me = anonymous.with_token(Some(token.clone())).me();
+                Ok(Check::Answer { token, me })
+            }
+            Err(e) => Err(LefaError::Invalid { message: e.0 }),
+        }));
+    }
+
+    /// Ask again: Retry on the account card, and the offline timer.
+    pub fn retry(&mut self) {
+        if self.check.is_none() {
+            self.start_check();
+        }
+    }
+
+    /// Everything that finished since the last frame. Call once a frame.
+    pub fn poll(&mut self) {
+        if !self.started {
+            self.start_check();
+        }
+        if let Some(job) = &mut self.check
+            && let Some(result) = job.poll()
+        {
+            self.check = None;
+            self.checked(result);
+        }
+        if let Some(job) = &mut self.revoking
+            && let Some(result) = job.poll()
+        {
+            self.revoking = None;
+            if let Err(e) = result
+                && e.is_offline()
+            {
+                let line = t("Signed out on this Mac. LEFA could not be reached, so the token still works there until you revoke it in Settings > Connections.");
+                self.note = Some(line.to_owned());
+                self.notice(line);
+            }
+        }
+        self.poll_connect();
+        self.poll_remote();
+        if self.account == AccountState::Offline
+            && self.check.is_none()
+            && self.checked_at.is_none_or(|at| at.elapsed() >= OFFLINE_RETRY)
+        {
+            self.start_check();
+        }
+        if self.account == AccountState::Offline
+            && let (Some(ctx), Some(at)) = (&self.ctx, self.checked_at)
+        {
+            ctx.request_repaint_after(OFFLINE_RETRY.saturating_sub(at.elapsed()));
+        }
+    }
+
+    fn checked(&mut self, result: Result<Check, LefaError>) {
+        match result {
+            Ok(Check::NoToken) => self.signed_out(),
+            Ok(Check::Answer { token, me: Ok(me) }) => self.connected(token, me),
+            Ok(Check::Answer { token, me: Err(e) }) => match e {
+                LefaError::Unauthorized { .. } => {
+                    self.client = self.client.with_token(None);
+                    self.account = AccountState::ReconnectNeeded;
+                }
+                _ => {
+                    self.client = self.client.with_token(Some(token));
+                    self.account = AccountState::Offline;
+                }
+            },
+            Err(e) => {
+                self.signed_out();
+                self.notice(tf("Could not read the LEFA token — {e}", &[("e", &e.message())]));
+            }
+        }
+    }
+
+    fn signed_out(&mut self) {
+        self.client = self.client.with_token(None);
+        self.account = AccountState::SignedOut;
+        self.me = None;
+        self.remote.forget();
+    }
+
+    /// The token works: keep it in the client and list the projects.
+    fn connected(&mut self, token: String, me: Me) {
+        self.client = self.client.with_token(Some(token));
+        self.me = Some(me.clone());
+        self.account = AccountState::Connected(me);
+        self.note = None;
+        self.refresh_projects();
+    }
+
+    /// Disconnect account: forget the token here at once, and revoke it on
+    /// LEFA in the background. A server out of reach is said, not an error:
+    /// the token is gone from this machine either way.
+    pub fn disconnect(&mut self) {
+        if matches!(self.account, AccountState::SignedOut) {
+            return;
+        }
+        let revoking = self.client.has_token().then(|| self.client.clone());
+        if let Err(e) = self.store.delete(&self.server) {
+            self.notice(tf("Could not remove the token from the keychain — {e}", &[("e", &e.0)]));
+        }
+        self.check = None;
+        self.signed_out();
+        self.note = None;
+        self.notice(t("Disconnected from LEFA. Your projects on this Mac stay; nothing on LEFA is deleted."));
+        if let Some(client) = revoking {
+            self.revoking = Some(self.jobs.run(move |_| match client.revoke_token() {
+                // Already gone there: what was asked for.
+                Err(LefaError::Unauthorized { .. }) => Ok(()),
+                other => other,
+            }));
+        }
+    }
+
+    /// Point at another server: its own token, its own account.
+    pub fn switch_server(&mut self, server: &str) {
+        let server = server.trim().trim_end_matches('/');
+        if server.is_empty() || server == self.server {
+            return;
+        }
+        self.server = server.to_owned();
+        self.client = Client::new(server, None);
+        self.check = None;
+        self.connect = None;
+        self.me = None;
+        self.remote.forget();
+        self.account = AccountState::Checking;
+        self.start_check();
+    }
+
+    /// The server written in Preferences, each frame: switched to once it
+    /// has sat still a moment, so typing it is not a dozen sign-ins.
+    pub(crate) fn follow_server(&mut self, wanted: String) {
+        if wanted == self.server {
+            self.typed_server = None;
+            return;
+        }
+        match &self.typed_server {
+            Some((typed, since)) if *typed == wanted => {
+                if since.elapsed() >= SERVER_SETTLE {
+                    self.typed_server = None;
+                    self.switch_server(&wanted);
+                } else if let Some(ctx) = &self.ctx {
+                    ctx.request_repaint_after(SERVER_SETTLE - since.elapsed());
+                }
+            }
+            _ => {
+                self.typed_server = Some((wanted, Instant::now()));
+                if let Some(ctx) = &self.ctx {
+                    ctx.request_repaint_after(SERVER_SETTLE);
+                }
+            }
+        }
+    }
+
+    // -- the saved document --------------------------------------------------
+
+    /// The document was saved or opened: its hash is worked out again.
+    pub(crate) fn forget_saved_hash(&mut self) {
+        self.saved_hash = None;
+    }
+
+    pub(crate) fn set_saved_hash(&mut self, hash: Option<String>) {
+        self.saved_hash = Some(hash);
+    }
+
+    pub(crate) fn saved_hash(&self) -> Option<&str> {
+        self.saved_hash.as_ref().and_then(|h| h.as_deref())
+    }
+
+    /// For headless screenshots: an account and a project list, as if the
+    /// server had answered, with nothing on the network.
+    #[doc(hidden)]
+    pub fn canned(&mut self, me: Option<Me>, projects: Vec<Project>) {
+        self.started = true;
+        self.check = None;
+        self.store = TokenStore::memory();
+        match me {
+            Some(me) => {
+                self.client = self.client.with_token(Some("lefa_canned".into()));
+                self.me = Some(me.clone());
+                self.account = AccountState::Connected(me);
+                self.remote.canned(projects, now());
+            }
+            None => self.signed_out(),
+        }
+    }
+
+    /// For headless screenshots: the account as it would be after `state`.
+    #[doc(hidden)]
+    pub fn canned_state(&mut self, state: AccountState) {
+        self.started = true;
+        self.check = None;
+        self.account = state;
+    }
+}
+
+/// Seconds since the epoch.
+pub(crate) fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Where the token is kept on this machine, as a sentence ends it.
+pub fn keychain_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        t("the macOS Keychain")
+    } else if cfg!(windows) {
+        t("Windows Credential Manager")
+    } else {
+        t("a private file in Litor's settings folder")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// on the app
+// ---------------------------------------------------------------------------
+
+impl LitorApp {
+    /// The start of every frame: what finished, what was asked for.
+    pub(super) fn lefa_frame(&mut self, ctx: &egui::Context) {
+        self.lefa.attach(ctx);
+        self.lefa.follow_server(self.settings.lefa.resolved_server());
+        self.lefa.poll();
+        self.lefa_refresh_saved_hash();
+        self.lefa_watch_linked();
+        self.lefa_poll_open_remote();
+        for notice in self.lefa.take_notices() {
+            self.status = notice;
+        }
+        // One request may make another (Link asks for Connect first), so
+        // the queue is drained to the end, but no further than it was long
+        // plus a few: a request that re-queues itself cannot hang a frame.
+        let mut budget = 16;
+        while budget > 0
+            && let Some(action) = self.lefa.next_request()
+        {
+            budget -= 1;
+            self.lefa_dispatch(action);
+        }
+    }
+
+    /// Carry out one request: the core's here, the rest in `share.rs` and
+    /// `feedback.rs`.
+    pub(super) fn lefa_dispatch(&mut self, action: LefaAction) {
+        match action {
+            LefaAction::Connect => self.lefa.open_connect(),
+            LefaAction::Disconnect => self.lefa.disconnect(),
+            LefaAction::Retry => self.lefa.retry(),
+            LefaAction::OpenPreferences => {
+                self.settings_window.open = true;
+                self.settings_window.section = crate::ui::settings::Section::Account;
+            }
+            LefaAction::OpenRemote(project) => self.lefa_open_remote(project),
+            LefaAction::RefreshProjects => self.lefa.refresh_projects(),
+            LefaAction::OpenWeb(path) => self.lefa_open_web(&path),
+            LefaAction::Link { project } => self.lefa_link(project),
+            LefaAction::Sync => self.lefa_sync(),
+            LefaAction::Publish => self.lefa_publish(),
+            LefaAction::ViewOnLefa => self.lefa_view_on_lefa(),
+            LefaAction::CopyLink => self.lefa_copy_link(),
+            LefaAction::ProjectSettings => self.lefa_project_settings(),
+            LefaAction::OpenFeedback => self.lefa_open_feedback(),
+            LefaAction::ExportPhotos => self.lefa_export_photos(),
+            LefaAction::ExportManual => self.lefa_export_manual(),
+            LefaAction::GetParts => self.lefa_get_parts(),
+        }
+    }
+
+    /// The LEFA dialogs, over everything: Connect and Download & open.
+    pub(super) fn lefa_windows(&mut self, ctx: &egui::Context) {
+        self.lefa.connect_window(ctx);
+        self.lefa_open_remote_window(ctx);
+    }
+
+    /// The open document against its project on LEFA.
+    pub fn lefa_link_state(&self) -> LinkState {
+        let link = self.lefa_link.as_ref();
+        let latest = link.and_then(|l| self.lefa.latest_for(&l.project_id));
+        LinkState::derive(link, Local { hash: self.lefa.saved_hash(), unsaved: self.is_dirty() }, latest)
+    }
+
+    /// True when connected. Otherwise opens the Connect dialog — or, when
+    /// the account is only out of reach, asks the server again and says so
+    /// — and returns false.
+    pub fn lefa_require_connection(&mut self) -> bool {
+        match self.lefa.account() {
+            AccountState::Connected(_) => true,
+            AccountState::Offline => {
+                self.lefa.retry();
+                self.status = t("LEFA cannot be reached right now. Your work is saved on this Mac; try again in a moment.").into();
+                false
+            }
+            AccountState::Checking => {
+                self.status = t("Still checking your LEFA account…").into();
+                false
+            }
+            AccountState::SignedOut | AccountState::ReconnectNeeded => {
+                self.lefa.open_connect();
+                false
+            }
+        }
+    }
+
+    /// A LEFA page in the browser.
+    pub fn lefa_open_web(&mut self, path: &str) {
+        self.lefa.open_web(path);
+    }
+
+    /// Note where the linked document lives, for Home's LEFA page.
+    pub fn lefa_remember_link(&mut self) {
+        let (Some(link), Some(path)) = (self.lefa_link.clone(), self.document.clone()) else { return };
+        let hash = self.lefa.saved_hash().map(str::to_owned);
+        self.lefa.index.record(&link, &path, hash);
+    }
+
+    /// The hash of the document as last saved, worked out once per save or
+    /// open, and only for a linked document.
+    fn lefa_refresh_saved_hash(&mut self) {
+        if self.lefa.saved_hash.is_some() || self.lefa_link.is_none() {
+            return;
+        }
+        let hash = litor_build::project::content_hash(&self.document_json());
+        self.lefa.set_saved_hash(hash);
+        self.lefa_remember_link();
+    }
+
+    /// A save just wrote `json` to `path`.
+    pub(super) fn lefa_saved(&mut self, json: &str) {
+        self.lefa.set_saved_hash(litor_build::project::content_hash(json));
+        self.lefa_remember_link();
+    }
+
+    /// The linked project's newest revision, asked for once a session while
+    /// connected, so the status bar can say Update available.
+    fn lefa_watch_linked(&mut self) {
+        let Some(link) = &self.lefa_link else { return };
+        if !self.lefa.is_connected() || tokens_differ(&link.server, self.lefa.server_url()) {
+            return;
+        }
+        let id = link.project_id.clone();
+        self.lefa.watch_project(&id);
+    }
+}
+
+/// Whether a link's server is another LEFA than the one signed in to.
+fn tokens_differ(link_server: &str, server: &str) -> bool {
+    litor_lefa::token::server_key(link_server) != litor_lefa::token::server_key(server)
+}
+
+#[cfg(test)]
+#[path = "../../../../../crates/litor_lefa/tests/common/mod.rs"]
+mod mock;
+
+#[cfg(test)]
+mod tests {
+    use super::mock::{Mock, Reply};
+    use super::*;
+    use serde_json::json;
+
+    pub(crate) fn me_json(handle: &str) -> serde_json::Value {
+        json!({
+            "user": { "id": "u1", "handle": handle, "displayName": "Creator", "avatarUrl": null },
+            "token": { "name": "Litor on a Mac", "prefix": "lefa_abc", "createdAt": "2026-11-29T03:00:00.000Z", "lastUsedAt": null }
+        })
+    }
+
+    /// Poll until `done` says so, or fail after five seconds.
+    fn until(lefa: &mut Lefa, done: impl Fn(&Lefa) -> bool) {
+        let start = Instant::now();
+        loop {
+            lefa.poll();
+            if done(lefa) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(5), "stuck at {:?}", lefa.account());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn settled(l: &Lefa) -> bool {
+        !matches!(l.account(), AccountState::Checking) && l.check.is_none()
+    }
+
+    #[test]
+    fn no_token_is_signed_out_and_asks_nobody() {
+        let mock = Mock::start(|_| Reply::error(500, "should not be asked"));
+        let mut lefa = Lefa::with_store(&mock.base, TokenStore::memory());
+        assert_eq!(lefa.account(), &AccountState::Checking);
+        until(&mut lefa, settled);
+        assert_eq!(lefa.account(), &AccountState::SignedOut);
+        assert!(lefa.client().is_none());
+        assert!(mock.requests().is_empty(), "no token, no network");
+    }
+
+    #[test]
+    fn a_kept_token_the_server_knows_is_connected_and_lists_projects() {
+        let mock = Mock::start(|r| {
+            if r.target.ends_with("/me") {
+                Reply::json(200, me_json("creator"))
+            } else {
+                Reply::json(200, json!({ "projects": [] }))
+            }
+        });
+        let store = TokenStore::memory();
+        store.save(&mock.base, "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store(&mock.base, store);
+        until(&mut lefa, |l| l.is_connected() && l.projects().is_some());
+        let AccountState::Connected(me) = lefa.account() else { unreachable!() };
+        assert_eq!(me.user.handle, "creator");
+        assert!(lefa.client().is_some_and(|c| c.has_token()));
+        assert!(mock.requests().iter().all(|r| r.bearer() == Some("lefa_good")));
+    }
+
+    #[test]
+    fn a_refused_token_needs_reconnecting_and_a_later_401_says_so_too() {
+        let mock = Mock::start(|_| Reply::error(401, "Token revoked"));
+        let store = TokenStore::memory();
+        store.save(&mock.base, "lefa_old").unwrap();
+        let mut lefa = Lefa::with_store(&mock.base, store.clone());
+        until(&mut lefa, settled);
+        assert_eq!(lefa.account(), &AccountState::ReconnectNeeded);
+        assert!(lefa.client().is_none(), "a refused token is not used again");
+        assert_eq!(store.load(&mock.base).unwrap().as_deref(), Some("lefa_old"), "kept until the person decides");
+
+        // Connected, then a call elsewhere comes back 401.
+        let me: Me = serde_json::from_value(me_json("creator")).unwrap();
+        lefa.connected("lefa_x".into(), me);
+        lefa.note_error(&LefaError::Unauthorized { message: "gone".into() });
+        assert_eq!(lefa.account(), &AccountState::ReconnectNeeded);
+        assert_eq!(lefa.me().map(|m| m.user.handle.as_str()), Some("creator"), "whose it was is remembered");
+    }
+
+    #[test]
+    fn an_unreachable_server_is_offline_and_keeps_the_token() {
+        let port = super::mock::closed_port();
+        let base = format!("http://127.0.0.1:{port}");
+        let store = TokenStore::memory();
+        store.save(&base, "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store(&base, store);
+        until(&mut lefa, settled);
+        assert_eq!(lefa.account(), &AccountState::Offline);
+        assert!(lefa.client().is_some(), "offline keeps the token for the retry");
+        assert!(!lefa.is_connected());
+    }
+
+    #[test]
+    fn disconnect_forgets_the_token_here_even_when_lefa_is_out_of_reach() {
+        let store = TokenStore::memory();
+        let port = super::mock::closed_port();
+        let base = format!("http://127.0.0.1:{port}");
+        store.save(&base, "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store(&base, store.clone());
+        let me: Me = serde_json::from_value(me_json("creator")).unwrap();
+        lefa.started = true;
+        lefa.connected("lefa_good".into(), me);
+        lefa.disconnect();
+        assert_eq!(lefa.account(), &AccountState::SignedOut);
+        assert_eq!(store.load(&base).unwrap(), None, "gone from the keychain at once");
+        until(&mut lefa, |l| l.revoking.is_none());
+        assert!(lefa.note.as_deref().is_some_and(|n| n.contains("could not be reached")), "{:?}", lefa.note);
+    }
+
+    #[test]
+    fn disconnect_revokes_the_token_on_lefa() {
+        let mock = Mock::start(|_| Reply::empty(204));
+        let store = TokenStore::memory();
+        store.save(&mock.base, "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store(&mock.base, store);
+        let me: Me = serde_json::from_value(me_json("creator")).unwrap();
+        lefa.started = true;
+        lefa.connected("lefa_good".into(), me);
+        lefa.disconnect();
+        until(&mut lefa, |l| l.revoking.is_none());
+        let revoke = mock.requests().into_iter().find(|r| r.method == "DELETE").expect("DELETE /token");
+        assert!(revoke.target.ends_with("/token"));
+        assert_eq!(revoke.bearer(), Some("lefa_good"));
+        assert!(lefa.note.is_none());
+    }
+
+    #[test]
+    fn a_request_waits_in_the_queue_in_order() {
+        let mut lefa = Lefa::with_store("http://x", TokenStore::memory());
+        lefa.request(LefaAction::Sync);
+        lefa.request(LefaAction::Connect);
+        assert_eq!(lefa.next_request(), Some(LefaAction::Sync));
+        assert_eq!(lefa.next_request(), Some(LefaAction::Connect));
+        assert_eq!(lefa.next_request(), None);
+    }
+
+    #[test]
+    fn the_latest_revision_only_goes_up() {
+        let mut lefa = Lefa::with_store("http://x", TokenStore::memory());
+        lefa.note_latest("p", 4);
+        lefa.note_latest("p", 3);
+        assert_eq!(lefa.latest_for("p"), Some(4));
+        assert_eq!(lefa.latest_for("q"), None);
+    }
+
+    #[test]
+    fn link_state_wiring_reads_the_saved_hash_and_the_server() {
+        use litor_lefa::LefaLink;
+        let mut lefa = Lefa::with_store("http://x", TokenStore::memory());
+        let link = LefaLink { base_revision: Some(5), last_synced_hash: Some("h".into()), ..LefaLink::new("http://x", "p") };
+        let state = |lefa: &Lefa, unsaved| {
+            LinkState::derive(Some(&link), Local { hash: lefa.saved_hash(), unsaved }, lefa.latest_for("p"))
+        };
+        // Not worked out yet: nothing to compare, so it reads as changed.
+        assert_eq!(state(&lefa, false), LinkState::LocalChanges);
+        lefa.set_saved_hash(Some("h".into()));
+        assert_eq!(state(&lefa, false), LinkState::Synced);
+        assert_eq!(state(&lefa, true), LinkState::LocalChanges, "an unsaved edit");
+        lefa.note_latest("p", 6);
+        assert_eq!(state(&lefa, false), LinkState::UpdateAvailable);
+        assert_eq!(state(&lefa, true), LinkState::Conflict);
+        lefa.forget_saved_hash();
+        assert_eq!(lefa.saved_hash(), None);
+    }
+}

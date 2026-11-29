@@ -68,6 +68,7 @@ fn prefs(section: Section, rows: Vec<ShortcutRow>) -> Harness<'static, Prefs> {
             library: "20,435 parts".into(),
             tables: "8,000 with colour data".into(),
             cache: "1.2 GB · rebuilt when needed".into(),
+            ..View::default()
         },
         actions: Vec::new(),
     };
@@ -296,13 +297,6 @@ fn files_sets_autosave_and_asks_for_the_rest() {
     harness.get_by_label("Change…").click();
     harness.run();
     assert_eq!(harness.state().actions, vec![Action::ClearCache, Action::ChooseLdraw]);
-}
-
-#[test]
-fn integrations_say_lefa_is_not_connected_yet() {
-    let harness = prefs(Section::Integrations, mac_rows());
-    assert!(has(&harness, "LEFA · Not connected"));
-    assert!(harness.get_by_label("Connect").accesskit_node().is_disabled());
 }
 
 // -- command palette -----------------------------------------------------------

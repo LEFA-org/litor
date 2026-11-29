@@ -81,6 +81,14 @@ impl LitorApp {
                     "{n} thumbnails cleared; they are drawn again as they are seen.",
                 );
             }
+            Action::LefaConnect => self.lefa.request(crate::app::lefa::LefaAction::Connect),
+            Action::LefaDisconnect => self.lefa.request(crate::app::lefa::LefaAction::Disconnect),
+            Action::LefaRetry => self.lefa.request(crate::app::lefa::LefaAction::Retry),
+            Action::LefaAbout => self.lefa_open_web("/about"),
+            Action::LefaProfile => {
+                let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
+                self.lefa_open_web(&format!("/u/{handle}"));
+            }
             Action::CopyDiagnostics => {
                 let Some(card) = &view.diagnostics else { return };
                 let mut text = card.to_text();
@@ -134,6 +142,24 @@ impl LitorApp {
             library,
             tables,
             cache,
+            account: self.preferences_account(),
+        }
+    }
+
+    /// What Account & LEFA shows of the account.
+    fn preferences_account(&self) -> settings::AccountView {
+        use crate::app::lefa;
+        let server = self.lefa.server_url();
+        let now = lefa::now();
+        let env = std::env::var("LEFA_URL").ok().filter(|v| !v.trim().is_empty());
+        settings::AccountView {
+            shown: crate::ui::lefa::AccountShown::of(self.lefa.account()),
+            handle: self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default(),
+            projects: self.lefa.projects().map(<[_]>::len),
+            keychain: lefa::keychain_name().to_owned(),
+            last_synced: self.lefa.index.last_synced(server).map(|at| crate::ui::home::ago(now, at)),
+            server_from_env: env.map(|_| server.to_owned()),
+            note: self.lefa.note.clone(),
         }
     }
 

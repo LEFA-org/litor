@@ -100,6 +100,11 @@ impl LitorApp {
         self.home.back_to = None;
     }
 
+    /// Home's LEFA page.
+    pub(super) fn home_show_lefa(&mut self) {
+        self.home.draft.page = page::Page::Lefa;
+    }
+
     /// Back to the workspace.
     pub(super) fn leave_home(&mut self) {
         if !self.home_open {
@@ -119,6 +124,7 @@ impl LitorApp {
             self.leave_home();
             self.tab = Tab::Build;
         }
+        self.lefa_loaded(path);
         self.home.imported = match touch {
             Touch::Imported => path.map(Path::to_path_buf),
             _ => None,
@@ -162,7 +168,7 @@ impl LitorApp {
             }
             // The model behind Home can still be saved from here.
             Command::Save | Command::SaveAs if self.home.back_to.is_some() => return false,
-            Command::Preferences | Command::Palette | Command::KeyboardHelp | Command::Diagnostics => {
+            Command::Preferences | Command::Palette | Command::KeyboardHelp | Command::Diagnostics | Command::ConnectLefa => {
                 return false;
             }
             _ => {}
@@ -199,6 +205,7 @@ impl LitorApp {
         let first_launch = !self.settings.general.seen_welcome;
         let sample_blocked = self.loading.is_some().then(|| t("Reading the part library…"));
         let home_dir = crate::storage::home_dir().map(|h| h.to_string_lossy().into_owned());
+        let lefa = self.lefa_home(ui.ctx());
         let view = page::View {
             first_launch,
             recent: self.home.recent.files.iter().zip(self.home.reach.iter().copied()).collect(),
@@ -207,6 +214,7 @@ impl LitorApp {
             recovery,
             sample_blocked,
             back_to: self.home.back_to.clone(),
+            lefa,
         };
         let action = page::show(ui, &view, &mut self.home.draft);
         if let Some(action) = action {
@@ -290,6 +298,49 @@ impl LitorApp {
                 };
             }
             Action::Restore => self.restore_recovery(),
+            Action::Lefa(action) => self.lefa.request(action),
+        }
+    }
+
+    /// What Home shows of LEFA: the account, and on the LEFA page the
+    /// projects with where each one is.
+    fn lefa_home(&mut self, ctx: &egui::Context) -> crate::ui::lefa::LefaHome {
+        use crate::app::lefa::remote;
+        let account = crate::ui::lefa::AccountShown::of(self.lefa.account());
+        let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
+        // The list, kept fresh while the page is looked at.
+        let on_page = self.home.draft.page == page::Page::Lefa;
+        if on_page && self.lefa.is_connected() && self.lefa.projects_stale(120) && !self.lefa.remote.listing() {
+            self.lefa.refresh_projects();
+        }
+        if on_page {
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
+        let open = self.lefa_link.as_ref().map(|l| remote::OpenDocument { project_id: &l.project_id, state: self.lefa_link_state() });
+        let rows = match self.lefa.projects() {
+            Some(projects) if on_page || !self.home_open => remote::rows(
+                projects,
+                &self.lefa.remote.missing,
+                &self.lefa.index,
+                self.lefa.server_url(),
+                open,
+                now(),
+                &|path| Path::new(path).exists(),
+            ),
+            // Off the page only the count is shown.
+            Some(projects) => projects
+                .iter()
+                .map(|p| remote::RemoteRow { project: p.clone(), status: remote::RemoteStatus::OnlineOnly, detail: String::new(), local: None })
+                .collect(),
+            None => Vec::new(),
+        };
+        crate::ui::lefa::LefaHome {
+            account,
+            handle,
+            rows,
+            listing: self.lefa.remote.listing(),
+            error: self.lefa.remote.error.clone(),
+            checked: self.lefa.remote.checked.map(|at| tf("checked {when}", &[("when", &page::ago(now(), at))])),
         }
     }
 

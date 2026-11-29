@@ -188,4 +188,80 @@ impl LitorApp {
         self.headless_go_to_step(index);
         self.manual_split();
     }
+
+    // -- LEFA, with canned answers and no network ------------------------------
+
+    /// Signed in as `me` (or signed out, with `None`), with `projects` as
+    /// the server's list, and a copy here of each of `copies` — `(project
+    /// id, base revision, changed here)` — written as an empty file in `dir`.
+    pub fn headless_lefa(
+        &mut self,
+        me: Option<litor_lefa::Me>,
+        projects: Vec<litor_lefa::Project>,
+        copies: &[(&str, u32, bool)],
+        dir: &Path,
+    ) {
+        self.lefa.canned(me, projects);
+        let _ = std::fs::create_dir_all(dir);
+        for (id, base, changed) in copies {
+            let path = dir.join(format!("{id}.litor"));
+            let _ = std::fs::write(&path, b"{}");
+            self.lefa.index.insert(super::lefa::index::Entry {
+                server: litor_lefa::token::server_key(self.lefa.server_url()),
+                project_id: (*id).to_owned(),
+                path: path.display().to_string(),
+                base_revision: Some(*base),
+                last_synced_hash: Some("synced".into()),
+                last_synced_at: Some(super::lefa::now().saturating_sub(120)),
+                saved_hash: Some(if *changed { "changed" } else { "synced" }.into()),
+            });
+        }
+    }
+
+    /// The Connect dialog on `mode`'s face, with `token` typed and `error`
+    /// said, as after a refused token.
+    pub fn headless_lefa_connect(&mut self, mode: super::lefa::connect::Mode, token: &str, error: Option<&str>) {
+        self.lefa.open_connect();
+        if let Some(flow) = &mut self.lefa.connect {
+            flow.mode = mode;
+            flow.token = token.to_owned();
+            flow.error = error.map(str::to_owned);
+        }
+    }
+
+    /// Home, on its LEFA page.
+    pub fn headless_home_lefa(&mut self) {
+        self.open_home();
+        self.home_show_lefa();
+    }
+
+    /// Preferences, on Account & LEFA.
+    pub fn headless_preferences_account(&mut self) {
+        self.settings_window.open = true;
+        self.settings_window.section = crate::ui::settings::Section::Account;
+    }
+
+    /// Link the open document to `project`, synced from `base` and changed
+    /// since.
+    pub fn headless_lefa_link(&mut self, project: &str, base: u32) {
+        let mut link = litor_lefa::LefaLink::new(self.lefa.server_url(), project);
+        link.base_revision = Some(base);
+        link.last_synced_hash = Some("an earlier save".into());
+        self.lefa_link = Some(link);
+        self.lefa.note_latest(project, base);
+    }
+
+    /// Download & open for one of the canned projects, as its row's button
+    /// asks.
+    pub fn headless_lefa_open_remote(&mut self, project: &str) {
+        let found = self.lefa.projects().and_then(|all| all.iter().find(|p| p.id == project).cloned());
+        if let Some(project) = found {
+            self.lefa_open_remote(project);
+        }
+    }
+
+    /// Open the Share button's menu, as a click on it does.
+    pub fn headless_share_menu(&mut self) {
+        self.lefa.show_share_menu = true;
+    }
 }

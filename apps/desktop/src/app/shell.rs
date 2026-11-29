@@ -56,8 +56,6 @@ const SETTLE: Duration = Duration::from_millis(750);
 /// The widest the status bar's message gets before it is cut with "…".
 const STATUS_MESSAGE: f32 = 440.0;
 
-/// Why Share to LEFA is greyed out.
-pub const SHARE_BLOCKED: &str = "LEFA is not connected yet · your work stays on this machine";
 /// Why Feedback is greyed out.
 pub const FEEDBACK_BLOCKED: &str = "Feedback goes through LEFA, which is not connected yet";
 
@@ -679,22 +677,28 @@ impl LitorApp {
         }
     }
 
-    /// The right end of the title bar, laid out right to left: Share to
-    /// LEFA, whether the work is saved, a divider, redo and undo.
+    /// The right end of the title bar, laid out right to left: the Share
+    /// button, whether the work is saved, a divider, redo and undo.
     ///
     /// The panel toggles and the palette left the bar for the View and Edit
     /// menus and their keys: the calm rules keep toggles off the screen.
     pub(super) fn app_bar_actions(&mut self, ui: &mut egui::Ui) {
-        // Secondary, not primary: the top bar has no primary button.
-        let share = ui
-            .add_enabled(
-                false,
-                ultima_egui::Button::new(t("Share to LEFA"))
-                    .secondary()
-                    .leading_icon(lucide::UPLOAD)
-                    .size(ultima_egui::Size::Sm),
-            )
-            .disabled_tip(t(SHARE_BLOCKED));
+        // Secondary, not primary: the top bar has no primary button. It
+        // says Connect LEFA, Share to LEFA or Share, and every state opens
+        // its menu (`ui/lefa.rs`).
+        let name = self.document_name().unwrap_or_else(|| t("Untitled").to_owned());
+        let view = crate::ui::lefa::ShareView {
+            account: crate::ui::lefa::AccountShown::of(self.lefa.account()),
+            state: self.lefa_link_state(),
+            name: &name,
+        };
+        let (share, picked) = crate::ui::lefa::share_button(ui, &view);
+        if std::mem::take(&mut self.lefa.show_share_menu) {
+            egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&share));
+        }
+        if let Some(action) = picked {
+            self.lefa.request(action);
+        }
         // Where the Save, Sync and Publish card points, and its moment.
         self.onboarding.anchors.share = Some(share.rect);
         self.onboarding.share_pointed = share.contains_pointer();
@@ -912,6 +916,11 @@ impl LitorApp {
         }
         let findings = self.findings(ui.ctx());
         self.shell.findings = findings.len();
+        // One health line: LEFA's state or the model's findings, whichever
+        // is more urgent (LF-16, `app/lefa/indicator.rs`).
+        let lefa_state = super::lefa::indicator::indicator(self.lefa.account(), self.lefa_link_state(), self.lefa.activity.as_ref());
+        let (lefa_shown, findings_shown) = super::lefa::indicator::rule(lefa_state, !findings.is_empty());
+        let health_findings: &[Finding] = if findings_shown { &findings } else { &[] };
 
         let mut counts = vec![tf("{n} parts", &[("n", &super::thousands(self.analysis.part_count as u64))])];
         match self.tab {
@@ -963,6 +972,7 @@ impl LitorApp {
         let mut picked = None;
         let mut open_logs = false;
         let mut health = None;
+        let mut lefa_picked = None;
         self.onboarding.anchors.status_bar = Some(ui.max_rect());
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XXL;
@@ -972,9 +982,11 @@ impl LitorApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::XL);
-                let line = ui.scope(|ui| health_line(ui, &findings));
+                let line = ui.scope(|ui| health_line(ui, health_findings));
                 picked = line.inner;
-                health = (!findings.is_empty()).then_some(line.response.rect);
+                health = (!health_findings.is_empty()).then_some(line.response.rect);
+                let (_, asked) = crate::ui::lefa::indicator(ui, lefa_shown, self.lefa.activity.as_ref());
+                lefa_picked = asked;
                 open_logs = self.status_line(ui, now);
             });
         });
@@ -982,6 +994,11 @@ impl LitorApp {
         self.onboarding.anchors.health = health;
         if let Some(finding) = picked {
             self.look_at(finding);
+        }
+        match lefa_picked {
+            Some(crate::ui::lefa::IndicatorAction::Lefa(action)) => self.lefa.request(action),
+            Some(crate::ui::lefa::IndicatorAction::Logs) => open_logs = true,
+            None => {}
         }
         if open_logs {
             self.shell.show(self.tab, BottomTab::Logs);

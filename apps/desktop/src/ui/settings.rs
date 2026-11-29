@@ -41,7 +41,8 @@ pub enum Section {
     Photo,
     Input,
     Files,
-    Integrations,
+    /// The LEFA account, sync and the server (LF-02).
+    Account,
     Advanced,
 }
 
@@ -56,7 +57,7 @@ impl Section {
         Self::Photo,
         Self::Input,
         Self::Files,
-        Self::Integrations,
+        Self::Account,
         Self::Advanced,
     ];
 
@@ -71,7 +72,7 @@ impl Section {
             Self::Photo => t("Photo"),
             Self::Input => t("Input"),
             Self::Files => t("Files"),
-            Self::Integrations => t("Integrations"),
+            Self::Account => t("Account & LEFA"),
             Self::Advanced => t("Advanced"),
         }
     }
@@ -133,6 +134,25 @@ pub struct View {
     pub tables: String,
     /// What the caches hold: `1.2 GB · rebuilt when needed`.
     pub cache: String,
+    /// The LEFA account, for Account & LEFA.
+    pub account: AccountView,
+}
+
+/// What Account & LEFA shows of the account. Never the token.
+#[derive(Debug, Clone, Default)]
+pub struct AccountView {
+    pub shown: crate::ui::lefa::AccountShown,
+    pub handle: String,
+    /// How many projects the account has, once listed.
+    pub projects: Option<usize>,
+    /// Where the token is kept: "the macOS Keychain".
+    pub keychain: String,
+    /// When anything was last synced from this machine: "2 min ago".
+    pub last_synced: Option<String>,
+    /// The server, when `LEFA_URL` sets it rather than this page.
+    pub server_from_env: Option<String>,
+    /// The last word after a disconnect.
+    pub note: Option<String>,
 }
 
 /// Something the window asks the app to do.
@@ -145,6 +165,16 @@ pub enum Action {
     DefaultLdraw,
     ClearCache,
     CopyDiagnostics,
+    /// Account & LEFA: open the Connect dialog.
+    LefaConnect,
+    /// Revoke the token and forget it here.
+    LefaDisconnect,
+    /// The account's profile on the web.
+    LefaProfile,
+    /// What LEFA is, on the web.
+    LefaAbout,
+    /// Ask the server again.
+    LefaRetry,
 }
 
 /// Hand this frame's key presses to Input's recorder, when it is listening,
@@ -291,7 +321,7 @@ fn page(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &View, 
         Section::Photo => photo(ui, settings, actions),
         Section::Input => input(ui, window, settings, &view.shortcuts),
         Section::Files => files(ui, settings, view, actions),
-        Section::Integrations => integrations(ui),
+        Section::Account => account(ui, settings, &view.account, actions),
         Section::Advanced => advanced(ui, settings, view, actions),
     }
 }
@@ -861,16 +891,82 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
     });
 }
 
-fn integrations(ui: &mut Ui) {
-    setting(
+/// Account & LEFA (LF-02, 02b): the account card, how syncing behaves,
+/// the server, and disconnecting. Signed out, one card and nothing to
+/// switch: settings that do nothing without an account are not drawn.
+fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &mut Vec<Action>) {
+    use crate::ui::lefa::{self as lefa, AccountShown, CardAction, CardButton, SignedOutAction};
+    ui.label(muted(t("Optional. Litor works fully without an account; nothing here changes your files.")));
+    ui.add_space(theme::space::XL);
+    if !view.shown.has_account() {
+        if view.shown == AccountShown::Checking {
+            ui.label(muted(t("Checking your LEFA account…")));
+            return;
+        }
+        match lefa::signed_out_card(ui, theme::SLOT) {
+            Some(SignedOutAction::Connect) => actions.push(Action::LefaConnect),
+            Some(SignedOutAction::WhatIs) => actions.push(Action::LefaAbout),
+            None => {}
+        }
+        if let Some(note) = &view.note {
+            ui.add_space(theme::space::MD);
+            ui.add(egui::Label::new(muted(note)).wrap());
+        }
+        ui.add_space(theme::space::XL);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::MD;
+            ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
+            ui.label(muted(t("Sync, feedback and connection settings appear here once you connect.")));
+        });
+        return;
+    }
+    let mut detail = Vec::new();
+    if let Some(n) = view.projects {
+        detail.push(plural(n, "{n} project", "{n} projects"));
+    }
+    detail.push(tf("token kept in {where}", &[("where", &view.keychain)]));
+    let detail = detail.join(" · ");
+    let card = lefa::AccountCard { shown: view.shown, handle: &view.handle, detail: &detail, button: CardButton::ViewProfile };
+    match lefa::account_card(ui, &card, theme::SLOT) {
+        Some(CardAction::ViewProfile | CardAction::Manage) => actions.push(Action::LefaProfile),
+        Some(CardAction::Reconnect) => actions.push(Action::LefaConnect),
+        Some(CardAction::Retry) => actions.push(Action::LefaRetry),
+        None => {}
+    }
+
+    group(ui, t("Synchronization"));
+    let l = &mut settings.lefa;
+    switch_row(
         ui,
-        t("LEFA · Not connected"),
-        t("Coming soon. Saving stays on this Mac; Sync and Publish will be separate steps."),
-        |ui| {
-            ui.add_enabled(false, ultima_egui::Button::new(t("Connect")).secondary().size(ultima_egui::Size::Sm))
-                .disabled_tip(t("Coming soon"));
-        },
+        &mut l.sync_after_save,
+        t("Sync saved revisions automatically"),
+        t("Off: you choose when to sync. A sync is private; publishing is always a separate step."),
     );
+    switch_row(ui, &mut l.check_feedback, t("Check for new feedback"), t("Looks for new LEFA comments while a linked project is open"));
+    switch_row(
+        ui,
+        &mut l.notify_sync_failure,
+        t("Tell me when a sync fails"),
+        t("One line in the status bar, and a notification if Litor is in the background"),
+    );
+
+    group(ui, t("Connection"));
+    match &view.server_from_env {
+        Some(server) => setting(ui, t("Server"), t("Set by LEFA_URL in the environment"), |ui| fixed(ui, server)),
+        None => setting(ui, t("Server"), t("The LEFA Litor signs in to. Each server keeps its own token."), |ui| {
+            ui.add(kit::TextEdit::singleline(&mut l.server).hint_text(crate::settings::Lefa::DEFAULT_SERVER).desired_width(260.0));
+        }),
+    }
+    setting(ui, t("Last synced"), "", |ui| fixed(ui, view.last_synced.as_deref().unwrap_or(t("Not yet"))));
+    setting(ui, t("Sign out on this Mac"), t("Your projects on this Mac stay. Nothing on LEFA is deleted."), |ui| {
+        let out = ui.add(ultima_egui::Button::new(t("Disconnect account")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::LOG_OUT));
+        if out.clicked() {
+            actions.push(Action::LefaDisconnect);
+        }
+    });
+    if let Some(text) = &view.note {
+        note(ui, text);
+    }
 }
 
 fn advanced(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Action>) {

@@ -42,6 +42,7 @@ fn harness(state: State) -> Harness<'static, State> {
                     recovery: state.recovery.clone(),
                     sample_blocked: None,
                     back_to: None,
+                    lefa: Default::default(),
                 };
                 if let Some(action) = home::show(ui, &view, &mut state.draft) {
                     state.action = Some(action);
@@ -87,11 +88,12 @@ fn first_launch_says_hello_and_offers_the_sample() {
 }
 
 #[test]
-fn connecting_lefa_is_not_offered_yet() {
-    let harness = harness(empty(false));
-    let connect = harness.get_by_label("Connect LEFA");
-    assert!(connect.accesskit_node().is_disabled(), "LEFA is not wired up, so Connect cannot be pressed");
+fn connect_lefa_asks_to_connect() {
+    let mut harness = harness(empty(false));
     assert!(harness.get_by_label("Projects").accesskit_node().is_disabled());
+    harness.get_by_label("Connect LEFA").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(Action::Lefa(litor_desktop::app::lefa::LefaAction::Connect)));
 }
 
 #[test]

@@ -409,6 +409,9 @@ pub struct Lefa {
     pub sync_after_save: bool,
     /// Look for new feedback on linked projects.
     pub check_feedback: bool,
+    /// Say so when a sync fails: one line in the status bar, and a
+    /// notification when Litor is in the background.
+    pub notify_sync_failure: bool,
 }
 
 impl Lefa {
@@ -446,7 +449,7 @@ impl Lefa {
 
 impl Default for Lefa {
     fn default() -> Self {
-        Self { server: Self::DEFAULT_SERVER.to_owned(), sync_after_save: false, check_feedback: true }
+        Self { server: Self::DEFAULT_SERVER.to_owned(), sync_after_save: false, check_feedback: true, notify_sync_failure: true }
     }
 }
 
@@ -742,7 +745,7 @@ mod tests {
         // Half a section is the rest at its defaults.
         let half: Settings = serde_json::from_str(r#"{"lefa":{"sync_after_save":true}}"#).unwrap();
         assert_eq!(half.lefa.server, Lefa::DEFAULT_SERVER);
-        assert!(half.lefa.sync_after_save && half.lefa.check_feedback);
+        assert!(half.lefa.sync_after_save && half.lefa.check_feedback && half.lefa.notify_sync_failure);
     }
 
     #[test]

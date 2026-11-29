@@ -140,40 +140,43 @@ pub fn modal<R>(
             ui.set_width(frame.width);
             ui.spacing_mut().item_spacing = vec2(theme::space::MD, 0.0);
 
-            // Header.
-            egui::Frame::NONE.inner_margin(Margin::symmetric(PAD_X, PAD_Y)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = theme::space::XL;
-                    if let Some((icon, tint)) = frame.icon {
-                        icon_tile(ui, icon, tint);
-                    }
-                    let close_w = if frame.close { 28.0 + theme::space::XL } else { 0.0 };
-                    let text_w = (ui.available_width() - close_w).max(120.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(text_w);
-                        ui.spacing_mut().item_spacing.y = theme::space::XS;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(frame.title)
-                                    .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                                    .color(theme::INK),
-                            )
-                            .wrap(),
-                        );
-                        if let Some(under) = frame.under {
-                            ui.add(egui::Label::new(muted(under)).wrap());
+            // Header; none when the dialog has no title (a body that is all
+            // one message, as signing in through the browser is).
+            if !frame.title.is_empty() {
+                egui::Frame::NONE.inner_margin(Margin::symmetric(PAD_X, PAD_Y)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::XL;
+                        if let Some((icon, tint)) = frame.icon {
+                            icon_tile(ui, icon, tint);
+                        }
+                        let close_w = if frame.close { 28.0 + theme::space::XL } else { 0.0 };
+                        let text_w = (ui.available_width() - close_w).max(120.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(text_w);
+                            ui.spacing_mut().item_spacing.y = theme::space::XS;
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(frame.title)
+                                        .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
+                                        .color(theme::INK),
+                                )
+                                .wrap(),
+                            );
+                            if let Some(under) = frame.under {
+                                ui.add(egui::Label::new(muted(under)).wrap());
+                            }
+                        });
+                        if frame.close
+                            && ui
+                                .add(ultima_egui::IconButton::new(lucide::X, t("Close")).size(ultima_egui::Size::Sm))
+                                .clicked()
+                        {
+                            closed = true;
                         }
                     });
-                    if frame.close
-                        && ui
-                            .add(ultima_egui::IconButton::new(lucide::X, t("Close")).size(ultima_egui::Size::Sm))
-                            .clicked()
-                    {
-                        closed = true;
-                    }
                 });
-            });
+            }
 
             let inner = body(ui);
 

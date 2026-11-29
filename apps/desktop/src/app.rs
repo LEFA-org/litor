@@ -53,6 +53,7 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+pub mod lefa;
 mod inspector;
 mod onboarding;
 mod pose_docks;
@@ -615,6 +616,9 @@ pub struct LitorApp {
     /// (version 13). Read on open, written on every save, cleared by New.
     /// Not part of undo: it records what the server knows, not an edit.
     lefa_link: Option<litor_build::project::LefaLink>,
+    /// The LEFA account, the calls running in the background, and the
+    /// queue every LEFA button goes through. See `app/lefa/mod.rs`.
+    lefa: lefa::Lefa,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -688,6 +692,7 @@ impl LitorApp {
         // meanwhile, because a part id means something different in the two
         // catalogs and swapping under a model would silently change parts.
         let (settings, settings_complaint) = crate::settings::Settings::load();
+        let lefa = lefa::Lefa::new(settings.lefa.resolved_server());
         // The library chosen in Preferences, Files, if there is one.
         let ldraw = settings.files.ldraw_override();
         let (send, loading) = std::sync::mpsc::channel();
@@ -833,6 +838,7 @@ impl LitorApp {
             manuals: Vec::new(),
             manual: instructions::ManualView::default(),
             lefa_link: None,
+            lefa,
         };
         app
     }
@@ -1305,6 +1311,7 @@ impl LitorApp {
     /// Also the moment the recovery copy stops meaning anything: there is
     /// nothing left to recover.
     fn mark_saved(&mut self) {
+        self.lefa.forget_saved_hash();
         self.saved_revision = self.document_revision();
         self.autosaved_revision = self.saved_revision;
         crate::storage::clear_recovery();
@@ -3796,6 +3803,7 @@ impl LitorApp {
                 self.record_revision(path, &json);
                 self.reload_log();
                 self.remember_saved(path);
+                self.lefa_saved(&json);
                 tf("Saved to {path} (revision {revision})", &[("path", &path.display()), ("revision", &self.doc_revision_saved)])
             }
             Err(e) => tf("Save failed — {e}", &[("e", &e)]),
@@ -4054,6 +4062,8 @@ impl LitorApp {
         // Preferences shows on the next one. An atomic store; System asked
         // the machine once.
         crate::i18n::set(self.settings.general.language.resolve());
+        // What LEFA finished in the background, and what was asked of it.
+        self.lefa_frame(ui.ctx());
         // A key being recorded in Preferences goes there before anything
         // else can answer it; then the builder's keys are the ones every
         // lookup this frame reads (`Command::shortcuts`).
@@ -4156,6 +4166,8 @@ impl LitorApp {
             self.guard(Pending::Open(path.clone()));
         }
         self.preferences_window(ui.ctx());
+        // Over Preferences, which can open Connect.
+        self.lefa_windows(ui.ctx());
         if let Some(complaint) = self.settings_complaint.take() {
             self.status = tf("Preferences file ignored — {complaint}", &[("complaint", &complaint)]);
         }
@@ -4663,6 +4675,11 @@ mod tests {
         ("app/pose_docks.rs", include_str!("app/pose_docks.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("app/viewport_chrome.rs", include_str!("app/viewport_chrome.rs")),
+        ("app/lefa/mod.rs", include_str!("app/lefa/mod.rs")),
+        ("app/lefa/connect.rs", include_str!("app/lefa/connect.rs")),
+        ("app/lefa/remote.rs", include_str!("app/lefa/remote.rs")),
+        ("app/lefa/indicator.rs", include_str!("app/lefa/indicator.rs")),
+        ("ui/lefa.rs", include_str!("ui/lefa.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),
         ("ui/parts.rs", include_str!("ui/parts.rs")),

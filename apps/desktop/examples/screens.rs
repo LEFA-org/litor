@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use eframe::App as _;
 use litor_desktop::app::command::Command;
+use litor_desktop::app::lefa::connect::Mode as ConnectMode;
 use litor_desktop::app::shell::BottomTab;
 use litor_desktop::app::window_frame::WindowChrome;
 use litor_desktop::app::{LitorApp, Tab};
@@ -253,7 +254,126 @@ const SCENARIOS: &[Scenario] = &[
         file: "import.png",
         setup: |app| app.headless_preview_import(&workspace_root().join(IMPORT_SAMPLE)),
     },
+    // LEFA, from canned answers: nothing goes on the network.
+    Scenario {
+        file: "connect.png",
+        setup: |app| {
+            signed_out(app);
+            app.headless_lefa_connect(ConnectMode::Choose, "", None);
+        },
+    },
+    Scenario {
+        file: "connect-token-error.png",
+        setup: |app| {
+            signed_out(app);
+            app.headless_lefa_connect(
+                ConnectMode::Token,
+                "lefa_pat_0f3a9c2e71b84d55",
+                Some("That token didn't work. Check it hasn't expired."),
+            );
+        },
+    },
+    Scenario {
+        file: "prefs-account.png",
+        setup: |app| {
+            sample(app);
+            signed_in(app);
+            app.headless_lefa_link("gao", 5);
+            app.headless_preferences_account();
+        },
+    },
+    Scenario {
+        file: "prefs-account-signed-out.png",
+        setup: |app| {
+            sample(app);
+            signed_out(app);
+            app.headless_preferences_account();
+        },
+    },
+    Scenario {
+        file: "home-lefa.png",
+        setup: |app| {
+            signed_in(app);
+            app.headless_home_lefa();
+        },
+    },
+    Scenario {
+        file: "home-lefa-signed-out.png",
+        setup: |app| {
+            signed_out(app);
+            app.headless_home_lefa();
+        },
+    },
+    Scenario {
+        file: "open-remote.png",
+        setup: |app| {
+            signed_in(app);
+            app.headless_home_lefa();
+            app.headless_lefa_open_remote("airship");
+        },
+    },
+    Scenario {
+        file: "share-popover.png",
+        setup: |app| {
+            sample(app);
+            signed_in(app);
+            app.headless_lefa_link("gao", 5);
+            app.headless_share_menu();
+        },
+    },
 ];
+
+/// Signed out of LEFA, whatever this machine's keychain holds.
+fn signed_out(app: &mut LitorApp) {
+    app.headless_skip_tips();
+    app.headless_lefa(None, Vec::new(), &[], &out_dir().join("lefa-copies"));
+}
+
+/// Signed in as @creator, with the projects the designs draw: one in each
+/// state, some with a copy here.
+fn signed_in(app: &mut LitorApp) {
+    app.headless_skip_tips();
+    let me: litor_lefa::Me = serde_json::from_value(serde_json::json!({
+        "user": { "id": "u1", "handle": "creator", "displayName": "Creator", "avatarUrl": null },
+        "token": { "name": "Litor on this Mac", "prefix": "lefa_0f3", "createdAt": "2026-11-20T03:00:00.000Z", "lastUsedAt": null }
+    }))
+    .expect("a canned account");
+    let project = |id: &str, title: &str, latest: Option<u32>, photos: u32, days_ago: u64| -> litor_lefa::Project {
+        let at = std::time::SystemTime::now() - Duration::from_secs(days_ago * 86_400 + 600);
+        let secs = at.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let (y, m, d) = civil(secs / 86_400);
+        serde_json::from_value(serde_json::json!({
+            "id": id, "title": title, "url": format!("/projects/{id}"), "hasModel": latest.is_some(),
+            "photoCount": photos, "status": "draft",
+            "latestRevision": latest.map(|n| serde_json::json!({ "number": n, "status": "ready" })),
+            "updatedAt": format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:00.000Z", (secs % 86_400) / 3_600, (secs % 3_600) / 60)
+        }))
+        .expect("a canned project")
+    };
+    let projects = vec![
+        project("gao", "Gao Icarus", Some(5), 0, 0),
+        project("turtle", "Boiler Turtle", Some(3), 0, 0),
+        project("elephant", "Steampunk Elephant", Some(3), 0, 2),
+        project("dragon", "Clockwork Dragon", Some(5), 0, 1),
+        project("airship", "Steam Airship", Some(2), 0, 4),
+        project("beetle", "Brass Beetle", None, 12, 9),
+    ];
+    let copies = [("gao", 5, true), ("turtle", 2, true), ("elephant", 2, false), ("dragon", 5, false), ("Clockwork Spider", 1, false)];
+    app.headless_lefa(Some(me), projects, &copies, &out_dir().join("lefa-copies"));
+}
+
+/// Days since the epoch as a calendar date.
+fn civil(days: u64) -> (i64, u32, u32) {
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(month <= 2), month, day)
+}
 
 /// Which part the selection scenarios pick: one well inside the model.
 const SELECTED_PART: usize = 40;

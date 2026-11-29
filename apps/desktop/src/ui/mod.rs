@@ -25,6 +25,7 @@ pub mod inspector;
 pub mod instructions;
 pub mod instructions_print;
 pub mod kit;
+pub mod lefa;
 pub mod onboarding;
 pub mod parts;
 pub mod photo;

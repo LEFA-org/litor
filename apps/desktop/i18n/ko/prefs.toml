@@ -13,7 +13,6 @@
 "Viewport" = "뷰포트"
 "Input" = "입력"
 "Files" = "파일"
-"Integrations" = "연동"
 "Advanced" = "고급"
 "Results" = "검색 결과"
 "Selection" = "선택"
@@ -158,11 +157,6 @@
 "LDraw library" = "LDraw 라이브러리"
 "Use default" = "기본값 사용"
 
-# Integrations
-"LEFA · Not connected" = "LEFA · 연결 안 됨"
-"Coming soon. Saving stays on this Mac; Sync and Publish will be separate steps." = "준비 중이에요. 저장은 이 Mac에만 해요. 동기화와 게시는 따로 하게 돼요."
-# Also in home.toml and photo.toml, with the same Korean.
-"Coming soon" = "준비 중이에요"
 "Off" = "끔"
 
 # Advanced. The diagnostics card's cells stay English: they are the text

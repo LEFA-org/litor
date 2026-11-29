@@ -233,7 +233,7 @@ impl SyncRun {
             let read_hash = read_hash.clone();
             jobs.run(move |progress| {
                 let at = now();
-                let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+                let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Local { message: crate::app::reasons::io(&e) })?;
                 let hash = std::str::from_utf8(&bytes).ok().and_then(content_hash);
                 if let Ok(mut slot) = read_hash.lock() {
                     slot.clone_from(&hash);
@@ -341,7 +341,7 @@ impl SyncRun {
                         if whole && e.outcome_unknown() {
                             self.unsure = self.read_hash.lock().ok().and_then(|h| h.clone());
                         }
-                        let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(e.message()) };
+                        let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(&crate::app::reasons::lefa(&e)) };
                         self.failed_step = Some((1, note));
                         self.phase = Phase::Over;
                         Some(SyncEnd::Failed(e))
@@ -371,7 +371,7 @@ impl SyncRun {
                     Err(e) => {
                         self.poll_errors += 1;
                         if self.poll_errors >= POLL_ERRORS || e.is_unauthorized() {
-                            self.failed_step = Some((2, short(e.message())));
+                            self.failed_step = Some((2, short(&crate::app::reasons::lefa(&e))));
                             self.phase = Phase::Over;
                             return Some(SyncEnd::Failed(e));
                         }
@@ -515,7 +515,7 @@ impl SyncRun {
                 ),
                 None => tf("LEFA could not be reached. {here} is safe on this Mac, and nothing changed on LEFA.", &[("here", &here)]),
             },
-            SyncEnd::Failed(e) => tf("LEFA said: {e}. {here} is safe on this Mac.", &[("e", &e.message()), ("here", &here)]),
+            SyncEnd::Failed(e) => tf("LEFA said: {e}. {here} is safe on this Mac.", &[("e", &crate::app::reasons::lefa(&e)), ("here", &here)]),
             SyncEnd::ConvertFailed { number, message } => tf(
                 "LEFA could not convert v{n} — {why}. {here} is safe on this Mac; what others see did not change.",
                 &[("n", number), ("why", message), ("here", &here)],
@@ -833,8 +833,14 @@ pub fn stamp(at: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}.{:02}", s / 3_600, s % 3_600 / 60)
 }
 
-fn io(e: impl std::fmt::Display) -> LefaError {
-    LefaError::Invalid { message: e.to_string() }
+/// A file here that could not be read or written, in the builder's words.
+fn io(e: std::io::Error) -> LefaError {
+    LefaError::Local { message: crate::app::reasons::io(&e) }
+}
+
+/// What LEFA handed back is not a Litor project.
+fn not_litor() -> LefaError {
+    LefaError::Local { message: t("the file is not a Litor project").to_owned() }
 }
 
 /// The file's extension, from the name LEFA gave it.
@@ -873,23 +879,23 @@ pub struct Taken2 {
 pub fn take_lefa(client: &Client, link: &LefaLink, number: u32, doc: &Path, current: &str, at: u64) -> Result<Taken2, LefaError> {
     let (name, bytes) = client.download_source(&link.project_id, number)?;
     if extension(&name) != "litor" {
-        return Err(LefaError::Invalid {
+        return Err(LefaError::Local {
             message: tf("v{n} is a .{ext} file, not a Litor project; Keep both saves it beside this one", &[("n", &number), ("ext", &extension(&name))]),
         });
     }
-    let text = String::from_utf8(bytes).map_err(io)?;
-    let hash = content_hash(&text).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    let text = String::from_utf8(bytes).map_err(|_| not_litor())?;
+    let hash = content_hash(&text).ok_or_else(not_litor)?;
     let backup = beside(doc, &format!("backup {}", stamp(at)), "litor");
     crate::storage::write_atomic(&backup, current.as_bytes()).map_err(io)?;
     let link = after_sync(link, number, Some(hash), at);
-    let text = with_link(&text, Some(&link)).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    let text = with_link(&text, Some(&link)).ok_or_else(not_litor)?;
     crate::storage::write_atomic(doc, text.as_bytes()).map_err(io)?;
     Ok(Taken2 { backup, text, link })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::mock::{Mock, Reply, field};
+    use super::super::mock::{Mock, Reply, Request, field};
     use super::*;
     use serde_json::json;
     use std::sync::Arc;
@@ -1287,18 +1293,41 @@ mod tests {
     // -- an answer that never came ----------------------------------------------
 
     /// A stand-in LEFA that keeps what it is sent: the revisions' files, by
-    /// number, and the projects. With `hang_up` it does the next upload or
-    /// create and then drops the connection without answering.
+    /// number, and the projects. With `hang_ups` it does the next upload or
+    /// create and then drops that many answers: the first try's and, at 2,
+    /// the client's own retry under the same `Idempotency-Key`, which it
+    /// answers as LEFA does, with the first answer and not a second upload.
     #[derive(Default)]
     struct Kept {
         revisions: Vec<(u32, Vec<u8>)>,
         projects: Vec<serde_json::Value>,
-        hang_up: bool,
+        hang_ups: u32,
+        answered: std::collections::HashMap<String, Reply>,
+    }
+
+    impl Kept {
+        /// Remember `reply` for the request's key, then lose it if a hang-up is due.
+        fn answer(&mut self, r: &Request, reply: Reply) -> Reply {
+            if let Some(k) = r.header("idempotency-key") {
+                self.answered.insert(k.to_owned(), reply.clone());
+            }
+            self.lose().unwrap_or(reply)
+        }
+
+        fn lose(&mut self) -> Option<Reply> {
+            (self.hang_ups > 0).then(|| {
+                self.hang_ups -= 1;
+                Reply::hang_up()
+            })
+        }
     }
 
     fn keeping(kept: Arc<Mutex<Kept>>) -> Mock {
         Mock::start(move |r| {
             let mut s = kept.lock().unwrap();
+            if let Some(first) = r.header("idempotency-key").and_then(|k| s.answered.get(k).cloned()) {
+                return s.lose().unwrap_or_else(|| first.with_header("Idempotent-Replayed", "true"));
+            }
             let path = r.target.split('?').next().unwrap_or_default().to_owned();
             let latest = s.revisions.iter().map(|(n, _)| *n).max().unwrap_or(0);
             match (r.method.as_str(), path.as_str()) {
@@ -1306,10 +1335,7 @@ mod tests {
                     let n = s.projects.len() + 1;
                     let project = json!({ "id": format!("p{n}"), "title": r.json()["title"], "status": "draft", "createdAt": iso(now()) });
                     s.projects.push(project.clone());
-                    if std::mem::take(&mut s.hang_up) {
-                        return Reply::hang_up();
-                    }
-                    Reply::json(201, json!({ "project": project }))
+                    s.answer(r, Reply::json(201, json!({ "project": project })))
                 }
                 ("GET", "/api/litor/v1/projects") => Reply::json(200, json!({ "projects": s.projects })),
                 ("POST", _) => {
@@ -1319,10 +1345,7 @@ mod tests {
                         return Reply::json(409, json!({ "error": "newer", "conflict": { "latest": revision(latest, "ready") } }));
                     }
                     s.revisions.push((latest + 1, field(&form, "file").unwrap().body.clone()));
-                    if std::mem::take(&mut s.hang_up) {
-                        return Reply::hang_up();
-                    }
-                    Reply::json(202, json!({ "revision": { "id": format!("r{}", latest + 1), "number": latest + 1, "status": "uploaded" } }))
+                    s.answer(r, Reply::json(202, json!({ "revision": { "id": format!("r{}", latest + 1), "number": latest + 1, "status": "uploaded" } })))
                 }
                 ("GET", p) if p.ends_with("/source") => {
                     let n: u32 = p.rsplit('/').nth(1).unwrap().parse().unwrap();
@@ -1359,8 +1382,17 @@ mod tests {
         (run, end)
     }
 
+    /// The POSTs LEFA acted on: a retry under the same key is the same one.
+    fn posts(mock: &Mock) -> Vec<Request> {
+        let mut seen = std::collections::HashSet::new();
+        mock.requests()
+            .into_iter()
+            .filter(|r| r.method == "POST" && r.header("idempotency-key").is_none_or(|k| seen.insert(k.to_owned())))
+            .collect()
+    }
+
     fn uploads(mock: &Mock) -> usize {
-        mock.requests().iter().filter(|r| r.method == "POST").count()
+        posts(mock).len()
     }
 
     /// LEFA has revisions 1 to `n` of someone else's model.
@@ -1371,7 +1403,7 @@ mod tests {
 
     #[test]
     fn a_first_sync_whose_answer_was_lost_is_found_not_uploaded_twice() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..Kept::default() }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let text = sample_text(None);
@@ -1395,8 +1427,24 @@ mod tests {
     }
 
     #[test]
+    fn one_lost_answer_is_taken_from_the_retry_under_the_same_key() {
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 1, ..with_revisions(5) }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+
+        let (_, end) = sync_once(plan(path, Some(5), false), &client);
+        assert!(matches!(end, SyncEnd::Ready { number: 6, .. }), "{end:?}");
+        let sent: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "POST").collect();
+        assert_eq!(sent.len(), 2, "the try, then the retry");
+        assert_eq!(sent[0].header("idempotency-key"), sent[1].header("idempotency-key"));
+        assert_eq!(kept.lock().unwrap().revisions.len(), 6, "one upload stored");
+    }
+
+    #[test]
     fn a_later_sync_whose_answer_was_lost_is_found_with_no_conflict() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1415,7 +1463,7 @@ mod tests {
     fn a_409_against_our_own_lost_upload_is_the_sync_done() {
         // The answer to v6 was lost, and nothing here remembers it (the app
         // was closed since): the retry is refused against v6, which is ours.
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1433,7 +1481,7 @@ mod tests {
 
     #[test]
     fn after_a_lost_upload_and_an_edit_the_next_goes_on_top_of_it() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..with_revisions(5) }));
         let mock = keeping(kept.clone());
         let dir = TempDir::new();
         let path = doc(dir.path(), &sample_text(None));
@@ -1449,14 +1497,14 @@ mod tests {
         let SyncEnd::Ready { number, taken, .. } = end else { panic!("{end:?}") };
         assert_eq!(number, 7);
         assert_eq!(taken.hash, content_hash(&edited));
-        let posts: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "POST").collect();
+        let posts = posts(&mock);
         assert_eq!(posts.len(), 2);
         assert_eq!(field(&posts[1].form(), "base").unwrap().text(), "6", "on top of the lost v6, so no conflict");
     }
 
     #[test]
     fn a_create_whose_answer_was_lost_is_found_not_made_twice() {
-        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..Kept::default() }));
         let mock = keeping(kept.clone());
         let client = mock.client(Some("lefa_t"));
         let attempt = CreateAttempt { title: "Gao Icarus".into(), at: now(), known: Vec::new() };

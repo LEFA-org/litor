@@ -79,6 +79,32 @@ pub struct Submodel {
     pub link: Option<Link>,
 }
 
+/// Why an assembly cannot be moved where it was asked to go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReparentError {
+    /// The model itself sits inside nothing.
+    Root,
+    /// No such assembly, here or there.
+    Missing,
+    /// The place is the assembly itself or inside it: the tree would loop.
+    Cycle,
+    /// Into or out of a linked instance, whose insides every instance shares.
+    Linked,
+}
+
+impl std::fmt::Display for ReparentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Root => "the model itself cannot go inside a submodel",
+            Self::Missing => "that submodel is not there",
+            Self::Cycle => "a submodel cannot go inside itself or a submodel inside it",
+            Self::Linked => "a linked submodel's insides are shared: release the link first",
+        })
+    }
+}
+
+impl std::error::Error for ReparentError {}
+
 /// Which group of linked instances an assembly belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LinkId(pub u32);
@@ -791,6 +817,9 @@ pub struct Model {
     /// here weighs what the catalog says. See [`Model::weight_override`].
     #[serde(default)]
     weights: std::collections::BTreeMap<PartId, f32>,
+    /// What the builder locked against editing. See [`Locks`].
+    #[serde(default)]
+    locks: Locks,
 }
 
 impl Default for Model {
@@ -816,6 +845,7 @@ impl Model {
             groups: Vec::new(),
             next_group: 0,
             weights: std::collections::BTreeMap::new(),
+            locks: Locks::default(),
         }
     }
 
@@ -1007,6 +1037,73 @@ impl Model {
         false
     }
 
+    /// Whether an assembly may be moved to sit inside `to`, and why not.
+    ///
+    /// The tree must stay a tree: an assembly cannot go inside itself or
+    /// anything inside it, which is the only way a cycle is ever made. A
+    /// linked instance's insides are its definition, shared with every other
+    /// instance, so nothing moves into or out of one; the instance itself
+    /// moves freely.
+    pub fn can_reparent(&self, id: SubmodelId, to: SubmodelId) -> Result<(), ReparentError> {
+        if id == SubmodelId::ROOT {
+            return Err(ReparentError::Root);
+        }
+        let Some(sub) = self.submodel(id) else { return Err(ReparentError::Missing) };
+        if self.submodel(to).is_none() {
+            return Err(ReparentError::Missing);
+        }
+        if self.submodel_subtree(id).contains(&to) {
+            return Err(ReparentError::Cycle);
+        }
+        let governed = |s: Option<SubmodelId>| s.and_then(|s| self.governing_instance(s));
+        if governed(sub.parent) != governed(Some(to)) {
+            return Err(ReparentError::Linked);
+        }
+        Ok(())
+    }
+
+    /// Move an assembly, and everything inside it, to sit inside another.
+    /// Its parts keep their places in the world: an assembly is a set of
+    /// parts, not a frame they hang from.
+    pub fn set_submodel_parent(&mut self, id: SubmodelId, to: SubmodelId) -> Result<(), ReparentError> {
+        self.can_reparent(id, to)?;
+        if let Some(s) = self.submodels.iter_mut().find(|s| s.id == id) {
+            s.parent = Some(to);
+        }
+        Ok(())
+    }
+
+    /// Put back in the model itself every assembly whose parents never reach
+    /// it — one that names itself, a loop of two or more, a parent that is
+    /// not there. Returns which, so a file that held such a thing can say
+    /// so. Afterwards every chain of parents ends at the model.
+    pub fn break_submodel_cycles(&mut self) -> Vec<SubmodelId> {
+        let mut fixed = Vec::new();
+        for i in 0..self.submodels.len() {
+            let id = self.submodels[i].id;
+            if id == SubmodelId::ROOT {
+                continue;
+            }
+            let mut seen = std::collections::HashSet::from([id]);
+            let mut current = self.submodels[i].parent;
+            let reaches_root = loop {
+                match current {
+                    Some(SubmodelId::ROOT) => break true,
+                    Some(p) if seen.insert(p) => match self.submodel(p) {
+                        Some(s) => current = s.parent,
+                        None => break false,
+                    },
+                    _ => break false,
+                }
+            };
+            if !reaches_root {
+                self.submodels[i].parent = Some(SubmodelId::ROOT);
+                fixed.push(id);
+            }
+        }
+        fixed
+    }
+
     /// Every assembly, depth-first, with how deep each sits.
     ///
     /// The order a panel draws them in: a child directly under its parent,
@@ -1041,6 +1138,12 @@ impl Model {
     /// Replace the whole set: loading a project, or undoing a group edit.
     /// The id counter never goes back, so a group made after an undo cannot
     /// take an id a redo still wants.
+    /// The id the next new group will get. Not taken until a group with it
+    /// is put in with [`Self::set_groups`]; ids are never reused.
+    pub fn next_group_id(&self) -> GroupId {
+        GroupId(self.next_group)
+    }
+
     pub fn set_groups(&mut self, groups: Vec<Group>) {
         self.next_group = groups.iter().map(|g| g.id.0 + 1).max().unwrap_or(0).max(self.next_group);
         self.groups = groups;
@@ -1432,9 +1535,22 @@ impl Model {
         self.next_step = self.next_step.max(next);
     }
 
+    /// A fresh id: the next above every one issued so far.
+    ///
+    /// **The top of the range is reached only by a file that put a part
+    /// there** — counting up from zero never gets near it. The counter then
+    /// sticks at `u64::MAX` rather than overflowing, and once that is taken
+    /// the lowest id not in use is given out instead: an id reused from a
+    /// hand-made file is a smaller wrong than a panic or two parts sharing one.
     pub fn allocate_id(&mut self) -> PartInstanceId {
         let id = PartInstanceId(self.next_id);
-        self.next_id += 1;
+        if id.0 == u64::MAX && self.get(id).is_some() {
+            let mut used: Vec<u64> = self.instances.iter().map(|i| i.id.0).collect();
+            used.sort_unstable();
+            let free = used.iter().enumerate().find(|&(n, &u)| n as u64 != u).map_or(used.len() as u64, |(n, _)| n as u64);
+            return PartInstanceId(free);
+        }
+        self.next_id = self.next_id.saturating_add(1);
         id
     }
 
@@ -1460,7 +1576,9 @@ impl Model {
 
     pub fn insert(&mut self, inst: PartInstance) {
         // Keep `next_id` ahead of anything re-inserted by undo or by a load.
-        self.next_id = self.next_id.max(inst.id.0 + 1);
+        // Saturating: a part at `u64::MAX` has no id after it (see
+        // `allocate_id`), and `+ 1` there was a panic on load.
+        self.next_id = self.next_id.max(inst.id.0.saturating_add(1));
         self.instances.push(inst);
     }
 
@@ -1510,10 +1628,67 @@ impl Model {
     /// Empty, as a new model is: no parts, one step, no assemblies but the
     /// model itself. Part ids keep counting, so nothing that remembered an
     /// old id can mistake a new part for it.
+    // -- locks --------------------------------------------------------------
+
+    pub fn locks(&self) -> &Locks {
+        &self.locks
+    }
+
+    /// Replace the whole set. A lock on something the model does not have
+    /// is kept: undoing a delete brings the part back under its own id.
+    pub fn set_locks(&mut self, locks: Locks) {
+        self.locks = locks;
+    }
+
+    /// Whether this submodel, or one it sits inside, is locked.
+    pub fn submodel_locked(&self, id: SubmodelId) -> bool {
+        self.locks.submodels.iter().any(|l| self.submodel_contains(*l, id))
+    }
+
+    /// Whether a part may not be edited: locked itself, or in a locked
+    /// submodel. A part the model does not have is not locked.
+    pub fn is_locked(&self, id: PartInstanceId) -> bool {
+        let Some(inst) = self.get(id) else { return false };
+        self.locks.parts.contains(&id) || (!self.locks.submodels.is_empty() && self.submodel_locked(inst.submodel))
+    }
+
+    /// The parts among `ids` that may not be edited, in the order given.
+    pub fn locked_among(&self, ids: impl IntoIterator<Item = PartInstanceId>) -> Vec<PartInstanceId> {
+        if self.locks.is_empty() {
+            return Vec::new();
+        }
+        ids.into_iter().filter(|id| self.is_locked(*id)).collect()
+    }
+
     pub fn clear(&mut self) {
         let next_id = self.next_id;
         *self = Self::new();
         self.next_id = next_id;
+    }
+}
+
+/// What the builder has locked against editing: parts, and whole submodels.
+///
+/// **A lock is about editing, never about looking.** A locked part can still
+/// be clicked, selected and inspected, its connections read, the model
+/// analysed and exported with it in. What it cannot be is moved, turned,
+/// deleted, repainted or swapped for another part until it is unlocked. A
+/// locked submodel locks every part inside it, and inside the submodels
+/// inside it.
+///
+/// Kept beside the parts rather than on them, so the parts' own records stay
+/// what every importer and exporter already writes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Locks {
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub parts: std::collections::BTreeSet<PartInstanceId>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub submodels: std::collections::BTreeSet<SubmodelId>,
+}
+
+impl Locks {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty() && self.submodels.is_empty()
     }
 }
 
@@ -1552,6 +1727,64 @@ mod tests {
             })
             .collect();
         (m, ids)
+    }
+
+    #[test]
+    fn a_submodel_moves_inside_another_but_never_inside_itself() {
+        let mut m = Model::new();
+        let wing = m.add_submodel("Wing", None);
+        let flap = m.add_submodel("Flap", Some(wing));
+        let body = m.add_submodel("Body", None);
+
+        // Into another, and back out to the model.
+        assert_eq!(m.set_submodel_parent(wing, body), Ok(()));
+        assert_eq!(m.submodel(wing).and_then(|s| s.parent), Some(body));
+        assert!(m.submodel_contains(body, flap), "what is inside goes with it");
+        assert_eq!(m.set_submodel_parent(wing, SubmodelId::ROOT), Ok(()));
+
+        // A loop is refused, whether direct or through a child.
+        assert_eq!(m.set_submodel_parent(wing, wing), Err(ReparentError::Cycle));
+        assert_eq!(m.set_submodel_parent(wing, flap), Err(ReparentError::Cycle));
+        assert_eq!(m.submodel(wing).and_then(|s| s.parent), Some(SubmodelId::ROOT), "left as it was");
+        assert_eq!(m.set_submodel_parent(SubmodelId::ROOT, body), Err(ReparentError::Root));
+        assert_eq!(m.set_submodel_parent(wing, SubmodelId(99)), Err(ReparentError::Missing));
+    }
+
+    #[test]
+    fn nothing_moves_into_or_out_of_a_linked_instance() {
+        let mut m = Model::new();
+        let wing = m.add_submodel("Wing", None);
+        let flap = m.add_submodel("Flap", Some(wing));
+        let loose = m.add_submodel("Loose", None);
+        m.set_submodel_link(wing, Some(Link { group: LinkId(0), frame: Transform::IDENTITY }));
+        assert_eq!(m.can_reparent(loose, wing), Err(ReparentError::Linked));
+        assert_eq!(m.can_reparent(flap, SubmodelId::ROOT), Err(ReparentError::Linked));
+        // The instance itself goes anywhere outside a link.
+        assert_eq!(m.can_reparent(wing, loose), Ok(()));
+    }
+
+    #[test]
+    fn a_parent_chain_that_never_reaches_the_model_is_cut() {
+        let mut m = Model::new();
+        let a = m.add_submodel("A", None);
+        let b = m.add_submodel("B", Some(a));
+        let c = m.add_submodel("C", None);
+        let d = m.add_submodel("D", Some(c));
+        // What a hand-edited file can say: A inside B inside A, and D inside
+        // a submodel that is not there.
+        let mut subs = m.submodels().to_vec();
+        subs.iter_mut().find(|s| s.id == a).unwrap().parent = Some(b);
+        subs.iter_mut().find(|s| s.id == d).unwrap().parent = Some(SubmodelId(77));
+        m.set_submodels(subs);
+
+        // Cutting the loop once opens it: A goes to the model and B, still
+        // inside A, reaches it through A.
+        let fixed = m.break_submodel_cycles();
+        assert_eq!(fixed, vec![a, d], "the first of the loop, and the orphan");
+        assert_eq!(m.submodel(b).and_then(|s| s.parent), Some(a));
+        assert!(m.submodels().iter().all(|s| s.id == SubmodelId::ROOT || m.submodel_contains(SubmodelId::ROOT, s.id)));
+        assert_eq!(m.submodel(c).and_then(|s| s.parent), Some(SubmodelId::ROOT), "a sound one is left alone");
+        assert!(m.break_submodel_cycles().is_empty(), "and once is enough");
     }
 
     #[test]
@@ -1752,6 +1985,20 @@ mod tests {
         m.remove(PartInstanceId(0));
         assert_ne!(a, b);
         assert_eq!(m.allocate_id(), PartInstanceId(2));
+    }
+
+    #[test]
+    fn a_part_at_the_top_of_the_range_neither_panics_nor_shares_an_id() {
+        let mut m = Model::new();
+        for id in [u64::MAX - 1, u64::MAX, 0] {
+            let mut part = inst(Pos::default(), Orientation::IDENTITY);
+            part.id = PartInstanceId(id);
+            m.insert(part);
+        }
+        assert_eq!(m.next_instance_id(), u64::MAX, "stuck at the top, not wrapped to zero");
+        let fresh = m.allocate_id();
+        assert_eq!(fresh, PartInstanceId(1), "the lowest id not in use");
+        assert!(m.get(fresh).is_none());
     }
 }
 

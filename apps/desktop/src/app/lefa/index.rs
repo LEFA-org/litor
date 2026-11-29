@@ -38,12 +38,24 @@ pub struct Entry {
     /// The content hash of the file as last saved or opened.
     #[serde(default)]
     pub saved_hash: Option<String>,
+    /// The account that linked it, as the link says (`LefaLink::user_id`);
+    /// absent in an index written before, and for a link that never said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_handle: Option<String>,
 }
 
 impl Entry {
     /// The file as saved differs from what was last synced.
     pub fn changed(&self) -> bool {
         self.last_synced_hash.is_none() || self.saved_hash != self.last_synced_hash
+    }
+
+    /// Linked by an account other than `user_id`, as far as the entry
+    /// knows. One that never recorded its account is nobody else's.
+    pub fn is_other_account(&self, user_id: &str) -> bool {
+        self.user_id.as_deref().is_some_and(|mine| mine != user_id)
     }
 }
 
@@ -88,6 +100,8 @@ impl LinkIndex {
             last_synced_hash: link.last_synced_hash.clone(),
             last_synced_at: link.last_synced_at,
             saved_hash,
+            user_id: link.user_id.clone(),
+            user_handle: link.user_handle.clone(),
         };
         let path_text = entry.path.clone();
         // Nothing new: nothing written.
@@ -165,6 +179,21 @@ mod tests {
         index.record(&link("p2", None), Path::new("/m/b.litor"), Some("h1".into()));
         assert!(index.find("http://localhost:3000", "p1").is_none());
         assert!(!index.find("http://localhost:3000", "p2").unwrap().changed());
+    }
+
+    #[test]
+    fn an_entry_keeps_whose_link_it_is_and_an_old_index_still_loads() {
+        let mut index = LinkIndex::default();
+        index.record(&link("p1", Some(2)).owned_by("u1", "mira"), Path::new("/m/a.litor"), Some("h1".into()));
+        let e = index.find("http://localhost:3000", "p1").unwrap();
+        assert_eq!((e.user_id.as_deref(), e.user_handle.as_deref()), (Some("u1"), Some("mira")));
+        assert!(e.is_other_account("u2") && !e.is_other_account("u1"));
+        // An index written before entries had an account.
+        let old = r#"{"entries":[{"server":"http://localhost:3000","project_id":"p1","path":"/m/a.litor","base_revision":2}]}"#;
+        let index: LinkIndex = serde_json::from_str(old).unwrap();
+        let e = &index.entries[0];
+        assert_eq!(e.user_id, None);
+        assert!(!e.is_other_account("u2"), "not known: nobody else's");
     }
 
     #[test]

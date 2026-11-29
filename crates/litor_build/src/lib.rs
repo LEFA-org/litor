@@ -5,6 +5,7 @@
 //! — the renderer is a leaf that receives instance data (v0.2 §15).
 
 pub mod analyze;
+pub mod clip;
 pub mod connect;
 pub mod decisions;
 pub mod demo;
@@ -17,6 +18,7 @@ pub mod ik;
 pub mod import;
 pub mod instructions;
 mod link;
+mod lock;
 pub mod occupancy;
 pub mod pivot;
 pub mod pick;
@@ -27,6 +29,7 @@ pub mod replace;
 pub mod revision;
 pub mod select;
 pub mod stability;
+pub mod turn;
 pub mod unionfind;
 
 pub use analyze::{Analysis, Balance, Connection, PartMetrics};
@@ -67,6 +70,13 @@ pub struct SnapPlacement {
 /// Why a placement was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildError {
+    /// A submodel cannot go there; see [`litor_model::ReparentError`].
+    Reparent(litor_model::ReparentError),
+    /// These parts are locked against editing; see [`litor_model::Locks`].
+    Locked(Vec<PartInstanceId>),
+    /// The first part would move and the second stay, and the builder
+    /// locked the connection between them.
+    HeldTogether(PartInstanceId, PartInstanceId),
     /// The footprint intersects these parts.
     Collision(Vec<PartInstanceId>),
     /// No such instance.
@@ -81,6 +91,14 @@ impl std::fmt::Display for BuildError {
             Self::Collision(ids) => write!(f, "blocked by {} part(s)", ids.len()),
             Self::NotFound(id) => write!(f, "no part with id {}", id.0),
             Self::NoSubmodel => write!(f, "pick an assembly first"),
+            Self::Reparent(e) => write!(f, "{e}"),
+            Self::Locked(ids) if ids.len() == 1 => write!(f, "#P-{:04} is locked: unlock it to edit it", ids[0].0),
+            Self::Locked(ids) => write!(f, "{} parts are locked: unlock them to edit them", ids.len()),
+            Self::HeldTogether(a, b) => write!(
+                f,
+                "#P-{:04} has a locked connection to #P-{:04}: move both, or unlock the connection",
+                a.0, b.0
+            ),
         }
     }
 }
@@ -146,6 +164,9 @@ pub struct Workspace {
     /// a history of a document is what happened to it, not what is left on
     /// the undo stack.
     journal: Vec<Edit>,
+    /// The connections the builder locked, by the two parts' ids. A move
+    /// that would carry one end and not the other is refused; see `lock.rs`.
+    held: std::collections::BTreeSet<decisions::Pair>,
 }
 
 /// How many edits the journal holds before it gives up and lets the next save
@@ -172,6 +193,7 @@ impl Workspace {
             journal: Vec::new(),
             building_into: None,
             allow_overlap: false,
+            held: std::collections::BTreeSet::new(),
         }
     }
 
@@ -601,6 +623,7 @@ impl Workspace {
 
     pub fn remove_part(&mut self, catalog: &Catalog, id: PartInstanceId) -> Result<(), BuildError> {
         let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
+        self.guard(&[id], false)?;
         self.commit(catalog, Edit::Remove(inst));
         Ok(())
     }
@@ -618,6 +641,7 @@ impl Workspace {
         if inst.placement == to {
             return Ok(());
         }
+        self.guard(&[id], true)?;
         let extent = catalog.size(inst.part).extent();
 
         // Test against the grid with the part lifted out, so it never blocks
@@ -706,6 +730,23 @@ impl Workspace {
         let done = self.model.rename_submodel(id, name);
         self.revision += u64::from(done);
         done
+    }
+
+    /// Move an assembly, with everything inside it, to sit inside another
+    /// — or in the model itself, `SubmodelId::ROOT`. One undo step. A move
+    /// that would put it inside itself is refused and changes nothing.
+    pub fn reparent_submodel(
+        &mut self,
+        id: litor_model::SubmodelId,
+        to: litor_model::SubmodelId,
+    ) -> Result<(), BuildError> {
+        self.model.can_reparent(id, to).map_err(BuildError::Reparent)?;
+        let from = self.model.submodel(id).and_then(|s| s.parent);
+        if from == Some(to) {
+            return Ok(());
+        }
+        self.record_structural(Edit::SetSubmodelParent { id, from, to: Some(to) });
+        Ok(())
     }
 
     /// Put parts into an assembly. Returns how many moved.
@@ -909,8 +950,18 @@ impl Workspace {
             Edit::SetLink { submodel, to, .. } => {
                 self.model.set_submodel_link(submodel, to);
             }
+            Edit::SetSubmodelParent { id, to, .. } => {
+                // Already checked when the edit was made; replaying it, an
+                // undo or a redo, puts back a tree that was a tree.
+                if let Some(to) = to {
+                    let _ = self.model.set_submodel_parent(id, to);
+                }
+            }
             Edit::SetGroups { to, .. } => {
                 self.model.set_groups(to);
+            }
+            Edit::SetLocks { to, .. } => {
+                self.model.set_locks(to);
             }
             Edit::SetWeight { part, to, .. } => {
                 self.model.set_weight_override(part, to);
@@ -996,6 +1047,7 @@ impl Workspace {
         if inst.placement == to {
             return Ok(());
         }
+        self.guard(&[inst.id], true)?;
         let extent = catalog.size(inst.part).extent();
         let mut probe = self.occ.clone();
         probe.remove(&inst, extent);
@@ -1042,6 +1094,8 @@ impl Workspace {
             probe.remove(&inst, catalog.size(inst.part).extent());
             pending.push((inst, *to));
         }
+        let moving: Vec<PartInstanceId> = pending.iter().map(|(inst, _)| inst.id).collect();
+        self.guard(&moving, true)?;
         for (inst, to) in &pending {
             let extent = catalog.size(inst.part).extent();
             let moved = PartInstance { placement: *to, ..inst.clone() };
@@ -1202,6 +1256,8 @@ impl Workspace {
             probe.remove(&old, catalog.size(old.part).extent());
             olds.push((old, new.clone()));
         }
+        let swapping: Vec<PartInstanceId> = olds.iter().map(|(old, _)| old.id).collect();
+        self.guard(&swapping, false)?;
         for (_, new) in &olds {
             let extent = catalog.size(new.part).extent();
             let blockers = probe.blockers(new, extent);
@@ -1221,10 +1277,12 @@ impl Workspace {
         Ok(n)
     }
 
-    /// Delete several parts at once.
+    /// Delete several parts at once. A locked one is left where it is; the
+    /// count says how many went.
     pub fn remove_parts(&mut self, catalog: &Catalog, ids: &[PartInstanceId]) -> usize {
         let edits: Vec<Edit> = ids
             .iter()
+            .filter(|id| !self.model.is_locked(**id))
             .filter_map(|id| self.model.get(*id).cloned().map(Edit::Remove))
             .collect();
         let n = edits.len();
@@ -1234,10 +1292,11 @@ impl Workspace {
         n
     }
 
-    /// Repaint several parts at once.
+    /// Repaint several parts at once, leaving any locked one as it is.
     pub fn paint_many(&mut self, catalog: &Catalog, ids: &[PartInstanceId], color: u16) -> usize {
         let edits: Vec<Edit> = ids
             .iter()
+            .filter(|id| !self.model.is_locked(**id))
             .filter_map(|id| {
                 let inst = self.model.get(*id)?;
                 (inst.color != color).then_some(Edit::Paint {
@@ -1264,6 +1323,8 @@ impl Workspace {
         if inst.color == color {
             return Ok(());
         }
+        self.guard(&[id], false)?;
+        let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?;
         let e = Edit::Paint { id, from: inst.color, to: color };
         self.commit(catalog, e);
         Ok(())
@@ -1330,6 +1391,8 @@ impl Workspace {
                 | Edit::AddSubmodel(_)
                 | Edit::RemoveSubmodel(_)
                 | Edit::SetLink { .. }
+                | Edit::SetSubmodelParent { .. }
+                | Edit::SetLocks { .. }
                 | Edit::SetGroups { .. }
                 | Edit::SetWeight { .. }
         ) {
@@ -1377,6 +1440,8 @@ impl Workspace {
             | Edit::AddSubmodel(_)
             | Edit::RemoveSubmodel(_)
             | Edit::SetLink { .. }
+            | Edit::SetSubmodelParent { .. }
+            | Edit::SetLocks { .. }
             | Edit::SetGroups { .. }
             | Edit::SetWeight { .. }) => {
                 self.apply_structural(e);
@@ -1426,6 +1491,50 @@ mod tests {
         assert_eq!(ws.model().parts_in_step(StepId::FIRST).count(), 4);
         assert!(ws.redo(&catalog));
         assert_eq!(ws.model().parts_in_step(new).count(), 2);
+    }
+
+    #[test]
+    fn a_submodel_moved_inside_another_is_one_undo_and_its_parts_stay_put() {
+        let (mut ws, catalog, brick) = setup();
+        let id = ws.add_part(&catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).expect("room");
+        let wing = ws.add_submodel("Wing", None);
+        let flap = ws.add_submodel("Flap", Some(wing));
+        let body = ws.add_submodel("Body", None);
+        ws.set_part_submodel(&[id], flap);
+        let placed = ws.model().get(id).cloned();
+        let depth = ws.history().depth();
+
+        ws.reparent_submodel(wing, body).expect("a tree is still a tree");
+        assert_eq!(ws.history().depth(), depth + 1, "one step");
+        assert_eq!(ws.model().submodel(wing).and_then(|s| s.parent), Some(body));
+        assert!(ws.model().submodel_contains(body, flap));
+        assert_eq!(ws.model().get(id).cloned(), placed, "the part keeps its id, place and assembly");
+
+        assert!(ws.undo(&catalog));
+        assert_eq!(ws.model().submodel(wing).and_then(|s| s.parent), Some(litor_model::SubmodelId::ROOT));
+        assert!(ws.redo(&catalog));
+        assert_eq!(ws.model().submodel(wing).and_then(|s| s.parent), Some(body));
+    }
+
+    #[test]
+    fn a_submodel_is_never_moved_inside_itself() {
+        let (mut ws, _catalog, _) = setup();
+        let wing = ws.add_submodel("Wing", None);
+        let flap = ws.add_submodel("Flap", Some(wing));
+        let depth = ws.history().depth();
+        let revision = ws.revision();
+        for to in [wing, flap] {
+            assert_eq!(
+                ws.reparent_submodel(wing, to),
+                Err(BuildError::Reparent(litor_model::ReparentError::Cycle))
+            );
+        }
+        assert_eq!(ws.history().depth(), depth, "nothing recorded");
+        assert_eq!(ws.revision(), revision, "nothing changed");
+        assert_eq!(ws.model().submodel(wing).and_then(|s| s.parent), Some(litor_model::SubmodelId::ROOT));
+        // Where it already is is no edit at all.
+        assert_eq!(ws.reparent_submodel(flap, wing), Ok(()));
+        assert_eq!(ws.history().depth(), depth);
     }
 
     /// The step every test builds into unless it says otherwise.

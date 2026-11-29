@@ -7,12 +7,16 @@
 //! - **macOS:** the login Keychain (`keyring`'s `apple-native`), as a generic
 //!   password: service `Litor LEFA`, account the server's URL.
 //! - **Windows:** Credential Manager (`windows-native`), the same names.
-//! - **Elsewhere (Linux):** a file, `lefa-tokens.json`, in the directory the
-//!   caller names (the app's settings directory), created `0600` so only its
-//!   owner can read it. Linux's Secret Service needs D-Bus and a running
-//!   keyring daemon, and the kernel keyring forgets everything at reboot;
-//!   a private file in the user's config directory is what most command-line
-//!   tools keep their tokens in, and it costs no dependency.
+//! - **Linux:** the Secret Service (GNOME Keyring, KWallet) over D-Bus
+//!   (`sync-secret-service`), the same names, when the session has one. It
+//!   is asked once, when the store is made: a desktop without one (a bare
+//!   window manager, a session with no D-Bus) gets the file below instead,
+//!   and [`TokenStore::kind`] says so, so the app can tell the person. Tokens
+//!   an earlier Litor left in that file move into the Secret Service the
+//!   first time there is one.
+//! - **Elsewhere, and a Linux with no Secret Service:** a file,
+//!   `lefa-tokens.json`, in the directory the caller names (the app's
+//!   settings directory), created `0600` so only its owner can read it.
 //!
 //! Tokens are keyed by server URL (trailing slash dropped, scheme and host
 //! lowercased), so a development and a production LEFA keep separate ones.
@@ -40,38 +44,78 @@ impl std::fmt::Display for TokenError {
 impl std::error::Error for TokenError {}
 
 /// Keeps one token per server.
-#[derive(Debug, Clone)]
+///
+/// Its `Debug` says where tokens are kept, never what they are: the memory
+/// store holds them in the clear.
+#[derive(Clone)]
 pub struct TokenStore {
     backend: Backend,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 enum Backend {
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     Keychain,
     File(PathBuf),
     Memory(Arc<Mutex<BTreeMap<String, String>>>),
 }
 
+/// Where a [`TokenStore`] keeps tokens, for the app to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoreKind {
+    /// The OS's own secret store: Keychain, Credential Manager, or the
+    /// Secret Service.
+    Keychain,
+    /// A `0600` file: there is no secret store Litor can use here.
+    File(PathBuf),
+    /// Nowhere: tokens last until the app quits.
+    Memory,
+}
+
+impl std::fmt::Debug for TokenStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenStore").field("kind", &self.kind()).finish_non_exhaustive()
+    }
+}
+
 impl TokenStore {
-    /// The right store for this OS: the keychain on macOS and Windows, a
-    /// `0600` file in `settings_dir` elsewhere. With no `settings_dir` on an
-    /// OS without a keychain, tokens last until the app quits.
+    /// The right store for this OS: the keychain on macOS and Windows, the
+    /// Secret Service on a Linux that has one, else a `0600` file in
+    /// `settings_dir`. With no `settings_dir` and no secret store, tokens
+    /// last until the app quits.
     pub fn platform(settings_dir: Option<&Path>) -> Self {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let _ = settings_dir;
             Self::keychain()
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            let file = settings_dir.map(|dir| dir.join(FILE_NAME));
+            if secret_service_answers() {
+                let store = Self::keychain();
+                if let Some(file) = &file {
+                    // Best effort: whatever does not move stays in the file
+                    // and is tried again next launch.
+                    let _ = store.adopt_file(file);
+                }
+                return store;
+            }
+            match file {
+                Some(path) => Self::file(path),
+                None => Self::memory(),
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         match settings_dir {
             Some(dir) => Self::file(dir.join(FILE_NAME)),
             None => Self::memory(),
         }
     }
 
-    /// The OS keychain.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    /// The OS keychain. On Linux the Secret Service, whether or not the
+    /// session has one: [`TokenStore::platform`] asks first.
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     pub fn keychain() -> Self {
         Self { backend: Backend::Keychain }
     }
@@ -87,11 +131,52 @@ impl TokenStore {
         Self { backend: Backend::Memory(Arc::default()) }
     }
 
+    /// Where this store keeps tokens.
+    pub fn kind(&self) -> StoreKind {
+        match &self.backend {
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+            Backend::Keychain => StoreKind::Keychain,
+            Backend::File(path) => StoreKind::File(path.clone()),
+            Backend::Memory(_) => StoreKind::Memory,
+        }
+    }
+
+    /// Move the tokens a file at `path` holds into this store, taking each
+    /// out of the file once it is here; the file goes when it is empty. A
+    /// server this store already has a token for keeps that one (it was
+    /// signed in to since). A token that cannot be saved stays in the file.
+    /// Returns how many left the file.
+    pub fn adopt_file(&self, path: &Path) -> Result<usize, TokenError> {
+        if matches!(&self.backend, Backend::File(p) if p == path) {
+            return Ok(0);
+        }
+        let all = read_file(path)?;
+        if all.is_empty() {
+            return Ok(0);
+        }
+        let mut moved = 0;
+        let mut kept = BTreeMap::new();
+        for (server, token) in all {
+            let newer = matches!(self.load(&server), Ok(Some(_)));
+            if newer || self.save(&server, &token).is_ok() {
+                moved += 1;
+            } else {
+                kept.insert(server, token);
+            }
+        }
+        if kept.is_empty() {
+            std::fs::remove_file(path).map_err(|e| TokenError(format!("{}: {e}", path.display())))?;
+        } else {
+            write_file(path, &kept)?;
+        }
+        Ok(moved)
+    }
+
     /// The token saved for `server`, if there is one.
     pub fn load(&self, server: &str) -> Result<Option<String>, TokenError> {
         let key = server_key(server);
         match &self.backend {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => match entry(&key)?.get_password() {
                 Ok(token) => Ok(Some(token)),
                 Err(keyring::Error::NoEntry) => Ok(None),
@@ -106,7 +191,7 @@ impl TokenStore {
     pub fn save(&self, server: &str, token: &str) -> Result<(), TokenError> {
         let key = server_key(server);
         match &self.backend {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => entry(&key)?.set_password(token).map_err(|e| TokenError(e.to_string())),
             Backend::File(path) => {
                 let mut all = read_file(path)?;
@@ -125,7 +210,7 @@ impl TokenStore {
     pub fn delete(&self, server: &str) -> Result<(), TokenError> {
         let key = server_key(server);
         match &self.backend {
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => match entry(&key)?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
                 Err(e) => Err(TokenError(e.to_string())),
@@ -163,9 +248,22 @@ pub fn server_key(server: &str) -> String {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn entry(key: &str) -> Result<keyring::Entry, TokenError> {
     keyring::Entry::new(SERVICE, key).map_err(|e| TokenError(e.to_string()))
+}
+
+/// Whether the session has a Secret Service that answers: a lookup of a
+/// name nobody stores comes back empty rather than failing. No D-Bus, no
+/// daemon, or no service on the bus all fail.
+#[cfg(target_os = "linux")]
+fn secret_service_answers() -> bool {
+    match entry("litor-probe").map(|e| e.get_password()) {
+        Ok(Ok(_) | Err(keyring::Error::NoEntry)) => true,
+        // Locked: there is one, and it asks to be unlocked when used.
+        Ok(Err(keyring::Error::NoStorageAccess(_))) => true,
+        _ => false,
+    }
 }
 
 fn poisoned<T>(_: T) -> TokenError {
@@ -230,6 +328,10 @@ mod tests {
         assert_eq!(store.load("https://lefa.example").unwrap().as_deref(), Some("lefa_two"), "the other is kept");
     }
 
+    fn temp_dir(what: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("litor-lefa-{what}-{}", crate::util::random_hex(6)))
+    }
+
     #[test]
     fn the_memory_store_keeps_one_token_per_server() {
         exercise(&TokenStore::memory());
@@ -237,7 +339,7 @@ mod tests {
 
     #[test]
     fn the_file_store_keeps_one_token_per_server_in_a_private_file() {
-        let dir = std::env::temp_dir().join(format!("litor-lefa-tokens-{}", crate::util::random_hex(6)));
+        let dir = temp_dir("tokens");
         let path = dir.join(FILE_NAME);
         exercise(&TokenStore::file(&path));
         #[cfg(unix)]
@@ -251,8 +353,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn no_store_prints_a_token() {
+        let memory = TokenStore::memory();
+        memory.save("https://lefa.example", "lefa_secret_memory").unwrap();
+        let dir = temp_dir("debug");
+        let file = TokenStore::file(dir.join(FILE_NAME));
+        file.save("https://lefa.example", "lefa_secret_file").unwrap();
+        for store in [&memory, &file] {
+            let shown = format!("{store:?} {store:#?}");
+            assert!(!shown.contains("secret") && !shown.contains("lefa_"), "{shown}");
+            assert!(shown.contains("kind"), "it still says where: {shown}");
+        }
+        assert_eq!(memory.kind(), StoreKind::Memory);
+        assert_eq!(file.kind(), StoreKind::File(dir.join(FILE_NAME)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tokens_left_in_a_file_move_into_the_secret_store() {
+        let dir = temp_dir("adopt");
+        let path = dir.join(FILE_NAME);
+        let old = TokenStore::file(&path);
+        old.save("https://lefa.example", "lefa_from_file").unwrap();
+        old.save("http://localhost:3000", "lefa_stale").unwrap();
+        // The secret store already has a newer token for one of them.
+        let store = TokenStore::memory();
+        store.save("http://localhost:3000", "lefa_newer").unwrap();
+        assert_eq!(store.adopt_file(&path).unwrap(), 2);
+        assert_eq!(store.load("https://lefa.example").unwrap().as_deref(), Some("lefa_from_file"));
+        assert_eq!(store.load("http://localhost:3000").unwrap().as_deref(), Some("lefa_newer"), "the newer one wins");
+        assert!(!path.exists(), "no token stays in the plain file");
+        // Nothing to move: nothing done, no error.
+        assert_eq!(store.adopt_file(&path).unwrap(), 0);
+        // A file store does not adopt itself.
+        let again = TokenStore::file(&path);
+        again.save("https://x", "lefa_x").unwrap();
+        assert_eq!(again.adopt_file(&path).unwrap(), 0);
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Writes to the real keychain, so not part of the suite.
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     #[test]
     #[ignore = "uses the real OS keychain; run with --ignored"]
     fn the_keychain_keeps_a_token() {
@@ -264,6 +407,19 @@ mod tests {
         store.delete(&server).unwrap();
         assert_eq!(store.load(&server).unwrap(), None);
         store.delete(&server).unwrap();
+    }
+
+    #[test]
+    fn the_platform_store_is_the_keychain_where_there_is_one() {
+        let dir = temp_dir("platform");
+        let store = TokenStore::platform(Some(&dir));
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(store.kind(), StoreKind::Keychain);
+        // Linux: the Secret Service when the session has one, else the file;
+        // either way never memory when there is a folder to write.
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_ne!(store.kind(), StoreKind::Memory);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

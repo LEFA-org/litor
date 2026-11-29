@@ -5,7 +5,7 @@
 //! tab is the model as a tree. What they draw is in `ui/parts.rs` and
 //! `ui/structure.rs`; this is where it meets the model and the preferences.
 
-use litor_model::{PartId, PartInstanceId};
+use litor_model::{PartId, PartInstanceId, SubmodelId};
 use litor_parts::CategoryId;
 
 use super::p1palette::{Manage, Pick};
@@ -609,7 +609,7 @@ impl LitorApp {
         }
     }
 
-    fn structure_action(&mut self, action: StructureAction) {
+    pub(super) fn structure_action(&mut self, action: StructureAction) {
         match action {
             StructureAction::Focus(id) => self.submodel_action(SubmodelAction::Focus(id)),
             StructureAction::Select { id, add } => {
@@ -629,6 +629,25 @@ impl LitorApp {
                     self.status = plural(n, "Hid {n} part. Show all brings it back.", "Hid {n} parts. Show all brings them back.");
                 } else {
                     self.status = plural(n, "Showing {n} part again.", "Showing {n} parts again.");
+                }
+            }
+            StructureAction::SetLocked(ids, locked) => {
+                // Selection is left alone: a locked part can still be looked at.
+                let n = self.workspace.set_parts_locked(&ids, locked);
+                self.status = if locked {
+                    plural(n, "Locked {n} part. It can be selected and inspected, not edited.", "Locked {n} parts. They can be selected and inspected, not edited.")
+                } else {
+                    plural(n, "Unlocked {n} part.", "Unlocked {n} parts.")
+                };
+            }
+            StructureAction::LockSubmodel(id, locked) => {
+                let name = self.workspace.model().submodel(id).map(|s| s.name.clone()).unwrap_or_default();
+                if self.workspace.set_submodel_locked(id, locked) {
+                    self.status = if locked {
+                        tf("Locked '{name}': nothing inside it can be edited until it is unlocked.", &[("name", &name)])
+                    } else {
+                        tf("Unlocked '{name}'.", &[("name", &name)])
+                    };
                 }
             }
             StructureAction::IsolateSubmodel(id) => {
@@ -681,6 +700,32 @@ impl LitorApp {
             StructureAction::Release(id) => {
                 self.focus_submodel(Some(id));
                 self.submodel_action(SubmodelAction::Release);
+            }
+            StructureAction::MoveSubmodel { id, into } => {
+                let model = self.workspace.model();
+                let name = |s| model.submodel(s).map(|s| s.name.clone()).unwrap_or_default();
+                let (what, place) = (name(id), if into == SubmodelId::ROOT { t("the model").to_owned() } else { name(into) });
+                match self.workspace.reparent_submodel(id, into) {
+                    Ok(()) => {
+                        // Show where it went.
+                        let mut at = Some(into);
+                        while let Some(s) = at {
+                            self.build_draft.tree.expanded.insert(s);
+                            at = self.workspace.model().submodel(s).and_then(|s| s.parent);
+                        }
+                        self.status = tf("Moved '{name}' into {place}. Its parts stay where they are.", &[("name", &what), ("place", &place)]);
+                    }
+                    Err(litor_build::BuildError::Reparent(litor_model::ReparentError::Cycle)) => {
+                        self.status = tf(
+                            "Cannot move '{name}' into {place}: that is inside it, and a submodel cannot hold its own parent.",
+                            &[("name", &what), ("place", &place)],
+                        );
+                    }
+                    Err(litor_build::BuildError::Reparent(litor_model::ReparentError::Linked)) => {
+                        self.status = t("Cannot move it there: a linked submodel's insides are shared. Release the link first.").into();
+                    }
+                    Err(e) => self.status = super::blocked(&e),
+                }
             }
             StructureAction::SelectInstance(id) => {
                 self.focus_submodel(Some(id));

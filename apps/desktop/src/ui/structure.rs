@@ -58,6 +58,10 @@ pub enum StructureAction {
     Select { id: PartInstanceId, add: bool },
     /// Hide or show these parts.
     SetHidden(Vec<PartInstanceId>, bool),
+    /// Lock these parts against editing, or unlock them.
+    SetLocked(Vec<PartInstanceId>, bool),
+    /// Lock a submodel and everything inside it, or unlock it.
+    LockSubmodel(SubmodelId, bool),
     /// Show this submodel alone, the rest faded.
     IsolateSubmodel(SubmodelId),
     /// Show this part alone.
@@ -74,6 +78,9 @@ pub enum StructureAction {
     Rename(SubmodelId, String),
     DuplicateLinked(SubmodelId),
     Release(SubmodelId),
+    /// Put a submodel, and everything inside it, inside another one — or
+    /// in the model itself.
+    MoveSubmodel { id: SubmodelId, into: SubmodelId },
     SelectInstance(SubmodelId),
     /// A new group made of the selected parts.
     GroupSelection,
@@ -497,7 +504,19 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         }
         Line::Part { id, depth, name, hidden } => (*depth, (input.selected)(*id), *hidden, name.as_str()),
     };
-    let name_for_reader = label.to_owned();
+    // Locked, and whether by its own lock or by a submodel around it, which
+    // only that submodel's lock can undo.
+    let model = input.model;
+    let (locked, own_lock) = match line {
+        Line::Part { id, .. } => (model.is_locked(*id), model.locks().parts.contains(id)),
+        Line::Submodel { id, .. } => (model.submodel_locked(*id), model.locks().submodels.contains(id)),
+        Line::Group { id, .. } => {
+            let held = model.group_parts(*id);
+            let all = !held.is_empty() && held.iter().all(|p| model.is_locked(*p));
+            (all, all && held.iter().all(|p| model.locks().parts.contains(p)))
+        }
+    };
+    let name_for_reader = if locked { format!("{label} ({})", t("locked")) } else { label.to_owned() };
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::TreeItem, true, selected, name_for_reader.clone())
     });
@@ -661,11 +680,42 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             });
         }
         right = isolate.left() - theme::space::SM;
+        // The lock. One set by a submodel around this row is shown, and is
+        // that submodel's to take off.
+        if !matches!(line, Line::Submodel { id, .. } if *id == SubmodelId::ROOT) {
+            let lock = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
+            let inherited = locked && !own_lock;
+            let sense = if inherited { egui::Sense::hover() } else { egui::Sense::click() };
+            let lock_hit = ui.interact(lock.expand(3.0), ui.scope_id().with(("litor.structure.lock", line_key(line))), sense);
+            let ink = if lock_hit.hovered() && !inherited { theme::INK } else { theme::INK_MUTED };
+            glyph(ui.painter(), lock, if locked { lucide::LOCK } else { lucide::LOCK_OPEN }, ink);
+            let lock_hit = lock_hit.tip(if inherited {
+                t("Locked with the submodel it is in: unlock that one")
+            } else if locked {
+                t("Unlock: let it be edited again")
+            } else {
+                t("Lock: keep it from being moved, deleted or repainted")
+            });
+            if lock_hit.clicked() && !inherited {
+                action = Some(match line {
+                    Line::Submodel { id, .. } => StructureAction::LockSubmodel(*id, !locked),
+                    _ => StructureAction::SetLocked(ids_of(line), !locked),
+                });
+            }
+            right = lock.left() - theme::space::SM;
+        }
     } else {
         if hidden {
             let eye = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
             glyph(ui.painter(), eye, lucide::EYE_OFF, theme::INK_MUTED);
             right = eye.left() - theme::space::SM;
+        }
+        // Only where the lock was put: every row under a locked submodel
+        // wearing one would say the same thing forty times.
+        if own_lock {
+            let lock = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
+            glyph(ui.painter(), lock, lucide::LOCK, theme::INK_MUTED);
+            right = lock.left() - theme::space::SM;
         }
         if let Line::Submodel { parts, .. } | Line::Group { parts, .. } = line {
             let count = super::thousands(*parts as u64);
@@ -738,6 +788,10 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
                 action = Some(StructureAction::GroupSelection);
                 ui.close();
             }
+            if ui.add(ultima_egui::MenuItem::new(if locked { t("Unlock") } else { t("Lock") }).enabled(own_lock || !locked)).clicked() {
+                action = Some(StructureAction::SetLocked(ids_of(line), !locked));
+                ui.close();
+            }
             if ui.add(ultima_egui::MenuItem::new(t("Ungroup"))).clicked() {
                 action = Some(StructureAction::Ungroup(id));
                 ui.close();
@@ -762,13 +816,61 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
                 action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
                 ui.close();
             }
+            let lock_item = ultima_egui::MenuItem::new(if locked { t("Unlock") } else { t("Lock") }).enabled(own_lock || !locked);
+            let lock_item = ui.add(lock_item).disabled_tip(t("Locked with the submodel it is in: unlock that one"));
+            if lock_item.clicked() {
+                action = Some(StructureAction::LockSubmodel(id, !locked));
+                ui.close();
+            }
             if ui.add(ultima_egui::MenuItem::new(t("Duplicate linked"))).clicked() {
                 action = Some(StructureAction::DuplicateLinked(id));
                 ui.close();
             }
+            move_into_menu(ui, input.model, id, &mut action);
         });
     }
     action
+}
+
+/// Where a submodel's menu can put it: the model itself, then every other
+/// submodel. One it cannot go into is listed and greyed, saying why, so the
+/// rule is learnt where it bites rather than found missing.
+fn move_into_menu(ui: &mut Ui, model: &Model, id: SubmodelId, action: &mut Option<StructureAction>) {
+    ultima_egui::menu_separator(ui);
+    let parent = model.submodel(id).and_then(|s| s.parent);
+    let targets: Vec<(SubmodelId, String)> = model
+        .submodel_tree()
+        .into_iter()
+        .filter(|(to, _)| *to != id && Some(*to) != parent)
+        .map(|(to, _)| {
+            let name = model.submodel(to).map(|s| s.name.clone()).unwrap_or_default();
+            let label = if to == SubmodelId::ROOT {
+                t("Move out to the model").to_owned()
+            } else {
+                crate::i18n::tf("Move into {name}", &[("name", &name)])
+            };
+            (to, label)
+        })
+        .collect();
+    if targets.is_empty() {
+        super::hint(ui, t("No other submodel to move it into."));
+    }
+    for (to, label) in targets {
+        let why = model.can_reparent(id, to).err().map(|e| match e {
+            litor_model::ReparentError::Cycle => t("That one is inside this submodel: it cannot hold its own parent"),
+            litor_model::ReparentError::Linked => t("A linked submodel's insides are shared: release the link first"),
+            _ => t("Not available"),
+        });
+        let item = ui.add(ultima_egui::MenuItem::new(label).enabled(why.is_none()));
+        let item = match why {
+            Some(why) => item.disabled_tip(why),
+            None => item,
+        };
+        if item.clicked() {
+            *action = Some(StructureAction::MoveSubmodel { id, into: to });
+            ui.close();
+        }
+    }
 }
 
 /// A stable key for a line's own widgets.

@@ -80,6 +80,10 @@ pub struct Inspection {
 impl LitorApp {
     /// Bring the inspection up to date, unless a drag is under way — it is
     /// O(model) and a drag changes the model every frame.
+    ///
+    /// On a large model it is started on a worker and lands on a later frame
+    /// (`background.rs`); until then the inspection is the last one, for an
+    /// older revision, which every reader already checks for.
     pub(super) fn refresh_inspection(&mut self) {
         let revision = self.workspace.revision();
         if self.inspection.as_ref().is_some_and(|(at, _)| *at == revision) || self.gizmo_drag.is_some() {
@@ -92,6 +96,10 @@ impl LitorApp {
             .filter(|l| select::is_confirmed(l.verdict))
             .map(|l| litor_build::rig::pair(l.parts.0, l.parts.1))
             .collect();
+        if self.workspace.model().len() >= super::background::BACKGROUND_FROM {
+            self.inspect_in_background(exempt);
+            return;
+        }
         let started = std::time::Instant::now();
         let inspection = Inspection {
             relations: self.workspace.relations(),
@@ -361,12 +369,12 @@ impl LitorApp {
                         self.selection.extend(made.iter().copied());
                         self.status = tf("{title} — done.", &[("title", &preview.title)]);
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = super::blocked(&e),
                 }
             }
             PreviewApply::Replace(parts) => match self.workspace.replace_parts(&self.catalog, &parts) {
                 Ok(n) => self.status = tf("Changed {n} part(s).", &[("n", &n)]),
-                Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                Err(e) => self.status = super::blocked(&e),
             },
         }
     }

@@ -18,7 +18,7 @@ use egui::{Color32, RichText};
 use glam::Vec3;
 use litor_build::{BuildError, Workspace, camera_ray, pick, project, resolve_placement};
 use litor_model::{
-    LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstance, PartInstanceId, Pos, StepId,
+    LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstanceId, Pos, StepId,
 };
 use litor_parts::{Catalog, CategoryId, ColorGroup};
 use litor_render::{FLAG_HOVERED, FLAG_INVALID, FLAG_SELECTED, Instance, LineVertex};
@@ -53,6 +53,9 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod library_swap;
+mod open_flow;
+mod background;
 mod file_notes;
 mod reasons;
 pub mod lefa;
@@ -222,9 +225,12 @@ struct Gizmo {
     centre: Vec3,
     reach: f32,
     radius: f32,
-    /// The line the ring turns about: +Y, or the connector Rotate turns
-    /// about.
+    /// The line the ring turns about: the option bar's axis, or the
+    /// connector Rotate turns about.
     axis: Vec3,
+    /// The arrows' directions, X Y Z: the world's, or the part in hand's own
+    /// when the option bar says Local.
+    axes: [Vec3; 3],
 }
 
 /// A handle of the gizmo. `Axis(0)` is X, `1` is Y, `2` is Z.
@@ -261,6 +267,10 @@ struct GizmoDrag {
     /// exact point, line and kind. `applied` then counts the kind's
     /// smallest step.
     about: Option<viewport_chrome::ConnectorTurn>,
+    /// The gizmo's arrows and ring line when the drag began, frozen for the
+    /// same reason the pivot is.
+    axes: [Vec3; 3],
+    ring_axis: Vec3,
 }
 
 /// Shortest distance from a ray to a segment.
@@ -297,6 +307,23 @@ fn plane_hit(ray: &pick::Ray, point: Vec3, normal: Vec3) -> Option<Vec3> {
 
 /// An angle brought into (-π, π], so a drag across the ring's seam does
 /// not read as a whole turn the other way.
+/// Why an edit was refused, for the status bar. A lock says what to do about
+/// it in the builder's language; the rest say what the workspace said.
+fn blocked(e: &BuildError) -> String {
+    match e {
+        BuildError::Locked(ids) if ids.len() == 1 => tf(
+            "Blocked — {part} is locked. Unlock it to edit it.",
+            &[("part", &format!("#P-{:04}", ids[0].0))],
+        ),
+        BuildError::Locked(ids) => tf("Blocked — {n} of these parts are locked. Unlock them to edit them.", &[("n", &ids.len())]),
+        BuildError::HeldTogether(a, b) => tf(
+            "Blocked — {a} has a locked connection to {b}. Move both, or unlock the connection.",
+            &[("a", &format!("#P-{:04}", a.0)), ("b", &format!("#P-{:04}", b.0))],
+        ),
+        e => tf("Blocked — {e}", &[("e", e)]),
+    }
+}
+
 fn wrap_angle(a: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     let w = (a + PI).rem_euclid(TAU) - PI;
@@ -360,7 +387,12 @@ pub struct LitorApp {
     viewport_tex: Option<egui::TextureId>,
     thumbnails: Thumbnails,
 
-    catalog: Catalog,
+    /// Shared so that work moved off the UI thread — opening, importing,
+    /// the collision check — can read parts while the app goes on drawing.
+    /// Swapped whole when the library lands, never changed in place, so a
+    /// job still holding the old one keys its result to it and is dropped
+    /// (see `background.rs`).
+    catalog: Arc<Catalog>,
     workspace: Workspace,
     renderer: litor_render::Renderer,
     camera: OrbitCamera,
@@ -395,12 +427,17 @@ pub struct LitorApp {
     /// Where the pointer was last seen in the viewport, so a drag that ends
     /// off the edge still has a second corner.
     last_pointer: Option<egui::Pos2>,
-    /// Parts taken with Copy, and the point their offsets are measured from.
+    /// Parts taken with Copy, with the groups they hold whole. What a copy
+    /// carries and what it leaves is written down in `litor_build::clip`.
     ///
-    /// In-process only. Pasting between two Litor windows wants the same
-    /// shape written as text onto the system clipboard, which is why this
-    /// keeps whole instances rather than a diff.
-    clipboard: Vec<PartInstance>,
+    /// Pasted from here, in-process. The system clipboard gets the same
+    /// parts as LDraw text ([`Self::clip_text`]), for other tools and so that
+    /// Ctrl+V reaches Litor at all on Windows and Linux: egui-winit sends no
+    /// paste event for a clipboard holding neither text nor an image.
+    clipboard: litor_build::clip::Clip,
+    /// Text waiting to go onto the system clipboard, written at the next
+    /// frame that has a context to write it with.
+    clip_text: Option<String>,
     /// The gizmo handle under the cursor, if any.
     /// What was last written into `scene.camera`, so an edit made in the
     /// panel can be told apart from the orbit camera's own movement.
@@ -438,6 +475,9 @@ pub struct LitorApp {
     build_log: Vec<litor_build::revision::BuildLogRecord>,
     /// The part library being read on another thread, until it arrives.
     loading: Option<std::sync::mpsc::Receiver<Catalog>>,
+    /// Set while a library chosen in Preferences is read; see
+    /// `app/library_swap.rs`.
+    library_reload: Option<library_swap::Reload>,
     /// A session that did not end cleanly, offered once at startup.
     recovery: Option<Recovered>,
     photo_draft: ui::photo::Draft,
@@ -476,6 +516,15 @@ pub struct LitorApp {
     /// An import being previewed, its dialogs, and the open project's
     /// import record. See `import_flow.rs`.
     import_flow: import_flow::ImportFlow,
+    /// A project being opened, or one that would not open and the copies
+    /// on offer. See `open_flow.rs`.
+    open_flow: open_flow::OpenFlow,
+    /// The collision check and the pose comparison, when they run on a
+    /// worker. See `background.rs`.
+    background: background::Background,
+    /// The crash log the last session left, until the builder has seen the
+    /// notice about it. See `p1diag.rs`.
+    crash_log: Option<std::path::PathBuf>,
     /// What the open project's file held that the model could not, carried
     /// to every save, and what was off about it. See `file_notes.rs`.
     opened: file_notes::Opened,
@@ -705,11 +754,12 @@ impl LitorApp {
         let lefa = lefa::Lefa::new(settings.lefa.resolved_server());
         // The library chosen in Preferences, Files, if there is one.
         let ldraw = settings.files.ldraw_override();
+        let extra = settings.files.extra_parts();
         let (send, loading) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(ldraw.map_or_else(Catalog::with_default_ldraw, Catalog::with_ldraw));
+            let _ = send.send(crate::settings::Files::open_catalog(ldraw, &extra));
         });
-        let catalog = Catalog::new();
+        let catalog = Arc::new(Catalog::new());
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
@@ -747,7 +797,8 @@ impl LitorApp {
             selection: crate::selection::Selection::default(),
             marquee: None,
             last_pointer: None,
-            clipboard: Vec::new(),
+            clipboard: litor_build::clip::Clip::default(),
+            clip_text: None,
             camera_written: litor_photo::Camera::default(),
             reframe: None,
             shots: Vec::new(),
@@ -783,6 +834,9 @@ impl LitorApp {
             rig_edits: litor_build::rig::RigEdits::default(),
             missing_parts: Vec::new(),
             import_flow: import_flow::ImportFlow::default(),
+            open_flow: open_flow::OpenFlow::default(),
+            background: background::Background::default(),
+            crash_log: crate::logs::unseen_crash(),
             opened: file_notes::Opened::default(),
             posed: std::collections::HashMap::new(),
             document: None,
@@ -810,6 +864,7 @@ impl LitorApp {
             model_bounds: None,
             status: t("Reading the part library…").into(),
             loading: Some(loading),
+            library_reload: None,
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
             rig_at: u64::MAX,
@@ -862,7 +917,12 @@ impl LitorApp {
         let Some(rx) = &self.loading else { return false };
         let Ok(catalog) = rx.try_recv() else { return false };
         self.loading = None;
-        self.catalog = catalog;
+        // A library changed in Preferences, not the one read at launch.
+        if let Some(reload) = self.library_reload.take() {
+            self.install_reloaded(catalog, reload);
+            return false;
+        }
+        self.catalog = Arc::new(catalog);
         self.active_part = self.catalog.find("3001").unwrap_or(PartId(0));
         self.thumbnails.forget_all();
         // **The search cache is keyed by the question, and the catalogue is
@@ -878,11 +938,24 @@ impl LitorApp {
         true
     }
 
+    /// Swap in this catalog with parts a model brought added
+    /// (`Catalog::with_parts`). Every id the old one had means the same part
+    /// in it, so nothing open has to change; only the browser asks again,
+    /// since it now has more to offer.
+    fn adopt_larger_catalog(&mut self, catalog: Arc<Catalog>) {
+        self.catalog = catalog;
+        self.results_key = None;
+        self.refresh_results();
+    }
+
     // -- scene ---------------------------------------------------------------
 
     /// Load the sample model (see `litor_build::demo`).
     fn load_demo(&mut self) {
         let sample = litor_build::demo::sample(&self.catalog);
+        if let Some(catalog) = sample.catalog {
+            self.adopt_larger_catalog(Arc::new(catalog));
+        }
         self.workspace = sample.workspace;
         self.missing_parts = sample.missing;
         self.forget_import();
@@ -1027,7 +1100,7 @@ impl LitorApp {
     fn report(&mut self, result: Result<(), BuildError>, ok: &str) {
         self.status = match result {
             Ok(()) => ok.to_owned(),
-            Err(e) => tf("Blocked — {e}", &[("e", &e)]),
+            Err(e) => blocked(&e),
         };
     }
 
@@ -1514,7 +1587,7 @@ impl LitorApp {
     /// Take hold of a gizmo handle.
     fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray) {
         let Some(g) = self.gizmo() else { return };
-        let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis) else { return };
+        let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis, g.axes) else { return };
         let model = self.workspace.model();
         let from: Vec<_> = self
             .selection
@@ -1522,6 +1595,13 @@ impl LitorApp {
             .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
             .collect();
         if from.is_empty() {
+            return;
+        }
+        // Said once, on the grab, rather than on every frame of a drag that
+        // cannot move anything.
+        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
+        if let Err(e) = self.workspace.guard(&ids, true) {
+            self.status = blocked(&e);
             return;
         }
         self.gizmo_drag = Some(GizmoDrag {
@@ -1535,15 +1615,17 @@ impl LitorApp {
             from,
             applied: 0,
             about: if handle == Handle::Ring { self.connector_turn() } else { None },
+            axes: g.axes,
+            ring_axis: g.axis,
         });
     }
 
     /// Where the cursor is along the handle: LDU for an axis, radians for the
     /// ring.
-    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3, ring_axis: Vec3) -> Option<f32> {
+    fn gizmo_reading(&self, handle: Handle, ray: &pick::Ray, centre: Vec3, ring_axis: Vec3, axes: [Vec3; 3]) -> Option<f32> {
         match handle {
             Handle::Axis(index) => {
-                let axis = [Vec3::X, Vec3::Y, Vec3::Z][index];
+                let axis = axes[index];
                 // Drag in the plane that holds the axis and faces the camera
                 // most squarely. Looking straight down the axis there is no
                 // such plane, and the honest answer is to refuse the drag
@@ -1574,9 +1656,9 @@ impl LitorApp {
         let pivot = Vec3::new(drag.pivot.x as f32, drag.pivot.y as f32, drag.pivot.z as f32);
         let (pivot, ring_axis) = match drag.about {
             Some(about) => (about.at, about.axis),
-            None => (pivot, Vec3::Y),
+            None => (pivot, drag.ring_axis),
         };
-        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot, ring_axis) else { return };
+        let Some(now) = self.gizmo_reading(drag.handle, ray, pivot, ring_axis, drag.axes) else { return };
 
         let steps = match drag.handle {
             Handle::Axis(index) => {
@@ -1613,7 +1695,7 @@ impl LitorApp {
                     let at = drag.applied as f32 * about.unit();
                     self.connector_blocked(ids, Some(at));
                 }
-                _ => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                _ => self.status = blocked(&e),
             },
         }
     }
@@ -1633,19 +1715,17 @@ impl LitorApp {
                         let (across, up) = self.nudge_step();
                         let step = if index == 1 { up } else { across };
                         let step = if self.fine_drag { 1 } else { step };
-                        let mut d = Pos::new(0, 0, 0);
-                        match index {
-                            0 => d.x = steps * step,
-                            1 => d.y = steps * step,
-                            _ => d.z = steps * step,
-                        }
+                        // Along the arrow as the drag began: the world's, or
+                        // the part's own. A grid part's own axes are lattice
+                        // directions, so it stays on the grid either way.
+                        let d = drag.axes[index] * (steps * step) as f32;
+                        let whole = (d - d.round()).abs().max_element() < 1e-4;
                         match *was {
-                            litor_model::Placement::Grid { pos, orient } => {
-                                litor_model::Placement::Grid { pos: pos + d, orient }
+                            litor_model::Placement::Grid { pos, orient } if whole => {
+                                let d = d.round();
+                                litor_model::Placement::Grid { pos: pos + Pos::new(d.x as i32, d.y as i32, d.z as i32), orient }
                             }
-                            litor_model::Placement::Free(t) => litor_model::Placement::Free(
-                                t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)),
-                            ),
+                            other => litor_model::Placement::from_transform(other.transform().translated(d)),
                         }
                     }
                     Handle::Ring if drag.about.is_some() => {
@@ -1663,7 +1743,7 @@ impl LitorApp {
                         // back on the grid exactly; anything finer leaves it.
                         let angle = steps as f32 * self.tool_options.step.drag_radians();
                         let at = Vec3::new(pivot.x as f32, pivot.y as f32, pivot.z as f32);
-                        viewport_chrome::turned(*was, at, angle)
+                        litor_build::pivot::turned_about(*was, at, drag.ring_axis, angle)
                     }
                 };
                 (*id, to)
@@ -1712,24 +1792,27 @@ impl LitorApp {
         self.status = tf("{n} parts selected.", &[("n", &ids.len())]);
     }
 
-    /// Take a copy of the selection.
+    /// Take a copy of the selection, and put it on the system clipboard as
+    /// LDraw text.
     fn copy_selection(&mut self) {
-        let model = self.workspace.model();
-        self.clipboard = self.selection.iter().filter_map(|id| model.get(id).cloned()).collect();
+        self.clipboard = litor_build::clip::Clip::capture(self.workspace.model(), self.selection.iter());
+        if !self.clipboard.is_empty() {
+            self.clip_text = Some(self.clipboard.ldraw_text(&self.catalog));
+        }
         self.status = match self.clipboard.len() {
             0 => t("Nothing to copy.").into(),
             n => plural(n, "Copied {n} part.", "Copied {n} parts."),
         };
     }
 
-    /// Put a copy of `parts` into the model, shifted by `offset`, and select it.
+    /// Put a copy of `clip` into the model, shifted by `offset`, and select it.
     ///
     /// The step is the one being built in, not the one the originals came
     /// from: a roof copied out of step 2 and pasted while working in step 14
     /// belongs to step 14, and preserving the original would scatter one copy
     /// across the build order. The assembly in focus wins for the same reason.
-    fn paste_parts(&mut self, parts: &[PartInstance], offset: Pos) {
-        if parts.is_empty() {
+    fn paste_parts(&mut self, clip: &litor_build::clip::Clip, offset: Pos) {
+        if clip.is_empty() {
             self.status = t("Nothing to paste.").into();
             return;
         }
@@ -1738,35 +1821,14 @@ impl LitorApp {
             crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
         };
         let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
-        let made: Vec<PartInstance> = parts
-            .iter()
-            .map(|p| {
-                let placement = match p.placement {
-                    litor_model::Placement::Grid { pos, orient } => {
-                        litor_model::Placement::Grid { pos: pos + offset, orient }
-                    }
-                    litor_model::Placement::Free(t) => litor_model::Placement::Free(t.translated(
-                        Vec3::new(offset.x as f32, offset.y as f32, offset.z as f32),
-                    )),
-                };
-                PartInstance {
-                    placement,
-                    step,
-                    submodel,
-                    // Pasting something you cannot see is the same trap as
-                    // selecting something you cannot see.
-                    hidden: false,
-                    ..p.clone()
-                }
-            })
-            .collect();
-        match self.workspace.add_parts(&self.catalog, made) {
+        let at = litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel };
+        match self.workspace.paste(&self.catalog, clip, at) {
             Ok(ids) => {
                 self.selection.clear();
                 self.selection.extend(ids.iter().copied());
                 self.status = plural(ids.len(), "Pasted {n} part.", "Pasted {n} parts.");
             }
-            Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+            Err(e) => self.status = blocked(&e),
         }
     }
 
@@ -1782,21 +1844,27 @@ impl LitorApp {
         self.delete_selection();
     }
 
+    /// Write a copy's text onto the system clipboard. A frame late at most:
+    /// Copy is a command, and commands run where no context is to hand.
+    fn flush_clip_text(&mut self, ctx: &egui::Context) {
+        if let Some(text) = self.clip_text.take() {
+            ctx.copy_text(text);
+        }
+    }
+
     fn paste_clipboard(&mut self) {
-        let parts = std::mem::take(&mut self.clipboard);
+        let clip = std::mem::take(&mut self.clipboard);
         let offset = self.paste_offset();
-        self.paste_parts(&parts, offset);
-        self.clipboard = parts;
+        self.paste_parts(&clip, offset);
+        self.clipboard = clip;
     }
 
     fn duplicate_selection(&mut self) {
-        let model = self.workspace.model();
         // Deliberately not through the clipboard: clobbering what somebody
         // copied because they pressed Duplicate is a small betrayal.
-        let parts: Vec<PartInstance> =
-            self.selection.iter().filter_map(|id| model.get(id).cloned()).collect();
+        let clip = litor_build::clip::Clip::capture(self.workspace.model(), self.selection.iter());
         let offset = self.paste_offset();
-        self.paste_parts(&parts, offset);
+        self.paste_parts(&clip, offset);
     }
 
     fn hide_selection(&mut self) {
@@ -1826,9 +1894,46 @@ impl LitorApp {
         if ids.is_empty() {
             return;
         }
+        // A locked part stays, and stays selected, so it is plain what was
+        // left and why.
+        let locked = self.workspace.model().locked_among(ids.iter().copied());
         self.selection.clear();
+        self.selection.extend(locked.iter().copied());
         let n = self.workspace.remove_parts(&self.catalog, &ids);
-        self.status = plural(n, "Deleted {n} part.", "Deleted {n} parts.");
+        self.status = if locked.is_empty() {
+            plural(n, "Deleted {n} part.", "Deleted {n} parts.")
+        } else {
+            tf(
+                "Deleted {n} · {kept} locked, left as they are. Unlock them to delete them.",
+                &[("n", &n), ("kept", &locked.len())],
+            )
+        };
+    }
+
+    /// Lock the selection against editing, or unlock it when all of it is
+    /// locked already. One undo step either way; the selection stays, since
+    /// a locked part is still for looking at.
+    pub(super) fn toggle_lock_selection(&mut self) {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let model = self.workspace.model();
+        if !ids.is_empty() && model.locked_among(ids.iter().copied()).len() == ids.len() {
+            let n = self.workspace.set_parts_locked(&ids, false);
+            let still = self.workspace.model().locked_among(ids.iter().copied()).len();
+            self.status = if still > 0 && n == 0 {
+                t("Locked with its submodel. Unlock the submodel in Structure.").to_owned()
+            } else if still > 0 {
+                tf("Unlocked {n} · {still} stay locked with their submodel. Unlock it in Structure.", &[("n", &n), ("still", &still)])
+            } else {
+                plural(n, "Unlocked {n} part.", "Unlocked {n} parts.")
+            };
+        } else {
+            let n = self.workspace.set_parts_locked(&ids, true);
+            self.status = plural(
+                n,
+                "Locked {n} part. It can be selected and inspected, not edited.",
+                "Locked {n} parts. They can be selected and inspected, not edited.",
+            );
+        }
     }
 
 
@@ -1992,7 +2097,7 @@ impl LitorApp {
             let mut weight = 0.0;
             for inst in self.workspace.model().parts_through(index) {
                 parts += 1;
-                weight += litor_build::analyze::effective_weight_g(self.workspace.model(), &self.catalog, inst.part);
+                weight += litor_build::analyze::effective_weight_g(self.workspace.model(), &*self.catalog, inst.part);
             }
             self.step_totals = Some((key, (parts, weight)));
         }
@@ -2607,7 +2712,7 @@ impl LitorApp {
                             }
                         };
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = blocked(&e),
                 }
             }
             Tool::Paint | Tool::Delete => {
@@ -3128,7 +3233,7 @@ impl LitorApp {
                         self.focus_submodel(Some(copy));
                         self.status = t("Linked copy made — an edit to either is made to both.").into();
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = blocked(&e),
                 }
             }
             ui::build::SubmodelAction::Release => {
@@ -3269,7 +3374,7 @@ impl LitorApp {
                 self.analysis =
                     self.workspace.analyze_posed_with(&self.catalog, &view, &joined);
                 // Weight by body, from the same posed model.
-                self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &self.catalog);
+                self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &*self.catalog);
                 self.diag.timings.record("analysis", started.elapsed());
             }
 
@@ -3421,8 +3526,12 @@ impl LitorApp {
                         to[u] = a;
                         from[v] = b;
                         to[v] = b;
-                        lines.push(LineVertex::new(missing.at + from, c));
-                        lines.push(LineVertex::new(missing.at + to, c));
+                        // Turned as the part was, so the marker says which
+                        // way it went on as well as where.
+                        let [x, y, z] = missing.rotation.map(Vec3::from);
+                        let turn = |v: Vec3| x * v.x + y * v.y + z * v.z;
+                        lines.push(LineVertex::new(missing.at + turn(from), c));
+                        lines.push(LineVertex::new(missing.at + turn(to), c));
                     }
                 }
             }
@@ -3640,8 +3749,9 @@ impl LitorApp {
             _ => (Vec3::from(aabb.min) + Vec3::from(aabb.max)) * 0.5,
         };
         let reach = (Vec3::from(aabb.max) - Vec3::from(aabb.min)).max_element() * 0.5 + 26.0;
+        let axes = self.gizmo_axes();
         let axis = if self.tool == Tool::Rotate { self.turn_axis() } else { Vec3::Y };
-        Some(Gizmo { centre, reach, radius: reach * 0.72, axis })
+        Some(Gizmo { centre, reach, radius: reach * 0.72, axis, axes })
     }
 
     /// Which handle a ray is close enough to grab, if any.
@@ -3658,7 +3768,7 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let tolerance = 8.0 / self.camera.pixels_per_ldu(viewport_height).max(1e-6);
 
-        for (index, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        for (index, axis) in g.axes.into_iter().enumerate() {
             if shows.axes[index] && ray_to_segment(ray, g.centre, g.centre + axis * g.reach) < tolerance {
                 return Some(Handle::Axis(index));
             }
@@ -3681,7 +3791,7 @@ impl LitorApp {
     }
 
     fn gizmo_lines(&self) -> Vec<LineVertex> {
-        let Some(Gizmo { centre, reach, radius, axis: ring_axis }) = self.gizmo() else {
+        let Some(Gizmo { centre, reach, radius, axis: ring_axis, axes: frame }) = self.gizmo() else {
             return Vec::new();
         };
         // The handle under the cursor, or the one being dragged, brightens.
@@ -3697,9 +3807,9 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let mut lines = Vec::new();
         let axes = [
-            (Vec3::X, theme::line(theme::viewport::AXIS_X, 0.9)),
-            (Vec3::Y, theme::line(theme::viewport::AXIS_Y, 0.9)),
-            (Vec3::Z, theme::line(theme::viewport::AXIS_Z, 0.9)),
+            (frame[0], theme::line(theme::viewport::AXIS_X, 0.9)),
+            (frame[1], theme::line(theme::viewport::AXIS_Y, 0.9)),
+            (frame[2], theme::line(theme::viewport::AXIS_Z, 0.9)),
         ];
         for (index, (axis, color)) in axes.into_iter().enumerate() {
             if !shows.axes[index] {
@@ -3709,8 +3819,9 @@ impl LitorApp {
             let tip = centre + axis * reach;
             lines.push(LineVertex::new(centre, color));
             lines.push(LineVertex::new(tip, color));
-            // A two-line arrowhead, in the plane of the other two axes.
-            let side = if axis == Vec3::Y { Vec3::X } else { Vec3::Y };
+            // A two-line arrowhead, square to the arrow.
+            let side = if axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+            let side = (side - axis * axis.dot(side)).normalize_or(Vec3::X);
             for sign in [-1.0, 1.0] {
                 lines.push(LineVertex::new(tip, color));
                 lines.push(LineVertex::new(tip - axis * 7.0 + side * 4.0 * sign, color));
@@ -3804,8 +3915,9 @@ impl LitorApp {
         let json = self.document_json_named(&name);
         // Never `fs::write` over somebody's project: it truncates first, and a
         // crash inside that window takes the model with it. See
-        // [`crate::storage::write_atomic`].
-        self.status = match crate::storage::write_atomic(path, json.as_bytes()) {
+        // [`crate::storage::write_atomic`]; and keep the version it replaces,
+        // [`crate::storage::save_document`].
+        self.status = match crate::storage::save_document(path, json.as_bytes()) {
             Ok(()) => {
                 self.document = Some(path.to_path_buf());
                 self.saved_revision = self.workspace.revision() + self.side_revision;
@@ -3847,95 +3959,102 @@ impl LitorApp {
             return;
         }
 
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) => {
-                self.status = tf("Open failed — {e}", &[("e", &reasons::io(&e))]);
-                return;
-            }
-        };
-        self.load_json(&text, Some(path.to_path_buf()));
+        // Read and parsed on a worker; made the document when it lands. See
+        // `open_flow.rs`.
+        self.start_open(path);
     }
 
     /// Open a project from its JSON, however it was obtained — a file, or the
-    /// recovery snapshot.
-    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) {
+    /// recovery snapshot. On `Err` the status line has said why and nothing
+    /// open has changed.
+    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) -> Result<(), project::LoadError> {
         match project::from_json_full(
             text,
             |d| self.catalog.find(d),
             |p| self.catalog.size(p).extent(),
         ) {
             Ok(loaded) => {
-                let project::Loaded { mut model, name, poses, edits, scene, shots, instructions, lefa, carried, notes } =
-                    loaded;
-                let file = path
-                    .as_ref()
-                    .and_then(|p| p.file_name())
-                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
-                let noted = self.take_file_notes(&mut model, carried, &notes, file);
-                self.manuals = instructions;
-                self.lefa_link = lefa;
-                self.manual = instructions::ManualView::default();
-                self.workspace.load_model(&self.catalog, model);
-                self.undo_log.clear(&self.workspace);
-                self.rig_edits = edits;
-                // Hang the model from the part it was hung from last time.
-                self.held_part = self.rig_edits.root;
-                // A file from before version 8 has no scene, and the default
-                // is what it meant.
-                self.stage = scene
-                    .as_ref()
-                    .and_then(|v| v.get("stage").cloned())
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.references = scene
-                    .as_ref()
-                    .and_then(|v| v.get("references").cloned())
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.restore_import(scene.as_ref());
-                // The parts the file keeps that this library does not have,
-                // drawn where they stand as an import's would be.
-                let markers = self.carried_markers();
-                self.missing_parts.extend(markers);
-                self.reload_references();
-                let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
-                self.set_hdri(hdri);
-                self.scene = scene
-                    .and_then(|v| serde_json::from_value(v).ok())
-                    .unwrap_or_default();
-                self.camera.take_photo_camera(&self.scene.camera);
-                self.camera_written = self.scene.camera;
-                self.shots =
-                    shots.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-                self.selection.clear();
-                self.hover = None;
-                self.current_step = self.workspace.model().last_step();
-                self.step_name_for = None;
-                self.step_view = StepView::Whole;
-                self.active_submodel = None;
-                self.document = path;
-                self.rebuild_rig_quietly();
-                self.poses = poses;
-                self.frame_loaded();
-                self.mark_saved();
-                self.reload_log();
-                self.last_written = Some(self.workspace.model().clone());
-                self.begin_session();
-                let n = self.workspace.model().len();
-                self.status = if noted == 0 {
-                    tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &n)])
-                } else {
-                    tf(
-                        "Opened '{name}' ({n} parts) · {notes} — click the health line to see them.",
-                        &[("name", &name), ("n", &n), ("notes", &plural(noted, "{n} note", "{n} notes"))],
-                    )
-                };
-                let opened = self.document.clone();
-                self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
+                self.apply_loaded(loaded, path);
+                Ok(())
             }
-            Err(e) => self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]),
+            Err(e) => {
+                self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]);
+                Err(e)
+            }
         }
+    }
+
+    /// Make what a project file held the document: the half of
+    /// [`Self::load_json`] after the parsing, which an open run off the UI
+    /// thread (`open_flow.rs`) lands in once its worker has parsed the file.
+    fn apply_loaded(&mut self, loaded: project::Loaded, path: Option<std::path::PathBuf>) {
+        let project::Loaded { mut model, name, poses, edits, scene, shots, instructions, lefa, carried, notes } =
+            loaded;
+        let file = path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+        let noted = self.take_file_notes(&mut model, carried, &notes, file);
+        self.manuals = instructions;
+        self.lefa_link = lefa;
+        self.manual = instructions::ManualView::default();
+        self.workspace.load_model(&self.catalog, model);
+        self.undo_log.clear(&self.workspace);
+        self.rig_edits = edits;
+        // Hang the model from the part it was hung from last time.
+        self.held_part = self.rig_edits.root;
+        // A file from before version 8 has no scene, and the default
+        // is what it meant.
+        self.stage = scene
+            .as_ref()
+            .and_then(|v| v.get("stage").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.references = scene
+            .as_ref()
+            .and_then(|v| v.get("references").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.restore_import(scene.as_ref());
+        // The parts the file keeps that this library does not have,
+        // drawn where they stand as an import's would be.
+        let markers = self.carried_markers();
+        self.missing_parts.extend(markers);
+        self.reload_references();
+        let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
+        self.set_hdri(hdri);
+        self.scene = scene
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
+        self.camera.take_photo_camera(&self.scene.camera);
+        self.camera_written = self.scene.camera;
+        self.shots =
+            shots.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        self.selection.clear();
+        self.hover = None;
+        self.current_step = self.workspace.model().last_step();
+        self.step_name_for = None;
+        self.step_view = StepView::Whole;
+        self.active_submodel = None;
+        self.document = path;
+        self.rebuild_rig_quietly();
+        self.poses = poses;
+        self.frame_loaded();
+        self.mark_saved();
+        self.reload_log();
+        self.last_written = Some(self.workspace.model().clone());
+        self.begin_session();
+        let n = self.workspace.model().len();
+        self.status = if noted == 0 {
+            tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &n)])
+        } else {
+            tf(
+                "Opened '{name}' ({n} parts) · {notes} — click the health line to see them.",
+                &[("name", &name), ("n", &n), ("notes", &plural(noted, "{n} note", "{n} notes"))],
+            )
+        };
+        let opened = self.document.clone();
+        self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
     }
 }
 
@@ -4137,6 +4256,9 @@ impl LitorApp {
         }
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
+        self.poll_background(ui.ctx());
+        self.open_dialogs(ui.ctx());
+        self.crash_notice(ui.ctx());
         self.export_dialog(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
@@ -4174,8 +4296,12 @@ impl LitorApp {
         // Named commands, from wherever the keyboard is. A text box being
         // typed in keeps everything but the global ones.
         let typing = ui.ctx().egui_wants_keyboard_input();
+        // Locked connections hold their parts together for every move the
+        // workspace makes; it is told whenever the builder's set changes.
+        self.workspace.set_held_connections(&self.rig_edits.connections.locked);
         self.run_shortcuts(ui.ctx(), typing);
         self.run_clipboard_keys(ui.ctx(), typing);
+        self.flush_clip_text(ui.ctx());
         self.undo_log.sync(&self.workspace);
         self.palette_window(ui.ctx());
         if self.batch.is_some() {
@@ -4595,6 +4721,98 @@ mod tests {
     use super::*;
 
     #[test]
+    fn local_arrows_and_ring_follow_the_part_and_keep_it_on_the_grid() {
+        let Some(mut app) = super::p1photo::tests::app() else { return };
+        let brick = app.catalog.find("3001").expect("the library has the brick");
+        // On its side: turned a quarter about Z, so its own up is the world's
+        // X (one way or the other).
+        let side = Orientation::from_matrix([0, 1, 0, -1, 0, 0, 0, 0, 1]).expect("a lattice turn");
+        let id = app.workspace.add_part(&app.catalog, brick, 4, Pos::new(0, 0, 0), side, StepId::FIRST).expect("room");
+        app.selection.set_one(Some(id));
+        let was = app.workspace.model().get(id).expect("there").placement;
+        let drag = |app: &LitorApp, handle| GizmoDrag {
+            handle,
+            grab: 0.0,
+            pivot: Pos::new(0, 0, 0),
+            from: vec![(id, was)],
+            applied: 0,
+            about: None,
+            axes: app.gizmo_axes(),
+            ring_axis: app.turn_axis(),
+        };
+
+        app.tool = Tool::Move;
+        app.tool_options.space = litor_build::turn::Space::World;
+        assert_eq!(app.gizmo_axes(), [Vec3::X, Vec3::Y, Vec3::Z]);
+        app.tool_options.space = litor_build::turn::Space::Local;
+        let up = app.gizmo_axes()[1];
+        assert!((up.abs() - Vec3::X).length() < 1e-6, "the part's up is the world's X: {up}");
+        // One step along its own up: across the world, and still on the grid.
+        let moved = app.gizmo_placements(&drag(&app, Handle::Axis(1)), 1);
+        let (pos, orient) = moved[0].1.grid().expect("on the grid");
+        assert_eq!(orient, side);
+        assert_eq!((pos.y, pos.z), (0, 0));
+        assert_ne!(pos.x, 0);
+
+        // The ring about its own up: four quarter turns come home exactly.
+        app.tool = Tool::Rotate;
+        app.tool_options.turn_axis = viewport_chrome::TurnAxis::Y;
+        let turn = drag(&app, Handle::Ring);
+        assert!((turn.ring_axis.abs() - Vec3::X).length() < 1e-6);
+        let quarter = (std::f32::consts::FRAC_PI_2 / app.tool_options.step.drag_radians()).round() as i32;
+        assert_eq!(app.gizmo_placements(&turn, 4 * quarter)[0].1, was);
+        let once = app.gizmo_placements(&turn, quarter)[0].1;
+        assert_eq!(once.grid().map(|(p, _)| p), Some(Pos::new(0, 0, 0)), "turned in place");
+        assert_ne!(once, was);
+    }
+
+    #[test]
+    fn a_copy_goes_onto_the_system_clipboard_so_that_ctrl_v_reaches_the_paste() {
+        // egui-winit turns Ctrl+V into a paste event only when the system
+        // clipboard holds text or an image. A copy of parts writes LDraw text
+        // there, so the event comes; and any paste event outside a text field
+        // pastes the parts.
+        let Some(mut app) = super::p1photo::tests::app() else { return };
+        app.home_open = false;
+        app.tab = Tab::Build;
+        // A 1 x 1, so the copy one stud across lands beside it, not in it.
+        let brick = app.catalog.find("3005").expect("the library has the brick");
+        let id = app
+            .workspace
+            .add_part(&app.catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+            .expect("room");
+        app.selection.set_one(Some(id));
+        app.run(command::Command::Copy);
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.flush_clip_text(ui.ctx()));
+        out.textures_delta.clear();
+        let written: Vec<String> = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(written.len(), 1);
+        assert!(written[0].lines().any(|l| l.starts_with("1 4 ") && l.ends_with("3005.dat")), "{}", written[0]);
+
+        let before = app.workspace.model().len();
+        let paste = egui::RawInput { events: vec![egui::Event::Paste(written[0].clone())], ..Default::default() };
+        ctx.run_ui(paste, |ui| app.run_clipboard_keys(ui.ctx(), false)).textures_delta.clear();
+        assert_eq!(app.workspace.model().len(), before + 1, "pasted");
+        let pasted = app.selection.primary().expect("the copy is selected");
+        assert_ne!(pasted, id, "under a new id");
+
+        // In a text field the paste is the field's.
+        let paste = egui::RawInput { events: vec![egui::Event::Paste("x".into())], ..Default::default() };
+        ctx.run_ui(paste, |ui| app.run_clipboard_keys(ui.ctx(), true)).textures_delta.clear();
+        assert_eq!(app.workspace.model().len(), before + 1);
+    }
+
+    #[test]
     fn weight_switches_to_kilograms() {
         assert_eq!(format_weight(842.0), "842.0 g");
         assert_eq!(format_weight(1240.0), "1.24 kg");
@@ -4826,6 +5044,8 @@ mod tests {
         ("app/onboarding.rs", include_str!("app/onboarding.rs")),
         ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
         ("app/import_flow.rs", include_str!("app/import_flow.rs")),
+        ("app/open_flow.rs", include_str!("app/open_flow.rs")),
+        ("app/background.rs", include_str!("app/background.rs")),
         ("ui/dialogs.rs", include_str!("ui/dialogs.rs")),
         ("ui/history.rs", include_str!("ui/history.rs")),
         ("ui/export.rs", include_str!("ui/export.rs")),

@@ -968,7 +968,7 @@ fn today() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #[test]
     fn the_saved_model_hash_is_fnv_and_the_same_every_build() {
         // The published FNV-1a test vectors: a digest saved today must read
@@ -999,7 +999,7 @@ mod tests {
 
     /// The app over a device with no surface, with the real part library
     /// read in — or `None` where there is no GPU or no library.
-    fn app() -> Option<LitorApp> {
+    pub(in crate::app) fn app() -> Option<LitorApp> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;

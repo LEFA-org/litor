@@ -142,9 +142,70 @@ impl References {
     }
 }
 
+/// The largest picture file this opens, and the most pixels it decodes.
+/// A reference or a backdrop is drawn at most 2048 across, so nothing near
+/// these is needed; an image file that says it is a hundred thousand pixels
+/// square would take tens of gigabytes to decode, and is refused before any
+/// of it is.
+pub const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+
+/// Decode an image file a builder chose, within [`MAX_IMAGE_BYTES`] and
+/// [`MAX_IMAGE_PIXELS`]. The error is a sentence for the status line.
+pub fn decode_image(path: &std::path::Path) -> Result<image::DynamicImage, String> {
+    use crate::i18n::tf;
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > MAX_IMAGE_BYTES {
+        return Err(tf("the file is over {mb} MB, more than an image here needs", &[("mb", &(MAX_IMAGE_BYTES >> 20))]));
+    }
+    let open = || image::ImageReader::open(path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string());
+    // The header first: its size is known before a pixel is decoded.
+    let (w, h) = open()?.into_dimensions().map_err(|e| e.to_string())?;
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(tf(
+            "it is {w} × {h} pixels; Litor opens images of up to {mp} million pixels",
+            &[("w", &w), ("h", &h), ("mp", &(MAX_IMAGE_PIXELS >> 20))],
+        ));
+    }
+    // And the decoder held to it too, in case the header and the data disagree.
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 16);
+    reader.limits(limits);
+    reader.decode().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A PNG of this size, as a file — a header only needs to be read, so
+    /// it is written by the encoder with nothing in it but black.
+    fn png(tag: &str, w: u32, h: u32) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("litor-image-{tag}-{}.png", std::process::id()));
+        image::RgbaImage::new(w, h).save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn an_image_within_the_limits_decodes() {
+        let path = png("small", 64, 32);
+        let image = decode_image(&path).expect("decodes");
+        assert_eq!((image.width(), image.height()), (64, 32));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn an_image_past_the_pixel_limit_is_refused_from_its_header() {
+        // Twelve thousand square: 144 million pixels, past the limit, in a
+        // file of a few hundred kilobytes once compressed.
+        let path = png("huge", 12_000, 12_000);
+        let error = decode_image(&path).expect_err("too many pixels");
+        assert!(error.contains("12000 × 12000"), "{error}");
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn a_front_image_stands_upright_at_its_width() {

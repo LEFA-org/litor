@@ -108,6 +108,7 @@ impl PartDef {
 }
 
 /// What a catalog entry knows before anything is loaded.
+#[derive(Clone)]
 struct Entry {
     designation: String,
     description: String,
@@ -116,6 +117,14 @@ struct Entry {
     declared: Option<(GridSize, bool)>,
     /// Present in procedural mode, where there is no library to read.
     builtin: Option<PartDef>,
+    /// What else finds the part: its `!KEYWORDS` and the numbers of the
+    /// aliases that point at it, already in [`normalise`]d form.
+    keywords: Vec<String>,
+    aliases: Vec<String>,
+    /// A part a model may use and the browser does not offer: an obsolete
+    /// `~` number, a flexible hose's segment, a pre-coloured shortcut. See
+    /// `litor_ldraw::ScannedPart::is_listable`.
+    hidden: bool,
 }
 
 #[derive(Clone)]
@@ -133,8 +142,10 @@ struct Resolved {
 
 pub struct Catalog {
     entries: Vec<Entry>,
+    /// How many entries the browser offers: all but the hidden ones.
+    listed: usize,
     /// Which colours each part was made in, when the catalogue dump is there.
-    availability: Option<availability::Availability>,
+    availability: Option<Arc<availability::Availability>>,
     /// The category table, sorted by name. Entries hold indices into it.
     categories: Vec<CategoryInfo>,
     resolved: Mutex<HashMap<u16, Resolved>>,
@@ -147,6 +158,13 @@ pub struct Catalog {
 /// Intern a list of category names, returning the table and each part's index.
 /// Where a part goes when nothing classifies it.
 const UNSORTED: &str = "Unsorted";
+
+/// The category of that name, or Unsorted, or else the first: for a part
+/// that is not counted in any, but has to be in one.
+fn category_for(table: &[CategoryInfo], name: &str) -> CategoryId {
+    let at = table.iter().position(|c| c.name == name).or_else(|| table.iter().position(|c| c.name == UNSORTED));
+    CategoryId(at.unwrap_or(0) as u16)
+}
 
 fn intern_categories(names: &[String]) -> (Vec<CategoryInfo>, Vec<CategoryId>) {
     let mut sorted: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -192,7 +210,7 @@ impl Catalog {
             .collect();
         let (categories, ids) = intern_categories(&names);
 
-        let entries = parts
+        let entries: Vec<Entry> = parts
             .into_iter()
             .zip(ids)
             .map(|((mut def, _), category)| {
@@ -203,11 +221,15 @@ impl Catalog {
                     category,
                     declared: Some((def.size, def.has_top_studs)),
                     builtin: Some(def),
+                    keywords: Vec::new(),
+                    aliases: Vec::new(),
+                    hidden: false,
                 }
             })
             .collect();
 
         Self {
+            listed: entries.len(),
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
@@ -222,11 +244,31 @@ impl Catalog {
     ///
     /// Falls back to [`Catalog::new`] when the directory is not a library.
     pub fn with_ldraw(root: impl AsRef<std::path::Path>) -> Self {
-        let Ok(library) = litor_ldraw::Library::open_with(root, &extra_ldraw_paths()) else {
+        Self::with_ldraw_and(root, &[])
+    }
+
+    /// The same, with further part folders after [`extra_ldraw_paths`] — a
+    /// folder of unofficial parts the builder keeps, say. Each is a library
+    /// in shape (a `parts/` folder in it) and, like every extra, only adds
+    /// numbers the library lacks.
+    pub fn with_ldraw_and(root: impl AsRef<std::path::Path>, more: &[std::path::PathBuf]) -> Self {
+        let mut extras = extra_ldraw_paths();
+        extras.extend(more.iter().filter(|p| !extras.contains(p)).cloned().collect::<Vec<_>>());
+        let Ok(library) = litor_ldraw::Library::open_with(root, &extras) else {
             return Self::new();
         };
 
-        let scanned = library.scan_parts();
+        // Every part, listable or not. The browser offers the listable ones;
+        // the rest are here so that a model naming one finds it — an obsolete
+        // number is still the part an older model was built with. Aliases are
+        // not: they are stubs pointing at the part they mean, and the importer
+        // follows them there (`find_redirecting`).
+        let (listed, unlisted): (Vec<_>, Vec<_>) = library
+            .scan_all_parts()
+            .into_iter()
+            .filter(|p| !p.description.starts_with('=') && !p.kind.as_deref().is_some_and(|k| k.contains("Alias")))
+            .partition(litor_ldraw::ScannedPart::is_listable);
+        let scanned = listed;
 
         // The official library defines the taxonomy; an extra library joins it
         // rather than extending it.
@@ -258,7 +300,7 @@ impl Catalog {
             .collect();
         let (categories, ids) = intern_categories(&names);
 
-        let entries = scanned
+        let mut entries: Vec<Entry> = scanned
             .into_iter()
             .zip(ids)
             .map(|(part, category)| Entry {
@@ -267,8 +309,31 @@ impl Catalog {
                 declared: parse_footprint(&part.description),
                 description: part.description,
                 builtin: None,
+                keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
+                hidden: false,
             })
             .collect();
+        // After every listed part, so a listed part's id does not depend on
+        // what is unlisted; in a category that exists, uncounted, since the
+        // browser's counts are of what it shows.
+        for part in unlisted {
+            if entries.len() >= usize::from(u16::MAX) {
+                break;
+            }
+            let category = category_for(&categories, part.category_or_inferred());
+            entries.push(Entry {
+                designation: part.file.trim_end_matches(".dat").to_owned(),
+                category,
+                declared: parse_footprint(&part.description),
+                builtin: None,
+                hidden: true,
+                // Not searched, but kept the same way as a listed part's.
+                keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
+                description: part.description,
+            });
+        }
 
         // A library without a readable LDConfig.ldr keeps the short built-in
         // list rather than showing an empty picker.
@@ -284,9 +349,11 @@ impl Catalog {
         // `availability`. Without it every colour stays on offer, which is
         // what this editor did before the dump existed.
         let availability = default_rebrickable_path()
-            .and_then(|dir| availability::Availability::load(&dir, &table));
+            .and_then(|dir| availability::Availability::load(&dir, &table))
+            .map(Arc::new);
 
         Self {
+            listed: entries.iter().filter(|e| !e.hidden).count(),
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
@@ -295,6 +362,77 @@ impl Catalog {
             palette,
             availability,
         }
+    }
+
+    /// This catalog with the parts a model carries added to the end: a
+    /// Studio archive's `CustomParts`, or a parts folder beside the file.
+    /// `files` are paths as such a folder lays them out, with their text;
+    /// see [`litor_ldraw::Library::with_files`].
+    ///
+    /// **Every part already here keeps its id**, which is what makes the
+    /// result safe to swap in under an open model: the new parts only come
+    /// after the old ones. A file naming a part the library already has
+    /// changes nothing — the library's part is the one used — and so does
+    /// anything but a part file.
+    ///
+    /// `None` when there is nothing to add to: the procedural catalog has no
+    /// library to resolve a part file's references against. Otherwise the
+    /// catalog and the designations it gained, which may be none.
+    pub fn with_parts(&self, files: &[(String, String)]) -> Option<(Self, Vec<String>)> {
+        let library = self.library.as_ref()?;
+        let (library, scanned) = library.with_files(files);
+
+        let mut entries = self.entries.clone();
+        let mut categories = self.categories.clone();
+        let mut added = Vec::new();
+        for part in scanned {
+            let designation = part.file.trim_end_matches(".dat").to_owned();
+            // A number the catalog already lists is already a part here.
+            if entries.len() >= usize::from(u16::MAX) || self.find(&designation).is_some() {
+                continue;
+            }
+            // Into a category that is already there, or Unsorted: the table is
+            // sorted, and a new name anywhere but the end would renumber it.
+            let wanted = part.category_or_inferred();
+            let at = match categories.iter().position(|c| c.name == wanted) {
+                Some(at) => at,
+                None => match categories.iter().position(|c| c.name == UNSORTED) {
+                    Some(at) => at,
+                    None => {
+                        categories.push(CategoryInfo { name: UNSORTED.to_owned(), parts: 0 });
+                        categories.len() - 1
+                    }
+                },
+            };
+            let hidden = !part.is_listable();
+            if !hidden {
+                categories[at].parts += 1;
+            }
+            entries.push(Entry {
+                designation: designation.clone(),
+                category: CategoryId(at as u16),
+                declared: parse_footprint(&part.description),
+                builtin: None,
+                hidden,
+                keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
+                description: part.description,
+            });
+            added.push(designation);
+        }
+
+        let resolved = self.resolved.lock().expect("catalog not poisoned").clone();
+        let catalog = Self {
+            listed: entries.iter().filter(|e| !e.hidden).count(),
+            entries,
+            categories,
+            resolved: Mutex::new(resolved),
+            library: Some(library),
+            colors: self.colors.clone(),
+            palette: self.palette.clone(),
+            availability: self.availability.clone(),
+        };
+        Some((catalog, added))
     }
 
     /// Open against whatever library [`default_ldraw_path`] finds.
@@ -322,8 +460,10 @@ impl Catalog {
         SHARED.get_or_init(Self::with_default_ldraw)
     }
 
+    /// How many parts the catalog offers. Parts kept only for the models
+    /// that use them (see `Entry::hidden`) are not counted.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.listed
     }
 
     pub fn is_empty(&self) -> bool {
@@ -375,6 +515,7 @@ impl Catalog {
         self.entries
             .iter()
             .enumerate()
+            .filter(|(_, e)| !e.hidden)
             .map(|(i, e)| (PartId(i as u16), e.designation.as_str(), e.description.as_str()))
     }
 
@@ -394,12 +535,29 @@ impl Catalog {
         category: Option<CategoryId>,
         limit: usize,
     ) -> (Vec<PartId>, usize) {
-        let needle = query.trim().to_lowercase();
+        let needle = Query::new(query);
+        // Category names are searched too, and there are ninety of them
+        // against twenty thousand parts: normalised once, not per part.
+        let categories: Vec<String> = self.categories.iter().map(|c| normalise(&c.name)).collect();
         let mut ranked: Vec<(u8, u8, usize, &str, PartId)> = self
-            .browse()
-            .filter(|(id, _, _)| category.is_none_or(|c| c == self.category(*id)))
-            .filter_map(|(id, designation, description)| {
-                rank_match(&needle, designation, description).map(|rank| {
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (PartId(i as u16), e))
+            // A part the browser does not offer is not found by searching for
+            // it either, by any of its names.
+            .filter(|(_, e)| !e.hidden)
+            .filter(|(id, _)| category.is_none_or(|c| c == self.category(*id)))
+            .filter_map(|(id, e)| {
+                let (designation, description) = (e.designation.as_str(), e.description.as_str());
+                let hay = Haystack {
+                    designation,
+                    description,
+                    keywords: &e.keywords,
+                    aliases: &e.aliases,
+                    category: categories.get(e.category.0 as usize).map_or("", String::as_str),
+                };
+                rank_part(&needle, &hay).map(|rank| {
                     // **Certified first, before anything about the words.**
                     // A part no official library has usually has no
                     // description either, so it is the shortest text there
@@ -949,21 +1107,133 @@ fn builtin_parts() -> Vec<(PartDef, &'static str)> {
 /// alone decides — which surfaces the plain parts rather than whatever happens
 /// to sort first by part number.
 pub fn rank_match(needle: &str, designation: &str, description: &str) -> Option<u8> {
-    if needle.is_empty() {
+    let hay = Haystack { designation, description, keywords: &[], aliases: &[], category: "" };
+    rank_part(&Query::new(needle), &hay)
+}
+
+/// A search as typed, read once for every part it is held against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    /// Trimmed and lower-case: what a part number is compared with.
+    raw: String,
+    /// [`normalise`]d: what a description is compared with.
+    text: String,
+    /// The words of `text`, a run of dimensions kept as one phrase — "2 x 4"
+    /// — so that "2x4 brick" finds "Brick 2 x 4" in either order without
+    /// "2" and "4" matching anywhere on their own.
+    phrases: Vec<String>,
+}
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let raw = query.trim().to_lowercase();
+        let text = normalise(&raw);
+        let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let mut phrases: Vec<String> = Vec::new();
+        for word in text.split(' ').filter(|w| !w.is_empty()) {
+            if let Some(last) = phrases.last_mut()
+                && ((word == "x" && last.ends_with(|c: char| c.is_ascii_digit() || c == '.'))
+                    || (numeric(word) && last.ends_with(" x")))
+            {
+                last.push(' ');
+                last.push_str(word);
+                continue;
+            }
+            phrases.push(word.to_owned());
+        }
+        Self { raw, text, phrases }
+    }
+}
+
+/// Everything about one part a search can find it by.
+pub struct Haystack<'a> {
+    pub designation: &'a str,
+    pub description: &'a str,
+    /// Its `!KEYWORDS`, [`normalise`]d.
+    pub keywords: &'a [String],
+    /// The numbers its aliases go by, lower-case.
+    pub aliases: &'a [String],
+    /// Its category's name, [`normalise`]d.
+    pub category: &'a str,
+}
+
+/// How well a part matches a search, lower being better; `None` is no match.
+///
+/// The ranking is the one [`rank_match`] always had — the exact part number,
+/// then a prefix, then anywhere inside — compared on [`normalise`]d text, so
+/// "2x4", "2 x 4" and the library's own "2 x  4" are one search. Below those
+/// comes rank 3: every word of the search found *somewhere* the part is
+/// known by — its description in any order, its keywords, its category, the
+/// numbers its aliases go by. An alias number typed exactly ranks with a
+/// prefix: it is the part, under a name the library keeps for it.
+pub fn rank_part(query: &Query, part: &Haystack<'_>) -> Option<u8> {
+    if query.raw.is_empty() {
         return Some(2);
     }
-    let description = description.to_lowercase();
-    let designation = designation.to_lowercase();
+    let designation = part.designation.to_lowercase();
+    let description = normalise(part.description);
+    let (raw, text) = (query.raw.as_str(), query.text.as_str());
 
-    if designation == needle {
-        Some(0)
-    } else if description.starts_with(needle) || designation.starts_with(needle) {
-        Some(1)
-    } else if description.contains(needle) || designation.contains(needle) {
-        Some(2)
-    } else {
-        None
+    if designation == raw {
+        return Some(0);
     }
+    if part.aliases.iter().any(|a| a == raw)
+        || description.starts_with(text)
+        || designation.starts_with(raw)
+    {
+        return Some(1);
+    }
+    if description.contains(text) || designation.contains(raw) {
+        return Some(2);
+    }
+    let found = |phrase: &str| {
+        description.contains(phrase)
+            || designation.contains(phrase)
+            || part.category.contains(phrase)
+            || part.keywords.iter().any(|k| k.contains(phrase))
+            || part.aliases.iter().any(|a| a.contains(phrase))
+    };
+    query.phrases.iter().all(|p| found(p)).then_some(3)
+}
+
+/// Text as a search compares it: lower-case, single-spaced, and a run of
+/// dimensions spelled one way. "Brick  2 x  4", "brick 2x4" and "BRICK 2 X 4"
+/// all come out "brick 2 x 4"; "1x2x3" is "1 x 2 x 3". A word with letters
+/// other than the `x` in it is left alone, so a part number such as
+/// "3626bpx1" is not taken apart.
+pub fn normalise(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.to_lowercase().split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let dims = word.contains('x')
+            && word.chars().any(|c| c.is_ascii_digit())
+            && word.chars().all(|c| c.is_ascii_digit() || c == '.' || c == 'x');
+        if !dims {
+            out.push_str(word);
+            continue;
+        }
+        // "2x4" → "2 x 4", and a half-typed "2x" → "2 x", which is what a
+        // prefix of "2 x 4" looks like.
+        let mut first = true;
+        for piece in word.split('x') {
+            if !first {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push('x');
+            }
+            if !piece.is_empty() {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push_str(piece);
+            }
+            first = false;
+        }
+    }
+    out
 }
 
 /// Nominal stud pitch, re-exported so downstream crates need not import
@@ -1317,6 +1587,59 @@ mod tests {
     }
 
     #[test]
+    fn dimensions_are_one_search_however_they_are_spaced() {
+        assert_eq!(normalise("Brick  2 x  4"), "brick 2 x 4");
+        assert_eq!(normalise("brick 2x4"), "brick 2 x 4");
+        assert_eq!(normalise("BRICK 2 X 4"), "brick 2 x 4");
+        assert_eq!(normalise("1x2x3"), "1 x 2 x 3");
+        assert_eq!(normalise("2.5x3"), "2.5 x 3");
+        // Half typed, it is still a prefix of the whole.
+        assert_eq!(normalise("brick 2x"), "brick 2 x");
+        // A part number is not dimensions.
+        assert_eq!(normalise("3626bpx1"), "3626bpx1");
+
+        // The library writes double spaces; the search does not care.
+        for typed in ["2x4", "2 x 4", "2X4", "brick 2x4"] {
+            assert!(rank_match(typed, "3001", "Brick  2 x  4").is_some(), "{typed}");
+        }
+        assert_eq!(rank_match("1x2x3", "3245c", "Brick  1 x  2 x  3"), Some(2));
+        assert_eq!(rank_match("brick 1x2x3", "3245c", "Brick  1 x  2 x  3"), Some(1));
+    }
+
+    #[test]
+    fn words_in_any_order_rank_below_the_words_as_written() {
+        let written = rank_match("brick 2x4", "3001", "Brick 2 x 4");
+        let reordered = rank_match("2x4 brick", "3001", "Brick 2 x 4");
+        assert_eq!(written, Some(1));
+        assert_eq!(reordered, Some(3));
+        // A dimension run is one phrase: "2" and "4" alone do not make it.
+        assert_eq!(rank_match("2x4 brick", "3002", "Brick 2 x 3 with 4 Studs"), None);
+    }
+
+    #[test]
+    fn keywords_aliases_and_categories_find_a_part_below_its_own_words() {
+        let keywords = vec![normalise("BrickLink 3062"), normalise("Round")];
+        let aliases = vec!["3062a".to_owned()];
+        let hay = |category| Haystack {
+            designation: "3062b",
+            description: "Brick 1 x 1 Round with Hollow Stud",
+            keywords: &keywords,
+            aliases: &aliases,
+            category,
+        };
+        let q = |s: &str| Query::new(s);
+        // Its own number still wins outright.
+        assert_eq!(rank_part(&q("3062b"), &hay("brick")), Some(0));
+        // An alias's number, exactly, is as good as a prefix.
+        assert_eq!(rank_part(&q("3062a"), &hay("brick")), Some(1));
+        // A keyword finds it, below anything its description says.
+        assert_eq!(rank_part(&q("bricklink"), &hay("brick")), Some(3));
+        // So does its category, when the description does not name it.
+        assert_eq!(rank_part(&q("minifig hollow"), &hay("minifig accessory")), Some(3));
+        assert_eq!(rank_part(&q("technic"), &hay("brick")), None);
+    }
+
+    #[test]
     fn an_empty_query_matches_everything_equally() {
         assert_eq!(rank_match("", "3001", "Brick 2 x 4"), Some(2));
         assert_eq!(rank_match("", "11477dy8", "Slope Brick Curved with Sticker"), Some(2));
@@ -1341,6 +1664,31 @@ mod tests {
     }
 
     #[test]
+    fn a_library_search_finds_parts_by_spacing_keyword_and_alias() {
+        let Some(c) = ldraw_catalog() else { return };
+        let first = |q: &str| c.search(q, None, 5).0.first().map(|id| c.designation(*id).to_owned());
+        // The exact number still comes first.
+        assert_eq!(first("3001").as_deref(), Some("3001"));
+        // "2x4" is the library's "2 x  4".
+        let (hits, _) = c.search("brick 2x4", None, 5);
+        assert!(hits.iter().any(|id| c.designation(*id) == "3001"), "{:?}", hits.iter().map(|i| c.designation(*i)).collect::<Vec<_>>());
+        // 11153 is an alias of the curved slope 61678, which is not listed
+        // under its own number.
+        assert_eq!(first("11153").as_deref(), Some("61678"));
+        // An alias is no entry of its own (a model naming it is followed to
+        // the part), and nothing hidden — an obsolete `~` part, or one an
+        // alias points at — is offered by a search, by any of its names.
+        assert!(c.find("11153").is_none());
+        for q in ["11153", "bricklink", "set 6260", "brick 2x4", "obsolete"] {
+            let (hits, _) = c.search(q, None, usize::MAX);
+            assert!(hits.iter().all(|id| !c.entries[id.0 as usize].hidden), "{q}");
+        }
+        // A BrickLink number in `!KEYWORDS`.
+        let (hits, _) = c.search("bricklink 3062", None, 20);
+        assert!(hits.iter().any(|id| c.designation(*id).starts_with("3062")));
+    }
+
+    #[test]
     fn a_library_search_puts_plain_parts_above_sticker_variants() {
         let Some(c) = ldraw_catalog() else { return };
         let (hits, total) = c.search("brick", None, 20);
@@ -1359,6 +1707,50 @@ mod tests {
             hits.iter().any(|id| c.description(*id).starts_with("Brick ")),
             "a plain brick should be near the top"
         );
+    }
+
+    #[test]
+    fn an_obsolete_part_is_found_for_a_model_and_not_offered_in_the_browser() {
+        // `~` parts are not ones to build with today, and the browser leaves
+        // them out. A model built before they were made obsolete names them
+        // anyway, and so does a flexible hose, which is made of segments.
+        let Some(c) = ldraw_catalog() else { return };
+        for designation in ["3660a", "6190", "754"] {
+            let id = c.find(designation).unwrap_or_else(|| panic!("{designation} is in the library"));
+            assert!(c.description(id).starts_with('~'), "{designation}");
+            assert!(c.browse().all(|(b, ..)| b != id), "{designation} is not offered");
+            assert!(!c.mesh(id).indices.is_empty(), "{designation} has its shape");
+        }
+        // And `3660`, moved to `3660a`, now lands on it.
+        assert_eq!(c.find_redirecting("3660"), c.find("3660a"));
+        let obsolete = c.find("6190");
+        assert!(!c.search("6190", None, 100).0.iter().any(|id| Some(*id) == obsolete), "nor does a search");
+    }
+
+    #[test]
+    fn parts_a_model_brings_join_the_catalog_and_nothing_moves() {
+        let Some(c) = ldraw_catalog() else { return };
+        let brick = c.find("3001").unwrap();
+        let files = vec![
+            ("parts/mypart.dat".to_owned(), "0 Brick 1 x 1 Mine\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s/mypart s01.dat\n".to_owned()),
+            ("parts/s/mypart s01.dat".to_owned(), "0 ~Mine Sub\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 3005.dat\n".to_owned()),
+            // The library's own number keeps the library's part.
+            ("parts/3001.dat".to_owned(), "0 Not a brick\n".to_owned()),
+            ("parts/textures/x.png".to_owned(), String::new()),
+        ];
+        let (more, added) = c.with_parts(&files).expect("a library to add to");
+        assert_eq!(added, vec!["mypart".to_owned()], "a part, not its subpart");
+        assert_eq!(more.find("3001"), Some(brick), "every id stays what it was");
+        assert_eq!(more.description(brick), c.description(brick));
+        let mine = more.find("mypart").unwrap();
+        assert!(mine.0 as usize >= c.entries.len(), "after everything that was there");
+        assert!(more.is_unofficial(mine));
+        assert_eq!(more.len(), c.len() + 1);
+        // Its geometry is the 1 x 1 brick it is made of, through its subpart.
+        let xs: Vec<f32> = more.mesh(mine).vertices.iter().map(|v| v.position[0]).collect();
+        let width = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
+        assert!((width - 20.0).abs() < 0.5, "{width}");
+        assert!(c.find("mypart").is_none(), "the catalog it came from is unchanged");
     }
 
     #[test]

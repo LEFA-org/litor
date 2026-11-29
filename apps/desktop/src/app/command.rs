@@ -213,6 +213,8 @@ pub enum Command {
     Ungroup,
     Hide,
     Isolate,
+    /// Lock the selection against editing, or unlock it.
+    Lock,
     ShowAll,
     FrameModel,
     /// Mirror a copy of the selection across a plane through its centre.
@@ -275,7 +277,7 @@ impl Command {
         out.extend(SelectBy::SIMPLE.into_iter().map(Self::Select));
         out.push(Self::SelectThroughStep);
         out.extend([Self::Group, Self::Ungroup]);
-        out.extend([Self::Hide, Self::Isolate, Self::ShowAll, Self::FrameModel]);
+        out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameModel]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.push(Self::Replace);
@@ -327,6 +329,7 @@ impl Command {
             Self::Ungroup => t("Ungroup").into(),
             Self::Hide => t("Hide selection").into(),
             Self::Isolate => t("Isolate selection").into(),
+            Self::Lock => t("Lock or unlock selection").into(),
             Self::ShowAll => t("Show all").into(),
             Self::FrameModel => t("Frame model").into(),
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
@@ -503,6 +506,7 @@ impl Command {
             Self::Ungroup => "ungroup",
             Self::Hide => "hide",
             Self::Isolate => "isolate",
+            Self::Lock => "lock",
             Self::ShowAll => "show_all",
             Self::FrameModel => "frame_model",
             Self::MirrorCopy(Axis::X) => "mirror_copy.x",
@@ -601,6 +605,7 @@ impl LitorApp {
                     | Command::Delete
                     | Command::Hide
                     | Command::Isolate
+                    | Command::Lock
                     | Command::Group
                     | Command::Ungroup
                     | Command::MirrorCopy(_)
@@ -615,7 +620,7 @@ impl LitorApp {
             Command::Redo => ok(self.undo_log.can_redo(&self.workspace), "Nothing to redo"),
             Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => ok(any, SELECT_FIRST),
             Command::Paste => ok(!self.clipboard.is_empty(), "Copy or cut some parts first"),
-            Command::Hide | Command::Isolate | Command::Deselect => ok(any, SELECT_FIRST),
+            Command::Hide | Command::Isolate | Command::Lock | Command::Deselect => ok(any, SELECT_FIRST),
             Command::Group => ok(any, SELECT_FIRST),
             Command::Ungroup => {
                 if !any {
@@ -677,6 +682,7 @@ impl LitorApp {
             Command::Ungroup => self.ungroup_selection(),
             Command::Hide => self.hide_selection(),
             Command::Isolate => self.isolate_selection(),
+            Command::Lock => self.toggle_lock_selection(),
             Command::ShowAll => {
                 let n = self.workspace.show_all();
                 self.status = crate::i18n::plural(n, "Showing {n} part again.", "Showing {n} parts again.");
@@ -729,8 +735,15 @@ impl LitorApp {
                 *on = !*on;
                 if *on {
                     self.refresh_inspection();
-                    let n = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
-                    self.status = crate::i18n::plural(n, "{n} colliding pair.", "{n} colliding pairs.");
+                    // A large model is checked on a worker: say so rather
+                    // than count the last revision's pairs.
+                    let revision = self.workspace.revision();
+                    self.status = match &self.inspection {
+                        Some((at, i)) if *at == revision => {
+                            crate::i18n::plural(i.collisions.len(), "{n} colliding pair.", "{n} colliding pairs.")
+                        }
+                        _ => crate::i18n::t("Checking for overlaps…").into(),
+                    };
                 }
             }
             Command::CreateShot => {

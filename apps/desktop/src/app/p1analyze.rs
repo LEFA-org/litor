@@ -11,12 +11,12 @@
 //! estimated and which are missing. Joint load is not worked out by anything
 //! yet, so it says so rather than showing a number.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use glam::{Mat4, Vec3, Vec4};
 use litor_build::Balance;
 use litor_build::rig::LinkVerdict;
-use litor_model::{PartInstanceId, Transform};
+use litor_model::PartInstanceId;
 use litor_parts::DataGrade;
 use litor_render::LineVertex;
 
@@ -194,16 +194,15 @@ impl LitorApp {
             .collect()
     }
 
-    /// Weigh the model as built and in every saved pose (PRD §24).
+    /// Weigh the model as built and in every saved pose (PRD §24), on a
+    /// worker; the reports land in [`Self::land_pose_reports`]. See
+    /// `background.rs`.
     pub(super) fn compare_poses(&mut self) {
-        let joined = self.joined_links();
-        let model = self.workspace.model();
-        let weigh = |moved: &HashMap<PartInstanceId, Transform>| {
-            let shown = litor_build::posed::posed_model(model, moved);
-            let view = litor_build::posed::View::of_posed(&self.catalog, &shown, moved.keys().copied().collect(), None);
-            self.workspace.analyze_posed_with(&self.catalog, &view, &joined)
-        };
-        let reports = litor_build::stability::compare(model, &self.rig, &self.poses, &weigh);
+        self.compare_in_background();
+    }
+
+    /// The pose comparison, worked out for the revision the model is at.
+    pub(super) fn land_pose_reports(&mut self, reports: Vec<litor_build::stability::PoseReport>) {
         self.status = plural(reports.len().saturating_sub(1), "Weighed {n} pose.", "Weighed {n} poses.");
         self.pose_reports = Some((self.workspace.revision(), reports));
         self.analyze.compared = unix_now();
@@ -645,10 +644,17 @@ impl LitorApp {
                 })
             }
             Kind::Collision => match collisions {
-                None => Body::Analyzing {
-                    step: t("Checking for overlaps once the model sits still.").to_owned(),
-                    progress: None,
-                    cancel: false,
+                None if self.background.held == Some(self.workspace.revision()) => Body::NotAnalyzed {
+                    why: t("Cancelled. Run it to check this revision for overlaps.").to_owned(),
+                    run: true,
+                },
+                None => match self.inspecting_stage() {
+                    Some(stage) => Body::Analyzing { step: t(stage).to_owned(), progress: None, cancel: true },
+                    None => Body::Analyzing {
+                        step: t("Checking for overlaps once the model sits still.").to_owned(),
+                        progress: None,
+                        cancel: false,
+                    },
                 },
                 Some(found) => {
                     let at = self.analyze.collided.map_or(now, |(_, at)| at);
@@ -846,6 +852,7 @@ impl LitorApp {
                 match kind {
                     Kind::Collision => {
                         self.inspection = None;
+                        self.background.held = None;
                         self.refresh_inspection();
                     }
                     _ => {
@@ -861,9 +868,17 @@ impl LitorApp {
                 );
             }
             ResultAction::ShowInViewport => self.analyze_show(kind),
-            // Nothing in ANALYZE runs in the background yet, so nothing can be
-            // cancelled, and no way round missing weights exists yet.
-            ResultAction::Cancel | ResultAction::Offer(_) => {}
+            // The collision check runs on a worker for a large model
+            // (`background.rs`); the live numbers are worked out in the frame
+            // and have nothing to cancel.
+            ResultAction::Cancel => {
+                if kind == Kind::Collision {
+                    self.cancel_inspection();
+                    self.status = t("Stopped checking for overlaps.").into();
+                }
+            }
+            // No way round missing weights exists yet.
+            ResultAction::Offer(_) => {}
         }
     }
 
@@ -1047,6 +1062,11 @@ impl LitorApp {
                 why: t("Save a pose in Pose, then compare it here with the model as built.").to_owned(),
                 run: false,
             },
+            _ if self.comparing_now() => Body::Analyzing {
+                step: t(self.background.comparing.stage().unwrap_or("Weighing each pose")).to_owned(),
+                progress: None,
+                cancel: true,
+            },
             None => Body::NotAnalyzed {
                 why: t("Weigh the model as built and in every saved pose, side by side.").to_owned(),
                 run: true,
@@ -1111,8 +1131,13 @@ impl LitorApp {
                 return;
             }
         };
-        if view::state(ui, &body).is_some() {
-            self.compare_poses();
+        match view::state(ui, &body) {
+            None => {}
+            Some(ResultAction::Cancel) => {
+                self.background.comparing.cancel();
+                self.status = t("Stopped weighing the poses.").into();
+            }
+            Some(_) => self.compare_poses(),
         }
     }
 

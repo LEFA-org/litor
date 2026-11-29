@@ -188,6 +188,8 @@ pub enum Body {
     SignedOut,
     /// Signed in; this model has no project.
     NotLinked,
+    /// Linked by another LEFA account: its handle (empty when not kept).
+    OtherAccount(String),
     /// Linked, and nobody has commented.
     Empty,
     List(ListView),
@@ -220,6 +222,9 @@ pub struct ThreadRow {
     pub part: Option<String>,
     /// "Needs review · part not in this model".
     pub review: Option<String>,
+    /// "Written on v3 · you're on v5", when the thread was written on
+    /// another revision than this copy's.
+    pub elsewhere: Option<String>,
     pub replies: usize,
     pub unread: bool,
     pub resolved: bool,
@@ -238,6 +243,12 @@ pub struct DetailView {
     pub picking: bool,
     /// The part is in this model: Show in viewport works.
     pub can_show: bool,
+    /// The part is gone, and the comment's camera stands somewhere: Show
+    /// where it was looks through it. No pin is drawn, because LEFA keeps
+    /// no position for a part this model does not have.
+    pub show_where: bool,
+    /// "Written on v3 · you're on v5".
+    pub elsewhere: Option<String>,
     pub author: String,
     pub meta: String,
     pub body: String,
@@ -261,6 +272,8 @@ pub enum DrawerAction {
     Select(String),
     Back,
     ShowInViewport,
+    /// Look through the comment's camera, for a pin whose part is gone.
+    ShowWhereItWas,
     PickPart,
     CancelPick,
     KeepGeneral,
@@ -342,6 +355,14 @@ pub fn drawer(ui: &mut Ui, view: &DrawerView, reply: &mut String) -> Option<Draw
                 &tf("{name} isn't on LEFA yet", &[("name", &view.project)]),
                 t("Link it to a LEFA project to read comments here. Nothing is public until you publish."),
                 Some((lucide::LINK, t("Link to LEFA…"), DrawerAction::Link)),
+                &mut action,
+            ),
+            Body::OtherAccount(handle) => empty_state(
+                ui,
+                lucide::LOCK,
+                &crate::app::lefa::other_account_words(handle),
+                &crate::app::lefa::other_account_hint(handle),
+                Some((lucide::LOG_IN, t("Connect to LEFA…"), DrawerAction::Connect)),
                 &mut action,
             ),
             Body::Empty => {
@@ -535,6 +556,13 @@ fn thread_row(ui: &mut Ui, row: &ThreadRow) -> egui::Response {
                 });
                 let text = if row.unread { strong(&row.body) } else { body(&row.body) };
                 ui.add(egui::Label::new(text).wrap());
+                if let Some(elsewhere) = &row.elsewhere {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::SM;
+                        glyph(ui, lucide::HISTORY, theme::metric::ICON_SM, theme::INK_MUTED);
+                        ui.label(muted(elsewhere));
+                    });
+                }
                 if let Some(review) = &row.review {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
@@ -612,6 +640,9 @@ fn detail_body(ui: &mut Ui, d: &DetailView, reply: &mut String, action: &mut Opt
                                     ui.label(muted(t("Not pinned to a part")));
                                 }
                             }
+                            if let Some(elsewhere) = &d.elsewhere {
+                                ui.label(muted(elsewhere));
+                            }
                         });
                     });
                     if let Some(review) = &d.review {
@@ -639,6 +670,12 @@ fn detail_body(ui: &mut Ui, d: &DetailView, reply: &mut String, action: &mut Opt
                                 }
                             }
                         });
+                        if d.show_where && !d.picking {
+                            let look = ui.add(ultima_egui::Button::new(t("Show where it was")).ghost().size(ultima_egui::Size::Sm).leading_icon(lucide::CAMERA));
+                            if look.tip(t("Look through the comment's camera. No pin is drawn: LEFA keeps no position for a part this model doesn't have.")).clicked() {
+                                *action = Some(DrawerAction::ShowWhereItWas);
+                            }
+                        }
                     } else if d.can_show {
                         let show = ui.add(ultima_egui::Button::new(t("Show in viewport")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::SCAN));
                         if show.tip(t("Select the part and look from where the comment was written")).clicked() {
@@ -757,17 +794,37 @@ pub fn toast(ctx: &egui::Context, viewport: Rect, text: &str) -> Option<ToastAct
 }
 
 /// "Camera from the comment · Back to my view", at the bottom of the
-/// viewport. True when Back to my view was pressed.
-pub fn camera_chip(ctx: &egui::Context, viewport: Rect) -> bool {
+/// viewport; for pin `gone` whose part is not in this model, it says that
+/// no pin shows. True when Back to my view was pressed.
+pub fn camera_chip(ctx: &egui::Context, viewport: Rect, gone: Option<u32>) -> bool {
     let mut back = false;
     chip_area(ctx, viewport, "litor.feedback.camera", |ui| {
         glyph(ui, lucide::CAMERA, theme::metric::ICON_SM, theme::INK_MUTED);
-        ui.label(body(t("Camera from the comment")));
+        match gone {
+            Some(n) => ui.label(body(&tf("Where pin {n} was seen from · its part isn't in this model", &[("n", &n)]))),
+            None => ui.label(body(t("Camera from the comment"))),
+        };
         if ui.add(ultima_egui::Button::new(t("Back to my view")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             back = true;
         }
     });
     back
+}
+
+/// "2 pins have no part in this model · Show", at the bottom of the
+/// viewport while the drawer is open: pins listed but drawn nowhere, since
+/// they are never put on another part. True when Show was pressed (the
+/// drawer then lists them).
+pub fn gone_chip(ctx: &egui::Context, viewport: Rect, n: usize) -> bool {
+    let mut show = false;
+    chip_area(ctx, viewport, "litor.feedback.gone", |ui| {
+        dot(ui, theme::WARN);
+        ui.label(body(&plural(n, "{n} pin has no part in this model", "{n} pins have no part in this model")));
+        if ui.add(ultima_egui::Button::new(t("Show")).ghost().size(ultima_egui::Size::Sm)).clicked() {
+            show = true;
+        }
+    });
+    show
 }
 
 /// While a part is being picked to re-attach a pin. True when Cancel was

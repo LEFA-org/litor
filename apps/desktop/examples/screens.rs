@@ -121,6 +121,35 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        // Rotate about the part's own X: the option bar's About and Local,
+        // the ring on the part's axis, every rotation field typeable.
+        file: "build_transform.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            app.headless_rotate_tool(0, true);
+            app.headless_build_docks(LeftTab::Structure, DockTab::Selection);
+        },
+    },
+    Scenario {
+        // A locked part selected, and a submodel locked and moved inside
+        // another: the lock in the tree and the inspector, the edits greyed.
+        file: "build_locked.png",
+        setup: |app| {
+            use litor_desktop::ui::structure::StructureAction;
+            sample(app);
+            let subs = app.headless_submodels();
+            if let [_, first, second, ..] = subs[..] {
+                app.headless_structure(StructureAction::MoveSubmodel { id: second, into: first });
+                app.headless_structure(StructureAction::LockSubmodel(second, true));
+                app.headless_structure(StructureAction::Focus(first));
+            }
+            app.headless_select_part(SELECTED_PART);
+            app.headless_command(Command::Lock);
+            app.headless_build_docks(LeftTab::Structure, DockTab::Selection);
+        },
+    },
+    Scenario {
         file: "pose.png",
         setup: |app| {
             sample(app);

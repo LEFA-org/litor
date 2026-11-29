@@ -23,6 +23,11 @@ pub enum LinkState {
     /// Changed here *and* a newer revision there. An upload with this `base`
     /// would be refused; the builder chooses which to keep.
     Conflict,
+    /// Linked by another LEFA account than the one signed in (the link's
+    /// `user_id`). The project is that account's, so this one would get 404
+    /// for everything: nothing is sent and Sync is not offered. Connect as
+    /// that account, or unlink.
+    OtherAccount,
 }
 
 /// What the document is now.
@@ -63,6 +68,15 @@ impl LinkState {
         Self::derive(link, local, project.and_then(|p| p.latest_revision.as_ref()).map(|r| r.number))
     }
 
+    /// The state as the account `user_id` (signed in, when known) sees it:
+    /// [`LinkState::OtherAccount`] when the link says it is someone else's.
+    pub fn for_account(self, link: Option<&LefaLink>, user_id: Option<&str>) -> Self {
+        match (link, user_id) {
+            (Some(link), Some(user)) if link.is_other_account(user) => Self::OtherAccount,
+            _ => self,
+        }
+    }
+
     /// Whether Sync has something to send.
     pub fn has_local_changes(self) -> bool {
         matches!(self, Self::LocalChanges | Self::Conflict)
@@ -99,6 +113,22 @@ mod tests {
     fn offline_assumes_nothing_newer() {
         let l = link(Some(3), Some("h1"));
         assert_eq!(LinkState::derive(Some(&l), SAVED, None), LinkState::Synced);
+    }
+
+    #[test]
+    fn another_accounts_link_is_its_own_state() {
+        let mine = link(Some(3), Some("h2")).owned_by("u1", "mira");
+        let changed = Local { hash: Some("h1"), unsaved: false };
+        let state = LinkState::derive(Some(&mine), changed, Some(3));
+        assert_eq!(state, LinkState::LocalChanges);
+        assert_eq!(state.for_account(Some(&mine), Some("u1")), LinkState::LocalChanges);
+        assert_eq!(state.for_account(Some(&mine), Some("u2")), LinkState::OtherAccount);
+        assert!(!LinkState::OtherAccount.has_local_changes(), "nothing to send from here");
+        // Not known whose: as before. Nobody signed in: as before.
+        let old = link(Some(3), Some("h2"));
+        assert_eq!(state.for_account(Some(&old), Some("u2")), LinkState::LocalChanges);
+        assert_eq!(state.for_account(Some(&mine), None), LinkState::LocalChanges);
+        assert_eq!(LinkState::NotLinked.for_account(None, Some("u2")), LinkState::NotLinked);
     }
 
     #[test]

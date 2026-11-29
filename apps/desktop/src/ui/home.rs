@@ -966,7 +966,7 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
                         ui.add_space(theme::space::XXS);
                         ui.label(RichText::new("Gao Icarus").size(theme::text::BODY).color(theme::INK));
                         ui.label(
-                            RichText::new(t("About 2,650 parts · 19 steps"))
+                            RichText::new(t("About 2,650 parts · 40 steps"))
                                 .size(theme::text::LABEL)
                                 .color(theme::INK_MUTED),
                         );

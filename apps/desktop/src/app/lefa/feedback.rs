@@ -151,6 +151,13 @@ pub struct Context<'a> {
     pub project: &'a str,
     /// The account's handle, for "Replies post to LEFA as @creator."
     pub handle: &'a str,
+    /// The document is linked by another account than this one: its handle
+    /// (empty when the link did not keep it). Its feedback is not this
+    /// account's to read.
+    pub other_account: Option<&'a str>,
+    /// The revision this copy was last synced from (the link's base): a
+    /// thread written on another one says so.
+    pub base: Option<u32>,
     pub now: u64,
     /// Whether a part id is in the open model.
     pub present: &'a dyn Fn(u64) -> bool,
@@ -234,7 +241,7 @@ impl Feedback {
                 }
                 Err(e) => {
                     lefa.note_error(&e);
-                    self.error = Some(e.message().to_owned());
+                    self.error = Some(crate::app::reasons::lefa(&e));
                 }
             }
         }
@@ -416,6 +423,12 @@ impl Feedback {
             out.linked = false;
             return out;
         }
+        if let Some(handle) = cx.other_account {
+            out.linked = false;
+            out.under = format!("{} · {}", cx.name, crate::app::lefa::other_account_words(handle));
+            out.body = Body::OtherAccount(handle.to_owned());
+            return out;
+        }
         if !cx.linked {
             out.under = tf("{name} · not on LEFA", &[("name", &cx.name)]);
             out.body = Body::NotLinked;
@@ -453,6 +466,7 @@ impl Feedback {
                         Review::PartGone => t("Needs review · part not in this model").to_owned(),
                         Review::Server => t("Needs review · the part changed").to_owned(),
                     }),
+                    elsewhere: threads::written_elsewhere(f, cx.base),
                     replies: f.replies.len(),
                     unread: threads::is_unread(f, seen),
                     resolved: f.status == FeedbackStatus::Resolved,
@@ -489,6 +503,10 @@ impl Feedback {
             }),
             picking: self.picking.as_deref() == Some(&row.comment_id),
             can_show: row.part.is_none_or(|p| (cx.present)(p)) && review.is_none(),
+            // LEFA keeps no position for a part that is gone here, so no pin
+            // can be drawn for it; what the author was looking at can be.
+            show_where: review == Some(Review::PartGone) && threads::has_camera(row),
+            elsewhere: threads::written_elsewhere(row, cx.base),
             author: row.author.clone(),
             meta: meta(row.revision, &row.created_at, cx.now),
             body: row.body.clone(),
@@ -530,7 +548,7 @@ fn write_failed(what: Write, e: &LefaError) -> String {
     if e.is_offline() {
         return t("LEFA cannot be reached right now. Try again in a moment.").to_owned();
     }
-    let e = e.message();
+    let e = crate::app::reasons::lefa(e);
     match what {
         Write::Reply => tf("The reply was not sent — {e}", &[("e", &e)]),
         Write::Status(FeedbackStatus::Resolved) => tf("The thread was not resolved — {e}", &[("e", &e)]),
@@ -553,10 +571,11 @@ impl LitorApp {
     }
 
     /// The open document's project, when it is on the LEFA signed in to.
+    /// Not when another account linked it: its feedback is that account's.
     pub(crate) fn feedback_project(&self) -> Option<String> {
         let link = self.lefa_link.as_ref()?;
         let same = litor_lefa::token::server_key(&link.server) == litor_lefa::token::server_key(self.lefa.server_url());
-        same.then(|| link.project_id.clone())
+        (same && self.lefa_other_account().is_none()).then(|| link.project_id.clone())
     }
 
     /// Read the feedback again, if there is a project and an account.
@@ -634,7 +653,10 @@ impl LitorApp {
             Some((catalog.description(inst.part).to_owned(), sub))
         };
         let project_id = project.clone().unwrap_or_default();
+        let other = self.lefa_other_account();
         let cx = Context {
+            other_account: other.as_deref(),
+            base: self.lefa_link.as_ref().and_then(|l| l.base_revision),
             account: AccountShown::of(self.lefa.account()),
             linked: project.is_some(),
             name: &name,
@@ -687,7 +709,7 @@ impl LitorApp {
             }
             DrawerAction::Connect => self.lefa.request(LefaAction::Connect),
             DrawerAction::Link => self.lefa.request(LefaAction::Link { project: None }),
-            DrawerAction::ShowInViewport => {
+            DrawerAction::ShowInViewport | DrawerAction::ShowWhereItWas => {
                 if let Some(id) = selected {
                     self.feedback_show(&id);
                 }
@@ -769,10 +791,20 @@ impl LitorApp {
                 None => {}
             }
         }
-        if self.lefa_feedback.camera_from.is_some() && view::camera_chip(&ctx, frame) {
-            self.feedback_back_to_my_view();
+        let model = self.workspace.model();
+        let present = |id: u64| model.get(PartInstanceId(id)).is_some();
+        let mut chip = false;
+        if let Some(comment) = self.lefa_feedback.camera_from.clone() {
+            chip = true;
+            // Through the camera of a pin with nowhere to go: say why no pin
+            // shows where the viewport is looking.
+            let gone = self.lefa_feedback.row(&comment).filter(|r| r.part.is_some_and(|p| !present(p))).map(|r| r.number);
+            if view::camera_chip(&ctx, frame, gone) {
+                self.feedback_back_to_my_view();
+            }
         }
         if let Some(comment) = self.lefa_feedback.picking.clone() {
+            chip = true;
             let number = self.lefa_feedback.row(&comment).map_or(0, |r| r.number);
             if view::pick_chip(&ctx, frame, number) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.lefa_feedback.picking = None;
@@ -782,6 +814,16 @@ impl LitorApp {
             return;
         }
         let server = self.lefa.server_url().to_owned();
+        // Pins with no part here are listed, never put on another part; the
+        // viewport says how many, so a missing pin is not a mystery.
+        let model = self.workspace.model();
+        let present = |id: u64| model.get(PartInstanceId(id)).is_some();
+        let general = |id: &str| self.lefa_feedback.is_general(&server, id);
+        let gone = threads::without_a_part(&self.lefa_feedback.rows, &present, &general).len();
+        if gone > 0 && !chip && view::gone_chip(&ctx, frame, gone) {
+            self.lefa_feedback.filter = Filter::NeedsReview;
+            self.lefa_feedback.selected = None;
+        }
         let marks = self.feedback_pins(&server, view_proj, frame);
         let mut clicked = None;
         for (comment, number, at, look) in marks {

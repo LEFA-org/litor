@@ -246,3 +246,64 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One part id, three contracts: a JSON number in the `.litor` file, a
+/// decimal string in the package LEFA's worker makes from it, and a
+/// decimal string (or a number) in the feedback LEFA sends back about that
+/// part. An id past 2^53 is where a double would round it to a neighbour's,
+/// so those are the ones to send through.
+#[test]
+fn a_part_id_near_u64_max_means_the_same_part_from_litor_to_package_to_lefa() {
+    let Some(root) = library() else {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    };
+    let catalog = litor_parts::Catalog::with_ldraw(&root);
+    let brick = catalog.find("3001").expect("3001 is in every library");
+    let ids = [(1u64 << 53) + 1, (1 << 63) + 7, u64::MAX - 1, u64::MAX];
+    let mut model = litor_model::Model::new();
+    for (x, id) in ids.into_iter().enumerate() {
+        model.insert(litor_model::PartInstance::on_grid(
+            litor_model::PartInstanceId(id),
+            brick,
+            4,
+            litor_model::Pos::from_cells(x as i32 * 4, 0, 0),
+            litor_model::Orientation::IDENTITY,
+            litor_model::StepId::FIRST,
+        ));
+    }
+    let text = litor_build::project::to_json(&model, "High", |p| catalog.designation(p).to_owned());
+    let dir = std::env::temp_dir().join(format!("litor-pack-ids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("high.litor");
+    std::fs::write(&file, &text).unwrap();
+
+    let out = dir.join("pkg");
+    let manifest = convert(&file, &out, &catalog, &Options::default()).expect("converts");
+    assert!(matches!(manifest.id_source, IdSource::Litor), "the file's ids, not file order");
+    let raw = std::fs::read_to_string(out.join("parts.json")).unwrap();
+    let parts: PartsFile = read(&out, "parts.json");
+    let mut packed: Vec<u64> = parts.instances.iter().map(|i| i.id.0.parse().expect("decimal")).collect();
+    packed.sort_unstable();
+    assert_eq!(packed, ids, "the package names every part by the id the file gave it");
+
+    for id in ids {
+        // On the wire as text, never as a number a JavaScript reader rounds.
+        assert!(raw.contains(&format!("\"{id}\"")), "{id} is not a string in parts.json");
+        assert_eq!(StableId::from(id).0, id.to_string());
+        // What LEFA sends back about the part, both ways it can come.
+        for part in [format!("\"{id}\""), id.to_string()] {
+            let row = format!(
+                r#"{{"number":1,"part":{part},"local_point":[0,0,0],"camera":{{"position":[0,0,100],"target":[0,0,0],"fov":40}},
+                "revision":1,"comment_id":"c1","body":"here"}}"#
+            );
+            let feedback: litor_lefa::types::Feedback = serde_json::from_str(&row).expect("reads");
+            assert_eq!(feedback.part, Some(id), "LEFA's {part} is the same part");
+        }
+        // And what Litor sends to move a pin onto it.
+        let patch = litor_lefa::types::FeedbackPatch { part_id: Some(id), ..Default::default() };
+        assert_eq!(serde_json::to_string(&patch).unwrap(), format!(r#"{{"partId":"{id}"}}"#));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

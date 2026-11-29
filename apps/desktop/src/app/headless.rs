@@ -84,6 +84,31 @@ impl LitorApp {
         }
     }
 
+    /// Pick up Rotate with the option bar on this axis, in the part's own
+    /// axes or the world's, and the inspector's turn row the same.
+    pub fn headless_rotate_tool(&mut self, axis: usize, local: bool) {
+        use litor_build::turn::Space;
+        self.set_tool(super::Tool::Rotate);
+        let space = if local { Space::Local } else { Space::World };
+        self.tool_options.space = space;
+        self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[axis.min(2)];
+    }
+
+    /// Do what a click in the Structure tree asks for.
+    pub fn headless_structure(&mut self, action: crate::ui::structure::StructureAction) {
+        self.structure_action(action);
+    }
+
+    /// The submodels, the model itself first, for a scenario to name one.
+    pub fn headless_submodels(&self) -> Vec<litor_model::SubmodelId> {
+        self.workspace.model().submodels().iter().map(|s| s.id).collect()
+    }
+
+    /// Every part's id, in the model's order, for a scenario to name some.
+    pub fn headless_part_ids(&self) -> Vec<litor_model::PartInstanceId> {
+        self.workspace.model().iter().map(|p| p.id).collect()
+    }
+
     /// Put BUILD's left and right docks on these tabs.
     pub fn headless_build_docks(&mut self, left: LeftTab, right: DockTab) {
         self.build_draft.left_tab = left;
@@ -94,6 +119,7 @@ impl LitorApp {
     /// file dialog.
     pub fn headless_preview_import(&mut self, path: &Path) {
         self.preview_import(path);
+        self.finish_open_blocking();
     }
 
     /// INSTRUCTIONS: press a button on the documents page.
@@ -214,6 +240,8 @@ impl LitorApp {
                 last_synced_hash: Some("synced".into()),
                 last_synced_at: Some(super::lefa::now().saturating_sub(120)),
                 saved_hash: Some(if *changed { "changed" } else { "synced" }.into()),
+                user_id: None,
+                user_handle: None,
             });
         }
     }

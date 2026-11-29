@@ -24,13 +24,19 @@ use crate::ScannedPart;
 
 /// Bump when the record layout or the scan's own rules change, so an old cache
 /// is ignored rather than misread.
-const FORMAT: &str = "litor-scan-2";
+const FORMAT: &str = "litor-scan-4";
 
 /// Separators chosen because LDraw files are line-oriented ASCII text and
 /// cannot contain them. A record that splits into the wrong number of fields
 /// means the file is not what we wrote, and the whole cache is discarded.
 const FIELD: char = '\u{1f}';
 const RECORD: char = '\u{1e}';
+/// Between the entries of a list field: a part's keywords, its aliases.
+const ITEM: char = '\u{1d}';
+
+fn split_items(field: &str) -> Vec<String> {
+    field.split(ITEM).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+}
 
 /// What the walk saw, in two parts.
 ///
@@ -182,8 +188,8 @@ pub(crate) fn load(fingerprint: Fingerprint) -> Option<Vec<ScannedPart>> {
     let mut out = Vec::with_capacity(count);
     for record in body.split(RECORD).filter(|r| !r.is_empty()) {
         let mut f = record.split(FIELD);
-        let (Some(file), Some(description), Some(category), Some(kind), None) =
-            (f.next(), f.next(), f.next(), f.next(), f.next())
+        let (Some(file), Some(description), Some(category), Some(kind), Some(keywords), Some(aliases), None) =
+            (f.next(), f.next(), f.next(), f.next(), f.next(), f.next(), f.next())
         else {
             return None;
         };
@@ -192,6 +198,8 @@ pub(crate) fn load(fingerprint: Fingerprint) -> Option<Vec<ScannedPart>> {
             description: description.to_owned(),
             category: (!category.is_empty()).then(|| category.to_owned()),
             kind: (!kind.is_empty()).then(|| kind.to_owned()),
+            keywords: split_items(keywords),
+            aliases: split_items(aliases),
         });
     }
     // A count that disagrees means the file was cut short.
@@ -240,9 +248,12 @@ pub(crate) fn store(fingerprint: Fingerprint, parts: &[ScannedPart]) {
         let kind = p.kind.as_deref().unwrap_or_default();
         // A field that already holds a separator would not read back as it was
         // written, so the cache is abandoned rather than corrupted.
-        if [p.file.as_str(), p.description.as_str(), category, kind]
+        let keywords = p.keywords.join(&ITEM.to_string());
+        let aliases = p.aliases.join(&ITEM.to_string());
+        if [p.file.as_str(), p.description.as_str(), category, kind, &keywords, &aliases]
             .iter()
             .any(|s| s.contains(FIELD) || s.contains(RECORD))
+            || p.keywords.iter().chain(&p.aliases).any(|s| s.contains(ITEM))
         {
             return;
         }
@@ -253,6 +264,10 @@ pub(crate) fn store(fingerprint: Fingerprint, parts: &[ScannedPart]) {
         text.push_str(category);
         text.push(FIELD);
         text.push_str(kind);
+        text.push(FIELD);
+        text.push_str(&keywords);
+        text.push(FIELD);
+        text.push_str(&aliases);
         text.push(RECORD);
     }
 

@@ -253,6 +253,8 @@ fn entry(id: &str, base: u32, saved: &str) -> Entry {
         last_synced_hash: Some("h1".into()),
         last_synced_at: None,
         saved_hash: Some(saved.into()),
+        user_id: None,
+        user_handle: None,
     }
 }
 
@@ -273,7 +275,7 @@ pub fn canned_rows() -> Vec<remote::RemoteRow> {
     index.insert(entry("dragon", 5, "h1"));
     index.insert(entry("spider", 1, "h1"));
     let now = remote::iso_seconds("2026-11-29T05:00:00Z").unwrap();
-    remote::rows(&projects, &Default::default(), &index, "http://lefa.test", None, now, &|_| true)
+    remote::rows(&projects, &Default::default(), &index, "http://lefa.test", None, None, now, &|_| true)
 }
 
 struct HomePage {
@@ -399,16 +401,21 @@ fn signed_out_the_lefa_page_is_a_reason_and_connect() {
 struct Share {
     account: AccountShown,
     state: LinkState,
+    owner: &'static str,
     picked: Option<LefaAction>,
 }
 
 fn share(account: AccountShown, state: LinkState) -> Harness<'static, Share> {
+    share_owned(account, state, "")
+}
+
+fn share_owned(account: AccountShown, state: LinkState, owner: &'static str) -> Harness<'static, Share> {
     let mut harness = Harness::<Share>::builder()
         .with_size(egui::vec2(600.0, 500.0))
         .with_context_setup(litor_desktop::theme::apply)
         .build_ui_state(
             |ui, s: &mut Share| {
-                let view = ShareView { account: s.account, state: s.state, name: "Gao Icarus" };
+                let view = ShareView { account: s.account, state: s.state, name: "Gao Icarus", owner: s.owner };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let (_, picked) = litor_desktop::ui::lefa::share_button(ui, &view);
                     if picked.is_some() {
@@ -416,7 +423,7 @@ fn share(account: AccountShown, state: LinkState) -> Harness<'static, Share> {
                     }
                 });
             },
-            Share { account, state, picked: None },
+            Share { account, state, owner, picked: None },
         );
     harness.run();
     harness
@@ -463,6 +470,27 @@ fn each_menu_offers_what_its_state_allows() {
     harness.get_by_label("Publish version…").click();
     harness.run();
     assert_eq!(harness.state().picked, Some(LefaAction::Publish));
+}
+
+#[test]
+fn another_accounts_link_says_whose_and_offers_no_sync() {
+    let mut harness = share_owned(AccountShown::Connected, LinkState::OtherAccount, "mira");
+    harness.get_by_label("Share").click();
+    harness.run();
+    assert!(has(&harness, "Linked by another account — @mira"), "whose it is, not a 404");
+    assert!(has(&harness, "Connect as @mira to sync it, or unlink it in Project connection settings to link it to a project of yours."));
+    for absent in ["Sync changes…", "Publish version…", "View on LEFA", "Copy project link"] {
+        assert!(!has(&harness, absent), "{absent} is offered for someone else's project");
+    }
+    harness.get_by_label("Project connection settings…").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(LefaAction::ProjectSettings));
+
+    // A link that did not keep the handle still says so.
+    let mut harness = share_owned(AccountShown::Connected, LinkState::OtherAccount, "");
+    harness.get_by_label("Share").click();
+    harness.run();
+    assert!(has(&harness, "Linked by another LEFA account"));
 }
 
 // ---------------------------------------------------------------------------

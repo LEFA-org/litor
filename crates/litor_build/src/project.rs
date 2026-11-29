@@ -15,7 +15,10 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 /// Version 13 stores the document's link to its project on LEFA: which
 /// server and project, and the revision and content last synced. Absent when
 /// the document is not linked, so an unlinked project writes what 12 wrote
-/// (under the new number), and an older file loads unlinked.
+/// (under the new number), and an older file loads unlinked. The link's
+/// account (`user_id`, `user_handle`) came later inside the same record,
+/// optional and with no new number: a link without it loads as nobody's,
+/// and an older build reading one with it ignores the two fields.
 /// Version 12 stores the weights a builder set for part definitions, in grams
 /// by designation. Absent when there are none, so a model without any writes
 /// what 11 wrote, and an older file loads with every part at its catalog
@@ -111,6 +114,16 @@ pub struct ProjectFile {
     /// before, and then the document is not linked. Never holds the token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lefa: Option<LefaLink>,
+    /// What the builder locked against editing: parts by id, submodels by
+    /// id. Absent when nothing is, so a file without locks writes what it
+    /// wrote before them, and an older file opens with nothing locked.
+    ///
+    /// **No schema bump**, on purpose: a lock is a guard on editing, not part
+    /// of the model, and a build from before locks that opens a newer file
+    /// and ignores the key loses nothing but the guard. Every other reader
+    /// of the file is unaffected.
+    #[serde(default, skip_serializing_if = "litor_model::Locks::is_empty")]
+    pub locks: litor_model::Locks,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -320,7 +333,18 @@ pub enum LoadError {
     Json(serde_json::Error),
     /// A newer file than this build understands (§16.1).
     UnsupportedVersion(u32),
+    /// Past what a project is read to: this many bytes, or this many parts.
+    /// See [`MAX_FILE_BYTES`] and [`MAX_PARTS`].
+    TooLarge { bytes: usize, parts: usize },
 }
+
+/// The largest `.litor` this reads. A project of the largest models LDraw
+/// ships is a few megabytes; a file a hundred times that is not one.
+pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+/// The most parts a project may hold — the importer's own limit
+/// (`litor_io::limits::PARTS`), so a model that imports can be saved and
+/// opened again.
+pub const MAX_PARTS: usize = litor_io::limits::PARTS;
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -329,6 +353,10 @@ impl std::fmt::Display for LoadError {
             Self::UnsupportedVersion(v) => {
                 write!(f, "project uses schema version {v}, this build supports {SCHEMA_VERSION}")
             }
+            Self::TooLarge { bytes, parts } => write!(
+                f,
+                "project is {bytes} bytes with {parts} parts; this reads up to {MAX_FILE_BYTES} bytes and {MAX_PARTS} parts"
+            ),
         }
     }
 }
@@ -389,6 +417,14 @@ impl Carried {
                     // Version 1's corner, in cells: close enough to mark.
                     (None, None) => Pos::from_cells(p.x, p.y, p.z).to_vec3(),
                 },
+                rotation: match (p.transform, p.orient) {
+                    (Some(t), _) => [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]],
+                    (None, Some(index)) => {
+                        let m = litor_model::Orientation::from_index(index).unwrap_or_default().to_mat4();
+                        [m.x_axis.truncate().to_array(), m.y_axis.truncate().to_array(), m.z_axis.truncate().to_array()]
+                    }
+                    (None, None) => crate::import::UNTURNED,
+                },
                 color: p.color,
                 submodel: p.submodel.map_or(SubmodelId::ROOT, SubmodelId),
             })
@@ -434,6 +470,9 @@ pub enum Note {
     UnknownStep { part: u64, step: u32 },
     /// A weight for a part this library does not have. Kept.
     UnknownWeight { designation: String },
+    /// A submodel whose parents loop, or name one the file does not have.
+    /// It is put in the model itself, with everything inside it.
+    AssemblyOutOfTree { assembly: u32 },
 }
 
 /// What a dangling reference is.
@@ -702,6 +741,12 @@ pub fn to_json_carrying(
         // A map keyed by designation is sorted already, so the same weights
         // write the same bytes.
         weights: model.weight_overrides().iter().map(|(part, g)| (designation(*part), *g)).collect(),
+        // Only what is still there: a lock kept for a deleted part's undo
+        // has no business in the file.
+        locks: litor_model::Locks {
+            parts: model.locks().parts.iter().copied().filter(|id| model.get(*id).is_some()).collect(),
+            submodels: model.locks().submodels.iter().copied().filter(|id| model.submodel(*id).is_some()).collect(),
+        },
         lefa: lefa.cloned(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
@@ -888,6 +933,12 @@ fn read_model(
     }
     if !file.submodels.is_empty() || !undeclared.is_empty() {
         model.set_submodels(submodels);
+        // A file can say what the editor never lets happen: a submodel
+        // inside itself, or inside one that is not there. Each such is put
+        // in the model itself rather than left unreachable in the tree.
+        for id in model.break_submodel_cycles() {
+            notes.push(Note::AssemblyOutOfTree { assembly: id.0 });
+        }
     }
     let known: Vec<SubmodelId> = model.submodels().iter().map(|s| s.id).collect();
 
@@ -982,6 +1033,13 @@ fn read_model(
             }
         }
         model.set_weight_overrides(weights.into_iter().collect());
+    }
+    if !file.locks.is_empty() {
+        // A lock on a part or submodel the file does not have locks nothing.
+        model.set_locks(litor_model::Locks {
+            parts: file.locks.parts.iter().copied().filter(|id| model.get(*id).is_some()).collect(),
+            submodels: file.locks.submodels.iter().copied().filter(|id| model.submodel(*id).is_some()).collect(),
+        });
     }
     if !file.groups.is_empty() {
         // Members the model does not have stay with their group in the file.
@@ -1116,13 +1174,26 @@ pub struct Loaded {
     pub notes: Vec<Note>,
 }
 
+/// The file, refused before anything is built from it when it is past
+/// [`MAX_FILE_BYTES`] or [`MAX_PARTS`].
+fn parse_file(json: &str) -> Result<ProjectFile, LoadError> {
+    if json.len() > MAX_FILE_BYTES {
+        return Err(LoadError::TooLarge { bytes: json.len(), parts: 0 });
+    }
+    let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
+    if file.parts.len() > MAX_PARTS {
+        return Err(LoadError::TooLarge { bytes: json.len(), parts: file.parts.len() });
+    }
+    Ok(file)
+}
+
 /// Read a project, scene and shots included.
 pub fn from_json_full(
     json: &str,
     lookup: impl Fn(&str) -> Option<litor_model::PartId>,
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
 ) -> Result<Loaded, LoadError> {
-    let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
+    let file = parse_file(json)?;
     let (model, mut carried, mut notes) = read_model(&file, &lookup, extent_of)?;
 
     // What a joint's two numbers name. A version 8 file wrote part ids, and
@@ -1648,6 +1719,52 @@ mod tests {
         assert_eq!(back.next_instance_id(), next, "and so did the allocator");
     }
 
+    /// Ids at the top of the range: past 2^53, where a JSON number read as
+    /// a double stops being exact, and at `u64::MAX` itself.
+    const HIGH_IDS: [u64; 5] = [(1 << 53) + 1, (1 << 63) + 7, u64::MAX - 2, u64::MAX - 1, u64::MAX];
+
+    #[test]
+    fn ids_near_the_top_of_the_range_survive_a_round_trip() {
+        let mut m = Model::new();
+        for (x, id) in HIGH_IDS.into_iter().enumerate() {
+            m.insert(PartInstance::on_grid(
+                litor_model::PartInstanceId(id),
+                PartId(0),
+                4,
+                Pos::from_cells(x as i32 * 4, 0, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        let json = to_json(&m, "high", |_| "3001".into());
+        // Written as integers, digit for digit — not `1.8446744073709552e19`.
+        for id in HIGH_IDS {
+            assert!(json.contains(&format!("\"id\": {id}")), "{id} as written:\n{json}");
+        }
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let mut back: Vec<u64> = loaded.model.iter().map(|i| i.id.0).collect();
+        back.sort_unstable();
+        assert_eq!(back, HIGH_IDS, "every id came back exact");
+        assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+        // A second save writes the same file again.
+        let mut model = loaded.model;
+        assert_eq!(to_json(&model, "high", |_| "3001".into()), json);
+        // And a part added after it still gets an id of its own.
+        for _ in 0..3 {
+            let fresh = model.allocate_id();
+            assert!(model.get(fresh).is_none(), "{fresh:?} is already a part");
+            model.insert(PartInstance::on_grid(
+                fresh,
+                PartId(0),
+                4,
+                Pos::from_cells(0, 3, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        assert_eq!(model.len(), HIGH_IDS.len() + 3);
+    }
+
     #[test]
     fn a_deleted_id_is_not_reissued_after_a_reload() {
         // The reason `next_part_id` is in the file at all: the counter only
@@ -1844,6 +1961,24 @@ mod tests {
     }
 
     #[test]
+    fn a_link_records_its_account_and_one_from_before_loads_without() {
+        // Version 13 as first written: a link with no account in it.
+        let old = LefaLink { base_revision: Some(3), ..LefaLink::new("http://localhost:3000", "p") };
+        let json = linked(&model(), Some(&old));
+        assert!(!json.contains("user_id"), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa.as_ref().and_then(|l| l.user_id.clone()), None);
+        // Linked now: the account goes with it, in the same version — an
+        // older Litor reading it ignores the two fields, and loses nothing
+        // it knew how to use.
+        let now = old.owned_by("u-17", "mira");
+        let json = linked(&model(), Some(&now));
+        assert!(json.contains("\"schema_version\": 13") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa, Some(now));
+    }
+
+    #[test]
     fn the_content_hash_ignores_the_link_and_the_layout() {
         let m = model();
         let plain = linked(&m, None);
@@ -1909,6 +2044,56 @@ mod tests {
     }
 
     #[test]
+    fn locks_survive_a_round_trip_and_a_file_without_them_opens_unlocked() {
+        let mut m = model();
+        let first = m.iter().map(|i| i.id).min().expect("a part");
+        let arm = m.add_submodel("arm", None);
+        let mut locks = litor_model::Locks::default();
+        locks.parts.insert(first);
+        locks.submodels.insert(arm);
+        // Not there any more: a part deleted while locked, kept for its undo.
+        locks.parts.insert(litor_model::PartInstanceId(999));
+        m.set_locks(locks);
+
+        let json = to_json(&m, "locked", |_| "3001".into());
+        assert!(json.contains("\"locks\""), "{json}");
+        assert!(!json.contains("999"), "only what is still there is written: {json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads").model;
+        assert!(back.locks().parts.contains(&first));
+        assert!(back.locks().submodels.contains(&arm));
+        assert!(back.is_locked(first));
+
+        // What every file written before locks looks like: no key at all,
+        // and the same version number, which locks did not change.
+        let plain = to_json(&model(), "old", |_| "3001".into());
+        assert!(!plain.contains("locks"), "nothing locked writes nothing: {plain}");
+        let old = from_json_full(&plain, |_| Some(PartId(0)), extent_of).expect("an older file loads").model;
+        assert!(old.locks().is_empty());
+        assert!(old.iter().all(|i| !old.is_locked(i.id)));
+    }
+
+    #[test]
+    fn a_submodel_inside_itself_opens_in_the_model_itself_and_says_so() {
+        // Nothing here makes one; a hand-edited file can. A loop of two, and
+        // a parent the file does not have.
+        let json = r#"{"schema_version":13,"name":"loop",
+            "submodels":[{"id":0,"name":"Model"},{"id":1,"name":"A","parent":2},{"id":2,"name":"B","parent":1},
+                         {"id":3,"name":"C","parent":9}],
+            "parts":[{"id":0,"part":"3001","color":4,"x":0,"y":0,"z":0,"orient":0,"submodel":2}]}"#;
+        let loaded = from_json_full(json, |_| Some(PartId(0)), extent_of).expect("still opens");
+        let m = &loaded.model;
+        assert!(
+            m.submodels().iter().all(|s| m.submodel_contains(SubmodelId::ROOT, s.id)),
+            "every submodel reachable from the model"
+        );
+        assert_eq!(m.get(litor_model::PartInstanceId(0)).map(|i| i.submodel), Some(SubmodelId(2)), "the part stays in B");
+        assert_eq!(
+            loaded.notes,
+            vec![Note::AssemblyOutOfTree { assembly: 1 }, Note::AssemblyOutOfTree { assembly: 3 }]
+        );
+    }
+
+    #[test]
     fn a_version_one_file_still_loads() {
         // Whole cells and a yaw, which is what every project saved before the
         // model moved to LDU looks like. The corner it stored becomes the
@@ -1933,6 +2118,19 @@ mod tests {
             from_json(json, |_| Some(PartId(0)), extent_of),
             Err(LoadError::UnsupportedVersion(99))
         ));
+    }
+
+    #[test]
+    fn a_project_past_the_part_limit_is_refused_before_it_is_built() {
+        let part = r#"{"part":"3001","color":4,"x":0,"y":0,"z":0}"#;
+        let parts = vec![part; MAX_PARTS + 1].join(",");
+        let json = format!(r#"{{"schema_version":2,"name":"x","parts":[{parts}]}}"#);
+        let error = from_json(&json, |_| Some(PartId(0)), extent_of).expect_err("too many parts");
+        assert!(matches!(error, LoadError::TooLarge { parts, .. } if parts == MAX_PARTS + 1), "{error:?}");
+        // A few is a project.
+        let parts = vec![part; 3].join(",");
+        let json = format!(r#"{{"schema_version":2,"name":"x","parts":[{parts}]}}"#);
+        assert!(from_json(&json, |_| Some(PartId(0)), extent_of).is_ok());
     }
 
     #[test]

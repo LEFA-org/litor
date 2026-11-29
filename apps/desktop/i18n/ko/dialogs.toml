@@ -344,3 +344,4 @@
 "Diagnostics report copied." = "진단 보고서를 복사했어요."
 "Diagnostics report saved to {path}" = "진단 보고서를 {path}에 저장했어요"
 "Diagnostics report not saved — {e}" = "진단 보고서를 저장하지 못했어요 — {e}"
+"Submodel {n} sat inside itself or inside one the file does not list: it is in the model itself now" = "서브모델 {n}이(가) 자기 자신 안이나 파일 목록에 없는 서브모델 안에 있었어요: 이제 모델 바로 아래에 있어요"

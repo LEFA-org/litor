@@ -7,7 +7,7 @@
 //! Every variant addresses parts by [`PartInstanceId`], never by index — see
 //! v0.2 §9.1 for why that matters for undo.
 
-use litor_model::{Group, Link, PartId, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
+use litor_model::{Group, Link, Locks, PartId, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -89,6 +89,19 @@ pub enum Edit {
         from: Option<Link>,
         to: Option<Link>,
     },
+    /// An assembly moved to sit inside another, everything inside it going
+    /// along. Checked for loops when it is made, not when it is replayed.
+    SetSubmodelParent {
+        id: SubmodelId,
+        from: Option<SubmodelId>,
+        to: Option<SubmodelId>,
+    },
+    /// What is locked against editing, before and after. The whole set, as
+    /// with groups: it is small, and one lock can name many parts.
+    SetLocks {
+        from: Locks,
+        to: Locks,
+    },
     /// The groups before and after: made, renamed, taken apart, or a part
     /// joining or leaving one. The whole set, because groups are small and
     /// one edit often touches several (grouping groups re-parents them).
@@ -129,6 +142,8 @@ impl Edit {
             Self::AddSubmodel(_) => "Add submodel",
             Self::RemoveSubmodel(_) => "Remove submodel",
             Self::SetLink { .. } => "Link submodel",
+            Self::SetSubmodelParent { .. } => "Move submodel",
+            Self::SetLocks { .. } => "Lock",
             Self::SetGroups { .. } => "Group parts",
             Self::SetWeight { .. } => "Set part weight",
             // Named for what it is made of. A batch is one gesture, and the
@@ -167,6 +182,8 @@ impl Edit {
             Self::AddSubmodel(s) => Self::RemoveSubmodel(s),
             Self::RemoveSubmodel(s) => Self::AddSubmodel(s),
             Self::SetLink { submodel, from, to } => Self::SetLink { submodel, from: to, to: from },
+            Self::SetSubmodelParent { id, from, to } => Self::SetSubmodelParent { id, from: to, to: from },
+            Self::SetLocks { from, to } => Self::SetLocks { from: to, to: from },
             Self::SetGroups { from, to } => Self::SetGroups { from: to, to: from },
             Self::SetWeight { part, from, to } => Self::SetWeight { part, from: to, to: from },
             // **Reversed**, not merely inverted one by one. Adding a part and

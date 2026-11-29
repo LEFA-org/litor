@@ -195,6 +195,13 @@ impl LitorApp {
                 item(self, ui, Command::FrameModel);
             });
             if selected {
+                // Locked shows as the closed lock, and pressing it unlocks.
+                let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+                let all_locked = self.workspace.model().locked_among(ids.iter().copied()).len() == ids.len();
+                let (icon, tip) = if all_locked { (lucide::LOCK, t("Unlock")) } else { (lucide::LOCK_OPEN, t("Lock")) };
+                if dock::icon_action(ui, icon, tip, self.blocked(Command::Lock).is_none()).clicked() {
+                    pressed = Some(Command::Lock);
+                }
                 let isolate = dock::icon_action(ui, lucide::FOCUS, t("Isolate"), self.blocked(Command::Isolate).is_none());
                 if isolate.clicked() {
                     pressed = Some(Command::Isolate);
@@ -491,40 +498,61 @@ impl LitorApp {
             return;
         }
         let n = insts.len();
-
-        // Colour.
-        dock::group_label(ui, t("Colour"));
         let first = insts[0].color;
         let same_colour = insts.iter().all(|i| i.color == first);
-        let (colour, text) = if same_colour {
-            let c = self.catalog.color(first);
-            let in_model = model.iter().filter(|i| i.color == first).count();
-            (Some((c.rgb, c.alpha)), format!("{} · {}", self.catalog.color_name(first), crate::ui::thousands(in_model as u64)))
-        } else {
-            (None, tf("Mixed — pick one to paint all {n}", &[("n", &n)]))
-        };
-        let field = dock::colour_field(ui, colour, &text);
-        let field = if same_colour {
-            field.tip(t("The colour, and how many parts in the model are in it"))
-        } else {
-            field
-        };
-        let shown = if same_colour { first } else { self.active_color };
-        self.colour_popup(&field, shown, insts[0].part);
 
-        // Transform.
-        let mut unit = self.inspector.state.unit;
-        dock::transform_heading(ui, &mut unit);
-        self.inspector.state.unit = unit;
-        self.position_fields(ui, &insts);
-        self.rotation_fields(ui, &insts);
-        let can_reset = insts.iter().any(|i| i.grid().is_some_and(|(_, o)| o != Orientation::IDENTITY));
-        match dock::turn_buttons(ui, true, can_reset) {
-            Some(dock::Turn::Back) => self.turn_quarters(-1),
-            Some(dock::Turn::Forward) => self.turn_quarters(1),
-            Some(dock::Turn::Reset) => self.reset_rotation(),
-            None => {}
+        // Locked: said first, and what it locks greyed below. Selecting it
+        // to look at is what a lock still allows.
+        let locked = model.locked_among(insts.iter().map(|i| i.id)).len();
+        if locked > 0 {
+            let line = if locked == n && n == 1 {
+                t("Locked · select and inspect only").to_owned()
+            } else if locked == n {
+                tf("All {n} locked · select and inspect only", &[("n", &n)])
+            } else {
+                tf("{locked} of {n} locked · those are left alone", &[("locked", &locked), ("n", &n)])
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                crate::ui::inspector::glyph(ui, lucide::LOCK, theme::INK_MUTED);
+                ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::INK_MUTED));
+            });
+            ui.add_space(theme::space::SM);
         }
+
+        ui.add_enabled_ui(locked < n, |ui| {
+            // Colour.
+            dock::group_label(ui, t("Colour"));
+            let (colour, text) = if same_colour {
+                let c = self.catalog.color(first);
+                let in_model = self.workspace.model().iter().filter(|i| i.color == first).count();
+                (Some((c.rgb, c.alpha)), format!("{} · {}", self.catalog.color_name(first), crate::ui::thousands(in_model as u64)))
+            } else {
+                (None, tf("Mixed — pick one to paint all {n}", &[("n", &n)]))
+            };
+            let field = dock::colour_field(ui, colour, &text);
+            let field = if same_colour {
+                field.tip(t("The colour, and how many parts in the model are in it"))
+            } else {
+                field
+            };
+            let shown = if same_colour { first } else { self.active_color };
+            self.colour_popup(&field, shown, insts[0].part);
+
+            // Transform.
+            let mut unit = self.inspector.state.unit;
+            dock::transform_heading(ui, &mut unit);
+            self.inspector.state.unit = unit;
+            self.position_fields(ui, &insts);
+            self.rotation_fields(ui, &insts);
+            let can_reset = insts.iter().any(|i| i.grid().is_some_and(|(_, o)| o != Orientation::IDENTITY));
+            match dock::turn_buttons(ui, true, can_reset) {
+                Some(dock::Turn::Back) => self.turn_quarters(-1),
+                Some(dock::Turn::Forward) => self.turn_quarters(1),
+                Some(dock::Turn::Reset) => self.reset_rotation(),
+                None => {}
+            }
+        });
         // What Rotate turns about, while it is in hand.
         if let Some(pivot) = self.pivot_line() {
             super::kv(ui, t("Pivot"), &pivot);
@@ -1166,7 +1194,7 @@ impl LitorApp {
                         let lock = if locked {
                             RowButton::new("Unlock", t("Let this connection be taken apart again"), ConnectionAction::Lock(id, other, false))
                         } else {
-                            RowButton::new("Lock", t("Keep this connection: Disconnect will not take it apart"), ConnectionAction::Lock(id, other, true))
+                            RowButton::new("Lock", t("Keep this connection: neither Disconnect nor moving one part alone takes it apart"), ConnectionAction::Lock(id, other, true))
                         };
                         let disconnect = if locked {
                             RowButton::unavailable("Disconnect", t("Locked — unlock it first"), ConnectionAction::Disconnect(id, other))

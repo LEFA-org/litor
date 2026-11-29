@@ -111,6 +111,16 @@ pub struct ProjectFile {
     /// before, and then the document is not linked. Never holds the token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lefa: Option<LefaLink>,
+    /// What the builder locked against editing: parts by id, submodels by
+    /// id. Absent when nothing is, so a file without locks writes what it
+    /// wrote before them, and an older file opens with nothing locked.
+    ///
+    /// **No schema bump**, on purpose: a lock is a guard on editing, not part
+    /// of the model, and a build from before locks that opens a newer file
+    /// and ignores the key loses nothing but the guard. Every other reader
+    /// of the file is unaffected.
+    #[serde(default, skip_serializing_if = "litor_model::Locks::is_empty")]
+    pub locks: litor_model::Locks,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -434,6 +444,9 @@ pub enum Note {
     UnknownStep { part: u64, step: u32 },
     /// A weight for a part this library does not have. Kept.
     UnknownWeight { designation: String },
+    /// A submodel whose parents loop, or name one the file does not have.
+    /// It is put in the model itself, with everything inside it.
+    AssemblyOutOfTree { assembly: u32 },
 }
 
 /// What a dangling reference is.
@@ -702,6 +715,12 @@ pub fn to_json_carrying(
         // A map keyed by designation is sorted already, so the same weights
         // write the same bytes.
         weights: model.weight_overrides().iter().map(|(part, g)| (designation(*part), *g)).collect(),
+        // Only what is still there: a lock kept for a deleted part's undo
+        // has no business in the file.
+        locks: litor_model::Locks {
+            parts: model.locks().parts.iter().copied().filter(|id| model.get(*id).is_some()).collect(),
+            submodels: model.locks().submodels.iter().copied().filter(|id| model.submodel(*id).is_some()).collect(),
+        },
         lefa: lefa.cloned(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
@@ -888,6 +907,12 @@ fn read_model(
     }
     if !file.submodels.is_empty() || !undeclared.is_empty() {
         model.set_submodels(submodels);
+        // A file can say what the editor never lets happen: a submodel
+        // inside itself, or inside one that is not there. Each such is put
+        // in the model itself rather than left unreachable in the tree.
+        for id in model.break_submodel_cycles() {
+            notes.push(Note::AssemblyOutOfTree { assembly: id.0 });
+        }
     }
     let known: Vec<SubmodelId> = model.submodels().iter().map(|s| s.id).collect();
 
@@ -982,6 +1007,13 @@ fn read_model(
             }
         }
         model.set_weight_overrides(weights.into_iter().collect());
+    }
+    if !file.locks.is_empty() {
+        // A lock on a part or submodel the file does not have locks nothing.
+        model.set_locks(litor_model::Locks {
+            parts: file.locks.parts.iter().copied().filter(|id| model.get(*id).is_some()).collect(),
+            submodels: file.locks.submodels.iter().copied().filter(|id| model.submodel(*id).is_some()).collect(),
+        });
     }
     if !file.groups.is_empty() {
         // Members the model does not have stay with their group in the file.
@@ -1906,6 +1938,56 @@ mod tests {
         let json = to_json(&model(), "plain", |_| "3001".into());
         assert!(!json.contains("shots"), "{json}");
         assert!(!json.contains("scene"), "{json}");
+    }
+
+    #[test]
+    fn locks_survive_a_round_trip_and_a_file_without_them_opens_unlocked() {
+        let mut m = model();
+        let first = m.iter().map(|i| i.id).min().expect("a part");
+        let arm = m.add_submodel("arm", None);
+        let mut locks = litor_model::Locks::default();
+        locks.parts.insert(first);
+        locks.submodels.insert(arm);
+        // Not there any more: a part deleted while locked, kept for its undo.
+        locks.parts.insert(litor_model::PartInstanceId(999));
+        m.set_locks(locks);
+
+        let json = to_json(&m, "locked", |_| "3001".into());
+        assert!(json.contains("\"locks\""), "{json}");
+        assert!(!json.contains("999"), "only what is still there is written: {json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads").model;
+        assert!(back.locks().parts.contains(&first));
+        assert!(back.locks().submodels.contains(&arm));
+        assert!(back.is_locked(first));
+
+        // What every file written before locks looks like: no key at all,
+        // and the same version number, which locks did not change.
+        let plain = to_json(&model(), "old", |_| "3001".into());
+        assert!(!plain.contains("locks"), "nothing locked writes nothing: {plain}");
+        let old = from_json_full(&plain, |_| Some(PartId(0)), extent_of).expect("an older file loads").model;
+        assert!(old.locks().is_empty());
+        assert!(old.iter().all(|i| !old.is_locked(i.id)));
+    }
+
+    #[test]
+    fn a_submodel_inside_itself_opens_in_the_model_itself_and_says_so() {
+        // Nothing here makes one; a hand-edited file can. A loop of two, and
+        // a parent the file does not have.
+        let json = r#"{"schema_version":13,"name":"loop",
+            "submodels":[{"id":0,"name":"Model"},{"id":1,"name":"A","parent":2},{"id":2,"name":"B","parent":1},
+                         {"id":3,"name":"C","parent":9}],
+            "parts":[{"id":0,"part":"3001","color":4,"x":0,"y":0,"z":0,"orient":0,"submodel":2}]}"#;
+        let loaded = from_json_full(json, |_| Some(PartId(0)), extent_of).expect("still opens");
+        let m = &loaded.model;
+        assert!(
+            m.submodels().iter().all(|s| m.submodel_contains(SubmodelId::ROOT, s.id)),
+            "every submodel reachable from the model"
+        );
+        assert_eq!(m.get(litor_model::PartInstanceId(0)).map(|i| i.submodel), Some(SubmodelId(2)), "the part stays in B");
+        assert_eq!(
+            loaded.notes,
+            vec![Note::AssemblyOutOfTree { assembly: 1 }, Note::AssemblyOutOfTree { assembly: 3 }]
+        );
     }
 
     #[test]

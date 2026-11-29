@@ -361,12 +361,12 @@ impl LitorApp {
                         self.selection.extend(made.iter().copied());
                         self.status = tf("{title} — done.", &[("title", &preview.title)]);
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = super::blocked(&e),
                 }
             }
             PreviewApply::Replace(parts) => match self.workspace.replace_parts(&self.catalog, &parts) {
                 Ok(n) => self.status = tf("Changed {n} part(s).", &[("n", &n)]),
-                Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                Err(e) => self.status = super::blocked(&e),
             },
         }
     }

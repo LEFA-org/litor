@@ -89,6 +89,13 @@ pub(super) fn lines(notes: &[Note], at: u64) -> Vec<ReportLine> {
                 Tone::Info,
                 tf("The weight set for {part} is kept, though the part library does not have it", &[("part", designation)]),
             )),
+            Note::AssemblyOutOfTree { assembly } => out.push(line(
+                Tone::Warn,
+                tf(
+                    "Submodel {n} sat inside itself or inside one the file does not list: it is in the model itself now",
+                    &[("n", assembly)],
+                ),
+            )),
         }
     }
     let mut first = Vec::new();

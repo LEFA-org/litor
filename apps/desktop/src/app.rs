@@ -295,6 +295,23 @@ fn plane_hit(ray: &pick::Ray, point: Vec3, normal: Vec3) -> Option<Vec3> {
 
 /// An angle brought into (-π, π], so a drag across the ring's seam does
 /// not read as a whole turn the other way.
+/// Why an edit was refused, for the status bar. A lock says what to do about
+/// it in the builder's language; the rest say what the workspace said.
+fn blocked(e: &BuildError) -> String {
+    match e {
+        BuildError::Locked(ids) if ids.len() == 1 => tf(
+            "Blocked — {part} is locked. Unlock it to edit it.",
+            &[("part", &format!("#P-{:04}", ids[0].0))],
+        ),
+        BuildError::Locked(ids) => tf("Blocked — {n} of these parts are locked. Unlock them to edit them.", &[("n", &ids.len())]),
+        BuildError::HeldTogether(a, b) => tf(
+            "Blocked — {a} has a locked connection to {b}. Move both, or unlock the connection.",
+            &[("a", &format!("#P-{:04}", a.0)), ("b", &format!("#P-{:04}", b.0))],
+        ),
+        e => tf("Blocked — {e}", &[("e", e)]),
+    }
+}
+
 fn wrap_angle(a: f32) -> f32 {
     use std::f32::consts::{PI, TAU};
     let w = (a + PI).rem_euclid(TAU) - PI;
@@ -1025,7 +1042,7 @@ impl LitorApp {
     fn report(&mut self, result: Result<(), BuildError>, ok: &str) {
         self.status = match result {
             Ok(()) => ok.to_owned(),
-            Err(e) => tf("Blocked — {e}", &[("e", &e)]),
+            Err(e) => blocked(&e),
         };
     }
 
@@ -1522,6 +1539,13 @@ impl LitorApp {
         if from.is_empty() {
             return;
         }
+        // Said once, on the grab, rather than on every frame of a drag that
+        // cannot move anything.
+        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
+        if let Err(e) = self.workspace.guard(&ids, true) {
+            self.status = blocked(&e);
+            return;
+        }
         self.gizmo_drag = Some(GizmoDrag {
             handle,
             grab,
@@ -1611,7 +1635,7 @@ impl LitorApp {
                     let at = drag.applied as f32 * about.unit();
                     self.connector_blocked(ids, Some(at));
                 }
-                _ => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                _ => self.status = blocked(&e),
             },
         }
     }
@@ -1764,7 +1788,7 @@ impl LitorApp {
                 self.selection.extend(ids.iter().copied());
                 self.status = plural(ids.len(), "Pasted {n} part.", "Pasted {n} parts.");
             }
-            Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+            Err(e) => self.status = blocked(&e),
         }
     }
 
@@ -1824,9 +1848,46 @@ impl LitorApp {
         if ids.is_empty() {
             return;
         }
+        // A locked part stays, and stays selected, so it is plain what was
+        // left and why.
+        let locked = self.workspace.model().locked_among(ids.iter().copied());
         self.selection.clear();
+        self.selection.extend(locked.iter().copied());
         let n = self.workspace.remove_parts(&self.catalog, &ids);
-        self.status = plural(n, "Deleted {n} part.", "Deleted {n} parts.");
+        self.status = if locked.is_empty() {
+            plural(n, "Deleted {n} part.", "Deleted {n} parts.")
+        } else {
+            tf(
+                "Deleted {n} · {kept} locked, left as they are. Unlock them to delete them.",
+                &[("n", &n), ("kept", &locked.len())],
+            )
+        };
+    }
+
+    /// Lock the selection against editing, or unlock it when all of it is
+    /// locked already. One undo step either way; the selection stays, since
+    /// a locked part is still for looking at.
+    pub(super) fn toggle_lock_selection(&mut self) {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let model = self.workspace.model();
+        if !ids.is_empty() && model.locked_among(ids.iter().copied()).len() == ids.len() {
+            let n = self.workspace.set_parts_locked(&ids, false);
+            let still = self.workspace.model().locked_among(ids.iter().copied()).len();
+            self.status = if still > 0 && n == 0 {
+                t("Locked with its submodel. Unlock the submodel in Structure.").to_owned()
+            } else if still > 0 {
+                tf("Unlocked {n} · {still} stay locked with their submodel. Unlock it in Structure.", &[("n", &n), ("still", &still)])
+            } else {
+                plural(n, "Unlocked {n} part.", "Unlocked {n} parts.")
+            };
+        } else {
+            let n = self.workspace.set_parts_locked(&ids, true);
+            self.status = plural(
+                n,
+                "Locked {n} part. It can be selected and inspected, not edited.",
+                "Locked {n} parts. They can be selected and inspected, not edited.",
+            );
+        }
     }
 
 
@@ -2603,7 +2664,7 @@ impl LitorApp {
                             }
                         };
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = blocked(&e),
                 }
             }
             Tool::Paint | Tool::Delete => {
@@ -3124,7 +3185,7 @@ impl LitorApp {
                         self.focus_submodel(Some(copy));
                         self.status = t("Linked copy made — an edit to either is made to both.").into();
                     }
-                    Err(e) => self.status = tf("Blocked — {e}", &[("e", &e)]),
+                    Err(e) => self.status = blocked(&e),
                 }
             }
             ui::build::SubmodelAction::Release => {
@@ -4170,6 +4231,9 @@ impl LitorApp {
         // Named commands, from wherever the keyboard is. A text box being
         // typed in keeps everything but the global ones.
         let typing = ui.ctx().egui_wants_keyboard_input();
+        // Locked connections hold their parts together for every move the
+        // workspace makes; it is told whenever the builder's set changes.
+        self.workspace.set_held_connections(&self.rig_edits.connections.locked);
         self.run_shortcuts(ui.ctx(), typing);
         self.run_clipboard_keys(ui.ctx(), typing);
         self.undo_log.sync(&self.workspace);

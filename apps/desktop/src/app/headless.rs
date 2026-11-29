@@ -84,6 +84,21 @@ impl LitorApp {
         }
     }
 
+    /// Do what a click in the Structure tree asks for.
+    pub fn headless_structure(&mut self, action: crate::ui::structure::StructureAction) {
+        self.structure_action(action);
+    }
+
+    /// The submodels, the model itself first, for a scenario to name one.
+    pub fn headless_submodels(&self) -> Vec<litor_model::SubmodelId> {
+        self.workspace.model().submodels().iter().map(|s| s.id).collect()
+    }
+
+    /// Every part's id, in the model's order, for a scenario to name some.
+    pub fn headless_part_ids(&self) -> Vec<litor_model::PartInstanceId> {
+        self.workspace.model().iter().map(|p| p.id).collect()
+    }
+
     /// Put BUILD's left and right docks on these tabs.
     pub fn headless_build_docks(&mut self, left: LeftTab, right: DockTab) {
         self.build_draft.left_tab = left;

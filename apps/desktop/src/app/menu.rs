@@ -280,7 +280,7 @@ fn edit(facts: &Facts<'_>) -> Menu {
     let groups: [&[Command]; 4] = [
         &[Command::Undo, Command::Redo],
         &[Command::Cut, Command::Copy, Command::Paste, Command::Duplicate, Command::Delete],
-        &[Command::SelectAll, Command::Deselect],
+        &[Command::SelectAll, Command::Deselect, Command::Lock],
         &[Command::MirrorCopy(Axis::X), Command::MirrorCopy(Axis::Z), Command::Replace],
     ];
     let mut entries = Vec::new();

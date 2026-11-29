@@ -17,6 +17,8 @@ struct State {
 
 /// The guidance over a window the size of the design's frame.
 fn harness(state: State) -> Harness<'static, State> {
+    // The labels looked for are the Mac's: the glossary says "this Mac".
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<State>::builder()
         .with_size(vec2(1440.0, 900.0))
         .with_context_setup(litor_desktop::theme::apply)

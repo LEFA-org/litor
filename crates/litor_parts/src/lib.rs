@@ -113,6 +113,10 @@ struct Entry {
     declared: Option<(GridSize, bool)>,
     /// Present in procedural mode, where there is no library to read.
     builtin: Option<PartDef>,
+    /// What else finds the part: its `!KEYWORDS` and the numbers of the
+    /// aliases that point at it, already in [`normalise`]d form.
+    keywords: Vec<String>,
+    aliases: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -200,6 +204,8 @@ impl Catalog {
                     category,
                     declared: Some((def.size, def.has_top_studs)),
                     builtin: Some(def),
+                    keywords: Vec::new(),
+                    aliases: Vec::new(),
                 }
             })
             .collect();
@@ -264,6 +270,8 @@ impl Catalog {
                 declared: parse_footprint(&part.description),
                 description: part.description,
                 builtin: None,
+                keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
             })
             .collect();
 
@@ -391,12 +399,26 @@ impl Catalog {
         category: Option<CategoryId>,
         limit: usize,
     ) -> (Vec<PartId>, usize) {
-        let needle = query.trim().to_lowercase();
+        let needle = Query::new(query);
+        // Category names are searched too, and there are ninety of them
+        // against twenty thousand parts: normalised once, not per part.
+        let categories: Vec<String> = self.categories.iter().map(|c| normalise(&c.name)).collect();
         let mut ranked: Vec<(u8, u8, usize, &str, PartId)> = self
-            .browse()
-            .filter(|(id, _, _)| category.is_none_or(|c| c == self.category(*id)))
-            .filter_map(|(id, designation, description)| {
-                rank_match(&needle, designation, description).map(|rank| {
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (PartId(i as u16), e))
+            .filter(|(id, _)| category.is_none_or(|c| c == self.category(*id)))
+            .filter_map(|(id, e)| {
+                let (designation, description) = (e.designation.as_str(), e.description.as_str());
+                let hay = Haystack {
+                    designation,
+                    description,
+                    keywords: &e.keywords,
+                    aliases: &e.aliases,
+                    category: categories.get(e.category.0 as usize).map_or("", String::as_str),
+                };
+                rank_part(&needle, &hay).map(|rank| {
                     // **Certified first, before anything about the words.**
                     // A part no official library has usually has no
                     // description either, so it is the shortest text there
@@ -946,21 +968,133 @@ fn builtin_parts() -> Vec<(PartDef, &'static str)> {
 /// alone decides — which surfaces the plain parts rather than whatever happens
 /// to sort first by part number.
 pub fn rank_match(needle: &str, designation: &str, description: &str) -> Option<u8> {
-    if needle.is_empty() {
+    let hay = Haystack { designation, description, keywords: &[], aliases: &[], category: "" };
+    rank_part(&Query::new(needle), &hay)
+}
+
+/// A search as typed, read once for every part it is held against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    /// Trimmed and lower-case: what a part number is compared with.
+    raw: String,
+    /// [`normalise`]d: what a description is compared with.
+    text: String,
+    /// The words of `text`, a run of dimensions kept as one phrase — "2 x 4"
+    /// — so that "2x4 brick" finds "Brick 2 x 4" in either order without
+    /// "2" and "4" matching anywhere on their own.
+    phrases: Vec<String>,
+}
+
+impl Query {
+    pub fn new(query: &str) -> Self {
+        let raw = query.trim().to_lowercase();
+        let text = normalise(&raw);
+        let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.');
+        let mut phrases: Vec<String> = Vec::new();
+        for word in text.split(' ').filter(|w| !w.is_empty()) {
+            if let Some(last) = phrases.last_mut()
+                && ((word == "x" && last.ends_with(|c: char| c.is_ascii_digit() || c == '.'))
+                    || (numeric(word) && last.ends_with(" x")))
+            {
+                last.push(' ');
+                last.push_str(word);
+                continue;
+            }
+            phrases.push(word.to_owned());
+        }
+        Self { raw, text, phrases }
+    }
+}
+
+/// Everything about one part a search can find it by.
+pub struct Haystack<'a> {
+    pub designation: &'a str,
+    pub description: &'a str,
+    /// Its `!KEYWORDS`, [`normalise`]d.
+    pub keywords: &'a [String],
+    /// The numbers its aliases go by, lower-case.
+    pub aliases: &'a [String],
+    /// Its category's name, [`normalise`]d.
+    pub category: &'a str,
+}
+
+/// How well a part matches a search, lower being better; `None` is no match.
+///
+/// The ranking is the one [`rank_match`] always had — the exact part number,
+/// then a prefix, then anywhere inside — compared on [`normalise`]d text, so
+/// "2x4", "2 x 4" and the library's own "2 x  4" are one search. Below those
+/// comes rank 3: every word of the search found *somewhere* the part is
+/// known by — its description in any order, its keywords, its category, the
+/// numbers its aliases go by. An alias number typed exactly ranks with a
+/// prefix: it is the part, under a name the library keeps for it.
+pub fn rank_part(query: &Query, part: &Haystack<'_>) -> Option<u8> {
+    if query.raw.is_empty() {
         return Some(2);
     }
-    let description = description.to_lowercase();
-    let designation = designation.to_lowercase();
+    let designation = part.designation.to_lowercase();
+    let description = normalise(part.description);
+    let (raw, text) = (query.raw.as_str(), query.text.as_str());
 
-    if designation == needle {
-        Some(0)
-    } else if description.starts_with(needle) || designation.starts_with(needle) {
-        Some(1)
-    } else if description.contains(needle) || designation.contains(needle) {
-        Some(2)
-    } else {
-        None
+    if designation == raw {
+        return Some(0);
     }
+    if part.aliases.iter().any(|a| a == raw)
+        || description.starts_with(text)
+        || designation.starts_with(raw)
+    {
+        return Some(1);
+    }
+    if description.contains(text) || designation.contains(raw) {
+        return Some(2);
+    }
+    let found = |phrase: &str| {
+        description.contains(phrase)
+            || designation.contains(phrase)
+            || part.category.contains(phrase)
+            || part.keywords.iter().any(|k| k.contains(phrase))
+            || part.aliases.iter().any(|a| a.contains(phrase))
+    };
+    query.phrases.iter().all(|p| found(p)).then_some(3)
+}
+
+/// Text as a search compares it: lower-case, single-spaced, and a run of
+/// dimensions spelled one way. "Brick  2 x  4", "brick 2x4" and "BRICK 2 X 4"
+/// all come out "brick 2 x 4"; "1x2x3" is "1 x 2 x 3". A word with letters
+/// other than the `x` in it is left alone, so a part number such as
+/// "3626bpx1" is not taken apart.
+pub fn normalise(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for word in text.to_lowercase().split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let dims = word.contains('x')
+            && word.chars().any(|c| c.is_ascii_digit())
+            && word.chars().all(|c| c.is_ascii_digit() || c == '.' || c == 'x');
+        if !dims {
+            out.push_str(word);
+            continue;
+        }
+        // "2x4" → "2 x 4", and a half-typed "2x" → "2 x", which is what a
+        // prefix of "2 x 4" looks like.
+        let mut first = true;
+        for piece in word.split('x') {
+            if !first {
+                if !out.ends_with(' ') && !out.is_empty() {
+                    out.push(' ');
+                }
+                out.push('x');
+            }
+            if !piece.is_empty() {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
+                out.push_str(piece);
+            }
+            first = false;
+        }
+    }
+    out
 }
 
 /// Nominal stud pitch, re-exported so downstream crates need not import
@@ -1306,6 +1440,59 @@ mod tests {
     }
 
     #[test]
+    fn dimensions_are_one_search_however_they_are_spaced() {
+        assert_eq!(normalise("Brick  2 x  4"), "brick 2 x 4");
+        assert_eq!(normalise("brick 2x4"), "brick 2 x 4");
+        assert_eq!(normalise("BRICK 2 X 4"), "brick 2 x 4");
+        assert_eq!(normalise("1x2x3"), "1 x 2 x 3");
+        assert_eq!(normalise("2.5x3"), "2.5 x 3");
+        // Half typed, it is still a prefix of the whole.
+        assert_eq!(normalise("brick 2x"), "brick 2 x");
+        // A part number is not dimensions.
+        assert_eq!(normalise("3626bpx1"), "3626bpx1");
+
+        // The library writes double spaces; the search does not care.
+        for typed in ["2x4", "2 x 4", "2X4", "brick 2x4"] {
+            assert!(rank_match(typed, "3001", "Brick  2 x  4").is_some(), "{typed}");
+        }
+        assert_eq!(rank_match("1x2x3", "3245c", "Brick  1 x  2 x  3"), Some(2));
+        assert_eq!(rank_match("brick 1x2x3", "3245c", "Brick  1 x  2 x  3"), Some(1));
+    }
+
+    #[test]
+    fn words_in_any_order_rank_below_the_words_as_written() {
+        let written = rank_match("brick 2x4", "3001", "Brick 2 x 4");
+        let reordered = rank_match("2x4 brick", "3001", "Brick 2 x 4");
+        assert_eq!(written, Some(1));
+        assert_eq!(reordered, Some(3));
+        // A dimension run is one phrase: "2" and "4" alone do not make it.
+        assert_eq!(rank_match("2x4 brick", "3002", "Brick 2 x 3 with 4 Studs"), None);
+    }
+
+    #[test]
+    fn keywords_aliases_and_categories_find_a_part_below_its_own_words() {
+        let keywords = vec![normalise("BrickLink 3062"), normalise("Round")];
+        let aliases = vec!["3062a".to_owned()];
+        let hay = |category| Haystack {
+            designation: "3062b",
+            description: "Brick 1 x 1 Round with Hollow Stud",
+            keywords: &keywords,
+            aliases: &aliases,
+            category,
+        };
+        let q = |s: &str| Query::new(s);
+        // Its own number still wins outright.
+        assert_eq!(rank_part(&q("3062b"), &hay("brick")), Some(0));
+        // An alias's number, exactly, is as good as a prefix.
+        assert_eq!(rank_part(&q("3062a"), &hay("brick")), Some(1));
+        // A keyword finds it, below anything its description says.
+        assert_eq!(rank_part(&q("bricklink"), &hay("brick")), Some(3));
+        // So does its category, when the description does not name it.
+        assert_eq!(rank_part(&q("minifig hollow"), &hay("minifig accessory")), Some(3));
+        assert_eq!(rank_part(&q("technic"), &hay("brick")), None);
+    }
+
+    #[test]
     fn an_empty_query_matches_everything_equally() {
         assert_eq!(rank_match("", "3001", "Brick 2 x 4"), Some(2));
         assert_eq!(rank_match("", "11477dy8", "Slope Brick Curved with Sticker"), Some(2));
@@ -1327,6 +1514,23 @@ mod tests {
         let (bricks, total) = c.search("brick", Some(brick_category), 100);
         assert_eq!(bricks.len(), total, "all bricks fit under the limit");
         assert!(bricks.iter().all(|id| c.category(*id) == brick_category));
+    }
+
+    #[test]
+    fn a_library_search_finds_parts_by_spacing_keyword_and_alias() {
+        let Some(c) = ldraw_catalog() else { return };
+        let first = |q: &str| c.search(q, None, 5).0.first().map(|id| c.designation(*id).to_owned());
+        // The exact number still comes first.
+        assert_eq!(first("3001").as_deref(), Some("3001"));
+        // "2x4" is the library's "2 x  4".
+        let (hits, _) = c.search("brick 2x4", None, 5);
+        assert!(hits.iter().any(|id| c.designation(*id) == "3001"), "{:?}", hits.iter().map(|i| c.designation(*i)).collect::<Vec<_>>());
+        // 11153 is an alias of the curved slope 61678, which is not listed
+        // under its own number.
+        assert_eq!(first("11153").as_deref(), Some("61678"));
+        // A BrickLink number in `!KEYWORDS`.
+        let (hits, _) = c.search("bricklink 3062", None, 20);
+        assert!(hits.iter().any(|id| c.designation(*id).starts_with("3062")));
     }
 
     #[test]

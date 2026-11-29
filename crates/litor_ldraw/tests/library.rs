@@ -415,6 +415,7 @@ fn a_part_with_no_classification_falls_back_to_its_description() {
             description: description.into(),
             category: None,
             kind: kind.map(str::to_owned),
+            ..Default::default()
         }
         .is_listable()
     };
@@ -437,8 +438,26 @@ fn categories_never_keep_a_convention_prefix() {
         description: description.into(),
         category: None,
         kind: None,
+        ..Default::default()
     };
     assert_eq!(part("=Sticker 2.6 x 5.5").category_or_inferred(), "Sticker");
     assert_eq!(part("_Figure Elves Goblin").category_or_inferred(), "Figure");
     assert_eq!(part("Brick 2 x 4").category_or_inferred(), "Brick");
+}
+
+#[test]
+fn a_scan_carries_keywords_and_the_numbers_aliases_give_a_part() {
+    let lib = lib_or_skip!();
+    let scanned = lib.scan_parts();
+    let part = |file: &str| scanned.iter().find(|p| p.file == file).unwrap_or_else(|| panic!("{file} listed"));
+
+    // `0 !KEYWORDS BrickLink 3062`: the number another catalogue uses.
+    assert!(part("3062b.dat").keywords.iter().any(|k| k == "BrickLink 3062"), "{:?}", part("3062b.dat").keywords);
+    // Comma-separated keywords come apart into one entry each.
+    assert!(scanned.iter().any(|p| p.keywords.len() > 1), "some part lists several keywords");
+
+    // 11153.dat is an alias of 61678 (Slope Brick Curved 4 x 1): not listed
+    // itself, but its number is the slope's.
+    assert!(!scanned.iter().any(|p| p.file == "11153.dat"), "aliases stay out of the list");
+    assert!(part("61678.dat").aliases.iter().any(|a| a == "11153"), "{:?}", part("61678.dat").aliases);
 }

@@ -90,7 +90,7 @@ pub enum Detail {
 }
 
 /// One catalog part, as read from its header alone.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ScannedPart {
     /// File name, e.g. `3001.dat`.
     pub file: String,
@@ -100,6 +100,27 @@ pub struct ScannedPart {
     /// The part's `!LDRAW_ORG` classification, minus its date suffix —
     /// `Part`, `Shortcut`, `Part Alias`, `Shortcut Physical_Colour` and so on.
     pub kind: Option<String>,
+    /// What its `!KEYWORDS` lines say, one entry per comma-separated keyword:
+    /// `BrickLink 3062`, `Set 6260`, `Pirates`. What a builder searches by
+    /// when the description does not use their word for it.
+    pub keywords: Vec<String>,
+    /// Other numbers for the same part: the alias files that point at it —
+    /// `3065` for the brick it is physically identical to. Aliases are not
+    /// listed themselves (see [`Self::is_listable`]), so this is how their
+    /// number still finds something.
+    pub aliases: Vec<String>,
+}
+
+/// The part an alias file stands for: the file its one type-1 line names,
+/// spelled the way the library's index spells names.
+fn alias_target(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    if words.next()? != "1" {
+        return None;
+    }
+    // Colour, three of position and nine of rotation, then the file.
+    let file = words.nth(13)?;
+    Some(parse::normalize_name(file))
 }
 
 impl ScannedPart {
@@ -462,18 +483,23 @@ impl Library {
         /// `!CATEGORY` sits in the header; there is no need to read the body.
         const HEADER_LINES: usize = 20;
 
-        let mut out: Vec<ScannedPart> = self
+        /// A part to list, or an alias to hang on the part it stands for.
+        enum Scanned {
+            Part(ScannedPart),
+            Alias { alias: String, target: String },
+        }
+
+        let scanned: Vec<Scanned> = self
             .index
             .iter()
             .filter(|(name, path)| !name.contains('/') && self.is_top_level_part(path))
             .filter_map(|(name, path)| {
                 let file = std::fs::File::open(path).ok()?;
-                let reader = BufReader::new(file);
+                let mut lines = BufReader::new(file).lines().map_while(Result::ok);
                 // The header is read once and looked at twice. The description
                 // is not always the first line — see `parse::description_in` —
                 // so it cannot be taken before the rest is in hand.
-                let header: Vec<String> =
-                    reader.lines().take(HEADER_LINES).map_while(Result::ok).collect();
+                let header: Vec<String> = lines.by_ref().take(HEADER_LINES).collect();
 
                 let description = parse::description_in(&header.join("\n"))?;
                 // `~` marks redirects and parts that should not be built with.
@@ -481,10 +507,16 @@ impl Library {
                     return None;
                 }
 
-                let (mut category, mut kind) = (None, None);
+                let (mut category, mut kind, mut keywords) = (None, None, Vec::new());
                 for line in &header {
                     let line = line.trim();
-                    if let Some(rest) = line.strip_prefix("0 !CATEGORY") {
+                    if let Some(rest) = line.strip_prefix("0 !KEYWORDS") {
+                        keywords.extend(
+                            rest.split(',')
+                                .map(|k| k.split_whitespace().collect::<Vec<_>>().join(" "))
+                                .filter(|k| !k.is_empty()),
+                        );
+                    } else if let Some(rest) = line.strip_prefix("0 !CATEGORY") {
                         let rest = rest.trim();
                         if !rest.is_empty() {
                             category = Some(rest.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -499,16 +531,38 @@ impl Library {
                             kind = Some(words.join(" "));
                         }
                     }
-                    if category.is_some() && kind.is_some() {
-                        break;
-                    }
                 }
 
-                let part = ScannedPart { file: name.clone(), description, category, kind };
-                part.is_listable().then_some(part)
+                let part = ScannedPart { file: name.clone(), description, category, kind, keywords, aliases: Vec::new() };
+                if part.kind.as_deref().is_some_and(|k| k.contains("Alias")) {
+                    // An alias is one reference to the part it stands for, and
+                    // nothing else: that line is what ties its number to it.
+                    // The body is short, but a long history can push the
+                    // line past the header.
+                    let target = header.iter().cloned().chain(lines.take(200)).find_map(|l| alias_target(&l))?;
+                    return Some(Scanned::Alias { alias: name.trim_end_matches(".dat").to_owned(), target });
+                }
+                part.is_listable().then_some(Scanned::Part(part))
             })
             .collect();
+
+        let mut out = Vec::with_capacity(scanned.len());
+        let mut aliases = Vec::new();
+        for s in scanned {
+            match s {
+                Scanned::Part(p) => out.push(p),
+                Scanned::Alias { alias, target } => aliases.push((target, alias)),
+            }
+        }
         out.sort();
+        // Each alias number onto the part it stands for, so searching for it
+        // finds something. Sorted, so the same library scans the same.
+        aliases.sort();
+        for (target, alias) in aliases {
+            if let Ok(at) = out.binary_search_by(|p| p.file.as_str().cmp(target.as_str())) {
+                out[at].aliases.push(alias);
+            }
+        }
         out
     }
 

@@ -1067,6 +1067,157 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
     choice
 }
 
+/// A project that would not open, and the copies it can be had from.
+pub struct RescueView<'a> {
+    /// `Gao Icarus.litor`
+    pub name: &'a str,
+    /// Why it would not open, in a builder's words.
+    pub reason: &'a str,
+    /// One button per copy, newest first: "Open the backup", and when it was
+    /// written, "saved 2h ago".
+    pub copies: &'a [(String, String)],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RescueChoice {
+    /// The copy at this index in [`RescueView::copies`].
+    Open(usize),
+    Cancel,
+}
+
+/// A project file that is damaged: open a copy instead, or leave it. Nothing
+/// is written until the builder saves, and then the damaged file is the one
+/// replaced — never the backup.
+pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueChoice> {
+    let mut choice = None;
+    let title = tf("{name} could not be opened", &[("name", &view.name)]);
+    let shown = modal(
+        ctx,
+        Frame {
+            id: "litor.rescue",
+            width: 420.0,
+            icon: Some((lucide::TRIANGLE_ALERT, Tint::Warn)),
+            title: &title,
+            under: Some(view.reason),
+            note: None,
+            close: false,
+        },
+        |ui| {
+            section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::SM;
+                for (label, when) in view.copies {
+                    small_note(ui, lucide::FILE, theme::INK_MUTED, &format!("{label} · {when}"));
+                }
+                small_note(
+                    ui,
+                    lucide::INFO,
+                    theme::INK_MUTED,
+                    t("The copy opens unsaved. The damaged file stays as it is until you save."),
+                );
+            });
+        },
+        |ui| {
+            for (index, (label, _)) in view.copies.iter().enumerate() {
+                let pressed = if index == 0 { primary(ui, label) } else { secondary(ui, label) };
+                if pressed.clicked() {
+                    choice = Some(RescueChoice::Open(index));
+                }
+            }
+            if ghost(ui, t("Cancel")).clicked() {
+                choice = Some(RescueChoice::Cancel);
+            }
+        },
+    );
+    if shown.dismissed && choice.is_none() {
+        choice = Some(RescueChoice::Cancel);
+    }
+    choice
+}
+
+/// A file being read off the UI thread.
+pub struct BusyView<'a> {
+    /// "Opening Gao Icarus.litor"
+    pub title: &'a str,
+    /// What the worker is doing now: "Reading the file".
+    pub stage: &'a str,
+}
+
+/// While a file is read: what is happening and the way out. True when
+/// Cancel (or Escape) was pressed. The window keeps drawing underneath; it
+/// is the model that waits, not the app.
+pub fn busy(ctx: &egui::Context, view: &BusyView<'_>) -> bool {
+    let mut cancel = false;
+    let shown = modal(
+        ctx,
+        Frame {
+            id: "litor.busy",
+            width: 360.0,
+            icon: None,
+            title: view.title,
+            under: None,
+            note: Some(t("What is open now stays as it is until this is done.")),
+            close: false,
+        },
+        |ui| {
+            section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::SM;
+                ui.add(ultima_egui::Progress::indeterminate());
+                ui.label(RichText::new(view.stage).size(theme::text::LABEL).color(theme::INK_MUTED));
+            });
+        },
+        |ui| {
+            if ghost(ui, t("Cancel")).clicked() {
+                cancel = true;
+            }
+        },
+    );
+    cancel || shown.dismissed
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashAction {
+    Open,
+    Dismiss,
+}
+
+/// After a session that crashed: one quiet line at the bottom right of the
+/// window, and the way to the log. Not a dialog — nothing is wrong now, and
+/// the recovery card on Home already has the work.
+pub fn crash_notice(ctx: &egui::Context) -> Option<CrashAction> {
+    let mut action = None;
+    let corner = ctx.content_rect().right_bottom() - vec2(16.0, 40.0);
+    egui::Area::new(egui::Id::unique("litor.crash.notice"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(corner)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(theme::RAISED)
+                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .corner_radius(theme::radius::BAR)
+                .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700))
+                .inner_margin(Margin { left: 14, right: 8, top: 8, bottom: 8 })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::LG;
+                        ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
+                        ui.label(
+                            RichText::new(t("Litor quit unexpectedly last time. A crash log was saved on this computer."))
+                                .size(theme::text::BODY)
+                                .color(theme::INK),
+                        );
+                        if secondary(ui, t("Open crash log")).clicked() {
+                            action = Some(CrashAction::Open);
+                        }
+                        if ghost(ui, t("Dismiss")).clicked() {
+                            action = Some(CrashAction::Dismiss);
+                        }
+                    });
+                });
+        });
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

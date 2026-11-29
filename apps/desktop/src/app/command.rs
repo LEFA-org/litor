@@ -729,8 +729,15 @@ impl LitorApp {
                 *on = !*on;
                 if *on {
                     self.refresh_inspection();
-                    let n = self.inspection.as_ref().map_or(0, |(_, i)| i.collisions.len());
-                    self.status = crate::i18n::plural(n, "{n} colliding pair.", "{n} colliding pairs.");
+                    // A large model is checked on a worker: say so rather
+                    // than count the last revision's pairs.
+                    let revision = self.workspace.revision();
+                    self.status = match &self.inspection {
+                        Some((at, i)) if *at == revision => {
+                            crate::i18n::plural(i.collisions.len(), "{n} colliding pair.", "{n} colliding pairs.")
+                        }
+                        _ => crate::i18n::t("Checking for overlaps…").into(),
+                    };
                 }
             }
             Command::CreateShot => {

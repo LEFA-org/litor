@@ -686,100 +686,133 @@ fn removal_lines(at: u64, rows: &[Row], choices: &[Use]) -> Vec<ReportLine> {
 // the app
 // ---------------------------------------------------------------------------
 
+/// A model file read and placed off the UI thread: everything the preview
+/// needs but its picture, which wants the GPU.
+pub(super) struct ModelRead {
+    path: PathBuf,
+    file: String,
+    kind: String,
+    lines: Vec<ReportLine>,
+    read: Result<Read, Failure>,
+}
+
+/// The worker's half of an import: read the file and place it in a scratch
+/// workspace of its own. `None` once cancelled. See `open_flow.rs`, which
+/// runs it, and [`LitorApp::show_import`], which takes what it read.
+pub(super) fn read_model(catalog: &Catalog, path: &Path, ticket: &crate::jobs::Ticket) -> Option<ModelRead> {
+    let file = file_name(path);
+    let kind = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
+    let at = now();
+    let mut lines = Vec::new();
+    ticket.stage("Reading the file");
+    let read = match litor_io::read(path) {
+        Err(e) => Err(failure_of(&e)),
+        Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
+        Ok(imported) => {
+            ticket.check().ok()?;
+            ticket.stage("Placing the parts");
+            Ok(read_import(catalog, path, &file, &imported, at, &mut lines))
+        }
+    };
+    ticket.check().ok()?;
+    if let Err(failure) = &read {
+        lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
+    }
+    Some(ModelRead { path: path.to_path_buf(), file, kind, lines, read })
+}
+
+fn read_import(
+    catalog: &Catalog,
+    path: &Path,
+    file: &str,
+    imported: &litor_io::Imported,
+    at: u64,
+    lines: &mut Vec<ReportLine>,
+) -> Read {
+    let mut workspace = Workspace::new();
+    let report = litor_build::import::into_workspace(&mut workspace, catalog, imported);
+    let renamed = renamed_of(catalog, imported, workspace.model());
+    let rows = rows_of(catalog, workspace.model(), &report.missing_at, &renamed);
+    let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
+    let notes = notes_for(&counts_of(&report, &views));
+
+    // The report: what was read, then each thing that did not come
+    // through as itself.
+    let mut first = format!("Read {file}");
+    if !imported.source.is_empty() {
+        first.push_str(&format!(" · Studio archive · {}", imported.source));
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        first.push_str(&format!(" · {:.1} MB", meta.len() as f64 / 1_048_576.0));
+    }
+    lines.push(line(at, Tone::Info, first));
+    lines.push(line(
+        at,
+        Tone::Done,
+        format!(
+            "{}, {}, {}",
+            en_plural(imported.parts.len(), "{n} part", "{n} parts"),
+            en_plural(report.submodels, "{n} submodel", "{n} submodels"),
+            en_plural(report.steps, "{n} step", "{n} steps")
+        ),
+    ));
+    for row in &rows {
+        let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
+        lines.push(line(at, tone, row.log.clone()));
+    }
+    for code in &report.unknown_colors {
+        lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
+    }
+    const SHOWN: usize = 20;
+    for skipped in report.skipped.iter().take(SHOWN) {
+        lines.push(line(at, Tone::Warn, format!("Line not read · {skipped}")));
+    }
+    if report.skipped.len() > SHOWN {
+        lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
+    }
+    if report.lifted_ldu > 0.0 {
+        lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift_in(crate::i18n::Lang::En, report.lifted_ldu))));
+    }
+
+    // The picture is drawn on the UI thread when this lands
+    // (`LitorApp::show_import`): it wants the GPU.
+    Read {
+        parts: imported.parts.len(),
+        choices: vec![Use::Keep; rows.len()],
+        workspace,
+        report,
+        renamed,
+        rows,
+        notes,
+        pixels: None,
+        texture: None,
+    }
+}
+
 impl LitorApp {
     /// **The hook `import_file` calls.** Read a model file into a scratch
     /// workspace and show it back; the document is untouched until Open in
-    /// BUILD.
+    /// BUILD. The reading happens off the UI thread (`open_flow.rs`), and
+    /// lands in [`LitorApp::show_import`].
     pub(super) fn preview_import(&mut self, path: &Path) {
-        let file = file_name(path);
-        let kind = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
-        let at = now();
-        let mut lines = Vec::new();
-        let read = match litor_io::read(path) {
-            Err(e) => Err(failure_of(&e)),
-            Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
-            Ok(imported) => Ok(self.read_import(path, &file, &imported, at, &mut lines)),
-        };
-        if let Err(failure) = &read {
-            lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
+        self.start_import(path);
+    }
+
+    /// What [`read_model`] read, shown as the preview.
+    pub(super) fn show_import(&mut self, mut model: ModelRead) {
+        if let Ok(read) = &mut model.read {
+            read.pixels = self.import_thumbnail(read.workspace.model());
         }
+        let ModelRead { path, file, kind, lines, read } = model;
         self.status = match &read {
             Ok(_) => tf("Read {file} — check it, then open it in BUILD.", &[("file", &file)]),
             Err(failure) => tf("Could not read {file} — {reason}", &[("file", &file), ("reason", &failure.reason)]),
         };
-        let target = self.import_target(path);
-        self.import_flow.preview =
-            Some(Box::new(Preview { path: path.to_path_buf(), file, kind, read, target, target_chosen: false, lines }));
+        let target = self.import_target(&path);
+        self.import_flow.preview = Some(Box::new(Preview { path, file, kind, read, target, target_chosen: false, lines }));
         self.import_flow.resolve = None;
         self.import_flow.report = None;
         self.import_flow.replace = None;
-    }
-
-    fn read_import(
-        &self,
-        path: &Path,
-        file: &str,
-        imported: &litor_io::Imported,
-        at: u64,
-        lines: &mut Vec<ReportLine>,
-    ) -> Read {
-        let mut workspace = Workspace::new();
-        let report = litor_build::import::into_workspace(&mut workspace, &self.catalog, imported);
-        let renamed = renamed_of(&self.catalog, imported, workspace.model());
-        let rows = rows_of(&self.catalog, workspace.model(), &report.missing_at, &renamed);
-        let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
-        let notes = notes_for(&counts_of(&report, &views));
-
-        // The report: what was read, then each thing that did not come
-        // through as itself.
-        let mut first = format!("Read {file}");
-        if !imported.source.is_empty() {
-            first.push_str(&format!(" · Studio archive · {}", imported.source));
-        }
-        if let Ok(meta) = std::fs::metadata(path) {
-            first.push_str(&format!(" · {:.1} MB", meta.len() as f64 / 1_048_576.0));
-        }
-        lines.push(line(at, Tone::Info, first));
-        lines.push(line(
-            at,
-            Tone::Done,
-            format!(
-                "{}, {}, {}",
-                en_plural(imported.parts.len(), "{n} part", "{n} parts"),
-                en_plural(report.submodels, "{n} submodel", "{n} submodels"),
-                en_plural(report.steps, "{n} step", "{n} steps")
-            ),
-        ));
-        for row in &rows {
-            let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
-            lines.push(line(at, tone, row.log.clone()));
-        }
-        for code in &report.unknown_colors {
-            lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
-        }
-        const SHOWN: usize = 20;
-        for skipped in report.skipped.iter().take(SHOWN) {
-            lines.push(line(at, Tone::Warn, format!("Line not read · {skipped}")));
-        }
-        if report.skipped.len() > SHOWN {
-            lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
-        }
-        if report.lifted_ldu > 0.0 {
-            lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift_in(crate::i18n::Lang::En, report.lifted_ldu))));
-        }
-
-        let pixels = self.import_thumbnail(workspace.model());
-        Read {
-            parts: imported.parts.len(),
-            choices: vec![Use::Keep; rows.len()],
-            workspace,
-            report,
-            renamed,
-            rows,
-            notes,
-            pixels,
-            texture: None,
-        }
     }
 
     /// A picture of the model, through PHOTO's offscreen path. Once per

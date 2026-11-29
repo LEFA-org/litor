@@ -1002,7 +1002,7 @@ impl LitorApp {
                 let Some(doc) = self.document.clone() else { return };
                 let number = taken.link.base_revision.unwrap_or(0);
                 self.lefa.share.dialog = None;
-                self.load_json(&taken.text, Some(doc));
+                let _ = self.load_json(&taken.text, Some(doc));
                 self.lefa_link = Some(taken.link);
                 self.lefa.note_latest(&self.lefa_link.as_ref().map(|l| l.project_id.clone()).unwrap_or_default(), number);
                 self.lefa_remember_link();

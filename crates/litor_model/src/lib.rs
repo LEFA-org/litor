@@ -1432,9 +1432,22 @@ impl Model {
         self.next_step = self.next_step.max(next);
     }
 
+    /// A fresh id: the next above every one issued so far.
+    ///
+    /// **The top of the range is reached only by a file that put a part
+    /// there** — counting up from zero never gets near it. The counter then
+    /// sticks at `u64::MAX` rather than overflowing, and once that is taken
+    /// the lowest id not in use is given out instead: an id reused from a
+    /// hand-made file is a smaller wrong than a panic or two parts sharing one.
     pub fn allocate_id(&mut self) -> PartInstanceId {
         let id = PartInstanceId(self.next_id);
-        self.next_id += 1;
+        if id.0 == u64::MAX && self.get(id).is_some() {
+            let mut used: Vec<u64> = self.instances.iter().map(|i| i.id.0).collect();
+            used.sort_unstable();
+            let free = used.iter().enumerate().find(|&(n, &u)| n as u64 != u).map_or(used.len() as u64, |(n, _)| n as u64);
+            return PartInstanceId(free);
+        }
+        self.next_id = self.next_id.saturating_add(1);
         id
     }
 
@@ -1460,7 +1473,9 @@ impl Model {
 
     pub fn insert(&mut self, inst: PartInstance) {
         // Keep `next_id` ahead of anything re-inserted by undo or by a load.
-        self.next_id = self.next_id.max(inst.id.0 + 1);
+        // Saturating: a part at `u64::MAX` has no id after it (see
+        // `allocate_id`), and `+ 1` there was a panic on load.
+        self.next_id = self.next_id.max(inst.id.0.saturating_add(1));
         self.instances.push(inst);
     }
 
@@ -1752,6 +1767,20 @@ mod tests {
         m.remove(PartInstanceId(0));
         assert_ne!(a, b);
         assert_eq!(m.allocate_id(), PartInstanceId(2));
+    }
+
+    #[test]
+    fn a_part_at_the_top_of_the_range_neither_panics_nor_shares_an_id() {
+        let mut m = Model::new();
+        for id in [u64::MAX - 1, u64::MAX, 0] {
+            let mut part = inst(Pos::default(), Orientation::IDENTITY);
+            part.id = PartInstanceId(id);
+            m.insert(part);
+        }
+        assert_eq!(m.next_instance_id(), u64::MAX, "stuck at the top, not wrapped to zero");
+        let fresh = m.allocate_id();
+        assert_eq!(fresh, PartInstanceId(1), "the lowest id not in use");
+        assert!(m.get(fresh).is_none());
     }
 }
 

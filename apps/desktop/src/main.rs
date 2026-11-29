@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() -> eframe::Result {
+    // The app's log and the crash hook, before anything can panic. Local
+    // files only (`logs.rs`); nothing is sent anywhere.
+    litor_desktop::logs::init();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([900.0, 600.0])

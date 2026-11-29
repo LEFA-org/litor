@@ -1905,6 +1905,7 @@ dependencies = [
  "litor_build",
  "litor_io",
  "litor_ldraw",
+ "litor_lefa",
  "litor_model",
  "litor_parts",
  "litor_photo",

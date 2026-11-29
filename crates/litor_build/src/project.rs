@@ -1648,6 +1648,52 @@ mod tests {
         assert_eq!(back.next_instance_id(), next, "and so did the allocator");
     }
 
+    /// Ids at the top of the range: past 2^53, where a JSON number read as
+    /// a double stops being exact, and at `u64::MAX` itself.
+    const HIGH_IDS: [u64; 5] = [(1 << 53) + 1, (1 << 63) + 7, u64::MAX - 2, u64::MAX - 1, u64::MAX];
+
+    #[test]
+    fn ids_near_the_top_of_the_range_survive_a_round_trip() {
+        let mut m = Model::new();
+        for (x, id) in HIGH_IDS.into_iter().enumerate() {
+            m.insert(PartInstance::on_grid(
+                litor_model::PartInstanceId(id),
+                PartId(0),
+                4,
+                Pos::from_cells(x as i32 * 4, 0, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        let json = to_json(&m, "high", |_| "3001".into());
+        // Written as integers, digit for digit — not `1.8446744073709552e19`.
+        for id in HIGH_IDS {
+            assert!(json.contains(&format!("\"id\": {id}")), "{id} as written:\n{json}");
+        }
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let mut back: Vec<u64> = loaded.model.iter().map(|i| i.id.0).collect();
+        back.sort_unstable();
+        assert_eq!(back, HIGH_IDS, "every id came back exact");
+        assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+        // A second save writes the same file again.
+        let mut model = loaded.model;
+        assert_eq!(to_json(&model, "high", |_| "3001".into()), json);
+        // And a part added after it still gets an id of its own.
+        for _ in 0..3 {
+            let fresh = model.allocate_id();
+            assert!(model.get(fresh).is_none(), "{fresh:?} is already a part");
+            model.insert(PartInstance::on_grid(
+                fresh,
+                PartId(0),
+                4,
+                Pos::from_cells(0, 3, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        assert_eq!(model.len(), HIGH_IDS.len() + 3);
+    }
+
     #[test]
     fn a_deleted_id_is_not_reissued_after_a_reload() {
         // The reason `next_part_id` is in the file at all: the counter only

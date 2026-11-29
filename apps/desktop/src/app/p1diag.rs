@@ -95,6 +95,8 @@ impl LitorApp {
         let mut copy = false;
         let mut save = false;
         let mut reset = false;
+        let mut show_logs = false;
+        let mut export_logs = false;
         // Esc closes it, as it does a menu.
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.diag.open = false;
@@ -121,6 +123,14 @@ impl LitorApp {
                 save = kit::button(ui, t("Save report…")).clicked();
                 reset = kit::button(ui, t("Reset")).tip(t("Forget the frames and timings so far")).clicked();
             });
+            ui.horizontal(|ui| {
+                show_logs = kit::button(ui, t("Show logs"))
+                    .tip(t("The app log and any crash logs, on this computer only"))
+                    .clicked();
+                export_logs = kit::button(ui, t("Export logs…"))
+                    .tip(t("One text file, with folders and sign-in details taken out"))
+                    .clicked();
+            });
         });
         self.diag.open = open;
         if copy {
@@ -139,7 +149,50 @@ impl LitorApp {
             self.diag.frames.clear();
             self.diag.timings.clear();
         }
+        if show_logs {
+            self.show_logs();
+        }
+        if export_logs
+            && let Some(path) = rfd::FileDialog::new().set_file_name("litor-logs.txt").save_file()
+        {
+            self.status = match crate::storage::write_atomic(&path, crate::logs::export_text().as_bytes()) {
+                Ok(()) => tf("Logs exported to {path}", &[("path", &crate::storage::tilde(&path.to_string_lossy()))]),
+                Err(e) => tf("Could not export the logs — {e}", &[("e", &super::reasons::io(&e))]),
+            };
+        }
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// Open the logs folder in Finder or File Explorer.
+    fn show_logs(&mut self) {
+        let Some(dir) = crate::logs::dir() else {
+            self.status = t("Could not find the logs folder.").into();
+            return;
+        };
+        let _ = std::fs::create_dir_all(&dir);
+        if let Err(e) = crate::reveal::open(&dir) {
+            self.status = tf("Could not open the logs folder — {e}", &[("e", &super::reasons::io(&e))]);
+        }
+    }
+
+    /// The notice after a session that crashed: open the log, or put it away.
+    /// Either way it is not shown again for that crash.
+    pub(super) fn crash_notice(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.crash_log.clone() else { return };
+        match crate::ui::dialogs::crash_notice(ctx) {
+            None => {}
+            Some(crate::ui::dialogs::CrashAction::Open) => {
+                crate::logs::mark_seen(&path);
+                self.crash_log = None;
+                if let Err(e) = crate::reveal::open(&path) {
+                    self.status = tf("Could not open the crash log — {e}", &[("e", &super::reasons::io(&e))]);
+                }
+            }
+            Some(crate::ui::dialogs::CrashAction::Dismiss) => {
+                crate::logs::mark_seen(&path);
+                self.crash_log = None;
+            }
+        }
     }
 }
 

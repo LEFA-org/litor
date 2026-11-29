@@ -198,7 +198,7 @@ impl From<&Marker> for MissingPart {
 // time
 // ---------------------------------------------------------------------------
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     secs(SystemTime::now())
 }
 
@@ -247,7 +247,7 @@ fn clock_at(at: u64, offset: i64) -> String {
     format!("{:02}:{:02}:{:02}", t / 3_600, t % 3_600 / 60, t % 60)
 }
 
-fn clock(at: u64) -> String {
+pub(super) fn clock(at: u64) -> String {
     clock_at(at, utc_offset())
 }
 
@@ -297,17 +297,48 @@ fn free_name(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
 /// Why a file gave nothing, said so it can be acted on.
 fn failure_of(error: &litor_io::Error) -> Failure {
     let retry = t("Open it in Studio and save it again, or export .ldr from there.");
+    // The crate's own words go to the log, in English; the dialog says it
+    // in the builder's language.
+    eprintln!("import: {error}");
     match error {
-        litor_io::Error::Zip(e) => Failure {
+        litor_io::Error::Zip(_) => Failure {
             reason: t("The file is not a Studio .io archive").into(),
-            detail: tf("It could not be opened as one ({e}). {retry}", &[("e", e), ("retry", &retry)]),
+            detail: tf("It could not be opened as one. {retry}", &[("retry", &retry)]),
         },
         litor_io::Error::NoModel => Failure {
             reason: t("The archive has no model in it").into(),
             detail: tf("Litor looks for model.ldr inside a .io file and found none. {retry}", &[("retry", &retry)]),
         },
-        litor_io::Error::Io(e) => Failure { reason: t("The file could not be read").into(), detail: e.to_string() },
+        // Not "no model": the model is there, and saving the file again in
+        // Studio the same way would lock it again.
+        litor_io::Error::Encrypted => Failure {
+            reason: t("The file is password-protected").into(),
+            detail: t(
+                "Studio saved it with a password, and Litor cannot open a locked file. In Studio, export the model as .ldr, or save it as .io with no password, and open that.",
+            )
+            .into(),
+        },
+        litor_io::Error::Io(e) => Failure { reason: t("The file could not be read").into(), detail: super::reasons::io(e) },
     }
+}
+
+/// The markers to write into the scene: all of them but those for parts the
+/// project file carries itself. Those are written as the parts they are and
+/// made into markers again on the next open; written here too, they would
+/// come back twice. One carried part takes out one marker, not every marker
+/// that looks like it.
+fn scene_markers(missing: &[MissingPart], mut carried: Vec<MissingPart>) -> Vec<Marker> {
+    missing
+        .iter()
+        .filter(|m| match carried.iter().position(|c| c == *m) {
+            Some(at) => {
+                carried.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .map(Marker::from)
+        .collect()
 }
 
 /// A file that read without an error and placed nothing is a failure too.
@@ -837,6 +868,7 @@ impl LitorApp {
         // rather than rounded onto the build grid.
         self.workspace.load_model(&self.catalog, model.clone());
         self.missing_parts = missing;
+        self.forget_file_notes();
         self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.hover = None;
@@ -921,6 +953,9 @@ impl LitorApp {
         }
         let before = self.missing_parts.len();
         self.missing_parts.retain(|m| !markers.contains(&m.designation));
+        // A marker for a part the project file itself carries goes from the
+        // file with it.
+        self.forget_carried_parts(&markers);
         let unplaced = before - self.missing_parts.len();
         if unplaced > 0 {
             // Markers are not in the undo history, but they are saved with
@@ -956,16 +991,12 @@ impl LitorApp {
     /// **The hook `document_json_named` calls:** the import's record, into
     /// the scene object.
     pub(super) fn import_into_scene(&self, scene: &mut serde_json::Map<String, serde_json::Value>) {
-        if self.import_flow.record.is_none() && self.missing_parts.is_empty() {
+        let missing = scene_markers(&self.missing_parts, self.carried_markers());
+        if self.import_flow.record.is_none() && missing.is_empty() {
             return;
         }
         let record = self.import_flow.record.clone().unwrap_or_default();
-        let stored = Stored {
-            file: record.file,
-            lines: record.lines,
-            renamed: record.renamed,
-            missing: self.missing_parts.iter().map(Marker::from).collect(),
-        };
+        let stored = Stored { file: record.file, lines: record.lines, renamed: record.renamed, missing };
         if let Ok(value) = serde_json::to_value(stored) {
             scene.insert(SCENE_KEY.into(), value);
         }
@@ -988,9 +1019,10 @@ impl LitorApp {
             (!empty).then_some(ImportRecord { file: stored.file, lines: stored.lines, renamed: stored.renamed });
     }
 
-    /// A new model, or the sample: no import behind it.
+    /// A new model, or the sample: no import behind it, and no file.
     pub(super) fn forget_import(&mut self) {
         self.import_flow.record = None;
+        self.forget_file_notes();
     }
 
     // -- unsaved changes -------------------------------------------------------
@@ -1041,6 +1073,8 @@ impl LitorApp {
             self.resolve_dialog(ctx);
         } else if self.import_flow.report.is_some() {
             self.report_dialog(ctx);
+        } else if self.file_notes_open() {
+            self.file_notes_dialog(ctx);
         } else if self.import_flow.preview.is_some() {
             self.preview_dialog(ctx);
         } else if self.confirm.is_none() && self.import_flow.disk.changed.is_some() {
@@ -1172,10 +1206,12 @@ impl LitorApp {
             None => return,
         };
         let file = if file.is_empty() { t("this project") } else { file };
-        let action = dialogs::import_report(ctx, &ReportView { file, lines, clock: &clock });
+        let title = t("Import report");
+        let under = tf("Kept with the project · from {file}", &[("file", &file)]);
+        let action = dialogs::import_report(ctx, &ReportView { title, under: &under, lines, clock: &clock });
         match action {
             Some(ReportAction::Copy) => {
-                ctx.copy_text(dialogs::report_text(file, lines, &clock));
+                ctx.copy_text(dialogs::report_text(title, file, lines, &clock));
                 self.status = t("Copied the import report.").into();
             }
             Some(ReportAction::Close) => self.import_flow.report = None,
@@ -1391,6 +1427,37 @@ mod tests {
         assert_eq!(f.reason, "The archive has no model in it");
         assert!(f.detail.contains("export .ldr"));
         assert_eq!(empty_failure(3).detail, "3 lines could not be understood. Check that it is an LDraw model.");
+    }
+
+    #[test]
+    fn a_locked_archive_is_said_to_be_locked_not_empty() {
+        let f = failure_of(&litor_io::Error::Encrypted);
+        assert_eq!(f.reason, "The file is password-protected");
+        assert!(f.detail.contains(".ldr") && f.detail.contains("no password"), "{}", f.detail);
+        assert_ne!(f, failure_of(&litor_io::Error::NoModel));
+    }
+
+    #[test]
+    fn a_zip_error_is_not_put_into_the_sentence() {
+        let f = failure_of(&litor_io::Error::Zip("invalid Zip archive: Could not find EOCD".into()));
+        assert!(!f.detail.contains("EOCD"), "{}", f.detail);
+    }
+
+    #[test]
+    fn a_marker_for_a_part_the_file_carries_is_not_written_twice() {
+        let marker = |part: &str, x: f32| MissingPart {
+            designation: part.into(),
+            at: glam::Vec3::new(x, 0.0, 0.0),
+            color: 4,
+            submodel: SubmodelId::ROOT,
+        };
+        // Two identical markers, one of them from an import and one for a
+        // part the project file carries, and one other import marker.
+        let missing = [marker("9999", 0.0), marker("9999", 0.0), marker("bl_7510", 8.0)];
+        let written = scene_markers(&missing, vec![marker("9999", 0.0)]);
+        let parts: Vec<&str> = written.iter().map(|m| m.part.as_str()).collect();
+        assert_eq!(parts, ["9999", "bl_7510"]);
+        assert_eq!(scene_markers(&missing, Vec::new()).len(), 3);
     }
 
     // -- against the real library ---------------------------------------------

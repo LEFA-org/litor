@@ -99,13 +99,9 @@ impl LitorApp {
         let Some(document) = self.document.clone() else {
             return Err(t("the model is not saved to a file").into());
         };
-        let snapshot = |name: &str| -> Result<Model, String> {
-            let json = crate::storage::read_object(&document, name).map_err(|e| e.to_string())?;
-            litor_build::project::from_json(&json, |d| self.catalog.find(d), |p| self.catalog.size(p).extent())
-                .map(|(model, _)| model)
-                .map_err(|e| e.to_string())
-        };
-        revision::reconstruct(&self.build_log, target, &snapshot, &|d| self.catalog.find(d)).map_err(|e| e.to_string())
+        let snapshot = |name: &str| super::reasons::snapshot(&document, name, &self.catalog);
+        revision::reconstruct(&self.build_log, target, &snapshot, &|d| self.catalog.find(d))
+            .map_err(|e| super::reasons::restore(&e))
     }
 
     /// The working copy against the last revision written.

@@ -309,13 +309,17 @@ pub struct SavedInstance {
     pub slot: Option<u32>,
 }
 
+/// Why a project file could not be opened at all.
+///
+/// Short on purpose. Anything a file says that this build or this library
+/// cannot use — a part the catalog does not have, a pose naming a part that
+/// is not there — is not a reason to refuse the file: it is carried
+/// ([`Carried`]) and said ([`Note`]).
 #[derive(Debug)]
 pub enum LoadError {
     Json(serde_json::Error),
     /// A newer file than this build understands (§16.1).
     UnsupportedVersion(u32),
-    /// The catalog has no such part.
-    UnknownPart(String),
 }
 
 impl std::fmt::Display for LoadError {
@@ -325,12 +329,128 @@ impl std::fmt::Display for LoadError {
             Self::UnsupportedVersion(v) => {
                 write!(f, "project uses schema version {v}, this build supports {SCHEMA_VERSION}")
             }
-            Self::UnknownPart(p) => write!(f, "part '{p}' is not in the catalog"),
         }
     }
 }
 
 impl std::error::Error for LoadError {}
+
+/// What a file held that the model it opened into cannot: kept exactly as it
+/// was written, so the next save writes it back.
+///
+/// Opening a file used to drop these. A part the catalog did not have
+/// refused the whole file; a pose or a rig correction naming a part that was
+/// not there was filtered out on the way in, and so out of the file on the
+/// next save — without a word either time. A library that gains the part
+/// later, or a build that knows the joint, finds everything where it was.
+#[derive(Debug, Clone, Default)]
+pub struct Carried {
+    /// Parts the catalog has no entry for, as saved, each with the id it was
+    /// read under.
+    pub parts: Vec<SavedInstance>,
+    /// Rig corrections that name a part the model does not have, or a kind
+    /// of joint this build does not know.
+    pub rig: SavedRigEdits,
+    /// Pose joints that name a part the model does not have, under their
+    /// pose's name and creation time.
+    pub poses: Vec<SavedPose>,
+    pub connections: SavedDecisions,
+    /// Group members the model does not have, by group id.
+    pub members: Vec<(u32, Vec<u64>)>,
+    /// Groups with no member the model has, whole. The model keeps no empty
+    /// group, and dropping one would lose its name and place in the tree.
+    pub groups: Vec<SavedGroup>,
+    /// Weights set for parts this library does not have, by designation.
+    pub weights: std::collections::BTreeMap<String, f32>,
+}
+
+impl Carried {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+            && self.rig.is_empty()
+            && self.rig.pinned.is_empty()
+            && self.poses.is_empty()
+            && self.connections.is_empty()
+            && self.members.is_empty()
+            && self.groups.is_empty()
+            && self.weights.is_empty()
+    }
+
+    /// Where each carried part stands, as the markers an import draws for a
+    /// part no library has ([`crate::import::MissingPart`]).
+    pub fn markers(&self) -> Vec<crate::import::MissingPart> {
+        self.parts
+            .iter()
+            .map(|p| crate::import::MissingPart {
+                designation: p.part.clone(),
+                at: match (p.transform, p.orient) {
+                    (Some(t), _) => glam::Vec3::new(t[9], t[10], t[11]),
+                    (None, Some(_)) => Pos::new(p.x, p.y, p.z).to_vec3(),
+                    // Version 1's corner, in cells: close enough to mark.
+                    (None, None) => Pos::from_cells(p.x, p.y, p.z).to_vec3(),
+                },
+                color: p.color,
+                submodel: p.submodel.map_or(SubmodelId::ROOT, SubmodelId),
+            })
+            .collect()
+    }
+
+    /// Every part id the carried things name.
+    fn ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let rig = &self.rig;
+        self.parts
+            .iter()
+            .filter_map(|p| p.id)
+            .chain(rig.cuts.iter().flat_map(|(a, b, _)| [*a, *b]))
+            .chain(rig.welds.iter().chain(&rig.bonds).flat_map(|(a, b)| [*a, *b]))
+            .chain(rig.tuning.iter().flat_map(|t| [t.a, t.b]))
+            .chain(rig.root)
+            .chain(rig.effectors.iter().map(|e| e.0))
+            .chain(self.poses.iter().flat_map(|p| p.joints.iter().flat_map(|j| [j.0, j.1])))
+            .chain(self.connections.rejected.iter().flat_map(|(a, b, _)| [*a, *b]))
+            .chain(self.connections.locked.iter().flat_map(|(a, b)| [*a, *b]))
+            .chain(self.members.iter().flat_map(|(_, m)| m.iter().copied()))
+            .chain(self.groups.iter().flat_map(|g| g.members.iter().copied()))
+    }
+}
+
+/// Something about a file worth telling the builder who opened it: what was
+/// off, and what was done about it. Most are carried ([`Carried`]); the step
+/// a part is put back into is the one thing changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// A part the catalog has no entry for. Kept in the file, and drawn as a
+    /// marker where it stands.
+    UnknownPart { part: u64, designation: String },
+    /// Something that names a part the model does not have — one the file
+    /// has no entry for, or one the catalog does not. Kept.
+    Dangling { what: Reference, parts: Vec<u64>, missing: Vec<u64> },
+    /// A cut of a kind of joint this build does not know. Kept.
+    UnknownJointKind { parts: [u64; 2], kind: String },
+    /// A part in an assembly the file never declared. The assembly is
+    /// declared again, under a made-up name, so the part stays in it.
+    UndeclaredAssembly { part: u64, assembly: u32 },
+    /// A part in a step the file does not have. It is put in the first step.
+    UnknownStep { part: u64, step: u32 },
+    /// A weight for a part this library does not have. Kept.
+    UnknownWeight { designation: String },
+}
+
+/// What a dangling reference is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    Cut,
+    Weld,
+    Bond,
+    Tuning,
+    /// The part the model is hung from.
+    Root,
+    Effector { label: String },
+    PoseJoint { pose: String },
+    Rejected,
+    Locked,
+    GroupMember { group: String },
+}
 
 /// Serialise a model.
 pub fn to_json(model: &Model, name: &str, designation: impl Fn(litor_model::PartId) -> String) -> String {
@@ -402,9 +522,35 @@ pub fn to_json_linked(
     instructions: &[crate::instructions::InstructionDocument],
     lefa: Option<&LefaLink>,
 ) -> String {
+    to_json_carrying(model, name, designation, poses, edits, scene, shots, instructions, lefa, &Carried::default())
+}
+
+/// The whole document, with what the file it was opened from held that the
+/// model could not ([`Carried`]) written back beside it. With nothing carried
+/// this writes exactly what [`to_json_linked`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn to_json_carrying(
+    model: &Model,
+    name: &str,
+    designation: impl Fn(litor_model::PartId) -> String,
+    poses: &crate::rig::PoseLibrary,
+    edits: &crate::rig::RigEdits,
+    scene: Option<serde_json::Value>,
+    shots: &[serde_json::Value],
+    instructions: &[crate::instructions::InstructionDocument],
+    lefa: Option<&LefaLink>,
+    carried: &Carried,
+) -> String {
+    // A correction, pose or decision is written only while both its parts
+    // are in the model. One left behind by a deletion would come back on the
+    // next open as a reference to a part that is not there — which is what
+    // the file is now careful to keep and to say — when it is only a part
+    // somebody deleted. Undo still has it: this trims the file, not `edits`.
+    let present: std::collections::HashSet<u64> = model.iter().map(|i| i.id.0).collect();
+    let here = |p: litor_model::PartInstanceId| present.contains(&p.0);
     // No index map any more: a part's id *is* its name in the file, so a
     // joint cannot be silently dropped because its part moved in the vector.
-    let file = ProjectFile {
+    let mut file = ProjectFile {
         schema_version: SCHEMA_VERSION,
         name: name.to_owned(),
         steps: model
@@ -462,15 +608,15 @@ pub fn to_json_linked(
                 joints: pose
                     .angles
                     .iter()
+                    .filter(|((a, b), _)| here(*a) && here(*b))
                     .map(|((a, b), r)| (a.0, b.0, r[0], r[1], r[2]))
                     .collect(),
                 note: pose.note.clone(),
                 created: pose.created,
             })
-            .filter(|p| !p.joints.is_empty())
             .collect(),
         rig: {
-            let at = |(a, b): &crate::rig::PartPair| Some((a.0, b.0));
+            let at = |(a, b): &crate::rig::PartPair| (here(*a) && here(*b)).then_some((a.0, b.0));
             SavedRigEdits {
                 cuts: {
                     let mut out: Vec<(u64, u64, String)> = edits
@@ -522,15 +668,32 @@ pub fn to_json_linked(
                     })
                     .collect()
                 },
-                root: edits.root.map(|r| r.0),
-                effectors: edits.effectors.iter().map(|e| (e.part.0, e.label.clone(), e.chain)).collect(),
-                pinned: edits.effectors.iter().filter(|e| e.pinned).map(|e| e.part.0).collect(),
+                root: edits.root.filter(|r| here(*r)).map(|r| r.0),
+                effectors: edits
+                    .effectors
+                    .iter()
+                    .filter(|e| here(e.part))
+                    .map(|e| (e.part.0, e.label.clone(), e.chain))
+                    .collect(),
+                pinned: edits.effectors.iter().filter(|e| e.pinned && here(e.part)).map(|e| e.part.0).collect(),
             }
         },
         // Sorted already: the decisions are kept in ordered sets.
         connections: SavedDecisions {
-            rejected: edits.connections.rejected.iter().map(|(&(a, b), &at)| (a.0, b.0, at)).collect(),
-            locked: edits.connections.locked.iter().map(|&(a, b)| (a.0, b.0)).collect(),
+            rejected: edits
+                .connections
+                .rejected
+                .iter()
+                .filter(|((a, b), _)| here(*a) && here(*b))
+                .map(|(&(a, b), &at)| (a.0, b.0, at))
+                .collect(),
+            locked: edits
+                .connections
+                .locked
+                .iter()
+                .filter(|(a, b)| here(*a) && here(*b))
+                .map(|&(a, b)| (a.0, b.0))
+                .collect(),
         },
         doc_id: None,
         scene,
@@ -580,22 +743,112 @@ pub fn to_json_linked(
             })
             .collect(),
     };
+    carry_into(&mut file, carried, model);
+    // A pose with no joint left says nothing; it is not written.
+    file.poses.retain(|p| !p.joints.is_empty());
     serde_json::to_string_pretty(&file).expect("project serialises")
+}
+
+/// Put back what the file was opened with and the model could not hold.
+///
+/// Each list stays sorted, as the rest of the file is, so carrying something
+/// does not make two saves of one document differ. Where the model has moved
+/// on — a carried part's step or assembly deleted, a pose deleted or renamed,
+/// a group deleted — what hangs off it goes the way the model's own would.
+fn carry_into(file: &mut ProjectFile, carried: &Carried, model: &Model) {
+    if carried.is_empty() {
+        return;
+    }
+    let steps: std::collections::HashSet<u32> = model.steps().iter().map(|s| s.id.0).collect();
+    let assemblies: std::collections::HashSet<u32> = model.submodels().iter().map(|s| s.id.0).collect();
+    for saved in &carried.parts {
+        let mut part = saved.clone();
+        if part.step.is_some_and(|s| !steps.contains(&s)) {
+            part.step = Some(model.first_step().0);
+        }
+        if part.submodel.is_some_and(|s| !assemblies.contains(&s)) {
+            part.submodel = None;
+        }
+        file.parts.push(part);
+    }
+    file.parts.sort_by_key(|p| p.id.unwrap_or(u64::MAX));
+
+    let rig = &mut file.rig;
+    rig.cuts.extend(carried.rig.cuts.iter().cloned());
+    rig.cuts.sort_unstable();
+    rig.cuts.dedup();
+    for (into, from) in [(&mut rig.welds, &carried.rig.welds), (&mut rig.bonds, &carried.rig.bonds)] {
+        into.extend(from.iter().copied());
+        into.sort_unstable();
+        into.dedup();
+    }
+    rig.tuning.extend(carried.rig.tuning.iter().cloned());
+    rig.tuning.sort_by_key(|t| (t.a, t.b));
+    rig.root = rig.root.or(carried.rig.root);
+    rig.effectors.extend(carried.rig.effectors.iter().cloned());
+    rig.pinned.extend(carried.rig.pinned.iter().copied());
+
+    for pose in &carried.poses {
+        if let Some(into) = file.poses.iter_mut().find(|p| p.name == pose.name && p.created == pose.created) {
+            into.joints.extend(pose.joints.iter().copied());
+        }
+    }
+
+    let decisions = &mut file.connections;
+    decisions.rejected.extend(carried.connections.rejected.iter().copied());
+    decisions.rejected.sort_unstable();
+    decisions.rejected.dedup();
+    decisions.locked.extend(carried.connections.locked.iter().copied());
+    decisions.locked.sort_unstable();
+    decisions.locked.dedup();
+
+    for (id, members) in &carried.members {
+        if let Some(group) = file.groups.iter_mut().find(|g| g.id == *id) {
+            group.members.extend(members.iter().copied());
+            group.members.sort_unstable();
+            group.members.dedup();
+        }
+    }
+    for group in &carried.groups {
+        // A group made since has the id now; the newer one wins.
+        if !file.groups.iter().any(|g| g.id == group.id) {
+            file.groups.push(group.clone());
+        }
+    }
+    file.groups.sort_by_key(|g| g.id);
+
+    for (designation, g) in &carried.weights {
+        file.weights.entry(designation.clone()).or_insert(*g);
+    }
 }
 
 /// Parse a model. Ids are reassigned on load; nothing outside the file refers
 /// to them yet.
+///
+/// The model alone: what the file held that the model cannot is left out,
+/// which is right for a look at an old revision and wrong for opening the
+/// document — that is [`from_json_full`], which keeps it.
 pub fn from_json(
     json: &str,
     lookup: impl Fn(&str) -> Option<litor_model::PartId>,
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
 ) -> Result<(Model, String), LoadError> {
-    let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
+    from_json_full(json, lookup, extent_of).map(|l| (l.model, l.name))
+}
+
+/// The model, what it could not take, and what to say about that.
+fn read_model(
+    file: &ProjectFile,
+    lookup: &impl Fn(&str) -> Option<litor_model::PartId>,
+    extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
+) -> Result<(Model, Carried, Vec<Note>), LoadError> {
     if file.schema_version > SCHEMA_VERSION {
         return Err(LoadError::UnsupportedVersion(file.schema_version));
     }
 
     let mut model = Model::new();
+    let mut carried = Carried::default();
+    let mut notes = Vec::new();
 
     // Steps first: a part cannot be put in a step that is not there yet.
     // A file without steps is one step long, and `Model::new` already made it.
@@ -610,38 +863,61 @@ pub fn from_json(
         steps = model.steps().iter().map(|s| s.id).collect();
     }
 
-    // Assemblies next, for the same reason.
-    if !file.submodels.is_empty() {
-        model.set_submodels(
-            file.submodels
-                .iter()
-                .map(|s| Submodel {
-                    id: SubmodelId(s.id),
-                    name: s.name.clone(),
-                    parent: s.parent.map(SubmodelId),
-                    link: s.link,
-                })
-                .collect(),
-        );
+    // Assemblies next, for the same reason. One a part claims and the file
+    // never declared is declared again rather than the part moved out of
+    // it: put in the model itself, the part would be saved there next time,
+    // and the assembly it was in would be gone from the file.
+    let mut submodels: Vec<Submodel> = if file.submodels.is_empty() {
+        model.submodels().to_vec()
+    } else {
+        file.submodels
+            .iter()
+            .map(|s| Submodel { id: SubmodelId(s.id), name: s.name.clone(), parent: s.parent.map(SubmodelId), link: s.link })
+            .collect()
+    };
+    let declared: std::collections::HashSet<u32> = submodels.iter().map(|s| s.id.0).collect();
+    let undeclared: std::collections::BTreeSet<u32> =
+        file.parts.iter().filter_map(|p| p.submodel).filter(|s| !declared.contains(s)).collect();
+    for id in &undeclared {
+        submodels.push(Submodel {
+            id: SubmodelId(*id),
+            name: format!("Assembly {id}"),
+            parent: Some(SubmodelId::ROOT),
+            link: None,
+        });
+    }
+    if !file.submodels.is_empty() || !undeclared.is_empty() {
+        model.set_submodels(submodels);
     }
     let known: Vec<SubmodelId> = model.submodels().iter().map(|s| s.id).collect();
 
     let ids = assign_ids(&file.parts);
     for (saved, id) in file.parts.iter().zip(&ids) {
         let id = *id;
-        let part = lookup(&saved.part).ok_or_else(|| LoadError::UnknownPart(saved.part.clone()))?;
+        if let Some(assembly) = saved.submodel.filter(|s| undeclared.contains(s)) {
+            notes.push(Note::UndeclaredAssembly { part: id.0, assembly });
+        }
+        // A part no library here has is kept as it was written, under the id
+        // it was read with, and written back on the next save. The import
+        // draws one as a marker where it stands, and so does this.
+        let Some(part) = lookup(&saved.part) else {
+            notes.push(Note::UnknownPart { part: id.0, designation: saved.part.clone() });
+            carried.parts.push(SavedInstance { id: Some(id.0), ..saved.clone() });
+            continue;
+        };
         // Version 1 stored the *corner* of a footprint in whole cells, and
         // only a yaw. Both still load: the corner becomes the part's origin
         // once its extent is known, which is why that lookup is a parameter.
         // An unknown step id would hide the part, so it falls back to the
-        // first step rather than disappearing.
-        let step = saved
-            .step
-            .map(StepId)
-            .filter(|s| steps.contains(s))
-            .unwrap_or_else(|| model.first_step());
-        // An assembly the file never declared would hide the part from the
-        // panel that lists them, so it belongs to the model itself.
+        // first step rather than disappearing — and says so.
+        let step = match saved.step.map(StepId) {
+            Some(s) if steps.contains(&s) => s,
+            Some(s) => {
+                notes.push(Note::UnknownStep { part: id.0, step: s.0 });
+                model.first_step()
+            }
+            None => model.first_step(),
+        };
         let submodel = saved
             .submodel
             .map(SubmodelId)
@@ -691,18 +967,48 @@ pub fn from_json(
             ..PartInstance::on_grid(id, part, saved.color, pos, orient, step)
         });
     }
-    // A weight for a part this library does not have is dropped rather than
-    // refused, and so is one that is not a weight: losing a correction is a
-    // small thing beside losing the model.
+    // A weight for a part this library does not have is kept for the file,
+    // and one that is not a weight is dropped by the model: losing a
+    // correction is a small thing beside losing the model.
     if !file.weights.is_empty() {
-        model.set_weight_overrides(
-            file.weights.iter().filter_map(|(designation, g)| Some((lookup(designation)?, *g))).collect(),
-        );
+        let mut weights = Vec::new();
+        for (designation, g) in &file.weights {
+            match lookup(designation) {
+                Some(part) => weights.push((part, *g)),
+                None => {
+                    notes.push(Note::UnknownWeight { designation: designation.clone() });
+                    carried.weights.insert(designation.clone(), *g);
+                }
+            }
+        }
+        model.set_weight_overrides(weights.into_iter().collect());
     }
     if !file.groups.is_empty() {
+        // Members the model does not have stay with their group in the file.
+        for g in &file.groups {
+            let gone: Vec<u64> =
+                g.members.iter().copied().filter(|p| model.get(litor_model::PartInstanceId(*p)).is_none()).collect();
+            if !gone.is_empty() {
+                notes.push(Note::Dangling {
+                    what: Reference::GroupMember { group: g.name.clone() },
+                    parts: gone.clone(),
+                    missing: gone.clone(),
+                });
+                carried.members.push((g.id, gone));
+            }
+        }
         model.set_groups(groups_from(&file.groups, &model, &known));
-        // Groups left holding nothing go, as they would have on deletion.
+        // Groups left holding nothing go, as they would have on deletion —
+        // from the model. The file keeps them whole.
         model.prune_groups();
+        let mut whole = std::collections::HashSet::new();
+        for g in &file.groups {
+            let id = litor_model::GroupId(g.id);
+            if model.group(id).is_none() && carried.members.iter().any(|(m, _)| *m == g.id) && whole.insert(g.id) {
+                carried.groups.push(g.clone());
+            }
+        }
+        carried.members.retain(|(id, _)| !whole.contains(id));
     }
     // Restore the allocators, so a part that was deleted before the save does
     // not have its id handed out again. See `Model::next_instance_id`.
@@ -712,7 +1018,7 @@ pub fn from_json(
     if let Some(next) = file.next_step_id {
         model.set_next_step_id(next);
     }
-    Ok((model, file.name))
+    Ok((model, carried, notes))
 }
 
 /// The saved groups, made safe to use.
@@ -802,6 +1108,12 @@ pub struct Loaded {
     /// The document's link to LEFA. Version 13 on; `None` for an older file
     /// or an unlinked one.
     pub lefa: Option<LefaLink>,
+    /// What the file held that the model could not; hand it back to
+    /// [`to_json_carrying`] so the next save keeps it.
+    pub carried: Carried,
+    /// What was off about the file, for the builder who opened it. Empty for
+    /// a file this build wrote against this library.
+    pub notes: Vec<Note>,
 }
 
 /// Read a project, scene and shots included.
@@ -811,100 +1123,154 @@ pub fn from_json_full(
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
 ) -> Result<Loaded, LoadError> {
     let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
-    let (model, name) = from_json(json, lookup, extent_of)?;
+    let (model, mut carried, mut notes) = read_model(&file, &lookup, extent_of)?;
 
     // What a joint's two numbers name. A version 8 file wrote part ids, and
     // so — without knowing it — did every older file: ids were handed out in
     // file order, so an old file's index is the id its part received. One rule
     // reads both, and `assign_ids` is where that is decided.
-    let ids = assign_ids(&file.parts);
-    let known: std::collections::HashSet<u64> = ids.iter().map(|id| id.0).collect();
-    let at_one = |n: u64| known.contains(&n).then_some(litor_model::PartInstanceId(n));
-    let library = crate::rig::PoseLibrary {
-        poses: file
-            .poses
-            .iter()
-            .map(|pose| crate::rig::NamedPose {
-                note: pose.note.clone(),
-                created: pose.created,
-                name: pose.name.clone(),
-                angles: pose
-                    .joints
-                    .iter()
-                    .filter_map(|(a, b, x, y, z)| {
-                        Some(((at_one(*a)?, at_one(*b)?), [*x, *y, *z]))
-                    })
-                    .collect(),
-            })
-            .collect(),
+    //
+    // Only parts that made it into the model count. Anything naming another
+    // — one the file has no entry for, or one the catalog does not have — is
+    // carried as written and said, rather than filtered out of the file by
+    // the next save.
+    let present: std::collections::HashSet<u64> = model.iter().map(|i| i.id.0).collect();
+    let at_one = |n: u64| present.contains(&n).then_some(litor_model::PartInstanceId(n));
+    let missing = |parts: &[u64]| -> Vec<u64> { parts.iter().copied().filter(|p| !present.contains(p)).collect() };
+    let dangling = |notes: &mut Vec<Note>, what: Reference, parts: &[u64]| -> bool {
+        let gone = missing(parts);
+        if gone.is_empty() {
+            return false;
+        }
+        notes.push(Note::Dangling { what, parts: parts.to_vec(), missing: gone });
+        true
     };
-    let at = |a: &u64, b: &u64| Some(crate::rig::pair(at_one(*a)?, at_one(*b)?));
-    let edits = crate::rig::RigEdits {
-        cuts: file
-            .rig
-            .cuts
-            .iter()
-            .filter_map(|(a, b, kind)| Some((at(a, b)?, Port::from_key(kind)?)))
-            .collect(),
-        welds: file.rig.welds.iter().filter_map(|(a, b)| at(a, b)).collect(),
-        bonds: file.rig.bonds.iter().filter_map(|(a, b)| at(a, b)).collect(),
-        tuning: file
-            .rig
-            .tuning
-            .iter()
-            .filter_map(|t| {
-                Some((
-                    at(&t.a, &t.b)?,
-                    crate::rig::JointTuning {
-                        port: t.kind.as_deref().and_then(Port::from_key),
-                        pivot: t.pivot.map(glam::Vec3::from),
-                        axis: t.axis.map(glam::Vec3::from),
-                        limits: t.limits.map(|[min, max]| crate::rig::Limits {
-                            min,
-                            max,
-                            step: t.step,
-                        }),
-                        locked: t.locked,
-                        axis_locked: t.axis_locked.unwrap_or_default(),
-                        twist: t.twist.map(|[min, max]| crate::rig::Limits { min, max, step: None }),
-                        checked: t.checked,
-                    },
-                ))
-            })
-            .collect(),
-        root: file.rig.root.and_then(at_one),
-        effectors: file
-            .rig
-            .effectors
-            .iter()
-            .filter_map(|(part, label, chain)| {
-                Some(crate::rig::Effector {
-                    part: at_one(*part)?,
-                    label: label.clone(),
-                    chain: *chain,
-                    pinned: file.rig.pinned.contains(part),
-                })
-            })
-            .collect(),
-        connections: crate::decisions::Decisions {
-            rejected: file
-                .connections
-                .rejected
-                .iter()
-                .filter_map(|(a, b, when)| Some((at(a, b)?, *when)))
-                .collect(),
-            locked: file.connections.locked.iter().filter_map(|(a, b)| at(a, b)).collect(),
-        },
-    };
+
+    let mut library = crate::rig::PoseLibrary::default();
+    for pose in &file.poses {
+        let mut angles = Vec::new();
+        let mut kept = Vec::new();
+        for &(a, b, x, y, z) in &pose.joints {
+            if dangling(&mut notes, Reference::PoseJoint { pose: pose.name.clone() }, &[a, b]) {
+                kept.push((a, b, x, y, z));
+            } else {
+                angles.push(((litor_model::PartInstanceId(a), litor_model::PartInstanceId(b)), [x, y, z]));
+            }
+        }
+        if !kept.is_empty() {
+            carried.poses.push(SavedPose { name: pose.name.clone(), joints: kept, note: String::new(), created: pose.created });
+        }
+        library.poses.push(crate::rig::NamedPose {
+            note: pose.note.clone(),
+            created: pose.created,
+            name: pose.name.clone(),
+            angles,
+        });
+    }
+
+    let pair = |a: u64, b: u64| crate::rig::pair(litor_model::PartInstanceId(a), litor_model::PartInstanceId(b));
+    let mut edits = crate::rig::RigEdits::default();
+    for (a, b, kind) in &file.rig.cuts {
+        if dangling(&mut notes, Reference::Cut, &[*a, *b]) {
+            carried.rig.cuts.push((*a, *b, kind.clone()));
+            continue;
+        }
+        match Port::from_key(kind) {
+            Some(port) => edits.cuts.push((pair(*a, *b), port)),
+            None => {
+                notes.push(Note::UnknownJointKind { parts: [*a, *b], kind: kind.clone() });
+                carried.rig.cuts.push((*a, *b, kind.clone()));
+            }
+        }
+    }
+    for &(a, b) in &file.rig.welds {
+        if dangling(&mut notes, Reference::Weld, &[a, b]) {
+            carried.rig.welds.push((a, b));
+        } else {
+            edits.welds.insert(pair(a, b));
+        }
+    }
+    for &(a, b) in &file.rig.bonds {
+        if dangling(&mut notes, Reference::Bond, &[a, b]) {
+            carried.rig.bonds.push((a, b));
+        } else {
+            edits.bonds.push(pair(a, b));
+        }
+    }
+    for t in &file.rig.tuning {
+        if dangling(&mut notes, Reference::Tuning, &[t.a, t.b]) {
+            carried.rig.tuning.push(t.clone());
+            continue;
+        }
+        edits.tuning.insert(
+            pair(t.a, t.b),
+            crate::rig::JointTuning {
+                port: t.kind.as_deref().and_then(Port::from_key),
+                pivot: t.pivot.map(glam::Vec3::from),
+                axis: t.axis.map(glam::Vec3::from),
+                limits: t.limits.map(|[min, max]| crate::rig::Limits { min, max, step: t.step }),
+                locked: t.locked,
+                axis_locked: t.axis_locked.unwrap_or_default(),
+                twist: t.twist.map(|[min, max]| crate::rig::Limits { min, max, step: None }),
+                checked: t.checked,
+            },
+        );
+    }
+    if let Some(root) = file.rig.root {
+        if dangling(&mut notes, Reference::Root, &[root]) {
+            carried.rig.root = Some(root);
+        } else {
+            edits.root = at_one(root);
+        }
+    }
+    for (part, label, chain) in &file.rig.effectors {
+        let pinned = file.rig.pinned.contains(part);
+        if dangling(&mut notes, Reference::Effector { label: label.clone() }, &[*part]) {
+            carried.rig.effectors.push((*part, label.clone(), *chain));
+            if pinned {
+                carried.rig.pinned.push(*part);
+            }
+            continue;
+        }
+        edits.effectors.push(crate::rig::Effector {
+            part: litor_model::PartInstanceId(*part),
+            label: label.clone(),
+            chain: *chain,
+            pinned,
+        });
+    }
+    for &(a, b, when) in &file.connections.rejected {
+        if dangling(&mut notes, Reference::Rejected, &[a, b]) {
+            carried.connections.rejected.push((a, b, when));
+        } else {
+            edits.connections.rejected.insert(pair(a, b), when);
+        }
+    }
+    for &(a, b) in &file.connections.locked {
+        if dangling(&mut notes, Reference::Locked, &[a, b]) {
+            carried.connections.locked.push((a, b));
+        } else {
+            edits.connections.locked.insert(pair(a, b));
+        }
+    }
+
+    // Nothing made from here on may take an id something carried names:
+    // the carried reference would quietly start pointing at it.
+    let mut model = model;
+    if let Some(top) = carried.ids().max() {
+        model.set_next_instance_id(top + 1);
+    }
     Ok(Loaded {
         model,
-        name,
+        name: file.name,
         poses: library,
         edits,
         scene: file.scene,
         shots: file.shots,
         instructions: file.instructions,
         lefa: file.lefa,
+        carried,
+        notes,
     })
 }
 
@@ -1192,13 +1558,39 @@ mod tests {
     }
 
     #[test]
-    fn a_part_claiming_an_assembly_the_file_never_declared_falls_back() {
-        // Otherwise the part vanishes from the panel that lists assemblies —
-        // present in the model, reachable from nothing.
+    fn a_part_claiming_an_assembly_the_file_never_declared_keeps_it() {
+        // Put in the model itself, the part would vanish from the assembly
+        // the next save — so the assembly is declared again instead, and the
+        // part stays reachable from the panel that lists them.
         let json = to_json(&model(), "bad", |_| "3001".into())
             .replace("\"step\": 0", "\"step\": 0,\n      \"submodel\": 77");
-        let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
-        assert!(back.iter().all(|i| i.submodel == litor_model::SubmodelId::ROOT));
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let back = &loaded.model;
+        let assembly = back.submodel(SubmodelId(77)).expect("declared again");
+        assert_eq!(assembly.name, "Assembly 77");
+        assert_eq!(assembly.parent, Some(SubmodelId::ROOT));
+        assert!(back.iter().all(|i| i.submodel == SubmodelId(77)));
+        assert_eq!(
+            loaded.notes,
+            vec![
+                Note::UndeclaredAssembly { part: 0, assembly: 77 },
+                Note::UndeclaredAssembly { part: 1, assembly: 77 }
+            ]
+        );
+        // And the next save says so in the file, so the one after is clean.
+        let again = to_json(back, "bad", |_| "3001".into());
+        let reloaded = from_json_full(&again, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert!(reloaded.notes.is_empty(), "{:?}", reloaded.notes);
+        assert!(reloaded.model.iter().all(|i| i.submodel == SubmodelId(77)));
+    }
+
+    #[test]
+    fn a_part_in_a_step_the_file_does_not_have_goes_to_the_first_and_says_so() {
+        let json = to_json(&model(), "bad", |_| "3001".into()).replacen("\"step\": 0", "\"step\": 42", 1);
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.model.len(), 2);
+        assert!(loaded.model.iter().all(|i| i.step == loaded.model.first_step()));
+        assert_eq!(loaded.notes, vec![Note::UnknownStep { part: 0, step: 42 }]);
     }
 
     fn model() -> Model {
@@ -1482,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_weight_that_is_not_a_weight_or_names_no_part_is_dropped() {
+    fn a_saved_weight_that_is_not_a_weight_is_dropped_and_one_for_no_part_is_kept() {
         let json = to_json(&model(), "hand-edited", |_| "3001".into()).replacen(
             "\"parts\": [",
             "\"weights\": {\"3001\": -4.0, \"3003\": 2.0, \"nonesuch\": 1.0},\n  \"parts\": [",
@@ -1493,10 +1885,14 @@ mod tests {
             "3003" => Some(PartId(1)),
             _ => None,
         };
-        let back = from_json_full(&json, lookup, extent_of).expect("still loads").model;
+        let loaded = from_json_full(&json, lookup, extent_of).expect("still loads");
+        let back = &loaded.model;
         assert_eq!(back.weight_override(PartId(0)), None, "a negative weight is not one");
         assert_eq!(back.weight_override(PartId(1)), Some(2.0));
         assert_eq!(back.weight_overrides().len(), 1);
+        // A library that has the part later finds its weight still there.
+        assert_eq!(loaded.carried.weights.get("nonesuch"), Some(&1.0));
+        assert_eq!(loaded.notes, vec![Note::UnknownWeight { designation: "nonesuch".into() }]);
     }
 
     #[test]
@@ -1540,10 +1936,190 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_designation_names_itself() {
+    fn a_file_of_parts_the_catalog_does_not_have_still_opens() {
+        // It used to refuse the whole file over one such part.
         let json = to_json(&model(), "demo", |_| "9999".into());
-        let err = from_json(&json, |_| None, extent_of).unwrap_err();
-        assert!(err.to_string().contains("9999"));
+        let loaded = from_json_full(&json, |_| None, extent_of).expect("opens");
+        assert!(loaded.model.is_empty());
+        assert_eq!(loaded.carried.parts.len(), 2);
+        assert_eq!(
+            loaded.notes,
+            vec![
+                Note::UnknownPart { part: 0, designation: "9999".into() },
+                Note::UnknownPart { part: 1, designation: "9999".into() }
+            ]
+        );
+        // Drawn where they stand: the model's two bricks, at x 0 and 4 cells.
+        let at: Vec<glam::Vec3> = loaded.carried.markers().iter().map(|m| m.at).collect();
+        assert_eq!(at, vec![Pos::from_cells(0, 0, 0).to_vec3(), Pos::from_cells(4, 0, 0).to_vec3()]);
+        assert!(loaded.carried.markers().iter().all(|m| m.designation == "9999"));
+    }
+
+    /// A model of four parts, two of them a part the library it is opened
+    /// with will not have, and a correction, pose joint, decision and group
+    /// of every kind that names one.
+    fn with_a_part_the_library_lacks() -> String {
+        let mut m = model();
+        for x in [8, 12] {
+            let id = m.allocate_id();
+            m.insert(PartInstance::on_grid(id, PartId(1), 1, Pos::from_cells(x, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        }
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        let (a, b, gone, ghost) = (ids[0], ids[1], ids[2], ids[3]);
+        m.create_group("Wing", &[a, gone]).unwrap();
+        m.create_group("Ghost", &[ghost]).unwrap();
+        assert!(m.set_weight_override(PartId(1), Some(2.5)));
+
+        let mut edits = RigEdits::default();
+        edits.cut(a, gone, Port::Turntable);
+        edits.welds.insert(crate::rig::pair(a, b));
+        edits.bonds.push(crate::rig::pair(b, gone));
+        edits.tune(a, gone).axis = Some(glam::Vec3::X);
+        edits.root = Some(gone);
+        edits.effectors = vec![
+            crate::rig::Effector { part: a, label: "Hand L".into(), chain: 2, pinned: false },
+            crate::rig::Effector { part: gone, label: "Hand R".into(), chain: 3, pinned: true },
+        ];
+        edits.connections.reject(gone, a, 1_795_000_000);
+        edits.connections.set_locked(b, gone, true);
+        let mut poses = PoseLibrary::default();
+        poses.poses.push(crate::rig::NamedPose {
+            name: "Wave".into(),
+            angles: vec![((a, b), [0.25, 0.0, 0.0]), ((b, gone), [0.0, 0.5, 0.0])],
+            note: String::new(),
+            created: 1_790_000_000,
+        });
+        to_json_with(&m, "lacking", |p| if p.0 == 1 { "9999".into() } else { "3001".into() }, &poses, &edits)
+    }
+
+    fn without_9999(d: &str) -> Option<PartId> {
+        (d == "3001").then_some(PartId(0))
+    }
+
+    fn save(loaded: &Loaded) -> String {
+        to_json_carrying(
+            &loaded.model,
+            &loaded.name,
+            |_| "3001".into(),
+            &loaded.poses,
+            &loaded.edits,
+            loaded.scene.clone(),
+            &loaded.shots,
+            &loaded.instructions,
+            loaded.lefa.as_ref(),
+            &loaded.carried,
+        )
+    }
+
+    #[test]
+    fn what_names_a_part_the_library_lacks_survives_a_round_trip_byte_for_byte() {
+        let json = with_a_part_the_library_lacks();
+        let loaded = from_json_full(&json, without_9999, extent_of).expect("opens");
+        assert_eq!(loaded.model.len(), 2, "the two parts the library has");
+        assert_eq!(loaded.carried.parts.len(), 2);
+        // What the model holds is only what it can use…
+        assert_eq!(loaded.edits.cuts, vec![]);
+        assert_eq!(loaded.edits.welds.len(), 1);
+        assert_eq!(loaded.edits.root, None);
+        assert_eq!(loaded.edits.effectors.len(), 1);
+        assert_eq!(loaded.poses.poses[0].angles.len(), 1);
+        assert_eq!(loaded.model.groups().len(), 1, "Ghost has nothing the model has");
+        assert_eq!(loaded.model.weight_overrides().len(), 0);
+        // …and the next save writes the rest back exactly where it was.
+        assert_eq!(save(&loaded), json);
+        // As often as it likes.
+        let again = from_json_full(&save(&loaded), without_9999, extent_of).expect("opens");
+        assert_eq!(save(&again), json);
+        assert_eq!(again.notes, loaded.notes);
+    }
+
+    #[test]
+    fn opening_lists_what_was_off_by_kind_and_by_part() {
+        let loaded = from_json_full(&with_a_part_the_library_lacks(), without_9999, extent_of).expect("opens");
+        let dangling = |what: Reference, parts: Vec<u64>| Note::Dangling { missing: vec![2], what, parts };
+        let expected = vec![
+            Note::UnknownPart { part: 2, designation: "9999".into() },
+            Note::UnknownPart { part: 3, designation: "9999".into() },
+            Note::UnknownWeight { designation: "9999".into() },
+            Note::Dangling { what: Reference::GroupMember { group: "Wing".into() }, parts: vec![2], missing: vec![2] },
+            Note::Dangling { what: Reference::GroupMember { group: "Ghost".into() }, parts: vec![3], missing: vec![3] },
+            dangling(Reference::PoseJoint { pose: "Wave".into() }, vec![1, 2]),
+            dangling(Reference::Cut, vec![0, 2]),
+            dangling(Reference::Bond, vec![1, 2]),
+            dangling(Reference::Tuning, vec![0, 2]),
+            dangling(Reference::Root, vec![2]),
+            dangling(Reference::Effector { label: "Hand R".into() }, vec![2]),
+            dangling(Reference::Rejected, vec![0, 2]),
+            dangling(Reference::Locked, vec![1, 2]),
+        ];
+        assert_eq!(loaded.notes, expected);
+    }
+
+    #[test]
+    fn a_reference_to_a_part_the_file_does_not_have_is_kept_too() {
+        // Hand-edited: a weld and a pose joint naming part 77, which no entry
+        // in `parts` is.
+        let json = to_json(&model(), "edited", |_| "3001".into()).replacen(
+            "\"parts\": [",
+            "\"poses\": [{\"name\": \"Odd\", \"joints\": [[0, 77, 0.5, 0.0, 0.0]]}],\n  \
+             \"rig\": {\"welds\": [[0, 77]]},\n  \"parts\": [",
+            1,
+        );
+        let mut loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("opens");
+        assert!(loaded.edits.welds.is_empty());
+        assert_eq!(loaded.notes.len(), 2, "{:?}", loaded.notes);
+        assert!(loaded.notes.iter().all(|n| matches!(n, Note::Dangling { missing, .. } if *missing == vec![77])));
+        // Nothing made after the load takes the id the weld still names.
+        assert!(loaded.model.allocate_id().0 > 77);
+        let saved: ProjectFile = serde_json::from_str(&save(&loaded)).unwrap();
+        assert_eq!(saved.rig.welds, vec![(0, 77)]);
+        assert_eq!(saved.poses[0].joints, vec![(0, 77, 0.5, 0.0, 0.0)]);
+    }
+
+    #[test]
+    fn a_correction_for_a_deleted_part_is_not_written() {
+        // Otherwise the next open would carry and report it, when it is only
+        // a part somebody deleted.
+        let mut m = model();
+        let ids: Vec<_> = m.iter().map(|i| i.id).collect();
+        let mut edits = RigEdits::default();
+        edits.cut(ids[0], ids[1], Port::Turntable);
+        edits.connections.set_locked(ids[0], ids[1], true);
+        m.remove(ids[1]);
+        let json = to_json_with(&m, "deleted", |_| "3001".into(), &PoseLibrary::default(), &edits);
+        assert!(!json.contains("\"rig\"") && !json.contains("connections"), "{json}");
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("opens");
+        assert!(loaded.notes.is_empty());
+    }
+
+    #[test]
+    fn a_cut_of_a_joint_this_build_does_not_know_is_kept() {
+        let json = to_json(&model(), "future", |_| "3001".into())
+            .replacen("\"parts\": [", "\"rig\": {\"cuts\": [[0, 1, \"warp_drive\"]]},\n  \"parts\": [", 1);
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("opens");
+        assert!(loaded.edits.cuts.is_empty());
+        assert_eq!(loaded.notes, vec![Note::UnknownJointKind { parts: [0, 1], kind: "warp_drive".into() }]);
+        let saved: ProjectFile = serde_json::from_str(&save(&loaded)).unwrap();
+        assert_eq!(saved.rig.cuts, vec![(0, 1, "warp_drive".to_owned())]);
+    }
+
+    #[test]
+    fn a_carried_part_whose_step_was_deleted_is_written_into_the_first() {
+        let mut m = model();
+        let roof = m.add_step("Roof");
+        let id = m.iter().nth(1).unwrap().id;
+        m.set_part_step(id, roof);
+        // The part in the roof is one the library will not have.
+        let json = {
+            let mut file: ProjectFile = serde_json::from_str(&to_json(&m, "steps", |_| "3001".into())).unwrap();
+            file.parts[1].part = "9999".into();
+            serde_json::to_string_pretty(&file).unwrap()
+        };
+        let mut loaded = from_json_full(&json, without_9999, extent_of).expect("opens");
+        assert!(loaded.model.remove_step(roof));
+        let saved: ProjectFile = serde_json::from_str(&save(&loaded)).unwrap();
+        let carried = saved.parts.iter().find(|p| p.part == "9999").expect("written back");
+        assert_eq!(carried.step, Some(loaded.model.first_step().0));
     }
 
     #[test]

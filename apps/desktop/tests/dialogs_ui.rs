@@ -240,7 +240,8 @@ fn the_report_lists_its_lines_and_copies() {
     ];
     let mut harness = harness((lines, None), |ui, state: &mut (Vec<ReportLine>, Option<ReportAction>)| {
         let clock = |at: u64| format!("18:02:1{at}");
-        let view = ReportView { file: "gao-icarus.io", lines: &state.0, clock: &clock };
+        let under = "Kept with the project · from gao-icarus.io";
+        let view = ReportView { title: "Import report", under, lines: &state.0, clock: &clock };
         if let Some(action) = dialogs::import_report(ui.ctx(), &view) {
             state.1 = Some(action);
         }

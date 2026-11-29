@@ -273,6 +273,6 @@ mod tests {
 
     #[test]
     fn a_path_without_its_folders_keeps_only_the_name() {
-        assert_eq!(redacted(Path::new("/Users/someone/Models/gao-icarus.litor")), "~/…/gao-icarus.litor");
+        assert_eq!(redacted(Path::new("/Users/someone/Models/voltron.litor")), "~/…/voltron.litor");
     }
 }

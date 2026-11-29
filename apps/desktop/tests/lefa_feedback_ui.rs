@@ -81,14 +81,14 @@ fn drawer_on(fb: Feedback, lefa: Option<Lefa>, other: Option<&str>, base: Option
         .build_ui_state(
             |ui, s: &mut Drawer| {
                 if let Some(lefa) = &mut s.lefa {
-                    s.fb.poll(lefa, SERVER, "Gao Icarus");
+                    s.fb.poll(lefa, SERVER, "Voltron");
                 }
                 let present = |id: u64| id == 10 || id == 11;
                 let part = |id: u64| present(id).then(|| ("Bracket 1 x 2 - 1 x 2 Down".to_owned(), Some("Chest".to_owned())));
                 let cx = Context {
                     account: AccountShown::Connected,
                     linked: true,
-                    name: "Gao Icarus",
+                    name: "Voltron",
                     server: SERVER,
                     project: "p1",
                     handle: "creator",
@@ -310,7 +310,7 @@ fn get_parts_shows_the_parts_and_the_variants() {
     assert!(lines.iter().all(|l| !l.part.ends_with(".dat")));
 
     let view = PartsView {
-        under: "Gao Icarus · this Mac".into(),
+        under: "Voltron · this Mac".into(),
         tally,
         scope: Scope::All,
         all: Some("1,234 parts".into()),
@@ -365,12 +365,12 @@ struct Photos {
 fn the_photo_dialog_ticks_shots_and_says_what_goes_where() {
     let thumb = |name: &str, selected| Thumb { name: name.into(), meta: "3840 × 2160 · PNG".into(), texture: None, selected };
     let view = PhotosView {
-        under: "Gao Icarus · rendered shots from PHOTO".into(),
+        under: "Voltron · rendered shots from PHOTO".into(),
         thumbs: vec![thumb("Hero", true), thumb("Front", false), thumb("Desk", false)],
-        projects: vec![("p1".into(), "Gao Icarus".into())],
+        projects: vec![("p1".into(), "Voltron".into())],
         project: "p1".into(),
         target: Some(MediaTarget::Gallery),
-        public: Some("Gao Icarus is public. The gallery changes for everyone when you upload.".into()),
+        public: Some("Voltron is public. The gallery changes for everyone when you upload.".into()),
         footer: "Full-size PNG · about 8.3 MB".into(),
         ..PhotosView::default()
     };
@@ -395,7 +395,7 @@ fn the_photo_dialog_ticks_shots_and_says_what_goes_where() {
     assert!(has(&harness, "Add to LEFA"));
     assert!(has(&harness, "1 of 3 selected"));
     assert!(has(&harness, "Upload 1 photo"));
-    assert!(has(&harness, "Gao Icarus is public. The gallery changes for everyone when you upload."));
+    assert!(has(&harness, "Voltron is public. The gallery changes for everyone when you upload."));
     harness.get_by_label("Front").click();
     harness.run();
     assert!(has(&harness, "Upload 2 photos"));
@@ -415,10 +415,10 @@ struct Manual {
 #[test]
 fn the_manual_dialog_says_it_replaces_the_projects_one_pdf() {
     let view = ManualView {
-        under: "Gao Icarus · exported instructions".into(),
-        file: "Gao Icarus - Full build.pdf".into(),
+        under: "Voltron · exported instructions".into(),
+        file: "Voltron - Full build.pdf".into(),
         pages: "10 pages".into(),
-        projects: vec![("p1".into(), "Gao Icarus".into())],
+        projects: vec![("p1".into(), "Voltron".into())],
         project: "p1".into(),
         footer: "PDF · about 9 MB".into(),
         ..ManualView::default()
@@ -436,7 +436,7 @@ fn the_manual_dialog_says_it_replaces_the_projects_one_pdf() {
             Manual { view, picked: None },
         );
     harness.run();
-    assert!(has(&harness, "Gao Icarus - Full build.pdf"));
+    assert!(has(&harness, "Voltron - Full build.pdf"));
     assert!(has(
         &harness,
         "It becomes the project's instructions PDF on LEFA and replaces any earlier one: LEFA keeps one per project, not one per version. Up to 50 MB."

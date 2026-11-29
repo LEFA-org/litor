@@ -26,7 +26,10 @@ fn hit(tris: &[[glam::Vec3; 3]], o: glam::Vec3, d: glam::Vec3) -> Option<f32> {
 fn main() {
     let ids: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let desc = |id: litor_model::PartInstanceId| model.get(id).map(|i| format!("{} #{}", catalog.description(i.part), id.0)).unwrap_or_default();
     for id in ids {

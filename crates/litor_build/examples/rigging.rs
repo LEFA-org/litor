@@ -4,9 +4,12 @@
 
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
     for (what, w) in [
         ("tower (on the grid)", litor_build::demo::tower(&catalog)),
-        ("gao-icarus.io", litor_build::demo::sample(&catalog).workspace),
+        (litor_build::demo::SAMPLE_FILE, sample.workspace),
     ] {
         let model = w.model();
         let start = std::time::Instant::now();
@@ -66,12 +69,13 @@ fn main() {
         for j in &rig.joints {
             let d = |id: litor_model::PartInstanceId| {
                 let inst = model.get(id).unwrap();
-                let pj = catalog.joint(inst.part).unwrap();
+                // A joint found from connectors alone has no entry in the joint table.
+                let sex = catalog.joint(inst.part).and_then(|pj| pj.sex);
                 let seg = rig.segment_of(id).unwrap();
                 format!(
                     "{} {:?} seg{} ({} parts){}",
                     catalog.designation(inst.part),
-                    pj.sex.unwrap(),
+                    sex,
                     seg.0,
                     rig.segment(seg).unwrap().parts.len(),
                     if seg == root { " ROOT" } else { "" }

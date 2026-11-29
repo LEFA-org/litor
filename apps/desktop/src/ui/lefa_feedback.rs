@@ -167,9 +167,9 @@ pub fn pin(ui: &mut Ui, at: Pos2, number: u32, look: PinLook) -> egui::Response 
 /// What the drawer shows.
 #[derive(Debug, Clone, Default)]
 pub struct DrawerView {
-    /// "Gao Icarus".
+    /// "Voltron".
     pub project: String,
-    /// The line under the title: "Gao Icarus · from LEFA".
+    /// The line under the title: "Voltron · from LEFA".
     pub under: String,
     pub body: Body,
     /// The line pinned to the bottom.
@@ -760,7 +760,7 @@ pub enum ToastAction {
     Dismiss,
 }
 
-/// "2 new comments on Gao Icarus · Show", at the bottom right of the
+/// "2 new comments on Voltron · Show", at the bottom right of the
 /// viewport. Quiet: nothing opens by itself.
 pub fn toast(ctx: &egui::Context, viewport: Rect, text: &str) -> Option<ToastAction> {
     let mut action = None;
@@ -878,14 +878,14 @@ pub struct Thumb {
 /// What Add to LEFA for photos shows.
 #[derive(Debug, Clone, Default)]
 pub struct PhotosView {
-    /// "Gao Icarus · rendered shots from PHOTO".
+    /// "Voltron · rendered shots from PHOTO".
     pub under: String,
     pub thumbs: Vec<Thumb>,
     /// The account's projects, `(id, title)`; the chosen one's id.
     pub projects: Vec<(String, String)>,
     pub project: String,
     pub target: Option<MediaTarget>,
-    /// "Gao Icarus is public. …", when it is.
+    /// "Voltron is public. …", when it is.
     pub public: Option<String>,
     /// "Full-size PNG · about 31 MB".
     pub footer: String,
@@ -1125,9 +1125,9 @@ fn status_lines(ui: &mut Ui, progress: Option<f32>, error: Option<&str>, done: O
 /// What Add to LEFA for the manual shows.
 #[derive(Debug, Clone, Default)]
 pub struct ManualView {
-    /// "Gao Icarus · exported instructions".
+    /// "Voltron · exported instructions".
     pub under: String,
-    /// "Gao Icarus - Full build.pdf".
+    /// "Voltron - Full build.pdf".
     pub file: String,
     /// "10 pages".
     pub pages: String,
@@ -1238,12 +1238,12 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
 /// What Get parts shows.
 #[derive(Debug, Clone, Default)]
 pub struct PartsView {
-    /// "Gao Icarus · this Mac".
+    /// "Voltron · this Mac".
     pub under: String,
     pub tally: Tally,
     pub scope: Scope,
     /// Each scope's words after it, or `None` when it has nothing to take:
-    /// "2,646 parts", "1 part · Brick 2 x 4", "Chest".
+    /// "2,317 parts", "1 part · Brick 2 x 4", "Chest".
     pub all: Option<String>,
     pub selected: Option<String>,
     pub submodel: Option<String>,

@@ -68,7 +68,7 @@ const SETTLE_FRAMES: usize = 40;
 const SETTLE_TIME: Duration = Duration::from_millis(1500);
 
 /// The sample the Import scenario previews.
-const IMPORT_SAMPLE: &str = "assets/samples/gao-icarus.io";
+const IMPORT_SAMPLE: &str = "assets/samples/voltron-21311.mpd";
 
 struct Scenario {
     file: &'static str,
@@ -251,7 +251,7 @@ const SCENARIOS: &[Scenario] = &[
             objects(app);
             app.headless_manual_bar(BarAction::Mode(Mode::Preview));
             app.headless_manual_pick(OBJECTS_PAGE, None);
-            let to = out_dir().join("exports").join("Gao Icarus - Full build.pdf");
+            let to = out_dir().join("exports").join("Voltron - Full build.pdf");
             app.headless_manual_export(&to, ExportFormat::Pdf, Quality::Print, None);
         },
     },
@@ -264,13 +264,13 @@ const SCENARIOS: &[Scenario] = &[
             let dir = out_dir().join("exports");
             // One page as PNG, then the whole manual as a PDF; the dialog
             // left on the screen is the PDF's Done.
-            let png = dir.join("Gao Icarus - Full build pages");
+            let png = dir.join("Voltron - Full build pages");
             app.headless_manual_export(&png, ExportFormat::Png, Quality::Print, Some((OBJECTS_PAGE + 1, OBJECTS_PAGE + 1)));
             match app.headless_manual_export_run() {
                 Ok(path) => eprintln!("exported {}", path.display()),
                 Err(e) => eprintln!("PNG export failed: {e}"),
             }
-            let pdf = dir.join("Gao Icarus - Full build.pdf");
+            let pdf = dir.join("Voltron - Full build.pdf");
             app.headless_manual_export(&pdf, ExportFormat::Pdf, Quality::Print, None);
             match app.headless_manual_export_run() {
                 Ok(path) => eprintln!("exported {}", path.display()),
@@ -287,7 +287,7 @@ const SCENARIOS: &[Scenario] = &[
             let dir = out_dir().join("frozen");
             let _ = std::fs::remove_dir_all(&dir);
             let _ = std::fs::create_dir_all(&dir);
-            let file = dir.join("Gao Icarus.litor");
+            let file = dir.join("Voltron.litor");
             app.headless_save_to(&file);
             app.headless_command(Command::Mode(Tab::Instructions));
             app.headless_manual(DocsAction::Create(Template::TwoPerPage));
@@ -325,7 +325,7 @@ const SCENARIOS: &[Scenario] = &[
         setup: |app| {
             sample(app);
             signed_in(app);
-            app.headless_lefa_link("gao", 5);
+            app.headless_lefa_link("voltron", 5);
             app.headless_preferences_account();
         },
     },
@@ -364,7 +364,7 @@ const SCENARIOS: &[Scenario] = &[
         setup: |app| {
             sample(app);
             signed_in(app);
-            app.headless_lefa_link("gao", 5);
+            app.headless_lefa_link("voltron", 5);
             app.headless_share_menu();
         },
     },
@@ -389,7 +389,7 @@ const SCENARIOS: &[Scenario] = &[
         file: "share-sync.png",
         setup: |app| {
             linked(app);
-            let changes = litor_desktop::app::lefa::sync::Changes { added: 24, removed: 8, modified: 16, poses: true, parts_then: 2646, parts_now: 2662 };
+            let changes = litor_desktop::app::lefa::sync::Changes { added: 24, removed: 8, modified: 16, poses: true, parts_then: 2317, parts_now: 2333 };
             app.headless_share_sync(Some(changes), "Chest bracket reworked, wing tips");
         },
     },
@@ -413,14 +413,14 @@ const SCENARIOS: &[Scenario] = &[
         file: "share-publish.png",
         setup: |app| {
             linked(app);
-            app.headless_share_publish(None, "Wings rebuilt");
+            app.headless_share_publish(None, "Sword rebuilt");
         },
     },
     Scenario {
         file: "share-publish-done.png",
         setup: |app| {
             linked(app);
-            app.headless_share_published(5, Some(4), "Public · 2,646 parts · just now");
+            app.headless_share_published(5, Some(4), "Public · 2,317 parts · just now");
         },
     },
     Scenario {
@@ -434,7 +434,7 @@ const SCENARIOS: &[Scenario] = &[
         file: "share-conflict.png",
         setup: |app| {
             linked(app);
-            app.headless_share_conflict(revision(6, "From the other Mac", 2674, 0, false));
+            app.headless_share_conflict(revision(6, "From the other Mac", 2345, 0, false));
         },
     },
     Scenario {
@@ -499,7 +499,7 @@ const SCENARIOS: &[Scenario] = &[
         file: "export-photos.png",
         setup: |app| {
             linked_sample(app);
-            app.headless_lefa_published("gao");
+            app.headless_lefa_published("voltron");
             app.headless_export_photos(&["Hero", "Front", "Wing detail", "Dark showcase", "Desk", "Lineup"], 3);
         },
     },
@@ -508,10 +508,10 @@ const SCENARIOS: &[Scenario] = &[
         setup: |app| {
             objects(app);
             signed_in(app);
-            app.headless_lefa_link("gao", 5);
+            app.headless_lefa_link("voltron", 5);
             app.headless_manual_bar(BarAction::Mode(Mode::Preview));
             app.headless_manual_pick(OBJECTS_PAGE, None);
-            let pdf = out_dir().join("exports").join("Gao Icarus - Full build.pdf");
+            let pdf = out_dir().join("exports").join("Voltron - Full build.pdf");
             app.headless_manual_export(&pdf, ExportFormat::Pdf, Quality::Print, None);
             if let Err(e) = app.headless_manual_export_run() {
                 eprintln!("PDF export failed: {e}");
@@ -540,28 +540,28 @@ fn revision(number: u32, label: &str, parts: u32, days_ago: u64, current: bool) 
     .expect("a canned revision")
 }
 
-/// The sample, saved to a file and linked to Gao Icarus: synced as v5
+/// The sample, saved to a file and linked to Voltron: synced as v5
 /// yesterday, changed here since, with v4 public.
 fn linked(app: &mut LitorApp) {
     sample(app);
     signed_in(app);
-    app.headless_lefa_link("gao", 5);
+    app.headless_lefa_link("voltron", 5);
     // A folder of its own, emptied, so each scenario starts a fresh history.
     let dir = out_dir().join("lefa-linked");
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
-    app.headless_save_to(&dir.join("Gao Icarus.litor"));
+    app.headless_save_to(&dir.join("Voltron.litor"));
     app.headless_share_synced(5, 86_400 + 3_600, false);
-    app.headless_save_to(&dir.join("Gao Icarus.litor"));
+    app.headless_save_to(&dir.join("Voltron.litor"));
     let project: litor_lefa::Project = serde_json::from_value(serde_json::json!({
-        "id": "gao", "title": "Gao Icarus", "url": "/projects/gao", "status": "published", "hasModel": true, "currentRevision": 4,
-        "latestRevision": { "number": 5, "status": "ready", "partCount": 2646 }
+        "id": "voltron", "title": "Voltron", "url": "/projects/voltron", "status": "published", "hasModel": true, "currentRevision": 4,
+        "latestRevision": { "number": 5, "status": "ready", "partCount": 2317 }
     }))
     .expect("a canned project");
     app.headless_share_project(project);
     app.headless_share_revisions(vec![
-        revision(5, "Wings rebuilt", 2646, 1, false),
-        revision(4, "First complete build", 2610, 9, true),
+        revision(5, "Sword rebuilt", 2317, 1, false),
+        revision(4, "First complete build", 2281, 9, true),
         revision(3, "Head and crest", 2402, 17, false),
     ]);
 }
@@ -574,7 +574,7 @@ fn sync_activity(failed: Option<&str>) -> litor_desktop::app::lefa::Activity {
         None => Step::new("Upload revision", StepState::Current).note("68%"),
     };
     Activity {
-        label: if failed.is_some() { "Sync failed".into() } else { "Syncing Gao Icarus".into() },
+        label: if failed.is_some() { "Sync failed".into() } else { "Syncing Voltron".into() },
         detail: "Revision 16 goes up as v6 · private".into(),
         progress: failed.is_none().then_some(0.68),
         steps: vec![
@@ -588,11 +588,11 @@ fn sync_activity(failed: Option<&str>) -> litor_desktop::app::lefa::Activity {
     }
 }
 
-/// The sample, signed in and linked to the Gao Icarus project.
+/// The sample, signed in and linked to the Voltron project.
 fn linked_sample(app: &mut LitorApp) {
     sample(app);
     signed_in(app);
-    app.headless_lefa_link("gao", 5);
+    app.headless_lefa_link("voltron", 5);
 }
 
 /// Signed out of LEFA, whatever this machine's keychain holds.
@@ -623,14 +623,14 @@ fn signed_in(app: &mut LitorApp) {
         .expect("a canned project")
     };
     let projects = vec![
-        project("gao", "Gao Icarus", Some(5), 0, 0),
+        project("voltron", "Voltron", Some(5), 0, 0),
         project("turtle", "Boiler Turtle", Some(3), 0, 0),
         project("elephant", "Steampunk Elephant", Some(3), 0, 2),
         project("dragon", "Clockwork Dragon", Some(5), 0, 1),
         project("airship", "Steam Airship", Some(2), 0, 4),
         project("beetle", "Brass Beetle", None, 12, 9),
     ];
-    let copies = [("gao", 5, true), ("turtle", 2, true), ("elephant", 2, false), ("dragon", 5, false), ("Clockwork Spider", 1, false)];
+    let copies = [("voltron", 5, true), ("turtle", 2, true), ("elephant", 2, false), ("dragon", 5, false), ("Clockwork Spider", 1, false)];
     app.headless_lefa(Some(me), projects, &copies, &out_dir().join("lefa-copies"));
 }
 
@@ -800,6 +800,9 @@ impl Screen {
         let ctx = egui::Context::default();
         litor_desktop::theme::apply(&ctx);
         let mut app = LitorApp::with_render_state(&gpu.state);
+        // Before the first frame, which is when the account check reads the
+        // token: a capture is the same on every machine, signed in or not.
+        app.headless_without_keychain();
         if let Some(chrome) = std::env::var("LITOR_CHROME").ok().as_deref().and_then(WindowChrome::from_name) {
             app.headless_window_chrome(chrome);
         }

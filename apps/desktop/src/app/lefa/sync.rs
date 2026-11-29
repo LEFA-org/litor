@@ -936,21 +936,21 @@ mod tests {
     }
 
     fn revision(number: u32, status: &str) -> serde_json::Value {
-        json!({ "id": format!("r{number}"), "number": number, "label": "", "status": status, "partCount": 2662, "isCurrent": false, "createdAt": "2026-11-29T03:00:00.000Z" })
+        json!({ "id": format!("r{number}"), "number": number, "label": "", "status": status, "partCount": 2333, "isCurrent": false, "createdAt": "2026-11-29T03:00:00.000Z" })
     }
 
     fn project_json(id: &str, current: Option<u32>) -> serde_json::Value {
-        json!({ "id": id, "title": "Gao Icarus", "url": format!("/projects/{id}"), "status": "published", "currentRevision": current })
+        json!({ "id": id, "title": "Voltron", "url": format!("/projects/{id}"), "status": "published", "currentRevision": current })
     }
 
     fn doc(dir: &Path, text: &str) -> PathBuf {
-        let path = dir.join("Gao Icarus.litor");
+        let path = dir.join("Voltron.litor");
         std::fs::write(&path, text).unwrap();
         path
     }
 
     fn sample_text(link: Option<&LefaLink>) -> String {
-        let mut value = json!({ "schema_version": 13, "name": "Gao Icarus", "parts": [ { "id": 1, "part": "3001" } ] });
+        let mut value = json!({ "schema_version": 13, "name": "Voltron", "parts": [ { "id": 1, "part": "3001" } ] });
         if let Some(link) = link {
             value["lefa"] = serde_json::to_value(link).unwrap();
         }
@@ -961,7 +961,7 @@ mod tests {
         SyncPlan {
             project_id: "p".into(),
             path,
-            name: "Gao Icarus".into(),
+            name: "Voltron".into(),
             label: Some("Wings".into()),
             base,
             force,
@@ -1003,7 +1003,7 @@ mod tests {
         });
         let SyncEnd::Ready { number, taken, parts } = end else { panic!("{end:?}") };
         assert_eq!(number, 6);
-        assert_eq!(parts, Some(2662));
+        assert_eq!(parts, Some(2333));
         assert_eq!(taken.hash, content_hash(&text), "the hash of what went up");
         assert!(saw_converting, "Convert on LEFA was the current step while it converted");
         assert!(run.steps().iter().all(|s| s.state == StepState::Done), "{:?}", run.steps());
@@ -1124,7 +1124,7 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         assert!(!written.contains("lefa"), "{written}");
         assert_eq!(content_hash(&written), content_hash(&text));
-        assert!(written.contains("Gao Icarus") && written.contains("3001"));
+        assert!(written.contains("Voltron") && written.contains("3001"));
     }
 
     #[test]
@@ -1133,20 +1133,20 @@ mod tests {
         let served = theirs.clone();
         let mock = Mock::start(move |_| {
             Reply::bytes(200, "application/octet-stream", served.clone().into_bytes())
-                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+                .with_header("Content-Disposition", "attachment; filename=\"Voltron.litor\"")
         });
         let dir = TempDir::new();
         let mine = sample_text(None);
         let path = doc(dir.path(), &mine);
         let client = mock.client(Some("lefa_t"));
         let copy = keep_both(&client, "p", 6, &path).unwrap();
-        assert_eq!(copy, dir.path().join("Gao Icarus (LEFA v6).litor"));
+        assert_eq!(copy, dir.path().join("Voltron (LEFA v6).litor"));
         let written = std::fs::read_to_string(&copy).unwrap();
         assert!(written.contains("3003") && !written.contains("\"lefa\""), "{written}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), mine, "the document is untouched");
         assert!(mock.only().target.ends_with("/projects/p/revisions/6/source"));
         // A second time does not write over the first copy.
-        assert_eq!(keep_both(&client, "p", 6, &path).unwrap(), dir.path().join("Gao Icarus (LEFA v6) 2.litor"));
+        assert_eq!(keep_both(&client, "p", 6, &path).unwrap(), dir.path().join("Voltron (LEFA v6) 2.litor"));
     }
 
     #[test]
@@ -1155,7 +1155,7 @@ mod tests {
         let served = theirs.clone();
         let mock = Mock::start(move |_| {
             Reply::bytes(200, "application/octet-stream", served.clone().into_bytes())
-                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+                .with_header("Content-Disposition", "attachment; filename=\"Voltron.litor\"")
         });
         let dir = TempDir::new();
         let link = LefaLink { base_revision: Some(5), last_synced_hash: Some("old".into()), ..LefaLink::new("http://x", "p") };
@@ -1165,7 +1165,7 @@ mod tests {
         let open_now = on_disk.replace("3001", "3010");
         let client = mock.client(Some("lefa_t"));
         let taken = take_lefa(&client, &link, 6, &path, &open_now, 1_790_000_000).unwrap();
-        assert!(taken.backup.file_name().unwrap().to_string_lossy().starts_with("Gao Icarus (backup "), "{:?}", taken.backup);
+        assert!(taken.backup.file_name().unwrap().to_string_lossy().starts_with("Voltron (backup "), "{:?}", taken.backup);
         assert_eq!(std::fs::read_to_string(&taken.backup).unwrap(), open_now, "what was open is kept, unsaved edit and all");
         let written = std::fs::read_to_string(&path).unwrap();
         assert_eq!(written, taken.text);
@@ -1223,7 +1223,7 @@ mod tests {
             revision: Some(6),
             visibility: Visibility::Public,
             note: Some("Wings rebuilt".into()),
-            title: Some("Gao Icarus II".into()),
+            title: Some("Voltron II".into()),
             photos: false,
             manual: false,
         };
@@ -1351,7 +1351,7 @@ mod tests {
                     let n: u32 = p.rsplit('/').nth(1).unwrap().parse().unwrap();
                     match s.revisions.iter().find(|(m, _)| *m == n) {
                         Some((_, file)) => Reply::bytes(200, "application/octet-stream", file.clone())
-                            .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\""),
+                            .with_header("Content-Disposition", "attachment; filename=\"Voltron.litor\""),
                         None => Reply::error(404, "Version not found."),
                     }
                 }
@@ -1507,10 +1507,10 @@ mod tests {
         let kept = Arc::new(Mutex::new(Kept { hang_ups: 2, ..Kept::default() }));
         let mock = keeping(kept.clone());
         let client = mock.client(Some("lefa_t"));
-        let attempt = CreateAttempt { title: "Gao Icarus".into(), at: now(), known: Vec::new() };
-        let e = create_project(&client, "Gao Icarus", None).unwrap_err();
+        let attempt = CreateAttempt { title: "Voltron".into(), at: now(), known: Vec::new() };
+        let e = create_project(&client, "Voltron", None).unwrap_err();
         assert!(e.outcome_unknown(), "{e:?}");
-        let again = create_project(&client, "Gao Icarus", Some(&attempt)).unwrap();
+        let again = create_project(&client, "Voltron", Some(&attempt)).unwrap();
         let Created::Found(project) = again else { panic!("{again:?}") };
         assert_eq!(project.id, "p1");
         assert_eq!(uploads(&mock), 1, "one create, not two");
@@ -1523,20 +1523,20 @@ mod tests {
         let project = |id: &str, title: &str, created: u64| -> Project {
             serde_json::from_value(json!({ "id": id, "title": title, "status": "draft", "createdAt": iso(created) })).unwrap()
         };
-        let attempt = CreateAttempt { title: "Gao Icarus".into(), at, known: vec!["old".into()] };
+        let attempt = CreateAttempt { title: "Voltron".into(), at, known: vec!["old".into()] };
         let found = |all: &[Project]| made_by(&attempt, all);
 
-        assert_eq!(found(&[project("p9", "Gao Icarus", at + 2)]), Some(Created::Found(Box::new(project("p9", "Gao Icarus", at + 2)))));
+        assert_eq!(found(&[project("p9", "Voltron", at + 2)]), Some(Created::Found(Box::new(project("p9", "Voltron", at + 2)))));
         assert_eq!(found(&[]), None, "nothing was made: make it");
         assert_eq!(found(&[project("p9", "Another", at + 2)]), None, "another title is not it");
-        assert_eq!(found(&[project("old", "Gao Icarus", at + 2)]), None, "one known before the try is not it");
-        let mut synced = project("p9", "Gao Icarus", at + 2);
+        assert_eq!(found(&[project("old", "Voltron", at + 2)]), None, "one known before the try is not it");
+        let mut synced = project("p9", "Voltron", at + 2);
         synced.latest_revision = Some(serde_json::from_value(json!({ "number": 1 })).unwrap());
         assert_eq!(found(&[synced]), None, "one with a revision is someone's work");
         // Not sure: ask, never guess.
-        assert_eq!(found(&[project("p9", "Gao Icarus", at + 2), project("p8", "Gao Icarus", at + 5)]), Some(Created::Unsure));
-        assert_eq!(found(&[project("p9", "Gao Icarus", at + 3_600)]), Some(Created::Unsure), "made an hour off");
-        let mut undated = project("p9", "Gao Icarus", at);
+        assert_eq!(found(&[project("p9", "Voltron", at + 2), project("p8", "Voltron", at + 5)]), Some(Created::Unsure));
+        assert_eq!(found(&[project("p9", "Voltron", at + 3_600)]), Some(Created::Unsure), "made an hour off");
+        let mut undated = project("p9", "Voltron", at);
         undated.created_at.clear();
         assert_eq!(found(&[undated]), Some(Created::Unsure));
     }

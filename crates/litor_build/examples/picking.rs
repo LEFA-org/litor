@@ -59,6 +59,8 @@ fn ray_triangle(ray: &Ray, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
     let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
     let w = sample.workspace;
     println!("{}\n", sample.status);
 

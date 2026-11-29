@@ -11,6 +11,8 @@ fn main() {
     let t0 = std::time::Instant::now();
     let imported = litor_io::read(&path).unwrap();
     println!("read           {:?}", t0.elapsed());
+    // With the parts the file carries itself, as the app opens it.
+    let catalog = litor_build::import::catalog_for(&catalog, &imported).map_or(catalog, |(c, _)| c);
 
     let t1 = std::time::Instant::now();
     let mut w = litor_build::Workspace::new();

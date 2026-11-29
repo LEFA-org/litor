@@ -261,7 +261,7 @@ fn entry(id: &str, base: u32, saved: &str) -> Entry {
 /// Seven projects, one in each state the designs draw.
 pub fn canned_rows() -> Vec<remote::RemoteRow> {
     let projects = vec![
-        project("gao", "Gao Icarus", Some(5), true),
+        project("voltron", "Voltron", Some(5), true),
         project("turtle", "Boiler Turtle", Some(3), true),
         project("elephant", "Steampunk Elephant", Some(3), true),
         project("dragon", "Clockwork Dragon", Some(5), true),
@@ -269,7 +269,7 @@ pub fn canned_rows() -> Vec<remote::RemoteRow> {
         project("beetle", "Brass Beetle", None, false),
     ];
     let mut index = LinkIndex::default();
-    index.insert(entry("gao", 5, "h2"));
+    index.insert(entry("voltron", 5, "h2"));
     index.insert(entry("turtle", 2, "h2"));
     index.insert(entry("elephant", 2, "h1"));
     index.insert(entry("dragon", 5, "h1"));
@@ -337,7 +337,7 @@ fn the_lefa_page_lists_each_project_with_where_it_is() {
     });
     for label in [
         "Projects on LEFA",
-        "Gao Icarus",
+        "Voltron",
         "Boiler Turtle",
         "Steampunk Elephant",
         "Clockwork Dragon",
@@ -378,7 +378,7 @@ fn the_lefa_page_lists_each_project_with_where_it_is() {
     // Online only leaves the rest out.
     harness.get_by_role_and_label(Role::RadioButton, "Online only").click();
     harness.run();
-    assert!(!has(&harness, "Gao Icarus"));
+    assert!(!has(&harness, "Voltron"));
     assert!(has(&harness, "Steam Airship"));
 }
 
@@ -415,7 +415,7 @@ fn share_owned(account: AccountShown, state: LinkState, owner: &'static str) -> 
         .with_context_setup(litor_desktop::theme::apply)
         .build_ui_state(
             |ui, s: &mut Share| {
-                let view = ShareView { account: s.account, state: s.state, name: "Gao Icarus", owner: s.owner };
+                let view = ShareView { account: s.account, state: s.state, name: "Voltron", owner: s.owner };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     let (_, picked) = litor_desktop::ui::lefa::share_button(ui, &view);
                     if picked.is_some() {

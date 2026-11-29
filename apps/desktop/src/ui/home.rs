@@ -968,9 +968,9 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = theme::space::XXS;
                         ui.add_space(theme::space::XXS);
-                        ui.label(RichText::new("Gao Icarus").size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(litor_build::demo::SAMPLE_NAME).size(theme::text::BODY).color(theme::INK));
                         ui.label(
-                            RichText::new(t("About 2,650 parts · 40 steps"))
+                            RichText::new(t("2,317 parts · 761 steps"))
                                 .size(theme::text::LABEL)
                                 .color(theme::INK_MUTED),
                         );

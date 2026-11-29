@@ -5,7 +5,10 @@ fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
     let path = litor_build::demo::sample_path().expect("the sample ships with the repo");
     let imported = litor_io::read(&path).expect("reads");
-    let mut w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let mut w = sample.workspace;
     let before = w.rig(&catalog);
 
     let stand_in = catalog.find("3005").expect("Brick 1 x 1");

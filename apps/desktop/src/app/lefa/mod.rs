@@ -197,7 +197,7 @@ impl Step {
 /// by whoever runs it — the share agent's sync — and drawn by the core.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Activity {
-    /// "Syncing Gao Icarus", "Sync failed".
+    /// "Syncing Voltron", "Sync failed".
     pub label: String,
     /// The sentence under it: "Revision 16 goes up as a private revision.
     /// Everyone still sees v4."
@@ -642,6 +642,16 @@ impl Lefa {
 
     pub(crate) fn saved_hash(&self) -> Option<&str> {
         self.saved_hash.as_ref().and_then(|h| h.as_deref())
+    }
+
+    /// For headless screenshots: tokens kept in memory, so the check every
+    /// launch makes finds none and never reads this machine's keychain.
+    /// Before the first frame; a check already started is dropped.
+    #[doc(hidden)]
+    pub fn without_keychain(&mut self) {
+        self.store = TokenStore::memory();
+        self.started = false;
+        self.check = None;
     }
 
     /// For headless screenshots: an account and a project list, as if the

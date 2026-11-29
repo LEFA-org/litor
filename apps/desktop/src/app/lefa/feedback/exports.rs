@@ -556,7 +556,7 @@ mod tests {
         let mock = Mock::start(|_| Reply::json(200, json!({ "instructions": { "id": "i1", "url": "/files/i1.pdf", "bytes": 9 } })));
         let dir = std::env::temp_dir().join(format!("litor-lefa-manual-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Gao Icarus - Full build.pdf");
+        let path = dir.join("Voltron - Full build.pdf");
         std::fs::write(&path, b"%PDF-1.7 x").unwrap();
         let done = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path.clone()).wait().expect("uploaded");
         assert_eq!(done.url, "/files/i1.pdf");

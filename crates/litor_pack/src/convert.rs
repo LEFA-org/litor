@@ -64,6 +64,9 @@ impl std::fmt::Display for Failure {
 /// What came out of reading the source, before any of it is written.
 struct Source {
     workspace: Workspace,
+    /// The catalog with the parts the file carries itself added, when it
+    /// carries any the library lacks. The workspace's ids are this one's.
+    catalog: Option<Catalog>,
     name: String,
     id_source: IdSource,
     poses: rig::PoseLibrary,
@@ -117,6 +120,7 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
         };
         return Ok(Source {
             workspace,
+            catalog: None,
             name,
             id_source,
             poses: loaded.poses,
@@ -157,6 +161,7 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
     };
     Ok(Source {
         workspace,
+        catalog: extended.map(|(c, _)| c),
         name,
         id_source: IdSource::FileOrder,
         poses: rig::PoseLibrary::default(),
@@ -251,6 +256,7 @@ pub fn convert(
         .unwrap_or("model")
         .to_owned();
     let src = read_source(input, &bytes, catalog)?;
+    let catalog = src.catalog.as_ref().unwrap_or(catalog);
     let ws = &src.workspace;
     let model = ws.model();
 

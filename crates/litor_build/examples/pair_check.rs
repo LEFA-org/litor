@@ -4,7 +4,10 @@ use litor_build::rig::PartShapes;
 fn main() {
     let ids: Vec<u64> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let shape = |id: u64| {
         let i = model.get(litor_model::PartInstanceId(id)).unwrap();

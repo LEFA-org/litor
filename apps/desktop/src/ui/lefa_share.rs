@@ -131,7 +131,7 @@ pub struct Side<'a> {
     pub caption: &'a str,
     /// `Revision 16`, `v5`.
     pub title: &'a str,
-    /// `just saved · 2,662 parts`.
+    /// `just saved · 2,333 parts`.
     pub meta: &'a str,
 }
 
@@ -173,7 +173,7 @@ fn sides(ui: &mut Ui, here: &Side<'_>, there: &Side<'_>, arrow: bool) {
     });
 }
 
-/// `2,646 → 2,662`, the arrow drawn.
+/// `2,317 → 2,333`, the arrow drawn.
 fn from_to(ui: &mut Ui, from: &str, to: &str) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
@@ -225,7 +225,7 @@ pub struct LinkDraft {
 #[derive(Debug, Clone, Copy)]
 pub struct LinkView<'a> {
     pub name: &'a str,
-    /// `2,646 parts · 19 steps · on this Mac`.
+    /// `2,317 parts · 761 steps · on this Mac`.
     pub summary: &'a str,
     /// The projects that can take this model; ones linked to another file
     /// are left out and said in `count`.
@@ -851,7 +851,7 @@ pub struct PublishDraft {
 #[derive(Debug, Clone, Copy)]
 pub struct PublishView<'a> {
     pub name: &'a str,
-    /// `v5 · 2,646 parts · 19 steps`.
+    /// `v5 · 2,317 parts · 761 steps`.
     pub header: &'a str,
     /// `Synced · private · yesterday`.
     pub header_meta: &'a str,
@@ -1101,7 +1101,7 @@ pub struct PublishedView<'a> {
     pub name: &'a str,
     pub version: u32,
     pub public: bool,
-    /// `Public · 2,646 parts · 19 steps · just now`.
+    /// `Public · 2,317 parts · 761 steps · just now`.
     pub meta: &'a str,
     /// The version that was public before, when there was one.
     pub previous: Option<u32>,

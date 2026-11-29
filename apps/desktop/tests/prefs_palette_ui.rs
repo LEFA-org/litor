@@ -43,12 +43,12 @@ struct Prefs {
 fn diagnostics() -> Diagnostics {
     let cell = |label, value: &str, warn| Cell { label, value: value.into(), warn };
     Diagnostics {
-        title: "Gao Icarus".into(),
+        title: "Voltron".into(),
         cells: vec![
             cell("Renderer", "361 draw calls · 874,562 triangles", false),
-            cell("Instances", "2,646 on the GPU · LOD auto", false),
+            cell("Instances", "2,317 on the GPU · LOD auto", false),
             cell("Library", "LDraw · 178 of 20,435 parts loaded", false),
-            cell("Part IDs", "2,646 instances · 0 duplicates", false),
+            cell("Part IDs", "2,317 instances · 0 duplicates", false),
             cell("Connectors", "25 parts without connector data", true),
             cell("Rig", "41 bodies · 38 joints", false),
             cell("Revision", "rev 16 · 12 unsaved changes", false),
@@ -255,7 +255,7 @@ fn input_filters_by_words_and_by_workspace() {
 fn advanced_has_the_switch_the_card_and_the_privacy_rows() {
     let mut harness = prefs(Section::Advanced, mac_rows());
     for label in [
-        "Diagnostics · Gao Icarus",
+        "Diagnostics · Voltron",
         "361 draw calls · 874,562 triangles",
         "25 parts without connector data",
         "rev 16 · 12 unsaved changes",

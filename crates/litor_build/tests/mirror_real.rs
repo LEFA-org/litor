@@ -46,7 +46,10 @@ fn a_pose_mirrors_across_the_rigs_own_left_right_line() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let rig = workspace.rig(catalog);
     let (axis, plane) = symmetry_plane(&rig).expect("the sample is symmetric");
     // How many joints find a mirror image across a plane.

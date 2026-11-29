@@ -61,7 +61,7 @@ pub(super) struct ImportFlow {
 /// A file read and waiting to be opened.
 struct Preview {
     path: PathBuf,
-    /// `gao-icarus.io`
+    /// `voltron-21311.mpd`
     file: String,
     /// `io`
     kind: String,
@@ -300,7 +300,7 @@ fn shown_path(path: &Path) -> String {
     crate::ui::home::short_path(&path.display().to_string(), home_dir().as_deref())
 }
 
-/// `Gao Icarus 2.litor`, or the first number after that nothing is called.
+/// `Voltron 2.litor`, or the first number after that nothing is called.
 fn free_name(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
     let stem = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
@@ -1504,9 +1504,9 @@ mod tests {
 
     #[test]
     fn keep_both_finds_the_first_free_number() {
-        let taken = ["/m/Gao Icarus 2.litor", "/m/Gao Icarus 3.litor"];
-        let next = free_name(Path::new("/m/Gao Icarus.litor"), |p| taken.iter().any(|t| Path::new(t) == p));
-        assert_eq!(next, Path::new("/m/Gao Icarus 4.litor"));
+        let taken = ["/m/Voltron 2.litor", "/m/Voltron 3.litor"];
+        let next = free_name(Path::new("/m/Voltron.litor"), |p| taken.iter().any(|t| Path::new(t) == p));
+        assert_eq!(next, Path::new("/m/Voltron 4.litor"));
     }
 
     #[test]

@@ -1429,7 +1429,7 @@ Rebrickable 다운로드 페이지가 봇을 403으로 막아 **약관을 확인
 
 #### 먼저 `.io`가 뭔지 쟀다
 
-`gao icarus.io`(2,671 파트)를 열어보니 **암호 없는 ZIP**이었다:
+첫 샘플로 받은 Studio 파일(2,671 파트)을 열어보니 **암호 없는 ZIP**이었다:
 
 ```
 model.ldr           361 KB   ← Studio가 마지막으로 쓴 모델
@@ -1484,7 +1484,7 @@ T.translation = F · t_ldraw + T.rotation · origin_offset
 #### 결과
 
 ```
-gao icarus.io  (model.ldr)
+첫 샘플 .io  (model.ldr)
   parts      2671      ← .info의 total_parts와 정확히 일치
   steps      19
   submodels  39 (평탄화)
@@ -1514,7 +1514,9 @@ gao icarus.io  (model.ldr)
 
 앱이 열 때 올리던 건 **절차적으로 만든 18파트 타워**였다. 정수 좌표, 직립 브릭 두 종류, 색 네 가지. 매 실행마다 **에디터가 가장 잘 하는 일만** 보여준 셈이다.
 
-이제 `assets/samples/gao-icarus.io`를 연다. **2,644파트 · 19스텝 · 177종 · 전부 자유 변환.**
+이제 `assets/samples`의 Studio `.io`를 연다. **2,644파트 · 19스텝 · 177종 · 전부 자유 변환.**
+
+> **이후 (B.61).** 이 샘플은 LDraw 공식 모델 저장소의 21311-1 Voltron으로 바뀌었다.
 
 ```
 catalog        2.31 s      ← 라이브러리 스캔, 이전에도 있던 비용
@@ -1717,7 +1719,7 @@ RGB를 못 읽으면 **우리가 검증할 수 있는 라이브러리 쪽**이 �
 B.14에서 **서브모델을 평탄화한다**고 적고 그 이유를 "모델 그래프에 계층이 없다"고 썼다. 계층을 만들었다.
 
 ```
-gao icarus.io — 85 parts, 30 inside
+sample .io — 85 parts, 30 inside
   submodel group 25 — 292 parts
   submodel group 9 — 41 parts, 2 inside
     submodel group 3 — 37 parts
@@ -2601,7 +2603,7 @@ GitHub 코드 검색이 Studio 비공식 라이브러리 미러에서 `bl_7510.d
 
 - `group 9 (77) ← ball [53585 #348 | bl_7510 #1137]` — 오른쪽 어깨 갑주가 볼로 매달린다.
 - `group 10 (77) ← ball [53585 #1546 | bl_7510 #1561]` — 왼쪽도 같다.
-- `gao icarus.io (78) ← ball [53585 #119 | bl_7510 #930]` — **허리**. 78부품짜리 골반이 몸통에 볼로 달리고, 그 아래로 양쪽 엉덩이와 다리 685부품을 전부 들고 간다.
+- `model.ldr (78) ← ball [53585 #119 | bl_7510 #930]` — **허리**. 78부품짜리 골반이 몸통에 볼로 달리고, 그 아래로 양쪽 엉덩이와 다리 685부품을 전부 들고 간다.
 
 어깨 갑주는 전에 접촉으로 붙어 있었고, 골반은 아예 없이 엉덩이가 몸통에 직접 클립으로 붙어 있었다. 사용자가 "스커트 같은 게 붙어서 이상하다"고 한 것이 이것이다.
 
@@ -2728,7 +2730,7 @@ B.19의 규칙 — 소켓 *옆에* 있는 볼은 관절이 아니다 — 은 옳
 
 ```
 몸통 (267)
-├ gao icarus.io (78)  ball #119|#930          ← 골반
+├ model.ldr (78)      ball #119|#930          ← 골반
 │  ├ group 21 (14)    ball #344|#2152   구해 냄 → 다리 (80→164→4)
 │  └ group 21_m (14)  ball #1033|#2244  구해 냄 → 다리 (80→165→4)
 ├ group 9  (77)       ball #217|#1099   구해 냄 → group 7(2) → 팔 group 3(41) → 47 → 17
@@ -3124,3 +3126,27 @@ POSE를 좌우로 가른 뒤 왼쪽 독이 390px로 벌어졌다. `default_size(
 Lucide는 24 상자에 획 2다. 그 **비율**을 지킨다(16px 아이콘 → 1.33px 획). 1px로 고정하면 작은 건 뭉개지고 큰 건 거미줄이 된다. 레일 아이콘은 12 → 16으로 올렸다 — 12에서 `settings`와 `person-standing`은 읽히지 않는다.
 
 **로고만 Lucide가 아니다.** 나머지는 전부 흔한 동작에 이름이 붙어 있고 Lucide가 더 잘 그린다. 제품의 마크는 재고 아이콘이면 안 되는 단 하나의 그림이다. 같은 24 상자에 그려서 무게는 맞춰 뒀다.
+
+
+### B.61 샘플을 Voltron(21311-1)으로 바꿨다 `2026-11-29`
+
+B.15부터 열던 샘플은 팬이 만든 Studio `.io`였고, 만든 사람의 허락을 받은 적이 없다. 저장소가 공개되므로 **허락이 분명한 모델**로 바꿨다: LDraw 공식 모델 저장소(OMR)의 세트 21311-1, Voltron. 모델은 Orion Pobursky, 파일이 직접 들고 다니는 파트는 Gerald Lasser · Magnus Forsberg · Max Martin Richter · Owen Burgoyne · Philippe Hurbain. 모든 섹션이 `0 !LICENSE Redistributable under CCAL version 2.0`이고, LDraw의 `CAreadme.txt`는 이를 CC BY 2.0으로 읽으라고 한다. 출처 · 저자 · 라이선스 · 상표 고지는 `assets/samples/README.md`에 있고, 앱 화면에는 없다.
+
+파일은 **한 바이트도 고치지 않았다**(`assets/samples/voltron-21311.mpd`, SHA-256은 README에). 앱이 바꾸는 건 이름뿐이다 — 파일의 메인 모델은 `21311 - main.ldr`이라 탭에 "21311 Main"으로 뜨므로, 출고된 샘플일 때만 `demo::SAMPLE_NAME`("Voltron")으로 부른다. `LITOR_SAMPLE`로 지정한 파일은 제 이름을 쓴다.
+
+```
+voltron-21311.mpd
+  parts        2,317      빠진 것 0
+  steps        761        빈 스텝 0, 한 스텝 최대 40
+  submodels    115        가장 깊은 곳 4단
+  distinct     227
+  carried      파트 7 + 서브파트·프리미티브 9 = 파일 16개, 참조 51
+  manual       384쪽 (두 스텝씩), 내보내기를 막는 것 없음
+  rig          세그먼트 69, 관절 68
+```
+
+#### 새 샘플이 드러낸 것
+
+- **파일이 들고 온 파트를 버리는 곳이 셋 있었다.** 앱의 `load_demo`는 `Sample::catalog`를 받아 썼지만, `litor_pack::convert`는 넓힌 카탈로그로 배치한 뒤 **원래 카탈로그로 메시를 찾다가** 패닉했고, 라이브러리를 바꾸면(`install_reloaded`) 새 라이브러리에 그 파트가 없다며 교체를 거절했다. 이제 변환은 넓힌 카탈로그를 끝까지 들고 가고, 라이브러리 교체는 `Catalog::carried_files()`로 모델이 가져온 파일을 새 카탈로그에 다시 얹는다.
+- **"raised 0 studs onto the plate".** 반 스터드 미만으로 올린 것도 말하고 있었다. 이제 반올림해서 1 이상일 때만 말한다.
+- **발이 안 움직이는 모델.** Voltron의 다리(노랑·파랑 사자)는 몸통에 축으로 고정이라 루트 세그먼트(1,621파트)에 들어간다. "들어 올린 발을 다시 바닥에" 테스트는 가장 낮은 팔다리 — 여기선 방패 — 를 **지어진 높이의 바닥**에 다시 내려놓는 것으로 바꿨다.

@@ -29,8 +29,10 @@ fn the_sample_converts_into_a_package_a_viewer_can_trust() {
         litor_parts::skip::no_library();
         return;
     };
-    let sample =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/gao-icarus.io");
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(litor_build::demo::SAMPLE_DIR)
+        .join(litor_build::demo::SAMPLE_FILE);
     let out = std::env::temp_dir().join(format!("litor-pack-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let catalog = litor_parts::Catalog::with_ldraw(&root);
@@ -67,6 +69,8 @@ fn the_sample_converts_into_a_package_a_viewer_can_trust() {
         );
     }
     assert_eq!(manifest.counts.instances as usize, parts.instances.len());
+    // The whole build, the parts the file carries itself included.
+    assert_eq!(parts.instances.len(), 2_317);
 
     // The glb: valid, instanced, and every instance drawn once in order.
     let glb = std::fs::read(out.join("model.glb")).unwrap();
@@ -134,8 +138,10 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
         return;
     };
     let catalog = litor_parts::Catalog::with_ldraw(&root);
-    let sample =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/gao-icarus.io");
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(litor_build::demo::SAMPLE_DIR)
+        .join(litor_build::demo::SAMPLE_FILE);
     let mut ws = litor_build::Workspace::new();
     litor_build::import::into_workspace(&mut ws, &catalog, &litor_io::read(&sample).unwrap());
     let rig = ws.rig(&catalog);
@@ -153,7 +159,7 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
     shot.pose = library.poses[0].angles.clone();
     let text = litor_build::project::to_json_full(
         ws.model(),
-        "Icarus",
+        "Voltron",
         |p| catalog.designation(p).to_owned(),
         &library,
         &Default::default(),
@@ -163,13 +169,13 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
     let dir = std::env::temp_dir().join(format!("litor-pack-litor-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("icarus.litor");
+    let file = dir.join("voltron.litor");
     std::fs::write(&file, text).unwrap();
 
     let out = dir.join("pkg");
     let manifest = convert(&file, &out, &catalog, &Options::default()).expect("converts");
     assert!(matches!(manifest.id_source, IdSource::Litor));
-    assert_eq!(manifest.model.name, "Icarus");
+    assert_eq!(manifest.model.name, "Voltron");
     let poses: PosesFile = read(&out, "poses.json");
     let wave = &poses.poses[0];
     assert_eq!(wave.id, "wave");
@@ -208,8 +214,10 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
         return;
     };
     let catalog = litor_parts::Catalog::with_ldraw(&root);
-    let sample =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/gao-icarus.io");
+    let sample = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(litor_build::demo::SAMPLE_DIR)
+        .join(litor_build::demo::SAMPLE_FILE);
     let mut ws = litor_build::Workspace::new();
     litor_build::import::into_workspace(&mut ws, &catalog, &litor_io::read(&sample).unwrap());
     let link = litor_build::project::LefaLink {
@@ -219,7 +227,7 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     };
     let text = litor_build::project::to_json_linked(
         ws.model(),
-        "Icarus",
+        "Voltron",
         |p| catalog.designation(p).to_owned(),
         &Default::default(),
         &Default::default(),
@@ -232,7 +240,7 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     let dir = std::env::temp_dir().join(format!("litor-pack-linked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("icarus.litor");
+    let file = dir.join("voltron.litor");
     std::fs::write(&file, &text).unwrap();
 
     let out = dir.join("pkg");

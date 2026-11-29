@@ -149,7 +149,7 @@ impl Tone {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavRow {
     pub kind: Kind,
-    /// One line under the name: "2,646 joined · 31 to review".
+    /// One line under the name: "2,317 joined · 31 to review".
     pub value: String,
     /// A dot at the right when the result wants a look. The value itself
     /// stays muted either way.

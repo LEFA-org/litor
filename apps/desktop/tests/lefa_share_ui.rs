@@ -40,14 +40,14 @@ struct Linking {
 
 fn link_harness() -> Harness<'static, Linking> {
     let choices = vec![
-        LinkChoice { id: "gao".into(), title: "Gao Icarus".into(), meta: "Online only · v5 private".into(), photo: false },
+        LinkChoice { id: "voltron".into(), title: "Voltron".into(), meta: "Online only · v5 private".into(), photo: false },
         LinkChoice { id: "beetle".into(), title: "Brass Beetle".into(), meta: "Photo project · 12 photos".into(), photo: true },
     ];
-    let state = Linking { choices, draft: LinkDraft { title: "Gao Icarus".into(), ..LinkDraft::default() }, actions: Vec::new() };
+    let state = Linking { choices, draft: LinkDraft { title: "Voltron".into(), ..LinkDraft::default() }, actions: Vec::new() };
     harness(state, |ctx, s: &mut Linking| {
         let view = LinkView {
-            name: "Gao Icarus",
-            summary: "2,646 parts · 19 steps · on this Mac",
+            name: "Voltron",
+            summary: "2,317 parts · 761 steps · on this Mac",
             choices: &s.choices,
             listing: false,
             count: "Projects you can link · 2 of 3 · Clockwork Dragon is already linked to another file",
@@ -71,7 +71,7 @@ fn link_makes_a_new_project_by_default() {
     h.get_by_label("Link project").click();
     h.run();
     assert_eq!(h.state().actions, vec![LinkAction::Confirm]);
-    assert_eq!(h.state().draft.title, "Gao Icarus");
+    assert_eq!(h.state().draft.title, "Voltron");
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn link_an_existing_project_lists_them_and_says_what_a_photo_project_keeps() {
     h.get_by_label("Link an existing project").click();
     h.run();
     assert_eq!(h.state().draft.mode, LinkMode::Existing);
-    assert!(has(&h, "Gao Icarus") && has(&h, "Brass Beetle"));
+    assert!(has(&h, "Voltron") && has(&h, "Brass Beetle"));
     assert!(has(&h, "Projects you can link · 2 of 3 · Clockwork Dragon is already linked to another file"));
     // Nothing picked: nothing to link to.
     assert!(h.get_by_label("Link project").accesskit_node().is_disabled());
@@ -106,9 +106,9 @@ struct Syncing {
 fn sync_harness(changes: ChangesShown) -> Harness<'static, Syncing> {
     harness(Syncing { changes, note: String::new(), actions: Vec::new() }, |ctx, s: &mut Syncing| {
         let view = SyncView {
-            name: "Gao Icarus",
-            here: Side { icon: lucide::LAPTOP, caption: "On this Mac", title: "Revision 16", meta: "saved · 2,662 parts" },
-            there: Side { icon: lucide::CLOUD, caption: "On LEFA", title: "v5", meta: "yesterday · 2,646 parts" },
+            name: "Voltron",
+            here: Side { icon: lucide::LAPTOP, caption: "On this Mac", title: "Revision 16", meta: "saved · 2,333 parts" },
+            there: Side { icon: lucide::CLOUD, caption: "On LEFA", title: "v5", meta: "yesterday · 2,317 parts" },
             changes: s.changes,
             public: "The public version (v4) won't change.",
             footer: "Uploads as v6 · only you can see it",
@@ -122,7 +122,7 @@ fn sync_harness(changes: ChangesShown) -> Harness<'static, Syncing> {
 
 #[test]
 fn sync_says_what_changed_and_that_the_public_version_stays() {
-    let changes = Changes { added: 24, removed: 8, modified: 16, poses: true, parts_then: 2646, parts_now: 2662 };
+    let changes = Changes { added: 24, removed: 8, modified: 16, poses: true, parts_then: 2317, parts_now: 2333 };
     let mut h = sync_harness(ChangesShown::Counted { since: 5, changes });
     for label in [
         "Sync changes",
@@ -166,7 +166,7 @@ struct Publishing {
 fn publish_offers_the_latest_synced_or_a_sync_first_and_unlisted_is_not_yet() {
     let draft = PublishDraft {
         pick: Pick::Revision(5),
-        title: "Gao Icarus".into(),
+        title: "Voltron".into(),
         note: String::new(),
         visibility: Visibility::Public,
         photos: false,
@@ -174,8 +174,8 @@ fn publish_offers_the_latest_synced_or_a_sync_first_and_unlisted_is_not_yet() {
     };
     let mut h = harness(Publishing { draft, actions: Vec::new() }, |ctx, s: &mut Publishing| {
         let view = PublishView {
-            name: "Gao Icarus",
-            header: "v5 · 2,646 parts",
+            name: "Voltron",
+            header: "v5 · 2,317 parts",
             header_meta: "Synced · private · yesterday",
             public: Some(4),
             offer: Some((5, "latest synced", "Wings rebuilt · yesterday")),
@@ -225,9 +225,9 @@ struct Conflicted {
 fn a_conflict_keeps_both_unless_told_otherwise() {
     let mut h = harness(Conflicted { choice: ConflictChoice::default(), kept: None, actions: Vec::new() }, |ctx, s: &mut Conflicted| {
         let view = ConflictView {
-            name: "Gao Icarus",
-            here: Side { icon: lucide::LAPTOP, caption: "On this Mac", title: "Revision 16", meta: "2,662 parts · modified 10 min ago" },
-            there: Side { icon: lucide::CLOUD, caption: "On LEFA", title: "v6", meta: "2,674 parts · 5 min ago" },
+            name: "Voltron",
+            here: Side { icon: lucide::LAPTOP, caption: "On this Mac", title: "Revision 16", meta: "2,333 parts · modified 10 min ago" },
+            there: Side { icon: lucide::CLOUD, caption: "On LEFA", title: "v6", meta: "2,345 parts · 5 min ago" },
             base: Some(5),
             latest: 6,
             local: "Revision 16",
@@ -257,7 +257,7 @@ fn a_conflict_keeps_both_unless_told_otherwise() {
     h.run();
     assert_eq!(h.state().actions, vec![ConflictAction::Compare, ConflictAction::Go]);
     // Keep both done: the copy, and Open copy.
-    h.state_mut().kept = Some("~/Documents/Gao Icarus (LEFA v6).litor".into());
+    h.state_mut().kept = Some("~/Documents/Voltron (LEFA v6).litor".into());
     h.run();
     assert!(has(&h, "v6 is saved beside this model."));
     // A click on the same spot this soon would read as a double click.
@@ -284,8 +284,8 @@ fn project_connection_sets_the_policy_and_asks_before_unlinking() {
     let state = Connection { policy: SyncPolicy::Manual, confirm: false, actions: Vec::new() };
     let mut h = harness(state, |ctx, s: &mut Connection| {
         let view = ConnectionView {
-            name: "Gao Icarus",
-            project: "Gao Icarus",
+            name: "Voltron",
+            project: "Voltron",
             owner: "by @creator on LEFA",
             public: Some(4),
             synced: Some(("v5 · yesterday", "Revision 16 here has local changes since v5")),
@@ -314,7 +314,7 @@ fn project_connection_sets_the_policy_and_asks_before_unlinking() {
     assert_eq!(h.state().policy, SyncPolicy::AfterSave);
     h.get_by_label("Unlink from LEFA").click();
     h.run();
-    assert!(has(&h, "Unlink Gao Icarus from LEFA?"));
+    assert!(has(&h, "Unlink Voltron from LEFA?"));
     assert!(has(&h, "The model stays on this Mac and the project stays on LEFA. Litor stops syncing this file."));
     h.get_by_label("Unlink").click();
     h.run();

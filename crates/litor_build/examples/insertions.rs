@@ -1,7 +1,10 @@
 //! How many unmated studs are found inside another part, and between which.
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let t = std::time::Instant::now();
     let found = litor_build::connect::insertions(w.model(), w.sockets(), &catalog);
     println!("{} insertions in {:?}", found.len(), t.elapsed());

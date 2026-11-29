@@ -1049,7 +1049,12 @@ pub(super) mod tests {
         };
         // The sample, without `load_demo`: that marks it saved, and saving
         // clears this Mac's recovery copy.
-        app.workspace = litor_build::demo::sample(&app.catalog).workspace;
+        let sample = litor_build::demo::sample(&app.catalog);
+        // The parts the file carries itself are only in the catalog it comes back with.
+        if let Some(larger) = sample.catalog {
+            app.catalog = std::sync::Arc::new(larger);
+        }
+        app.workspace = sample.workspace;
         app.rebuild_rig_quietly();
         let Some(joint) = app.rig.joints.iter().find(|j| !app.rig.moved_by(j.id).is_empty()).copied() else {
             eprintln!("the sample has no joint — skipping");

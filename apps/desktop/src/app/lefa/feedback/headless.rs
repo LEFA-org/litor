@@ -21,17 +21,17 @@ fn iso(secs: u64) -> String {
 type Canned = (u32, &'static str, u64, &'static str, Option<f32>, usize, bool, &'static str);
 
 const THREADS: &[Canned] = &[
-    (15, "@wingnut", 20, "open", Some(0.93), 0, false, "Love the wing fold. Which hinge plates hold the tips?"),
+    (15, "@lionheart", 20, "open", Some(0.93), 0, false, "Love the jaw hinges. Which plates hold the teeth?"),
     (14, "@castlefan", 60, "open", Some(0.985), 0, false, "Could the crest tilt back a little more?"),
-    (9, "@spacebuilder", 3 * 1440, "needs_review", None, 0, false, "This horn looks a bit loose on the foot."),
+    (9, "@spacebuilder", 3 * 1440, "needs_review", None, 0, false, "This tile looks a bit loose on the foot."),
     (12, "@brickbuilder", 120, "open", Some(0.55), 1, false, "The chest bracket looks loose — would a second clip hold it better?"),
-    (11, "@lumen", 300, "open", Some(0.82), 2, false, "Nice colour blocking on the left wing."),
-    (10, "@gearhead", 1440, "open", Some(0.66), 1, false, "Is the bow arm meant to swing?"),
+    (11, "@lumen", 300, "open", Some(0.82), 2, false, "Nice colour blocking on the left leg."),
+    (10, "@gearhead", 1440, "open", Some(0.66), 1, false, "Is the sword arm meant to swing?"),
     (8, "@pixelpaws", 2 * 1440, "open", Some(0.2), 0, false, "The feet could use a wider base."),
-    (6, "@mossy", 4 * 1440, "open", Some(0.4), 0, true, "Love the green accents on the back."),
-    (5, "@wingnut", 5 * 1440, "resolved", Some(0.3), 1, false, "The tail sags a little when it stands."),
+    (6, "@mossy", 4 * 1440, "open", Some(0.4), 0, true, "Love the green lion on the arm."),
+    (5, "@lionheart", 5 * 1440, "resolved", Some(0.3), 1, false, "The shield arm sags a little when it stands."),
     (3, "@castlefan", 6 * 1440, "resolved", Some(0.75), 0, false, "Missing a tile on the shoulder?"),
-    (2, "@lumen", 7 * 1440, "resolved", Some(0.1), 0, false, "Great base plate."),
+    (2, "@lumen", 7 * 1440, "resolved", Some(0.1), 0, false, "Great stance."),
 ];
 
 #[doc(hidden)]
@@ -60,7 +60,7 @@ impl LitorApp {
             let at = now.saturating_sub(ago * 60);
             let replies: Vec<serde_json::Value> = (0..replies)
                 .map(|i| {
-                    let (who, text) = if i == 0 { ("creator", "I'll rework it in the next revision.") } else { ("@wingnut", "Agreed, it reads well from the front.") };
+                    let (who, text) = if i == 0 { ("creator", "I'll rework it in the next revision.") } else { ("@lionheart", "Agreed, it reads well from the front.") };
                     serde_json::json!({ "author": who, "body": text, "created_at": iso(at + 1800 * (i as u64 + 1)) })
                 })
                 .collect();

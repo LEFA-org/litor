@@ -364,6 +364,13 @@ impl Catalog {
         }
     }
 
+    /// The part files [`Catalog::with_parts`] brought in, for another
+    /// catalog's `with_parts`: a library swapped in under an open model
+    /// needs the parts the model carried as much as the old one did.
+    pub fn carried_files(&self) -> Vec<(String, String)> {
+        self.library.as_ref().map(|l| l.carried_files()).unwrap_or_default()
+    }
+
     /// This catalog with the parts a model carries added to the end: a
     /// Studio archive's `CustomParts`, or a parts folder beside the file.
     /// `files` are paths as such a folder lays them out, with their text;
@@ -591,7 +598,8 @@ impl Catalog {
     /// `3665a` would show the same slope twice. A model written before the
     /// renumbering names the old number anyway, so an importer that stopped at
     /// `find` would report parts missing that are sitting in the library under
-    /// a different name. In the shipped sample that is 49 parts of 2,671.
+    /// a different name. In the Studio model this was measured on that was 49
+    /// parts of 2,671.
     ///
     /// The chain is bounded because a library can contradict itself; eight
     /// hops is far more than the longest real one.

@@ -3,7 +3,10 @@ fn main() {
     let a: Vec<f32> = std::env::args().skip(1).take(4).filter_map(|s| s.parse().ok()).collect();
     let (p, r) = (glam::Vec3::new(a[0], a[1], a[2]), a.get(3).copied().unwrap_or(8.0));
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let desc = |id: litor_model::PartInstanceId| model.get(id).map(|i| format!("{} #{}", catalog.description(i.part), id.0)).unwrap_or_default();
     let mates = litor_build::connect::mates(w.sockets());

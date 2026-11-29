@@ -19,8 +19,14 @@ use crate::Workspace;
 
 /// Where the shipped sample lives, relative to the workspace root.
 pub const SAMPLE_DIR: &str = "assets/samples";
-/// The build the app opens with: a Studio `.io`, 2,671 parts in 40 steps.
-pub const SAMPLE_FILE: &str = "gao-icarus.io";
+/// The build the app opens with: set 21311-1 from the LDraw Official Model
+/// Repository, exactly as published. `assets/samples/README.md` says who made
+/// it and the licence it is shipped under.
+pub const SAMPLE_FILE: &str = "voltron-21311.mpd";
+/// What the app calls the shipped sample. The file's own main model is
+/// "21311 - main.ldr", which reads "21311 Main": a set number and a section
+/// heading, not a name anybody looks for on a tab.
+pub const SAMPLE_NAME: &str = "Voltron";
 
 /// A loaded sample, and what to say about it.
 ///
@@ -54,7 +60,7 @@ pub fn sample_path() -> Option<PathBuf> {
 /// Load the shipped sample, falling back to [`tower`].
 ///
 /// The fallback is not only for a missing file. Without an LDraw library the
-/// catalog is procedural and knows a couple of dozen shapes, so a 185-part
+/// catalog is procedural and knows a couple of dozen shapes, so a 227-part
 /// build comes in almost empty — and half a model is more confusing than a
 /// tower that admits what it is. Below half the references placed, this says
 /// so and builds the tower instead.
@@ -67,10 +73,17 @@ pub fn sample(catalog: &Catalog) -> Sample {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| SAMPLE_FILE.to_owned());
 
-    let imported = match litor_io::read(&path) {
+    let mut imported = match litor_io::read(&path) {
         Ok(imported) => imported,
         Err(e) => return fallback(catalog, format!("{name}: {e}")),
     };
+    // The shipped file goes by the sample's name; a file `LITOR_SAMPLE`
+    // names keeps its own.
+    if name == SAMPLE_FILE
+        && let Some(main) = imported.submodels.first_mut()
+    {
+        main.name = SAMPLE_NAME.to_owned();
+    }
 
     let extended = crate::import::catalog_for(catalog, &imported).map(|(c, _)| c);
     let catalog = extended.as_ref().unwrap_or(catalog);
@@ -213,7 +226,7 @@ mod sample_tests {
 
     #[test]
     fn the_sample_ships_with_the_workspace() {
-        let path = sample_path().expect("assets/samples/gao-icarus.io is part of the repo");
+        let path = sample_path().expect("assets/samples/voltron-21311.mpd is part of the repo");
         assert!(path.is_file());
         assert!(std::fs::metadata(&path).unwrap().len() > 100_000, "that is not the model");
     }
@@ -222,70 +235,69 @@ mod sample_tests {
     fn the_sample_is_the_whole_build_not_a_fragment() {
         let Some(catalog) = ldraw() else { return };
         let s = sample(&catalog);
-        // `.info` inside the archive says total_parts: 2671, and how close
-        // this gets depends on what the libraries on the machine have.
-        //
-        // Twenty-seven references are to parts no official library had when
-        // the sample was chosen: flexible parts still uncertified, and two of
-        // Studio's own `bl_` numbers. They are listed here with how many times
-        // the file uses each, and the expectation is the whole build less the
-        // ones this library still lacks — so the number follows the library
-        // as parts get certified, and stays exact.
-        //
-        // That happens. `5997`, "Technic Suspension Arm 1 x 3", was certified
-        // in LDraw's 2026-09 update and brought its two references with it:
-        // official LDraw alone went from 2,644 to 2,646. With Studio's
-        // uncertified library also on the machine only `bl_7510` is left —
-        // "Technic, Brick Modified 1 x 2 with Hole and Ball Socket", a 2026
-        // part that no LDraw library has yet and that Studio's bundled copy
-        // predates. Drop that one file into the parts directory and the whole
-        // model arrives.
+        // Every reference arrives. Seven of the parts it uses no official
+        // library had when the file was published, so the file carries them
+        // itself, with the subparts and the primitive they draw on: sixteen
+        // part files, fifty-one references. They are listed here with how
+        // many times the file uses each, so a part that stops coming in from
+        // the file shows up as itself.
         //
         // Not a range. A range would hide an importer that started losing
-        // parts, which is the whole thing this is here to catch: a part not
-        // in this table that fails to arrive still fails the test.
-        const UNCERTIFIED: [(&str, usize); 8] = [
-            ("5414", 1),
-            ("5415", 1),
-            ("5997", 2),
-            ("7205", 2),
-            ("7206", 2),
-            ("7302", 2),
-            ("bl_7510", 7),
-            ("bl_7826", 10),
+        // parts, which is the whole thing this is here to catch.
+        const CARRIED: [(&str, usize); 7] = [
+            ("21311 - 14181", 1),
+            ("21311 - 14769px2", 16),
+            ("21311 - 2341px0", 1),
+            ("21311 - 27262", 5),
+            ("21311 - 28192", 4),
+            ("21311 - 92013", 14),
+            ("21311 - 92582", 10),
         ];
         let imported = litor_io::read(&sample_path().expect("checked by ldraw()")).expect("reads");
-        for (part, n) in UNCERTIFIED {
+        assert_eq!(imported.part_files.len(), 16);
+        for (part, n) in CARRIED {
             let used = imported.parts.iter().filter(|p| p.designation.eq_ignore_ascii_case(part)).count();
             assert_eq!(used, n, "the file uses {part} {n} times");
         }
-        let lacking: usize =
-            UNCERTIFIED.iter().filter(|(part, _)| catalog.find_redirecting(part).is_none()).map(|(_, n)| n).sum();
-        let expected = 2_671 - lacking;
-        assert_eq!(s.workspace.model().len(), expected, "{}", s.status);
-        // Nineteen of the main model's, and twenty-one its submodels build
-        // in before the step that places each.
-        assert_eq!(s.workspace.model().steps().len(), 40);
-        assert!(s.status.contains("gao-icarus.io"), "{}", s.status);
+        assert_eq!(s.workspace.model().len(), 2_317, "{}", s.status);
+        assert!(s.missing.is_empty(), "{:?}", s.missing);
+        // The main model's steps, and the ones its submodels build in before
+        // the step that places each.
+        assert_eq!(s.workspace.model().steps().len(), 761);
+        // Whether a lift is worth a word follows the library's geometry, so
+        // the line is checked up to there.
+        assert!(s.status.starts_with("voltron-21311.mpd — Imported 2317 parts in 761 steps, 115 submodels"), "{}", s.status);
+    }
+
+    #[test]
+    fn the_shipped_sample_goes_by_its_name() {
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        // The file calls its main model "21311 - main.ldr"; the app calls it
+        // Voltron. The assemblies keep the names the file gives them.
+        let model = w.model();
+        assert_eq!(model.submodels()[0].name, SAMPLE_NAME);
+        assert!(model.submodels().iter().skip(1).any(|s| s.name == "21311 - Black Lion"));
     }
 
     #[test]
     fn the_samples_submodels_keep_the_steps_they_are_built_in() {
-        // Thirty-one `0 STEP` lines are inside submodels. When only the main
-        // model's counted, every submodel arrived whole in the step placing
-        // it, and the biggest steps held up to 730 parts. With them the
-        // biggest is the 588 the file itself leaves in one step, and five
-        // are over two hundred — the author's steps, not the importer's.
+        // 761 steps, every one of which places something: the main model's
+        // and the ones inside its submodels. When only the main model's
+        // counted, every submodel arrived whole in the step placing it. With
+        // them the biggest step is the 40 the file itself puts in one, and
+        // only four hold more than ten.
         let Some(path) = sample_path() else { return };
         let imported = litor_io::read(&path).expect("reads");
-        assert_eq!(imported.steps, 40);
+        assert_eq!(imported.steps, 761);
         let mut per_step = vec![0usize; imported.steps];
         for part in &imported.parts {
             per_step[part.step] += 1;
         }
-        assert_eq!(per_step.iter().sum::<usize>(), 2_671, "every part in a step");
-        assert_eq!(per_step.iter().max(), Some(&588));
-        assert_eq!(per_step.iter().filter(|n| **n > 200).count(), 5, "{per_step:?}");
+        assert_eq!(per_step.iter().sum::<usize>(), 2_317, "every part in a step");
+        assert_eq!(per_step.iter().max(), Some(&40));
+        assert_eq!(per_step.iter().filter(|n| **n > 10).count(), 4, "{per_step:?}");
+        assert!(per_step.iter().all(|n| *n > 0), "{per_step:?}");
     }
 
     #[test]
@@ -296,8 +308,18 @@ mod sample_tests {
         // The point of shipping this one: every part carries a free transform,
         // which is the path the procedural tower never touches.
         assert!(model.iter().all(|i| i.placement.is_free()), "the sample is not on the lattice");
+        // 227 different part numbers in the file. As parts in one library
+        // are as many as those numbers come to there: a library that renumbers
+        // two of them onto one part has one fewer.
+        let imported = litor_io::read(&sample_path().expect("checked by ldraw()")).expect("reads");
+        let named: std::collections::HashSet<String> =
+            imported.parts.iter().map(|p| p.designation.to_ascii_lowercase()).collect();
+        assert_eq!(named.len(), 227, "distinct part numbers in the file");
+        let s = sample(&catalog);
+        let catalog = s.catalog.as_ref().unwrap_or(catalog);
+        let resolved: std::collections::HashSet<_> = named.iter().filter_map(|d| catalog.find_redirecting(d)).collect();
         let parts: std::collections::HashSet<_> = model.iter().map(|i| i.part).collect();
-        assert!(parts.len() > 100, "only {} distinct parts", parts.len());
+        assert_eq!(parts, resolved, "distinct parts");
     }
 
     #[test]
@@ -306,14 +328,12 @@ mod sample_tests {
         let w = sample(&catalog).workspace;
         let model = w.model();
 
-        // Forty placements of thirty-nine files: one assembly is used twice,
-        // and the two are separate here because selecting one wing should not
-        // select the other.
-        assert_eq!(model.submodels().len(), 41, "the model itself plus forty");
-        assert!(
-            model.submodel_tree().iter().any(|(_, depth)| *depth >= 3),
-            "the file nests them, and so should this"
-        );
+        // 115 placements of fewer files: a leg or a foot is one file placed
+        // once per lion, and each placement is its own assembly here because
+        // selecting one leg should not select the others.
+        assert_eq!(model.submodels().len(), 116, "the model itself plus 115");
+        let deepest = model.submodel_tree().iter().map(|(_, depth)| *depth).max();
+        assert_eq!(deepest, Some(4), "the file nests them, and so should this");
         // Every part is in an assembly that exists.
         for inst in model.iter() {
             assert!(model.submodel(inst.submodel).is_some(), "part {:?} is orphaned", inst.id);
@@ -323,15 +343,16 @@ mod sample_tests {
     #[test]
     fn the_sample_sits_on_the_build_plate() {
         let Some(catalog) = ldraw() else { return };
-        let w = sample(&catalog).workspace;
+        let s = sample(&catalog);
+        // The parts the file carries are only in the catalog the sample
+        // brings back.
+        let catalog = s.catalog.as_ref().unwrap_or(catalog);
         let mut lowest = f32::INFINITY;
-        for inst in w.model().iter() {
+        for inst in s.workspace.model().iter() {
             lowest = lowest.min(inst.aabb(catalog.size(inst.part).extent()).min[1]);
         }
-        // Its author built downward from the origin, so 42 studs of it were
-        // under the plate until the import raised it. Opening on a model half
-        // buried in the ground is the kind of thing nobody reports as a bug
-        // and everybody assumes is one.
+        // Opening on a model half buried in the ground is the kind of thing
+        // nobody reports as a bug and everybody assumes is one.
         assert!(lowest.abs() < 0.01, "lowest point at {lowest} LDU");
     }
 
@@ -340,35 +361,37 @@ mod sample_tests {
         let Some(catalog) = ldraw() else { return };
         let w = sample(&catalog).workspace;
         let model = w.model();
-        // The file's main model has eleven `0 STEP` lines with nothing
-        // between them: seven before the first part, three in a row in the
-        // middle, one at the end. Each is a step of the model, and none of
-        // them is a page of the manual. (The three in the middle are 24 to
-        // 26 because the submodels placed before them bring steps of their
-        // own.)
-        let empty = crate::instructions::empty_steps(model);
-        let at: Vec<usize> = empty.iter().filter_map(|s| model.step_index(*s).map(|i| i + 1)).collect();
-        assert_eq!(at, vec![1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 40]);
+        // Every step adds parts, so every step is on a page.
+        assert!(crate::instructions::empty_steps(model).is_empty());
         let doc = crate::instructions::create_from_steps(model, crate::instructions::Template::TwoPerPage);
         let found = doc.checks(model, true);
         let blocking: Vec<_> = found.iter().filter(|f| f.severity == crate::instructions::Severity::Blocking).collect();
         assert!(blocking.is_empty(), "{blocking:?}");
         assert!(!doc.blocks_export(model));
-        // Every step that adds parts is on a page, numbered 1 to 29.
+        // A cover, the parts list, and two steps a page, a new page at each
+        // section: 384 pages, the steps numbered 1 to 761.
+        assert_eq!(doc.pages.len(), 384);
         let shown: Vec<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
-        assert_eq!(shown.len(), 29);
+        assert_eq!(shown.len(), 761);
         let numbers = crate::instructions::printed_numbers(model);
         let printed: Vec<usize> = shown.iter().map(|s| numbers[s]).collect();
-        assert_eq!(printed, (1..=29).collect::<Vec<_>>());
-        // A note names the step as Steps does, and says what the page prints.
-        let big = found.iter().find(|f| f.title.starts_with("Step 9 adds ")).expect("a big step");
-        assert_eq!(big.detail, "Printed as step 2 · Consider splitting it");
+        assert_eq!(printed, (1..=761).collect::<Vec<_>>());
+        // Two sections end on an odd step, and each says so; nothing else
+        // wants a look.
+        let notes: Vec<(&str, &str)> = found.iter().map(|f| (f.title.as_str(), f.detail.as_str())).collect();
+        assert_eq!(
+            notes,
+            [
+                ("Page 217 holds one small step", "Two steps would fit"),
+                ("Page 296 holds one small step", "Two steps would fit"),
+            ]
+        );
     }
 
     #[test]
     fn without_a_library_it_says_so_and_builds_the_tower() {
         // A procedural catalog knows a couple of dozen shapes, so almost
-        // nothing in a 185-part build resolves. Handing back a tenth of a
+        // nothing in a 227-part build resolves. Handing back a tenth of a
         // model would be worse than admitting the fallback.
         let s = sample(&Catalog::new());
         assert_eq!(s.workspace.model().len(), 18, "{}", s.status);

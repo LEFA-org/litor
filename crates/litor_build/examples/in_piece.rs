@@ -5,7 +5,10 @@ fn main() {
     let want: u32 = std::env::args().nth(1).and_then(|a| a.parse().ok()).unwrap_or(1);
     let only_sub: Option<u32> = std::env::args().nth(2).and_then(|a| a.parse().ok());
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let rig = w.rig(&catalog);
     let seg = rig.segments.iter().find(|s| s.id.0 == want).expect("no such piece");

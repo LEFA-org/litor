@@ -6,7 +6,10 @@ fn main() {
     let want: u64 = std::env::args().nth(1).and_then(|v| v.parse().ok()).unwrap_or(217);
     let reach: f32 = std::env::args().nth(2).and_then(|v| v.parse().ok()).unwrap_or(4.0);
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let rig = w.rig(&catalog);
     let world_box = |id: litor_model::PartInstanceId| {

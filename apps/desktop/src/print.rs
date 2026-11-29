@@ -423,7 +423,7 @@ mod tests {
     fn the_pdf_is_well_formed_and_its_table_points_at_its_objects() {
         let pages = 3;
         let image = tiny_jpeg();
-        let mut pdf = PdfWriter::new(Vec::new(), pages, "Gao Icarus · Full build").unwrap();
+        let mut pdf = PdfWriter::new(Vec::new(), pages, "Voltron · Full build").unwrap();
         for i in 0..pages {
             pdf.page(i, page_pt((297.0, 210.0)), &image, (8, 6)).unwrap();
         }

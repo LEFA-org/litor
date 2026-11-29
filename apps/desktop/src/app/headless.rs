@@ -22,6 +22,12 @@ impl LitorApp {
         self.loading.is_none()
     }
 
+    /// Keep LEFA tokens in memory: a capture never touches this machine's
+    /// keychain, and never shows what it holds or why it could not be read.
+    pub fn headless_without_keychain(&mut self) {
+        self.lefa.without_keychain();
+    }
+
     /// Mark the welcome tour and every concept card as seen, so they do not
     /// cover the workspace being captured.
     pub fn headless_skip_tips(&mut self) {

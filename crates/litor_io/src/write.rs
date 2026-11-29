@@ -227,7 +227,7 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `Gao Icarus` → `Gao Icarus.ldr`'s stem: one line, no path separators.
+/// `Voltron` → `Voltron.ldr`'s stem: one line, no path separators.
 fn file_stem(name: &str) -> String {
     let name = one_line(name);
     let name = name.strip_suffix(".ldr").or_else(|| name.strip_suffix(".mpd")).unwrap_or(&name);

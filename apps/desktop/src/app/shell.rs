@@ -272,8 +272,8 @@ pub fn health_text(findings: &[Finding]) -> Option<String> {
 }
 
 /// A file or model name as a title: the extension off, dashes and
-/// underscores as spaces, each word capitalised. "gao-icarus.io" and
-/// "gao icarus.io" both read "Gao Icarus".
+/// underscores as spaces, each word capitalised. "black-lion.ldr" and
+/// "black lion.ldr" both read "Black Lion".
 pub fn readable_name(raw: &str) -> String {
     const EXTENSIONS: [&str; 7] = [".io", ".ldr", ".mpd", ".dat", ".lxf", ".lxfml", ".litor"];
     let mut stem = raw.trim();
@@ -785,7 +785,7 @@ impl LitorApp {
 
     /// What the open model is called: its file once it has one; before
     /// that, the file it was imported from or the name the sample carries,
-    /// made readable ("gao-icarus.io" reads "Gao Icarus"). `None` for a new,
+    /// made readable ("black-lion.ldr" reads "Black Lion"). `None` for a new,
     /// unnamed model.
     pub(super) fn document_name(&self) -> Option<String> {
         if let Some(path) = &self.document {
@@ -1430,8 +1430,8 @@ mod tests {
 
     #[test]
     fn a_file_name_reads_as_a_title() {
-        assert_eq!(readable_name("gao-icarus.io"), "Gao Icarus");
-        assert_eq!(readable_name("gao icarus.io"), "Gao Icarus");
+        assert_eq!(readable_name("black-lion.ldr"), "Black Lion");
+        assert_eq!(readable_name("black lion.ldr"), "Black Lion");
         assert_eq!(readable_name("clockwork_dragon.mpd"), "Clockwork Dragon");
         assert_eq!(readable_name("Model"), "Model");
         assert_eq!(readable_name("  "), "");

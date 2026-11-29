@@ -143,13 +143,13 @@ pub enum Progress {
 
 /// What the dialog shows besides the form.
 pub struct ExportView<'a> {
-    /// `Gao Icarus · rev 16`
+    /// `Voltron · rev 16`
     pub under: &'a str,
     /// Parts drawn as placeholders, which an LDraw file can carry by number.
     pub placeholders: usize,
     /// The file that will be written: its name, and the line beside it.
     pub result_name: &'a str,
-    /// `about 4 MB · 2,646 parts · 19 steps`
+    /// `about 210 KB · 2,317 parts · 761 steps`
     pub result_detail: &'a str,
     /// Saved shots, for Media.
     pub shots: usize,
@@ -522,10 +522,10 @@ mod tests {
 
     #[test]
     fn a_new_kind_keeps_the_folder_and_name() {
-        let mut form = ExportForm { path: "/Models/Export/Gao Icarus.ldr".into(), ..Default::default() };
+        let mut form = ExportForm { path: "/Models/Export/Voltron.ldr".into(), ..Default::default() };
         form.kind = Kind::Mpd;
         swap_extension(&mut form);
-        assert_eq!(form.path, "/Models/Export/Gao Icarus.mpd");
+        assert_eq!(form.path, "/Models/Export/Voltron.mpd");
     }
 
     #[test]

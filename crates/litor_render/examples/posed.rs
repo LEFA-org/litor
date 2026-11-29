@@ -34,7 +34,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
 
     let catalog = Catalog::with_default_ldraw();
-    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let workspace = sample.workspace;
     let model = workspace.model();
     let rig = workspace.rig(&catalog);
     let part = litor_model::PartInstanceId(want);

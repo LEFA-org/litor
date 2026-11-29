@@ -9,7 +9,10 @@ fn main() {
         std::env::args().nth(2).unwrap_or_else(|| "submodel group 13".into()),
     );
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let model = w.model();
     let rig = w.rig(&catalog);
     let biggest = |name: &str| rig.segments.iter().filter(|s| s.name == name).max_by_key(|s| s.parts.len()).unwrap();

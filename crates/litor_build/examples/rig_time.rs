@@ -1,6 +1,9 @@
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let _ = w.rig(&catalog); // warm the mesh cache
     let t = std::time::Instant::now();
     let m = litor_build::connect::mates(w.sockets());

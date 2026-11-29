@@ -43,7 +43,7 @@ fn card(id: u32, title: &str, stale: bool) -> DocCard {
         meta: view::meta("English", 64, 14, None),
         stale: stale.then(|| view::stale_line(16, 14, 12)),
         cover: None,
-        model: "Gao Icarus".into(),
+        model: "Voltron".into(),
     }
 }
 
@@ -55,7 +55,7 @@ struct DocsState {
 
 fn documents(cards: Vec<DocCard>, needs_steps: Option<usize>) -> Harness<'static, DocsState> {
     harness(egui::vec2(1200.0, 800.0), DocsState { cards, needs_steps, asked: None }, |ui, s: &mut DocsState| {
-        let page = Documents { model: "Gao Icarus", cards: &s.cards, needs_steps: s.needs_steps };
+        let page = Documents { model: "Voltron", cards: &s.cards, needs_steps: s.needs_steps };
         if let Some(action) = view::documents(ui, &page) {
             s.asked = Some(action);
         }
@@ -64,8 +64,8 @@ fn documents(cards: Vec<DocCard>, needs_steps: Option<usize>) -> Harness<'static
 
 #[test]
 fn the_documents_page_offers_three_ways_in_and_a_card_per_document() {
-    let mut h = documents(vec![card(0, "Full build", true), card(1, "Wings only", false)], None);
-    for label in ["Instructions for Gao Icarus", "Templates", "New blank", "Create from steps", "Full build", "Wings only"] {
+    let mut h = documents(vec![card(0, "Full build", true), card(1, "Sword only", false)], None);
+    for label in ["Instructions for Voltron", "Templates", "New blank", "Create from steps", "Full build", "Sword only"] {
         assert!(has(&h, label), "{label} is missing");
     }
     assert!(has(&h, "The model is now rev 16 · 12 parts changed"), "the stale card says so");
@@ -103,7 +103,7 @@ fn templates_create_from_steps_with_another_layout() {
 
 #[test]
 fn one_step_is_nothing_to_lay_out_yet() {
-    let mut h = documents(Vec::new(), Some(2_646));
+    let mut h = documents(Vec::new(), Some(2_317));
     assert!(has(&h, "Instructions need steps first"));
     assert!(h.get_by_label("Create from steps").accesskit_node().is_disabled(), "nothing to make pages from");
     assert!(h.get_by_label("Templates").accesskit_node().is_disabled());
@@ -128,7 +128,7 @@ fn a_card_offers_duplicate_and_delete() {
 fn bar(mode: Mode) -> Harness<'static, Option<BarAction>> {
     harness(egui::vec2(1100.0, 300.0), None, move |ui, out: &mut Option<BarAction>| {
         let shown = Bar {
-            title: "Gao Icarus · Full build",
+            title: "Voltron · Full build",
             meta: "English · 64 pages · from rev 16 · saved",
             mode,
             template: Template::TwoPerPage,
@@ -146,7 +146,7 @@ fn bar(mode: Mode) -> Harness<'static, Option<BarAction>> {
 #[test]
 fn the_bar_switches_mode_and_exports() {
     let mut h = bar(Mode::Steps);
-    assert!(has(&h, "Gao Icarus · Full build"));
+    assert!(has(&h, "Voltron · Full build"));
     assert!(has(&h, "English · 64 pages · from rev 16 · saved"));
     assert!(!has(&h, "Layout template"), "the layout is a Pages control");
     assert!(!has(&h, "Print guides"), "the guides are a Preview control");
@@ -731,16 +731,16 @@ fn export(blocking: Vec<String>, path: &str) -> Harness<'static, ExportState> {
 }
 
 fn export_with(blocking: Vec<String>, stale: Option<&str>, path: &str) -> Harness<'static, ExportState> {
-    let settings = print::ExportSettings { from: 1, to: 64, path: path.into(), credit: "Gao Icarus".into(), ..Default::default() };
+    let settings = print::ExportSettings { from: 1, to: 64, path: path.into(), credit: "Voltron".into(), ..Default::default() };
     let state = ExportState { settings, blocking, stale: stale.map(str::to_owned), asked: None };
     harness(egui::vec2(1000.0, 800.0), state, |ui, s: &mut ExportState| {
         let shown = print::ExportView {
-            under: "Gao Icarus · Full build · 64 pages",
+            under: "Voltron · Full build · 64 pages",
             pages: 64,
             sections: &[],
             blocking: &s.blocking,
             stale: s.stale.as_deref(),
-            file: "Gao Icarus - Full build.pdf",
+            file: "Voltron - Full build.pdf",
             size: "64 pages · about 48 MB",
         };
         if let Some(a) = print::export_dialog(ui.ctx(), &shown, &mut s.settings) {
@@ -751,7 +751,7 @@ fn export_with(blocking: Vec<String>, stale: Option<&str>, path: &str) -> Harnes
 
 #[test]
 fn export_offers_format_pages_quality_credit_and_place() {
-    let mut h = export(Vec::new(), "/tmp/Gao Icarus - Full build.pdf");
+    let mut h = export(Vec::new(), "/tmp/Voltron - Full build.pdf");
     for label in ["Export instructions", "PDF", "PNG pages", "All", "Range", "Section", "Print · 300 dpi", "Screen · 150 dpi", "Save to", "Exporting never uploads anything."] {
         assert!(has(&h, label), "{label} is missing");
     }
@@ -796,11 +796,11 @@ fn an_out_of_date_document_is_said_but_does_not_stop_the_export() {
 #[test]
 fn done_and_failed_say_what_happened() {
     let mut done = harness(egui::vec2(800.0, 500.0), None, |ui, out: &mut Option<print::DoneAction>| {
-        if let Some(a) = print::export_done(ui.ctx(), "Gao Icarus - Full build.pdf", "64 pages · 47.6 MB · ~/Documents", true) {
+        if let Some(a) = print::export_done(ui.ctx(), "Voltron - Full build.pdf", "64 pages · 47.6 MB · ~/Documents", true) {
             *out = Some(a);
         }
     });
-    assert!(has(&done, "Gao Icarus - Full build.pdf") && has(&done, "64 pages · 47.6 MB · ~/Documents"));
+    assert!(has(&done, "Voltron - Full build.pdf") && has(&done, "64 pages · 47.6 MB · ~/Documents"));
     done.get_by_label("Show in Finder").click();
     done.run();
     assert_eq!(*done.state(), Some(print::DoneAction::ShowInFinder));

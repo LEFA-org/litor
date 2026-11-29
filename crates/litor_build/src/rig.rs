@@ -1895,7 +1895,7 @@ pub fn auto_rig_measured(
     }
 
     // --- what nothing holds ------------------------------------------------
-    // 14% of the shipped sample — 371 of 2,664 parts — is in no confirmed
+    // 14% of the model this was measured on — 371 of 2,664 parts — is in no confirmed
     // connection at all. Curved slopes, tiles and 1 x 1 x ⅔ plates are drawn
     // in the library without the primitives connectors are read from, so to
     // this code they float. Leaving them floating was tried (B.21–B.31):

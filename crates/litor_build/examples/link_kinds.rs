@@ -5,7 +5,10 @@ use litor_build::rig::LinkKind;
 fn main() {
     let family = std::env::args().nth(1).unwrap_or_else(|| "click hinge".into());
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let rig = w.rig(&catalog);
     let model = w.model();
     let name = |id: litor_model::PartInstanceId| {

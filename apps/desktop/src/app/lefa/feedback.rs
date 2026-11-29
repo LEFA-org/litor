@@ -99,7 +99,7 @@ pub struct Feedback {
     saved_view: Option<OrbitCamera>,
     /// The comment whose camera the viewport is looking through.
     pub camera_from: Option<String>,
-    /// "2 new comments on Gao Icarus", until shown or dismissed.
+    /// "2 new comments on Voltron", until shown or dismissed.
     pub toast: Option<String>,
     /// Threads already told about, with their reply counts.
     toasted: HashSet<String>,
@@ -145,7 +145,7 @@ pub struct Context<'a> {
     pub account: AccountShown,
     /// The open document is linked to [`Context::project`].
     pub linked: bool,
-    /// The project's name: "Gao Icarus".
+    /// The project's name: "Voltron".
     pub name: &'a str,
     pub server: &'a str,
     pub project: &'a str,
@@ -927,7 +927,7 @@ mod tests {
     fn until(fb: &mut Feedback, lefa: &mut Lefa, done: impl Fn(&Feedback) -> bool) {
         let start = Instant::now();
         loop {
-            fb.poll(lefa, "http://x", "Gao Icarus");
+            fb.poll(lefa, "http://x", "Voltron");
             if done(fb) {
                 return;
             }
@@ -955,7 +955,7 @@ mod tests {
         fb.load(lefa.client().unwrap(), lefa.jobs(), "p1");
         until(&mut fb, &mut lefa, |f| !f.loading());
         assert_eq!(fb.rows.len(), 1);
-        assert_eq!(fb.toast.as_deref(), Some("1 new comment on Gao Icarus"));
+        assert_eq!(fb.toast.as_deref(), Some("1 new comment on Voltron"));
         assert!(fb.any_unread("http://x"));
         // The same rows again: nothing new to say.
         fb.toast = None;

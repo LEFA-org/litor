@@ -37,7 +37,7 @@ fn state() -> State {
     let mut stage = Stage::default();
     let mut main = StageInstance::new("Main");
     main.pose = Some("Takeoff".into());
-    let mut copy = StageInstance::new("Gao Icarus · copy");
+    let mut copy = StageInstance::new("Voltron · copy");
     copy.pose = Some("Glide".into());
     copy.visible = false;
     stage.instances = vec![main, copy];
@@ -46,7 +46,7 @@ fn state() -> State {
         current: Some(0),
         info: Info {
             shots: vec![ShotInfo { thumb: None, outdated: true }, ShotInfo::default()],
-            project: "Gao Icarus".into(),
+            project: "Voltron".into(),
             date: "20261128".into(),
             model_centre: Some([0.0, 24.0, 0.0]),
             instance_colours: vec![None, None],
@@ -139,7 +139,7 @@ fn the_left_dock_shows_the_stage_and_the_shots() {
     for wanted in [
         "Stage",
         "Add to the stage",
-        "Gao Icarus",
+        "Voltron",
         "Pose Takeoff · original colours",
         "Pose Glide · original colours",
         "Backdrop",
@@ -158,14 +158,14 @@ fn the_left_dock_shows_the_stage_and_the_shots() {
     assert!(has(&harness, "16:9 · 50 mm · Takeoff · Outdated"));
     assert!(!has(&harness, "16:9 · 85 mm · Outdated"));
     // Each row has an eye, and a hidden one says so.
-    let eye = harness.get_by_label("Show Gao Icarus · copy");
+    let eye = harness.get_by_label("Show Voltron · copy");
     assert_eq!(eye.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "the hidden copy's eye is closed");
 }
 
 #[test]
 fn the_eye_hides_an_instance_and_a_shot_click_applies_it() {
     let mut harness = left_dock(state());
-    harness.get_by_label("Show Gao Icarus").click();
+    harness.get_by_label("Show Voltron").click();
     harness.run();
     assert!(!harness.state().stage.instances[0].visible, "the eye hid the instance");
     assert!(harness.state().left.stage_changed);
@@ -240,7 +240,7 @@ fn the_output_tab_says_what_the_file_will_be() {
     for wanted in ["PNG", "WebP", "1080", "1440", "4K", "Transparent background", "File name", "Folder"] {
         assert!(has(&harness, wanted), "the Output tab has no {wanted}");
     }
-    assert!(has(&harness, "Result: Gao Icarus - Hero.png · 3840 × 2160 · about 9 MB"), "{:?}", words(&harness));
+    assert!(has(&harness, "Result: Voltron - Hero.png · 3840 × 2160 · about 9 MB"), "{:?}", words(&harness));
 
     harness.get_by_label("Transparent background").click();
     harness.run();

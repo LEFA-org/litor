@@ -54,18 +54,18 @@ fn preview(partial: bool, failed: bool) -> Harness<'static, Preview> {
             }
         } else {
             Outcome::Read(ReadView {
-                parts: 2_646,
+                parts: 2_317,
                 submodels: 40,
                 steps: 19,
                 notes: &state.notes,
                 thumbnail: None,
                 kind: "io",
-                target: "~/Models/gao-icarus.litor",
+                target: "~/Models/steam-airship.litor",
                 target_exists: false,
                 can_resolve: state.notes.iter().any(|n| n.tone == Tone::Warn),
             })
         };
-        let file = if state.failed { "clockwork_spider.io" } else { "gao-icarus.io" };
+        let file = if state.failed { "clockwork_spider.io" } else { "steam-airship.io" };
         if let Some(action) = dialogs::import_preview(ui.ctx(), &ImportView { file, outcome }) {
             state.action = Some(action);
         }
@@ -76,9 +76,9 @@ fn preview(partial: bool, failed: bool) -> Harness<'static, Preview> {
 fn the_preview_shows_what_was_read_before_it_becomes_a_project() {
     let harness = preview(false, false);
     for label in [
-        "Import gao-icarus.io",
+        "Import steam-airship.io",
         "Check what Litor read before it becomes a project",
-        "2,646",
+        "2,317",
         "parts",
         "40",
         "submodels",
@@ -88,9 +88,9 @@ fn the_preview_shows_what_was_read_before_it_becomes_a_project() {
         "The model sat below the ground",
         "Steps and submodels came through",
         "Saves as a new project",
-        "~/Models/gao-icarus.litor",
+        "~/Models/steam-airship.litor",
         "Change…",
-        "gao-icarus.io is not changed. Writing back to .io is not supported yet.",
+        "steam-airship.io is not changed. Writing back to .io is not supported yet.",
         "Nothing is saved until you open it",
         "Cancel",
         "Open in BUILD",
@@ -170,7 +170,7 @@ fn missing() -> Harness<'static, Missing> {
     ];
     let choices = vec![Use::Keep; rows.len()];
     harness(Missing { rows, choices, action: None }, |ui, state: &mut Missing| {
-        let view = MissingView { file: "gao-icarus.io", rows: &state.rows, note: "Applied when you open the model" };
+        let view = MissingView { file: "steam-airship.io", rows: &state.rows, note: "Applied when you open the model" };
         if let Some(action) = dialogs::missing_parts(ui.ctx(), &view, &mut state.choices) {
             state.action = Some(action);
         }
@@ -182,7 +182,7 @@ fn the_missing_parts_table_has_one_row_per_kind_and_reason() {
     let harness = missing();
     for label in [
         "Resolve missing parts",
-        "4 kinds · 23 parts in gao-icarus.io. Nothing changes until you apply.",
+        "4 kinds · 23 parts in steam-airship.io. Nothing changes until you apply.",
         "Part",
         "Name",
         "Qty",
@@ -235,12 +235,12 @@ fn a_row_can_be_removed_and_applied() {
 #[test]
 fn the_report_lists_its_lines_and_copies() {
     let lines = vec![
-        ReportLine { at: 0, tone: Tone::Info, text: "Read gao-icarus.io · Studio archive · model.ldr".into() },
+        ReportLine { at: 0, tone: Tone::Info, text: "Read steam-airship.io · Studio archive · model.ldr".into() },
         ReportLine { at: 1, tone: Tone::Warn, text: "99999 × 6 · not in any library · marked where it stands".into() },
     ];
     let mut harness = harness((lines, None), |ui, state: &mut (Vec<ReportLine>, Option<ReportAction>)| {
         let clock = |at: u64| format!("18:02:1{at}");
-        let under = "Kept with the project · from gao-icarus.io";
+        let under = "Kept with the project · from steam-airship.io";
         let view = ReportView { title: "Import report", under, lines: &state.0, clock: &clock };
         if let Some(action) = dialogs::import_report(ui.ctx(), &view) {
             state.1 = Some(action);
@@ -248,9 +248,9 @@ fn the_report_lists_its_lines_and_copies() {
     });
     for label in [
         "Import report",
-        "Kept with the project · from gao-icarus.io",
+        "Kept with the project · from steam-airship.io",
         "18:02:10",
-        "Read gao-icarus.io · Studio archive · model.ldr",
+        "Read steam-airship.io · Studio archive · model.ldr",
         "99999 × 6 · not in any library · marked where it stands",
         "Done",
     ] {
@@ -267,7 +267,7 @@ fn the_report_lists_its_lines_and_copies() {
 fn unsaved_changes_name_the_model_and_offer_three_answers() {
     let mut harness = harness(None, |ui, state: &mut Option<SaveChoice>| {
         let view = SaveChangesView {
-            name: "Gao Icarus",
+            name: "Voltron",
             changes: "12 changes since 17:52.",
             autosave: "An autosave from 17:58 holds them; Don't save deletes it.",
             then: "Then Litor will quit",
@@ -276,7 +276,7 @@ fn unsaved_changes_name_the_model_and_offer_three_answers() {
             *state = Some(choice);
         }
     });
-    assert!(has(&harness, "Save changes to Gao Icarus?"));
+    assert!(has(&harness, "Save changes to Voltron?"));
     assert!(has(&harness, "12 changes since 17:52. An autosave from 17:58 holds them; Don't save deletes it."));
     assert!(has(&harness, "Then Litor will quit"));
     for (label, choice) in [("Don't save", SaveChoice::DontSave), ("Cancel", SaveChoice::Cancel), ("Save", SaveChoice::Save)] {
@@ -290,18 +290,18 @@ fn unsaved_changes_name_the_model_and_offer_three_answers() {
 fn replacing_a_file_can_keep_both() {
     let mut harness = harness(None, |ui, state: &mut Option<ReplaceChoice>| {
         let view = ReplaceView {
-            name: "Gao Icarus.litor",
+            name: "Voltron.litor",
             folder: "~/Models",
             saved: Some("2h ago"),
-            alternative: "Gao Icarus 2.litor",
+            alternative: "Voltron 2.litor",
         };
         if let Some(choice) = dialogs::replace_file(ui.ctx(), &view) {
             *state = Some(choice);
         }
     });
-    assert!(has(&harness, "Replace \"Gao Icarus.litor\"?"));
+    assert!(has(&harness, "Replace \"Voltron.litor\"?"));
     assert!(has(&harness, "A file with this name is already in ~/Models. It was last saved 2h ago."));
-    assert!(has(&harness, "Keep both saves this one as Gao Icarus 2.litor."));
+    assert!(has(&harness, "Keep both saves this one as Voltron 2.litor."));
     for (label, choice) in
         [("Cancel", ReplaceChoice::Cancel), ("Keep both", ReplaceChoice::KeepBoth), ("Replace", ReplaceChoice::Replace)]
     {
@@ -314,12 +314,12 @@ fn replacing_a_file_can_keep_both() {
 #[test]
 fn a_file_changed_on_disk_keeps_mine_or_loads_theirs() {
     let mut harness = harness(None, |ui, state: &mut Option<DiskChoice>| {
-        let view = DiskView { name: "Gao Icarus.litor", when: "at 18:10", dirty: true };
+        let view = DiskView { name: "Voltron.litor", when: "at 18:10", dirty: true };
         if let Some(choice) = dialogs::changed_on_disk(ui.ctx(), &view) {
             *state = Some(choice);
         }
     });
-    assert!(has(&harness, "Gao Icarus.litor changed on disk"));
+    assert!(has(&harness, "Voltron.litor changed on disk"));
     assert!(has(&harness, "Another app or a synced folder wrote to it at 18:10 while you had unsaved changes."));
     harness.get_by_label("Load from disk").click();
     harness.run();
@@ -332,7 +332,7 @@ fn a_file_changed_on_disk_keeps_mine_or_loads_theirs() {
 #[test]
 fn escape_cancels_rather_than_answers() {
     let mut harness = harness(None, |ui, state: &mut Option<SaveChoice>| {
-        let view = SaveChangesView { name: "Gao Icarus", changes: "1 change, never saved.", autosave: "", then: "Then Litor will quit" };
+        let view = SaveChangesView { name: "Voltron", changes: "1 change, never saved.", autosave: "", then: "Then Litor will quit" };
         if let Some(choice) = dialogs::save_changes(ui.ctx(), &view) {
             *state = Some(choice);
         }
@@ -350,12 +350,12 @@ fn a_damaged_project_offers_its_copies_newest_first() {
             ("Open the autosave".to_owned(), "saved 5 min ago".to_owned()),
             ("Open the backup".to_owned(), "saved 2h ago".to_owned()),
         ];
-        let view = RescueView { name: "Gao Icarus.litor", reason: "It did not read as a project: cut short", copies: &copies };
+        let view = RescueView { name: "Voltron.litor", reason: "It did not read as a project: cut short", copies: &copies };
         if let Some(choice) = dialogs::rescue_open(ui.ctx(), &view) {
             *state = Some(choice);
         }
     });
-    assert!(has(&harness, "Gao Icarus.litor could not be opened"));
+    assert!(has(&harness, "Voltron.litor could not be opened"));
     assert!(has(&harness, "Open the backup · saved 2h ago"));
     harness.get_by_label("Open the backup").click();
     harness.run();

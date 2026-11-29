@@ -52,7 +52,7 @@
 | File · Edit · View · Help | 작동 | **메뉴가 글자로 보인다.** Help: Getting started · Keyboard and mouse(F1) · Command palette(Cmd+K) · 모드 이동 |
 | 문서 칩 | 작동 | 열린 파일 이름, 안 저장했으면 `*`. `×`는 닫기(저장 안 된 작업은 먼저 묻는다) |
 | `+` | 작동 | 새 모델 |
-| **Sample** | 작동 | 샘플 모델(`gao-icarus.io` · 2,644파트 · 19스텝)을 다시 올린다 |
+| **Sample** | 작동 | 샘플 모델(Voltron · `voltron-21311.mpd` · 2,317파트 · 761스텝)을 다시 올린다 |
 
 > 워크스페이스 탭은 여기 없다. **왼쪽 레일로 옮겼다** — 디자인이 타이틀바를 문서에 쓴다.
 

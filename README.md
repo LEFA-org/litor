@@ -224,6 +224,14 @@ What is known about Linux, for whoever tries it:
 - Shortcuts and words are written as on Windows (`Ctrl+S`, "this
   computer"), and Show in folder runs `xdg-open`.
 
+## Sample model
+
+The app opens with `assets/samples/voltron-21311.mpd`: set 21311-1, Voltron,
+from the LDraw Official Model Repository, by Orion Pobursky, shipped unmodified
+under CC BY 2.0. Its source, authors, licence and trademark notices are in
+[`assets/samples/README.md`](assets/samples/README.md). `LITOR_SAMPLE` opens
+another file instead.
+
 ## What this is not
 
 The grid is the deliberate simplification. Placement is quantised to studs and

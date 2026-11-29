@@ -10,7 +10,10 @@ fn a_sample_limb_reaches_where_it_was_posed() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let rig = workspace.rig(catalog);
     // The deepest limb: the segment with the longest path of joints above it.
     let Some(hand) = rig.segments.iter().map(|s| s.id).max_by_key(|s| ik::path_to(&rig, *s).len()) else {
@@ -45,7 +48,10 @@ fn a_pinned_limb_stays_put_while_another_pulls_the_body() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let rig = workspace.rig(catalog);
     let origin = |id| workspace.model().get(id).map(|i| i.origin());
     // Two limbs that share joints above them: pulling one with its whole
@@ -108,7 +114,10 @@ fn planting_puts_a_lifted_limb_back_on_the_ground() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let model = workspace.model();
     let rig = workspace.rig(catalog);
     let lowest = |pose: &Pose, part| {
@@ -117,34 +126,46 @@ fn planting_puts_a_lifted_limb_back_on_the_ground() {
         let inst = posed.get(part).unwrap();
         inst.aabb(catalog.size(inst.part).extent()).min[1]
     };
-    // The limb whose part sits lowest: a foot, if the model has one.
-    let Some((segment, part)) = rig
+    // Lift a limb by a brick and a half.
+    let lift = |segment, part| {
+        let point = model.get(part).unwrap().origin();
+        let chain = ik::path_to(&rig, segment).len();
+        let start = ik::effector_position(&rig, &Pose::default(), segment, point);
+        ik::solve(&rig, &Pose::default(), segment, point, start + glam::Vec3::Y * 36.0, chain, None).pose
+    };
+    // The limb whose part sits lowest, of those the lift raises by more than
+    // a plate: a foot, if the model has one. The sample's legs are part of
+    // its body and its feet do not turn, so here it is a hand, high off the
+    // plate, and the floor it is planted back on is the height it was built
+    // at.
+    let Some((segment, part, floor)) = rig
         .segments
         .iter()
         .filter(|s| ik::path_to(&rig, s.id).len() >= 2)
-        .flat_map(|s| s.parts.iter().map(move |p| (s.id, *p)))
-        .min_by(|a, b| lowest(&Pose::default(), a.1).total_cmp(&lowest(&Pose::default(), b.1)))
+        .filter_map(|s| {
+            let part = *s.parts.iter().min_by(|a, b| lowest(&Pose::default(), **a).total_cmp(&lowest(&Pose::default(), **b)))?;
+            let built = lowest(&Pose::default(), part);
+            (lowest(&lift(s.id, part), part) - built > 10.0).then_some((s.id, part, built))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
     else {
-        eprintln!("no limb in the sample — skipping");
+        eprintln!("no limb in the sample lifts — skipping");
         return;
     };
     let point = model.get(part).unwrap().origin();
     let chain = ik::path_to(&rig, segment).len();
-    // Lift it by a brick and a half first.
-    let start = ik::effector_position(&rig, &Pose::default(), segment, point);
-    let lifted = ik::solve(&rig, &Pose::default(), segment, point, start + glam::Vec3::Y * 36.0, chain, None).pose;
+    let lifted = lift(segment, part);
     let off = lowest(&lifted, part);
     let now = ik::effector_position(&rig, &lifted, segment, point);
-    let once = ik::solve(&rig, &lifted, segment, point, ik::ground_goal(now, off, 0.0), chain, None).pose;
+    let once = ik::solve(&rig, &lifted, segment, point, ik::ground_goal(now, off, floor), chain, None).pose;
     let target = ik::Target { segment, point, goal: now, chain };
     let extent_of = |p| catalog.size(p).extent();
-    let planted = ik::plant(&rig, &lifted, model, &extent_of, part, &target, &[], None, 0.0).expect("plants");
+    let planted = ik::plant(&rig, &lifted, model, &extent_of, part, &target, &[], None, floor).expect("plants");
     let after = lowest(&planted.solution.pose, part);
     eprintln!(
-        "lowest point {:.1} as built, {off:.1} lifted, {:.1} after one solve, {after:.1} planted",
-        lowest(&Pose::default(), part),
+        "lowest point {floor:.1} as built, {off:.1} lifted, {:.1} after one solve, {after:.1} planted",
         lowest(&once, part)
     );
-    assert!(off > 10.0, "the lift did not lift: {off}");
-    assert!(after.abs() <= ik::REACHED, "not on the ground: {after}");
+    assert!(off - floor > 10.0, "the lift did not lift: {off} from {floor}");
+    assert!((after - floor).abs() <= ik::REACHED, "not on the floor at {floor}: {after}");
 }

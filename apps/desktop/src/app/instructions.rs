@@ -204,7 +204,7 @@ enum Want {
     Ready(BlockWhat),
 }
 
-/// "Gao Icarus - Full build".
+/// "Voltron - Full build".
 fn file_stem(model: &str, doc: &str) -> String {
     let clean = |s: &str| s.chars().map(|c| if matches!(c, '/' | ':' | '\\') { '-' } else { c }).collect::<String>();
     format!("{} - {}", clean(model.trim()), clean(doc.trim()))
@@ -2314,7 +2314,7 @@ mod tests {
 
     #[test]
     fn a_file_is_named_after_the_model_and_the_document() {
-        assert_eq!(file_stem("Gao Icarus", "Full build"), "Gao Icarus - Full build");
+        assert_eq!(file_stem("Voltron", "Full build"), "Voltron - Full build");
         assert_eq!(file_stem("A/B", "C:D"), "A-B - C-D");
     }
 }

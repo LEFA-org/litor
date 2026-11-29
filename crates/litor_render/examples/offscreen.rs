@@ -36,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
     eprintln!("adapter: {}", adapter.get_info().name);
 
-    let catalog = Catalog::with_default_ldraw();
+    let mut catalog = Catalog::with_default_ldraw();
     let workspace = match scene.as_str() {
         "studs" => {
             // Two 2x4 bricks side by side, the view that exposed the stud
@@ -121,6 +121,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => {
             let sample = litor_build::demo::sample(&catalog);
             eprintln!("scene: {}", sample.status);
+            // The sample's own parts are only in the catalog it comes back with.
+            if let Some(larger) = sample.catalog {
+                catalog = larger;
+            }
             sample.workspace
         }
     };

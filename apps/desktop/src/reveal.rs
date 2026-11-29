@@ -93,21 +93,21 @@ mod tests {
 
     #[test]
     fn each_platform_asks_its_own_file_browser() {
-        let file = Path::new("/somewhere/Gao Icarus.litor");
+        let file = Path::new("/somewhere/Voltron.litor");
         let reveal = reveal_command(file);
         let open = open_command(file.as_os_str());
         let program = reveal.get_program().to_string_lossy().into_owned();
         if cfg!(target_os = "macos") {
             assert_eq!(program, "open");
-            assert_eq!(args(&reveal), ["-R", "/somewhere/Gao Icarus.litor"]);
-            assert_eq!(args(&open), ["/somewhere/Gao Icarus.litor"]);
+            assert_eq!(args(&reveal), ["-R", "/somewhere/Voltron.litor"]);
+            assert_eq!(args(&open), ["/somewhere/Voltron.litor"]);
         } else if cfg!(windows) {
             assert_eq!(program, "explorer");
             assert_eq!(open.get_program(), "explorer");
         } else {
             assert_eq!(program, "xdg-open");
             assert_eq!(args(&reveal), ["/somewhere"]);
-            assert_eq!(args(&open), ["/somewhere/Gao Icarus.litor"]);
+            assert_eq!(args(&open), ["/somewhere/Voltron.litor"]);
         }
     }
 }

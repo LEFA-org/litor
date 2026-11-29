@@ -1816,9 +1816,9 @@ mod tests {
         });
         let dir = std::env::temp_dir().join(format!("litor-autosync-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Gao Icarus.litor");
+        let path = dir.join("Voltron.litor");
         let mut on_disk = link(Some(5), Some("h-old"), SyncPolicy::AfterSave);
-        let text = sync::with_link(r#"{"schema_version":13,"name":"Gao Icarus","parts":[]}"#, Some(&on_disk)).unwrap();
+        let text = sync::with_link(r#"{"schema_version":13,"name":"Voltron","parts":[]}"#, Some(&on_disk)).unwrap();
         std::fs::write(&path, &text).unwrap();
         let saved = litor_build::project::content_hash(&text);
 
@@ -1829,7 +1829,7 @@ mod tests {
         let plan = SyncPlan {
             project_id: "p".into(),
             path: path.clone(),
-            name: "Gao Icarus".into(),
+            name: "Voltron".into(),
             label: Some("Autosync".into()),
             base: on_disk.base_revision,
             force: false,
@@ -1915,17 +1915,17 @@ mod tests {
     fn restore_here_downloads_beside_the_model_and_publishes_nothing() {
         let mock = Mock::start(|r| {
             assert_eq!(r.method, "GET", "restoring never writes to LEFA");
-            Reply::bytes(200, "application/octet-stream", br#"{"schema_version":13,"name":"Gao Icarus","parts":[]}"#.to_vec())
-                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+            Reply::bytes(200, "application/octet-stream", br#"{"schema_version":13,"name":"Voltron","parts":[]}"#.to_vec())
+                .with_header("Content-Disposition", "attachment; filename=\"Voltron.litor\"")
         });
         let dir = std::env::temp_dir().join(format!("litor-restore-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let doc = dir.join("Gao Icarus.litor");
+        let doc = dir.join("Voltron.litor");
         std::fs::write(&doc, "{}").unwrap();
         let l = link(Some(6), Some("h"), SyncPolicy::Manual);
         let HistoryStep::Restore(n) = history_step(RemoteAction::Restore(4), &l, Some(4)) else { panic!() };
         let copy = sync::keep_both(&mock.client(Some("lefa_t")), &l.project_id, n, &doc).unwrap();
-        assert_eq!(copy, dir.join("Gao Icarus (LEFA v4).litor"));
+        assert_eq!(copy, dir.join("Voltron (LEFA v4).litor"));
         assert_eq!(std::fs::read_to_string(&doc).unwrap(), "{}", "the model here is not written over");
         assert!(mock.only().target.ends_with("/projects/p/revisions/4/source"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1934,18 +1934,18 @@ mod tests {
     #[test]
     fn a_409_opens_the_conflict_with_keep_both_chosen() {
         let mock = Mock::start(|_| {
-            Reply::json(409, json!({ "error": "Revision 6 is newer", "conflict": { "latest": { "id": "r6", "number": 6, "label": "From the other Mac", "status": "ready", "partCount": 2674 } } }))
+            Reply::json(409, json!({ "error": "Revision 6 is newer", "conflict": { "latest": { "id": "r6", "number": 6, "label": "From the other Mac", "status": "ready", "partCount": 2345 } } }))
         });
         let dir = std::env::temp_dir().join(format!("litor-conflict-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("Gao Icarus.litor");
-        std::fs::write(&path, r#"{"schema_version":13,"name":"Gao Icarus","parts":[]}"#).unwrap();
+        let path = dir.join("Voltron.litor");
+        std::fs::write(&path, r#"{"schema_version":13,"name":"Voltron","parts":[]}"#).unwrap();
         let client = mock.client(Some("lefa_t"));
         let jobs = litor_lefa::Jobs::new();
         let plan = |auto| SyncPlan {
             project_id: "p".into(),
             path: path.clone(),
-            name: "Gao Icarus".into(),
+            name: "Voltron".into(),
             label: None,
             base: Some(5),
             force: false,
@@ -1979,7 +1979,7 @@ mod tests {
         assert_eq!(share.conflicted(*latest, false), None);
         let Some(Dialog::Conflict(c)) = &share.dialog else { panic!("the conflict dialog is up") };
         assert_eq!((c.latest, c.choice, c.busy, c.update_only), (6, ConflictChoice::KeepBoth, false, false));
-        assert_eq!(c.info.as_ref().and_then(|r| r.part_count), Some(2674));
+        assert_eq!(c.info.as_ref().and_then(|r| r.part_count), Some(2345));
         assert!(share.then.is_none(), "a publish waiting on the sync does not go");
 
         // After a save, it waits for the builder instead.

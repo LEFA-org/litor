@@ -246,7 +246,7 @@ pub struct DocCard {
 /// What the documents page shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Documents<'a> {
-    /// The model's name: "Instructions for Gao Icarus".
+    /// The model's name: "Instructions for Voltron".
     pub model: &'a str,
     pub cards: &'a [DocCard],
     /// The model is one step of this many parts: there is nothing to lay out
@@ -536,7 +536,7 @@ impl Mode {
 /// What the document bar shows.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Bar<'a> {
-    /// "Gao Icarus · Full build".
+    /// "Voltron · Full build".
     pub title: &'a str,
     /// "English · 64 pages · from rev 16 · saved".
     pub meta: &'a str,
@@ -2466,7 +2466,7 @@ mod tests {
         assert_ne!(ko, made_from(Lang::En, 16, false));
         assert!(ko.contains("16"), "{ko}");
         assert_ne!(made_from(Lang::Ko, 16, true), ko);
-        assert_eq!(footer_line("Gao Icarus", "Made from model rev 16"), "Gao Icarus · Made from model rev 16");
+        assert_eq!(footer_line("Voltron", "Made from model rev 16"), "Voltron · Made from model rev 16");
         assert_eq!(footer_line("  ", "Made from model rev 16"), "Made from model rev 16", "said even with no credit");
     }
 

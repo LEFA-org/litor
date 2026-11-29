@@ -77,8 +77,13 @@ impl Report {
         if !self.skipped.is_empty() {
             text.push_str(&format!(", {} lines unreadable", self.skipped.len()));
         }
-        if self.lifted_ldu > 0.0 {
-            text.push_str(&format!(", raised {:.0} studs onto the plate", self.lifted_ldu / 20.0));
+        // Counted in whole studs, so a lift under half of one is not worth a
+        // word: "raised 0 studs" reads as a contradiction.
+        let studs = (self.lifted_ldu / 20.0).round();
+        if studs == 1.0 {
+            text.push_str(", raised 1 stud onto the plate");
+        } else if studs > 1.0 {
+            text.push_str(&format!(", raised {studs:.0} studs onto the plate"));
         }
         text
     }

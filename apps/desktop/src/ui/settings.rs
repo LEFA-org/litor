@@ -1078,11 +1078,11 @@ mod tests {
     #[test]
     fn the_diagnostics_copy_names_every_cell() {
         let card = Diagnostics {
-            title: "Gao Icarus".into(),
+            title: "Voltron".into(),
             cells: vec![Cell { label: "Renderer", value: "361 draw calls".into(), warn: false }],
         };
         let text = card.to_text();
-        assert!(text.contains("Gao Icarus"));
+        assert!(text.contains("Voltron"));
         assert!(text.contains("Renderer: 361 draw calls"));
     }
 }

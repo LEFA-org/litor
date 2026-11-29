@@ -964,7 +964,7 @@ impl LitorApp {
         self.uploaded = None;
         self.lefa_link = None;
         // Open on the finished model, as the import path does — a sample that
-        // greets you with step 1 of 19 looks like it failed to load.
+        // greets you with step 1 of 761 looks like it failed to load.
         self.current_step = self.workspace.model().last_step();
         self.step_name_for = None;
         self.step_view = StepView::Whole;

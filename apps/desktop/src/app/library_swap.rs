@@ -59,6 +59,14 @@ impl LitorApp {
             return;
         }
 
+        // The parts the open model brought with it come along: the new
+        // library has its own files, not the model's.
+        let carried = self.catalog.carried_files();
+        let catalog = match catalog.with_parts(&carried) {
+            Some((larger, _)) if !carried.is_empty() => larger,
+            _ => catalog,
+        };
+
         // The open model, by designation.
         let model = self.workspace.model();
         let mut moved = model.clone();

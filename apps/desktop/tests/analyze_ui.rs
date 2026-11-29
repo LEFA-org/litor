@@ -19,7 +19,7 @@ fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
 
 fn rows() -> Vec<NavRow> {
     vec![
-        NavRow { kind: Kind::Connections, value: "2,646 joined · 31 to review".into(), tone: Tone::Warn },
+        NavRow { kind: Kind::Connections, value: "2,317 joined · 31 to review".into(), tone: Tone::Warn },
         NavRow { kind: Kind::Collision, value: "2 overlaps".into(), tone: Tone::Bad },
         NavRow { kind: Kind::Weight, value: "1,420.0 g · est.".into(), tone: Tone::Neutral },
         NavRow { kind: Kind::CentreOfMass, value: "142 mm up".into(), tone: Tone::Neutral },

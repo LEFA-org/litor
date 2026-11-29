@@ -26,7 +26,10 @@ fn analysis_of_a_posed_model_equals_analysis_after_baking_it() {
         litor_parts::skip::no_library();
         return;
     }
-    let mut workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let mut workspace = sample.workspace;
     let rig = workspace.rig(&catalog);
     // A joint that carries enough of the model to move the centre of mass.
     let Some(joint) = rig.joints.iter().max_by_key(|j| rig.moved_by(j.id).len()).copied() else {
@@ -86,7 +89,10 @@ fn a_pose_moves_the_centre_of_mass() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let rig = workspace.rig(&catalog);
     let Some(joint) = rig.joints.iter().max_by_key(|j| rig.moved_by(j.id).len()).copied() else {
         return;
@@ -115,7 +121,10 @@ fn an_empty_pose_analyses_exactly_as_the_model_does() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let view = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
     let through_view = workspace.analyze_posed(&catalog, &view);
     let direct = workspace.analyze(&catalog);
@@ -158,7 +167,10 @@ fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
         litor_parts::skip::no_library();
         return;
     }
-    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The parts the file carries itself are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
     let rig = workspace.rig(&catalog);
     let view = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
 

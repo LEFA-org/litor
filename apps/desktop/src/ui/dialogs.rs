@@ -297,7 +297,7 @@ pub struct Note {
 
 /// The import dialog, for one file.
 pub struct ImportView<'a> {
-    /// The file's name: `gao-icarus.io`.
+    /// The file's name: `voltron-21311.mpd`.
     pub file: &'a str,
     pub outcome: Outcome<'a>,
 }
@@ -924,7 +924,7 @@ pub fn save_changes(ctx: &egui::Context, view: &SaveChangesView<'_>) -> Option<S
 
 /// A file is already where a project is about to be written.
 pub struct ReplaceView<'a> {
-    /// `Gao Icarus.litor`
+    /// `Voltron.litor`
     pub name: &'a str,
     /// `~/Models`
     pub folder: &'a str,
@@ -995,7 +995,7 @@ pub fn replace_file(ctx: &egui::Context, view: &ReplaceView<'_>) -> Option<Repla
 
 /// The open project's file was written by something else.
 pub struct DiskView<'a> {
-    /// `Gao Icarus.litor`
+    /// `Voltron.litor`
     pub name: &'a str,
     /// "at 18:10"
     pub when: &'a str,
@@ -1069,7 +1069,7 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
 
 /// A project that would not open, and the copies it can be had from.
 pub struct RescueView<'a> {
-    /// `Gao Icarus.litor`
+    /// `Voltron.litor`
     pub name: &'a str,
     /// Why it would not open, in a builder's words.
     pub reason: &'a str,
@@ -1136,7 +1136,7 @@ pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueC
 
 /// A file being read off the UI thread.
 pub struct BusyView<'a> {
-    /// "Opening Gao Icarus.litor"
+    /// "Opening Voltron.litor"
     pub title: &'a str,
     /// What the worker is doing now: "Reading the file".
     pub stage: &'a str,
@@ -1227,7 +1227,7 @@ mod tests {
         use crate::i18n::{Lang, plural_in};
         assert_eq!(plural_in(Lang::En, 1, "{n} part", "{n} parts"), "1 part");
         assert_eq!(plural_in(Lang::En, 0, "{n} part", "{n} parts"), "0 parts");
-        assert_eq!(plural_in(Lang::En, 2_646, "{n} part", "{n} parts"), "2,646 parts");
+        assert_eq!(plural_in(Lang::En, 2_317, "{n} part", "{n} parts"), "2,317 parts");
     }
 
     #[test]

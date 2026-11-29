@@ -48,11 +48,11 @@ fn drawer(has_document: bool, selected: Option<u64>) -> Harness<'static, Drawer>
         let rows = rows();
         let detail = state.selected.map(|revision| Detail {
             revision,
-            diff: Ok(DiffSummary { added: 142, removed: 18, moved: 23, painted: 0, steps: 3, carried: 2_640, total: 2_646 }),
+            diff: Ok(DiffSummary { added: 142, removed: 18, moved: 23, painted: 0, steps: 3, carried: 2_311, total: 2_317 }),
             restore_as: 17,
         });
         let view = HistoryView {
-            project: "Gao Icarus",
+            project: "Voltron",
             has_document: state.has_document,
             working: WorkingCopy { changes: 12, since: Some(16), dirty: true },
             rows: &rows,
@@ -85,7 +85,7 @@ fn the_drawer_lists_the_working_copy_and_every_revision() {
     let harness = drawer(true, None);
     for label in [
         "History",
-        "Gao Icarus · revisions on this Mac",
+        "Voltron · revisions on this Mac",
         "Working copy",
         "12 changes since rev 16 · not saved",
         "Save checkpoint…",
@@ -118,7 +118,7 @@ fn opening_a_revision_shows_what_changed_since_and_what_can_be_done() {
         "-18 parts",
         "23 moved",
         "+3 steps",
-        "2,640 of 2,646 part IDs carry over · 6 new since rev 14",
+        "2,311 of 2,317 part IDs carry over · 6 new since rev 14",
         "Compare with current",
         "Restore as rev 17",
         "Restoring adds a new revision. Rev 14 and every revision after it stay exactly as they are.",
@@ -192,14 +192,14 @@ struct Export {
 }
 
 fn export(shots: usize, placeholders: usize) -> Harness<'static, Export> {
-    let form = ExportForm { path: "~/Models/Export/Gao Icarus.ldr".into(), ..ExportForm::default() };
+    let form = ExportForm { path: "~/Models/Export/Voltron.ldr".into(), ..ExportForm::default() };
     harness(Export { form, shots, placeholders, action: None }, |ui, state: &mut Export| {
         let progress = Progress::NotStarted;
         let view = ExportView {
-            under: "Gao Icarus · rev 16",
+            under: "Voltron · rev 16",
             placeholders: state.placeholders,
-            result_name: "Gao Icarus.ldr",
-            result_detail: "about 4.2 MB · 2,646 parts · 19 steps",
+            result_name: "Voltron.ldr",
+            result_detail: "about 210 KB · 2,317 parts · 761 steps",
             shots: state.shots,
             has_model: true,
             progress: &progress,
@@ -215,7 +215,7 @@ fn the_export_center_lists_every_kind_and_the_ldr_options() {
     let harness = export(3, 25);
     for label in [
         "Export",
-        "Gao Icarus · rev 16",
+        "Voltron · rev 16",
         "Model",
         ".ldr",
         ".mpd",
@@ -229,7 +229,7 @@ fn the_export_center_lists_every_kind_and_the_ldr_options() {
         "Viewer package · later",
         "LDraw model (.ldr)",
         "Save to",
-        "~/Models/Export/Gao Icarus.ldr",
+        "~/Models/Export/Voltron.ldr",
         "Submodels",
         "Flatten into one file",
         "Keep as .mpd",
@@ -241,8 +241,8 @@ fn the_export_center_lists_every_kind_and_the_ldr_options() {
         "25 placeholder parts",
         "Leave out",
         "You will get",
-        "Gao Icarus.ldr",
-        "about 4.2 MB · 2,646 parts · 19 steps",
+        "Voltron.ldr",
+        "about 210 KB · 2,317 parts · 761 steps",
         "Not started",
         export::NOT_PUBLIC,
         "Cancel",
@@ -267,7 +267,7 @@ fn keeping_submodels_makes_it_an_mpd() {
     harness.get_by_label("Keep as .mpd").click();
     harness.run();
     assert_eq!(harness.state().form.kind, Kind::Mpd);
-    assert_eq!(harness.state().form.path, "~/Models/Export/Gao Icarus.mpd");
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.mpd");
     assert_eq!(harness.state().action, Some(ExportAction::Changed));
     harness.run();
     assert!(has(&harness, "Keep as submodels"));

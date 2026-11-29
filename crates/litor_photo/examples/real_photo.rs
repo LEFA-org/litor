@@ -39,10 +39,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = args.next();
     let materials = mode.as_deref() == Some("materials");
     let layouts = mode.as_deref() == Some("layouts");
-    let workspace = if which.as_deref() == Some("sample") {
-        litor_build::demo::sample(&catalog).workspace
+    let (workspace, catalog) = if which.as_deref() == Some("sample") {
+        // The sample's own parts are only in the catalog it comes back with.
+        let sample = litor_build::demo::sample(&catalog);
+        (sample.workspace, sample.catalog.unwrap_or(catalog))
     } else {
-        litor_build::demo::tower(&catalog)
+        (litor_build::demo::tower(&catalog), catalog)
     };
     let model = workspace.model();
 

@@ -86,14 +86,14 @@ fn a_card_dropped_lands_where_it_was_let_go() {
 fn one_step_says_so_and_offers_the_second() {
     let mut harness = themed().build_ui_state(
         |ui, added: &mut bool| {
-            if steps::one_step(ui, 2_646) {
+            if steps::one_step(ui, 2_317) {
                 *added = true;
             }
         },
         false,
     );
     harness.run();
-    assert!(harness.query_by_label("All 2,646 parts are in one step").is_some());
+    assert!(harness.query_by_label("All 2,317 parts are in one step").is_some());
     harness.get_by_label("Add step").click();
     harness.run();
     assert!(*harness.state());
@@ -301,7 +301,7 @@ fn playback_harness(number: usize, finished: bool) -> Harness<'static, Playing> 
                 name: "Upper body",
                 adds: 31,
                 paused: p.paused,
-                finished: p.finished.then_some(2_646),
+                finished: p.finished.then_some(2_317),
             };
             if let Some(action) = steps::playback_bar(ui, &view, &mut p.seconds, &mut p.looping) {
                 p.last = Some(action);
@@ -357,7 +357,7 @@ fn the_first_and_last_steps_have_nowhere_further_to_go() {
 #[test]
 fn a_finished_playback_offers_play_again() {
     let mut harness = playback_harness(19, true);
-    assert!(harness.query_by_label("Built · 19 steps · 2,646 parts").is_some());
+    assert!(harness.query_by_label("Built · 19 steps · 2,317 parts").is_some());
     assert!(harness.query_by_label("Pause").is_none());
     harness.get_by_label("Play again").click();
     harness.run();

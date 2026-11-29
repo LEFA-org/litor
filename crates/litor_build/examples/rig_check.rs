@@ -1,7 +1,10 @@
 //! What auto-rigging is not sure about, on the shipped sample.
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let rig = w.rig(&catalog);
     let c = rig.check;
     println!("{} pieces, {} joints", rig.segments.len(), rig.joints.len());

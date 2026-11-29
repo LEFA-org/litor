@@ -352,6 +352,23 @@ impl Library {
     /// never change a part that was there. What it does add comes back as
     /// headers, for a catalog to list.
     ///
+    /// The files [`Library::with_files`] added, laid out as it reads them:
+    /// `parts/x.dat` for a part, `p/…` for anything else under the same
+    /// name. Handed to another library's `with_files`, they add the same
+    /// parts there. Sorted, so the same files come back the same.
+    pub fn carried_files(&self) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = self
+            .memory
+            .iter()
+            .map(|(key, text)| {
+                let path = if self.memory_parts.contains(key) { format!("parts/{key}") } else { format!("p/{key}") };
+                (path, text.to_string())
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
     /// Everything already read is shared with the new library, so this costs
     /// a copy of the name index and nothing is read again.
     pub fn with_files(&self, files: &[(String, String)]) -> (Self, Vec<ScannedPart>) {

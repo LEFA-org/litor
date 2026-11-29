@@ -65,7 +65,7 @@ fn drawer_with(state: Drawer) -> Harness<'static, Drawer> {
                     base: Some(6),
                 };
                 let view = HistoryView {
-                    project: "Gao Icarus",
+                    project: "Voltron",
                     has_document: true,
                     working: WorkingCopy { changes: 0, since: Some(17), dirty: false },
                     rows: &rows,

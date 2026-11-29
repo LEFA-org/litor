@@ -1412,7 +1412,7 @@ mod tests {
 
     #[test]
     fn the_share_button_says_what_a_click_leads_to() {
-        let view = |account, state| ShareView { account, state, name: "Gao Icarus", owner: "" };
+        let view = |account, state| ShareView { account, state, name: "Voltron", owner: "" };
         assert_eq!(share_label(&view(AccountShown::SignedOut, LinkState::Synced)), "Connect LEFA");
         assert_eq!(share_label(&view(AccountShown::Reconnect, LinkState::NotLinked)), "Connect LEFA");
         assert_eq!(share_label(&view(AccountShown::Connected, LinkState::NotLinked)), "Share to LEFA");

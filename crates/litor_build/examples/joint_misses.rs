@@ -1,6 +1,9 @@
 fn main() {
     let catalog = litor_parts::Catalog::with_default_ldraw();
-    let w = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let w = sample.workspace;
     let mut counts: std::collections::HashMap<litor_model::PartId, usize> = Default::default();
     for inst in w.model().iter() {
         *counts.entry(inst.part).or_default() += 1;

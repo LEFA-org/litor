@@ -11,9 +11,12 @@ fn main() {
         .and_then(|a| a.parse().ok())
         .unwrap_or(2.0);
     println!("tolerance {tolerance} LDU\n");
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
     for (what, w) in [
         ("tower (on the grid)", litor_build::demo::tower(&catalog)),
-        ("gao-icarus.io (imported)", litor_build::demo::sample(&catalog).workspace),
+        ("the sample (imported)", sample.workspace),
     ] {
         let model = w.model();
         let index = w.sockets();

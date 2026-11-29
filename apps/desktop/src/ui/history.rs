@@ -70,7 +70,7 @@ pub struct DiffSummary {
 }
 
 impl DiffSummary {
-    /// `2,640 of 2,646 part IDs carry over · 6 new since rev 14`
+    /// `2,311 of 2,317 part IDs carry over · 6 new since rev 14`
     pub fn carry_line(self, revision: u64) -> String {
         let new = self.total.saturating_sub(self.carried);
         let mut line = tf(
@@ -615,9 +615,9 @@ mod tests {
 
     #[test]
     fn the_diff_says_what_moved_and_what_carried_over() {
-        let d = DiffSummary { added: 142, removed: 18, moved: 23, painted: 0, steps: 3, carried: 2_640, total: 2_646 };
+        let d = DiffSummary { added: 142, removed: 18, moved: 23, painted: 0, steps: 3, carried: 2_311, total: 2_317 };
         assert_eq!(d.chips(), ["+142 parts", "-18 parts", "23 moved", "+3 steps"]);
-        assert_eq!(d.carry_line(14), "2,640 of 2,646 part IDs carry over · 6 new since rev 14");
+        assert_eq!(d.carry_line(14), "2,311 of 2,317 part IDs carry over · 6 new since rev 14");
         assert_eq!(DiffSummary::default().chips(), ["Same parts as now"]);
     }
 }

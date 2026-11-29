@@ -705,7 +705,7 @@ mod tests {
 
     #[test]
     fn a_title_makes_a_free_file_name() {
-        assert_eq!(file_stem("Gao Icarus"), "Gao Icarus");
+        assert_eq!(file_stem("Voltron"), "Voltron");
         assert_eq!(file_stem("a/b: c?"), "a-b- c-");
         assert_eq!(file_stem("  "), "LEFA project");
     }

@@ -611,7 +611,7 @@ pub struct ExportSettings {
 
 /// What the export dialog shows besides the choices.
 pub struct ExportView<'a> {
-    /// "Gao Icarus · Full build · 64 pages".
+    /// "Voltron · Full build · 64 pages".
     pub under: &'a str,
     pub pages: usize,
     /// The document's sections, to export one.
@@ -622,7 +622,7 @@ pub struct ExportView<'a> {
     /// ("The model is now rev 18 · 3 parts changed"). It does not stop the
     /// export; it says so before the PDF goes out.
     pub stale: Option<&'a str>,
-    /// "Gao Icarus - Full build.pdf".
+    /// "Voltron - Full build.pdf".
     pub file: &'a str,
     /// "64 pages · about 48 MB".
     pub size: &'a str,
@@ -976,7 +976,7 @@ mod tests {
     fn sizes_read_in_megabytes() {
         assert_eq!(bytes(47_600_000), "47.6 MB");
         assert_eq!(bytes(820_000), "820 KB");
-        assert_eq!(short_path("/a/very/long/folder/name/that/goes/on/Gao Icarus - Full build.pdf", 30).chars().count(), 30);
-        assert!(short_path("/a/very/long/folder/name/that/goes/on/Gao Icarus - Full build.pdf", 30).ends_with("Full build.pdf"));
+        assert_eq!(short_path("/a/very/long/folder/name/that/goes/on/Voltron - Full build.pdf", 30).chars().count(), 30);
+        assert!(short_path("/a/very/long/folder/name/that/goes/on/Voltron - Full build.pdf", 30).ends_with("Full build.pdf"));
     }
 }

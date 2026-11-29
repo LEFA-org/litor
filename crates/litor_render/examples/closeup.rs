@@ -27,7 +27,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
 
     let catalog = Catalog::with_default_ldraw();
-    let workspace = litor_build::demo::sample(&catalog).workspace;
+    let sample = litor_build::demo::sample(&catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.unwrap_or(catalog);
+    let workspace = sample.workspace;
     let model = workspace.model();
     // `LITOR_PIECES=1` paints by rig piece instead of by part colour.
     let by_piece = std::env::var("LITOR_PIECES").is_ok();

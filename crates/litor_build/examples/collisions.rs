@@ -2,7 +2,10 @@
 //! behind the collision overlay.
 fn main() {
     let catalog = litor_parts::Catalog::shared();
-    let ws = litor_build::demo::sample(catalog).workspace;
+    let sample = litor_build::demo::sample(catalog);
+    // The sample's own parts are only in the catalog it comes back with.
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let ws = sample.workspace;
     let t = std::time::Instant::now();
     let relations = ws.relations();
     let collisions = ws.collisions(catalog, &Default::default());

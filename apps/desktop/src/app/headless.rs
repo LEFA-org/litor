@@ -214,6 +214,8 @@ impl LitorApp {
                 last_synced_hash: Some("synced".into()),
                 last_synced_at: Some(super::lefa::now().saturating_sub(120)),
                 saved_hash: Some(if *changed { "changed" } else { "synced" }.into()),
+                user_id: None,
+                user_handle: None,
             });
         }
     }

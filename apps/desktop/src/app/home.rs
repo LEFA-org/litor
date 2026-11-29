@@ -324,6 +324,7 @@ impl LitorApp {
                 &self.lefa.remote.missing,
                 &self.lefa.index,
                 self.lefa.server_url(),
+                self.lefa.me().map(|m| m.user.id.as_str()),
                 open,
                 now(),
                 &|path| Path::new(path).exists(),

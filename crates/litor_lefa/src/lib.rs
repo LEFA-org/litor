@@ -51,7 +51,7 @@ pub mod token;
 pub mod types;
 pub mod util;
 
-pub use client::{API_PREFIX, Client};
+pub use client::{API_PREFIX, Client, is_secure_server};
 pub use error::LefaError;
 pub use jobs::{Job, Jobs, Progress};
 pub use link::{LefaLink, LinkState, Local, SyncPolicy};

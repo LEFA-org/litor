@@ -334,6 +334,9 @@ fn revision_row(
     // Behind the row, for the pointer: known only once the row is drawn.
     let hover_bg = ui.painter().add(egui::Shape::Noop);
     let mut header_bottom = 0.0;
+    // The Sync button sits in the head, so the head stops short of it:
+    // interacted last, the row would otherwise take the button's clicks.
+    let mut sync_rect: Option<egui::Rect> = None;
     let framed = egui::Frame::NONE
         .fill(fill)
         .corner_radius(theme::radius::CARD)
@@ -350,8 +353,12 @@ fn revision_row(
                 ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
                 if badge.is_some() || offer_sync {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if offer_sync && crate::ui::lefa_share::sync_offer(ui) {
-                            action = Some(HistoryAction::Lefa(crate::ui::lefa_share::RemoteAction::Sync));
+                        if offer_sync {
+                            let sync = crate::ui::lefa_share::sync_offer(ui);
+                            if sync.clicked() {
+                                action = Some(HistoryAction::Lefa(crate::ui::lefa_share::RemoteAction::Sync));
+                            }
+                            sync_rect = Some(sync.rect);
                         }
                         if let Some(badge) = badge {
                             crate::ui::lefa_share::badge(ui, badge);
@@ -381,11 +388,14 @@ fn revision_row(
     // The row's head is the click target: number, name and the line under
     // them. The buttons below it are their own.
     let whole = framed.response.rect;
-    let head = if detail.is_some() {
+    let mut head = if detail.is_some() {
         egui::Rect::from_min_max(whole.min, egui::pos2(whole.right(), header_bottom + 4.0))
     } else {
         whole
     };
+    if let Some(sync) = sync_rect {
+        head.max.x = head.max.x.min(sync.left() - theme::space::XS);
+    }
     let id = ui.make_persistent_id(("litor.history.row", row.revision));
     let response = ui.interact(head, id, Sense::click());
     response.widget_info(|| {

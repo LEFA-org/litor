@@ -90,7 +90,7 @@ fn connect_error(error: &LefaError) -> String {
     match error {
         LefaError::Unauthorized { .. } => t("That token didn't work. Check it hasn't expired.").to_owned(),
         LefaError::Offline { .. } => t("Can't reach LEFA. Try again.").to_owned(),
-        other => other.message().to_owned(),
+        other => crate::app::reasons::lefa(other),
     }
 }
 
@@ -113,7 +113,7 @@ impl Lefa {
     }
 
     /// Start the browser sign-in and open LEFA's connect page.
-    fn start_browser(&mut self) {
+    pub(super) fn start_browser(&mut self) {
         let wake = self.ctx.clone().map(|ctx| {
             std::sync::Arc::new(move || ctx.request_repaint()) as std::sync::Arc<dyn Fn() + Send + Sync>
         });
@@ -121,6 +121,11 @@ impl Lefa {
         let Some(flow) = &mut self.connect else { return };
         flow.error = None;
         flow.expired = false;
+        // The browser would hand back a code worth a token, over plain http.
+        if !anonymous.is_secure() {
+            flow.error = Some(super::insecure_words(anonymous.base_url()));
+            return;
+        }
         match SignIn::start_with_waker(&anonymous, &device(), BROWSER_TIMEOUT, wake) {
             Ok(signin) => {
                 let url = signin.url().to_owned();
@@ -145,7 +150,7 @@ impl Lefa {
             let me = client.me()?;
             store
                 .save(&server, &kept)
-                .map_err(|e| LefaError::Invalid { message: crate::i18n::tf("The token works, but could not be kept — {e}", &[("e", &e.0)]) })?;
+                .map_err(|e| LefaError::Local { message: crate::i18n::tf("The token works, but could not be kept — {e}", &[("e", &e.0)]) })?;
             Ok(me)
         });
         if let Some(flow) = &mut self.connect {

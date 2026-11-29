@@ -1462,8 +1462,8 @@ pub fn badge(ui: &mut Ui, badge: Badge) {
 }
 
 /// The Sync button a local-only revision offers.
-pub fn sync_offer(ui: &mut Ui) -> bool {
-    secondary_icon(ui, lucide::CLOUD_UPLOAD, t("Sync")).tip(t("Upload it to LEFA as a private revision")).clicked()
+pub fn sync_offer(ui: &mut Ui) -> egui::Response {
+    secondary_icon(ui, lucide::CLOUD_UPLOAD, t("Sync")).tip(t("Upload it to LEFA as a private revision"))
 }
 
 /// LEFA's revisions: a row each, the open one with what can be done.

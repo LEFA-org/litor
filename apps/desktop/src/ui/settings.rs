@@ -151,6 +151,8 @@ pub struct AccountView {
     pub last_synced: Option<String>,
     /// The server, when `LEFA_URL` sets it rather than this page.
     pub server_from_env: Option<String>,
+    /// Why the server written is not used: plain http to another machine.
+    pub server_warning: Option<String>,
     /// The last word after a disconnect.
     pub note: Option<String>,
 }
@@ -956,6 +958,9 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
         None => setting(ui, t("Server"), t("The LEFA Litor signs in to. Each server keeps its own token."), |ui| {
             ui.add(kit::TextEdit::singleline(&mut l.server).hint_text(crate::settings::Lefa::DEFAULT_SERVER).desired_width(260.0));
         }),
+    }
+    if let Some(warning) = &view.server_warning {
+        note(ui, warning);
     }
     setting(ui, t("Last synced"), "", |ui| fixed(ui, view.last_synced.as_deref().unwrap_or(t("Not yet"))));
     setting(ui, t("Sign out on this Mac"), t("Your projects on this Mac stay. Nothing on LEFA is deleted."), |ui| {

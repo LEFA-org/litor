@@ -24,6 +24,33 @@
 "memory only, until Litor quits" = "메모리에만, Litor를 끌 때까지"
 "LEFA cannot be reached right now. Your work is saved on this Mac; try again in a moment." = "지금은 LEFA에 닿을 수 없어요. 작업은 이 Mac에 저장돼 있어요. 잠시 뒤에 다시 시도하세요."
 "Still checking your LEFA account…" = "아직 LEFA 계정을 확인하고 있어요…"
+"the keychain did not answer" = "키체인이 응답하지 않았어요"
+"{server} is plain http, so Litor does not sign in there: the token would cross the network unencrypted. Use its https address. Plain http is only for a LEFA on this computer (localhost)." = "{server}는 암호화되지 않은 http 주소라서 Litor가 로그인하지 않아요. 토큰이 암호화 없이 네트워크를 지나가게 되거든요. https 주소를 쓰세요. http는 이 컴퓨터의 LEFA(localhost)에만 쓸 수 있어요."
+"Write the whole address, starting with https://." = "https://로 시작하는 전체 주소를 적으세요."
+
+# --- LEFA's errors, in the builder's words (app/reasons.rs) ----------------
+"LEFA did not accept the saved token. Connect again." = "LEFA가 저장된 토큰을 받지 않았어요. 다시 연결하세요."
+"LEFA has no such project or revision for this account." = "이 계정의 LEFA에는 그런 프로젝트나 리비전이 없어요."
+"LEFA has a newer revision, v{n}." = "LEFA에 더 새로운 리비전 v{n}이 있어요."
+"LEFA is still converting that revision." = "LEFA가 아직 그 리비전을 변환하고 있어요."
+"LEFA could not be reached." = "LEFA에 닿지 못했어요."
+"That is larger than LEFA takes." = "LEFA가 받는 크기보다 커요."
+"LEFA is getting too many requests from this account. Wait a minute, then try again." = "이 계정에서 LEFA로 보낸 요청이 너무 많아요. 1분쯤 기다렸다가 다시 시도하세요."
+"LEFA had a problem on its side (error {status}). Try again in a moment." = "LEFA 쪽에 문제가 생겼어요(오류 {status}). 잠시 뒤에 다시 시도하세요."
+"LEFA turned the request down (error {status})." = "LEFA가 요청을 받지 않았어요(오류 {status})."
+"LEFA answered in a way this Litor does not understand. Litor or LEFA may need an update." = "LEFA의 응답을 이 Litor가 이해하지 못했어요. Litor나 LEFA를 업데이트해야 할 수 있어요."
+"Stopped before it finished." = "끝나기 전에 멈췄어요."
+"the PDF is over 50 MB, the most LEFA takes" = "PDF가 LEFA가 받는 최대 크기인 50MB를 넘어요"
+
+# --- a link of another account (app/lefa/mod.rs, share.rs, remote.rs, -----
+# indicator.rs, ui/lefa.rs, ui/lefa_feedback.rs)
+"Linked by another account — @{handle}" = "다른 계정이 연결함 — @{handle}"
+"Linked by another LEFA account" = "다른 LEFA 계정이 연결함"
+"Linked by another account" = "다른 계정이 연결함"
+"linked by another account" = "다른 계정이 연결함"
+"Connect as @{handle} to sync it, or unlink it in Project connection settings to link it to a project of yours." = "동기화하려면 @{handle} 계정으로 연결하세요. 내 프로젝트에 연결하려면 프로젝트 연결 설정에서 연결을 해제하세요."
+"Connect as that account to sync it, or unlink it in Project connection settings to link it to a project of yours." = "동기화하려면 그 계정으로 연결하세요. 내 프로젝트에 연결하려면 프로젝트 연결 설정에서 연결을 해제하세요."
+"This model is linked to a project of another LEFA account, so nothing is synced from here. Connect as that account, or unlink it." = "이 모델은 다른 LEFA 계정의 프로젝트에 연결돼 있어서 여기서는 아무것도 동기화하지 않아요. 그 계정으로 연결하거나 연결을 해제하세요."
 
 # --- connect (app/lefa/connect.rs, ui/lefa.rs) ----------------------------
 "You chose Cancel on LEFA. Nothing was connected." = "LEFA에서 취소를 눌렀어요. 아무것도 연결하지 않았어요."
@@ -439,6 +466,12 @@
 "Write a reply first" = "먼저 답글을 쓰세요"
 "Dismiss" = "닫기"
 "Camera from the comment" = "댓글의 카메라"
+"Where pin {n} was seen from · its part isn't in this model" = "핀 {n}을 보던 자리 · 그 부품은 이 모델에 없어요"
+"{n} pin has no part in this model" = "핀 {n}개는 이 모델에 붙을 부품이 없어요"
+"{n} pins have no part in this model" = "핀 {n}개는 이 모델에 붙을 부품이 없어요"
+"Show where it was" = "있던 자리 보기"
+"Look through the comment's camera. No pin is drawn: LEFA keeps no position for a part this model doesn't have." = "댓글의 카메라로 봐요. 핀은 그리지 않아요. 이 모델에 없는 부품의 위치는 LEFA에 남아 있지 않거든요."
+"Written on v{n} · you're on v{base}" = "v{n}에서 작성 · 지금은 v{base}"
 "Back to my view" = "내 시점으로"
 "Click the part pin {n} should follow" = "핀 {n}이 따라갈 부품을 클릭하세요"
 "{title} · your LEFA project" = "{title} · 내 LEFA 프로젝트"

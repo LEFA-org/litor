@@ -233,7 +233,7 @@ impl SyncRun {
             let read_hash = read_hash.clone();
             jobs.run(move |progress| {
                 let at = now();
-                let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+                let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Local { message: crate::app::reasons::io(&e) })?;
                 let hash = std::str::from_utf8(&bytes).ok().and_then(content_hash);
                 if let Ok(mut slot) = read_hash.lock() {
                     slot.clone_from(&hash);
@@ -341,7 +341,7 @@ impl SyncRun {
                         if whole && e.outcome_unknown() {
                             self.unsure = self.read_hash.lock().ok().and_then(|h| h.clone());
                         }
-                        let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(e.message()) };
+                        let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(&crate::app::reasons::lefa(&e)) };
                         self.failed_step = Some((1, note));
                         self.phase = Phase::Over;
                         Some(SyncEnd::Failed(e))
@@ -371,7 +371,7 @@ impl SyncRun {
                     Err(e) => {
                         self.poll_errors += 1;
                         if self.poll_errors >= POLL_ERRORS || e.is_unauthorized() {
-                            self.failed_step = Some((2, short(e.message())));
+                            self.failed_step = Some((2, short(&crate::app::reasons::lefa(&e))));
                             self.phase = Phase::Over;
                             return Some(SyncEnd::Failed(e));
                         }
@@ -515,7 +515,7 @@ impl SyncRun {
                 ),
                 None => tf("LEFA could not be reached. {here} is safe on this Mac, and nothing changed on LEFA.", &[("here", &here)]),
             },
-            SyncEnd::Failed(e) => tf("LEFA said: {e}. {here} is safe on this Mac.", &[("e", &e.message()), ("here", &here)]),
+            SyncEnd::Failed(e) => tf("LEFA said: {e}. {here} is safe on this Mac.", &[("e", &crate::app::reasons::lefa(&e)), ("here", &here)]),
             SyncEnd::ConvertFailed { number, message } => tf(
                 "LEFA could not convert v{n} — {why}. {here} is safe on this Mac; what others see did not change.",
                 &[("n", number), ("why", message), ("here", &here)],
@@ -833,8 +833,14 @@ pub fn stamp(at: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}.{:02}", s / 3_600, s % 3_600 / 60)
 }
 
-fn io(e: impl std::fmt::Display) -> LefaError {
-    LefaError::Invalid { message: e.to_string() }
+/// A file here that could not be read or written, in the builder's words.
+fn io(e: std::io::Error) -> LefaError {
+    LefaError::Local { message: crate::app::reasons::io(&e) }
+}
+
+/// What LEFA handed back is not a Litor project.
+fn not_litor() -> LefaError {
+    LefaError::Local { message: t("the file is not a Litor project").to_owned() }
 }
 
 /// The file's extension, from the name LEFA gave it.
@@ -873,16 +879,16 @@ pub struct Taken2 {
 pub fn take_lefa(client: &Client, link: &LefaLink, number: u32, doc: &Path, current: &str, at: u64) -> Result<Taken2, LefaError> {
     let (name, bytes) = client.download_source(&link.project_id, number)?;
     if extension(&name) != "litor" {
-        return Err(LefaError::Invalid {
+        return Err(LefaError::Local {
             message: tf("v{n} is a .{ext} file, not a Litor project; Keep both saves it beside this one", &[("n", &number), ("ext", &extension(&name))]),
         });
     }
-    let text = String::from_utf8(bytes).map_err(io)?;
-    let hash = content_hash(&text).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    let text = String::from_utf8(bytes).map_err(|_| not_litor())?;
+    let hash = content_hash(&text).ok_or_else(not_litor)?;
     let backup = beside(doc, &format!("backup {}", stamp(at)), "litor");
     crate::storage::write_atomic(&backup, current.as_bytes()).map_err(io)?;
     let link = after_sync(link, number, Some(hash), at);
-    let text = with_link(&text, Some(&link)).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    let text = with_link(&text, Some(&link)).ok_or_else(not_litor)?;
     crate::storage::write_atomic(doc, text.as_bytes()).map_err(io)?;
     Ok(Taken2 { backup, text, link })
 }

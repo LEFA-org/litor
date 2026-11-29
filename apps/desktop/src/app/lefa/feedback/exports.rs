@@ -151,7 +151,7 @@ impl LitorApp {
                         }
                         Err(e) => {
                             self.lefa.note_error(&e);
-                            photos.error = Some(tf("The photos were not uploaded — {e}", &[("e", &e.message())]));
+                            photos.error = Some(tf("The photos were not uploaded — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
                         }
                     }
                 }
@@ -315,7 +315,7 @@ impl LitorApp {
                         }
                         Err(e) => {
                             self.lefa.note_error(&e);
-                            manual.error = Some(tf("The manual was not uploaded — {e}", &[("e", &e.message())]));
+                            manual.error = Some(tf("The manual was not uploaded — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
                         }
                     }
                 }
@@ -404,7 +404,7 @@ impl LitorApp {
                 Some(Err(e)) => {
                     parts.job = None;
                     self.lefa.note_error(&e);
-                    parts.error = Some(tf("The list was not made — {e}", &[("e", &e.message())]));
+                    parts.error = Some(tf("The list was not made — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
                 }
             }
         }
@@ -508,9 +508,9 @@ pub fn upload_photos(jobs: &Jobs, client: Client, project: String, files: Vec<Me
 /// the project's one instructions PDF, whatever revision it was made from.
 pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf) -> Job<Instructions> {
     jobs.run(move |progress| {
-        let pdf = std::fs::read(&path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+        let pdf = std::fs::read(&path).map_err(|e| LefaError::Local { message: crate::app::reasons::io(&e) })?;
         if pdf.len() as u64 > MANUAL_LIMIT {
-            return Err(LefaError::Server { status: 413, message: "over 50 MB".into() });
+            return Err(LefaError::Local { message: t("the PDF is over 50 MB, the most LEFA takes").to_owned() });
         }
         client.put_instructions_tracked(&project, &pdf, progress)
     })
@@ -570,7 +570,7 @@ mod tests {
         // A file gone since the export is said, and nothing is sent.
         let _ = std::fs::remove_file(&path);
         let gone = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path).wait();
-        assert!(matches!(gone, Err(LefaError::Invalid { .. })), "{gone:?}");
+        assert!(matches!(gone, Err(LefaError::Local { .. })), "{gone:?}");
         assert_eq!(mock.requests().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

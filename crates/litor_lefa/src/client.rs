@@ -22,10 +22,45 @@ pub const API_PREFIX: &str = "/api/litor/v1";
 /// also the largest source file it hands back, with room to spare.
 const MAX_ANSWER: u64 = 96 * 1024 * 1024;
 
+/// Whether `server` is a LEFA a token may be sent to: `https`, or plain
+/// `http` to this computer only (`localhost`, `127.0.0.1` and the rest of
+/// `127.0.0.0/8`, `[::1]`), where nothing crosses a network. A development
+/// LEFA runs on `http://localhost:3000`; anything else in plain `http` is
+/// a token in the clear for every network on the way.
+pub fn is_secure_server(server: &str) -> bool {
+    let s = server.trim();
+    let Some((scheme, rest)) = s.split_once("://") else { return false };
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            // Userinfo would let `http://localhost@evil.example` pass.
+            if authority.contains('@') {
+                return false;
+            }
+            let host = if let Some(v6) = authority.strip_prefix('[') {
+                v6.split(']').next().unwrap_or("")
+            } else {
+                authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+            };
+            let host = host.to_ascii_lowercase();
+            host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+        }
+        _ => false,
+    }
+}
+
 /// Talks to one LEFA, as one account (or none, for the sign-in exchange).
 ///
 /// Cheap to clone: clones share one connection pool. Its `Debug` leaves the
 /// token out.
+///
+/// The token goes only where [`is_secure_server`] allows: any other server
+/// is [`LefaError::Insecure`] before a byte is sent. A redirect is followed
+/// without the `Authorization` header, wherever it points (ureq's
+/// `RedirectAuthHeaders::Never`, set here rather than left to its default),
+/// so a LEFA that answers 3xx can never hand the token to another origin;
+/// LEFA's API does not redirect, so such a call fails as signed out.
 #[derive(Clone)]
 pub struct Client {
     base_url: String,
@@ -76,6 +111,7 @@ impl Client {
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .timeout_recv_body(Some(Duration::from_secs(300)))
             .user_agent(format!("Litor/{}", env!("CARGO_PKG_VERSION")))
+            .redirect_auth_headers(ureq::config::RedirectAuthHeaders::Never)
             .build();
         Self {
             base_url: base_url.into().trim().trim_end_matches('/').to_owned(),
@@ -95,6 +131,12 @@ impl Client {
 
     pub fn has_token(&self) -> bool {
         self.token.is_some()
+    }
+
+    /// Whether this client's server may be talked to: see
+    /// [`is_secure_server`].
+    pub fn is_secure(&self) -> bool {
+        is_secure_server(&self.base_url)
     }
 
     /// A URL the server wrote, made whole: it writes pages and status URLs as
@@ -400,6 +442,10 @@ impl Client {
     }
 
     fn send(&self, method: Method, path: &str, body: Body<'_>, route: Route) -> Result<Answer, LefaError> {
+        // Even with no token: the sign-in exchange answers with one.
+        if !self.is_secure() {
+            return Err(LefaError::Insecure { server: self.base_url.clone() });
+        }
         let url = format!("{}{API_PREFIX}{path}", self.base_url);
         let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
         macro_rules! authed {
@@ -571,6 +617,43 @@ mod tests {
             c.connect_url("http://127.0.0.1:5123/callback", "abc", "Ana's Mac"),
             "http://localhost:3000/connect/litor?redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Fcallback&state=abc&device=Ana%27s%20Mac"
         );
+    }
+
+    #[test]
+    fn only_https_or_this_computer_is_talked_to() {
+        for ok in [
+            "https://lefa.example",
+            "HTTPS://Lefa.Example:8443/base",
+            "http://localhost:3000",
+            "http://LOCALHOST",
+            "http://127.0.0.1:3100/",
+            "http://127.4.5.6",
+            "http://[::1]:3000",
+        ] {
+            assert!(is_secure_server(ok), "{ok}");
+        }
+        for refused in [
+            "http://lefa.example",
+            "http://192.168.0.10:3000",
+            "http://localhost.evil.example",
+            "http://localhost@evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://[::2]:3000",
+            "ftp://lefa.example",
+            "lefa.example",
+            "",
+        ] {
+            assert!(!is_secure_server(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_to_plain_http_on_another_machine() {
+        // Nothing listens there either; were it tried, it would be Offline.
+        let c = Client::new("http://203.0.113.9:9", Some("lefa_secret".into()));
+        assert!(!c.is_secure());
+        assert_eq!(c.me().unwrap_err(), LefaError::Insecure { server: "http://203.0.113.9:9".into() });
+        assert!(matches!(c.exchange("code"), Err(LefaError::Insecure { .. })), "not even the code for a token");
     }
 
     #[test]

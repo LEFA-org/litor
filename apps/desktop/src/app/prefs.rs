@@ -156,7 +156,7 @@ impl LitorApp {
             shown: crate::ui::lefa::AccountShown::of(self.lefa.account()),
             handle: self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default(),
             projects: self.lefa.projects().map(<[_]>::len),
-            keychain: lefa::keychain_name().to_owned(),
+            keychain: self.lefa.token_place().to_owned(),
             last_synced: self.lefa.index.last_synced(server).map(|at| crate::ui::home::ago(now, at)),
             server_from_env: env.map(|_| server.to_owned()),
             note: self.lefa.note.clone(),

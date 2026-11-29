@@ -71,7 +71,7 @@ pub mod sync;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use litor_lefa::{Client, Job, Jobs, LefaError, LinkState, Local, Me, Project, TokenStore};
+use litor_lefa::{Client, Job, Jobs, LefaError, LinkState, Local, Me, Project, StoreKind, TokenStore};
 
 use super::LitorApp;
 use crate::i18n::{t, tf};
@@ -362,6 +362,11 @@ impl Lefa {
 
     pub fn jobs(&self) -> &Jobs {
         &self.jobs
+    }
+
+    /// Where the token is kept, as "token kept in {where}" ends.
+    pub fn token_place(&self) -> &'static str {
+        keychain_name(&self.store.kind())
     }
 
     /// The account's projects, as last listed; `None` before the first list.
@@ -657,14 +662,19 @@ pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Where the token is kept on this machine, as a sentence ends it.
-pub fn keychain_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        t("the macOS Keychain")
-    } else if cfg!(windows) {
-        t("Windows Credential Manager")
-    } else {
-        t("a private file in Litor's settings folder")
+/// Where a store keeps the token on this machine, as a sentence ends it:
+/// "token kept in {where}". A Linux without a Secret Service says that it
+/// fell back to a file, and why.
+pub fn keychain_name(kind: &StoreKind) -> &'static str {
+    match kind {
+        StoreKind::Keychain if cfg!(target_os = "macos") => t("the macOS Keychain"),
+        StoreKind::Keychain if cfg!(windows) => t("Windows Credential Manager"),
+        StoreKind::Keychain => t("the system keyring (Secret Service)"),
+        StoreKind::File(_) if cfg!(target_os = "linux") => {
+            t("a private file in Litor's settings folder, as no Secret Service keyring answered")
+        }
+        StoreKind::File(_) => t("a private file in Litor's settings folder"),
+        StoreKind::Memory => t("memory only, until Litor quits"),
     }
 }
 
@@ -936,6 +946,36 @@ mod tests {
         assert!(revoke.target.ends_with("/token"));
         assert_eq!(revoke.bearer(), Some("lefa_good"));
         assert!(lefa.note.is_none());
+    }
+
+    #[test]
+    fn account_and_lefa_says_which_store_holds_the_token() {
+        let lefa = Lefa::with_store("http://x", TokenStore::memory());
+        assert_eq!(lefa.token_place(), "memory only, until Litor quits");
+        let file = Lefa::with_store("http://x", TokenStore::file(std::env::temp_dir().join("litor-unused-tokens.json")));
+        assert!(file.token_place().starts_with("a private file in Litor's settings folder"), "{}", file.token_place());
+        if cfg!(target_os = "linux") {
+            assert!(file.token_place().contains("no Secret Service"), "a fallback says why");
+        }
+        let keychain = keychain_name(&StoreKind::Keychain);
+        let expected = if cfg!(target_os = "macos") {
+            "the macOS Keychain"
+        } else if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "the system keyring (Secret Service)"
+        };
+        assert_eq!(keychain, expected);
+        for english in [
+            "the macOS Keychain",
+            "Windows Credential Manager",
+            "the system keyring (Secret Service)",
+            "a private file in Litor's settings folder, as no Secret Service keyring answered",
+            "a private file in Litor's settings folder",
+            "memory only, until Litor quits",
+        ] {
+            assert!(crate::i18n::has(crate::i18n::Lang::Ko, english), "no Korean for {english:?}");
+        }
     }
 
     #[test]

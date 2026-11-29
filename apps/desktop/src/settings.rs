@@ -431,8 +431,9 @@ impl Lefa {
         if pick.is_empty() { Self::DEFAULT_SERVER.to_owned() } else { pick.to_owned() }
     }
 
-    /// Where tokens are kept: the OS keychain on macOS and Windows, a `0600`
-    /// file in the settings directory elsewhere. Never the settings file.
+    /// Where tokens are kept: the OS keychain on macOS and Windows, the
+    /// Secret Service on a Linux that has one, else a `0600` file in the
+    /// settings directory. Never the settings file.
     pub fn token_store() -> litor_lefa::TokenStore {
         litor_lefa::TokenStore::platform(crate::storage::support_dir().as_deref())
     }

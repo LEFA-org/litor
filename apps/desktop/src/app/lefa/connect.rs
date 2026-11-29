@@ -208,7 +208,7 @@ impl Lefa {
             error: flow.error.as_deref(),
             busy: flow.busy(),
             expired: flow.expired,
-            keychain: super::keychain_name(),
+            keychain: super::keychain_name(&self.store.kind()),
         };
         let action = page::connect_dialog(ctx, &view, &mut flow.token, &mut flow.show);
         let Some(action) = action else { return };

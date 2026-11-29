@@ -19,6 +19,9 @@
 "the macOS Keychain" = "macOS 키체인"
 "Windows Credential Manager" = "Windows 자격 증명 관리자"
 "a private file in Litor's settings folder" = "Litor 설정 폴더의 비공개 파일"
+"the system keyring (Secret Service)" = "시스템 키링(Secret Service)"
+"a private file in Litor's settings folder, as no Secret Service keyring answered" = "Litor 설정 폴더의 비공개 파일(응답하는 Secret Service 키링이 없어서)"
+"memory only, until Litor quits" = "메모리에만, Litor를 끌 때까지"
 "LEFA cannot be reached right now. Your work is saved on this Mac; try again in a moment." = "지금은 LEFA에 닿을 수 없어요. 작업은 이 Mac에 저장돼 있어요. 잠시 뒤에 다시 시도하세요."
 "Still checking your LEFA account…" = "아직 LEFA 계정을 확인하고 있어요…"
 

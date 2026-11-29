@@ -303,10 +303,17 @@ fn categories_come_from_the_header_or_the_description() {
     let lib = lib_or_skip!();
     let scanned = lib.scan_parts();
 
-    // The 2 x 4 brick declares no `!CATEGORY`, so its category is inferred.
+    // The 2 x 4 brick is a Brick whether or not this library's copy declares
+    // a `!CATEGORY` (newer libraries add the header to more parts)…
     let brick = scanned.iter().find(|p| p.file == "3001.dat").unwrap();
-    assert_eq!(brick.category, None);
     assert_eq!(brick.category_or_inferred(), "Brick");
+    // …and with no header, the category comes from the description.
+    let undeclared = litor_ldraw::ScannedPart {
+        description: "Brick 2 x 4".into(),
+        category: None,
+        ..Default::default()
+    };
+    assert_eq!(undeclared.category_or_inferred(), "Brick");
 
     // Plenty of parts do declare one, and it can be more than one word.
     let declared: Vec<&litor_ldraw::ScannedPart> =

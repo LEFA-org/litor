@@ -57,20 +57,34 @@ impl LitorApp {
                     self.settings.photo.directory = dir.display().to_string();
                 }
             }
-            Action::ChooseLdraw => {
+            Action::ChooseLdraw | Action::ChooseParts => {
+                let parts = action == Action::ChooseParts;
                 let start = litor_parts::default_ldraw_path().unwrap_or_else(|| self.settings.general.resolved_directory());
                 if let Some(dir) = pick_folder(start) {
                     if dir.join("parts").is_dir() {
-                        self.settings.files.ldraw_path = dir.display().to_string();
-                        self.status = tf("Litor reads the library at {path} from the next launch.", &[("path", &tilde(&dir))]);
+                        let previous = (self.settings.files.ldraw_path.clone(), self.settings.files.parts_path.clone());
+                        let path = dir.display().to_string();
+                        if parts {
+                            self.settings.files.parts_path = path;
+                        } else {
+                            self.settings.files.ldraw_path = path;
+                        }
+                        self.reload_library(previous);
+                    } else if parts {
+                        self.status = tf("{path} has no parts folder, so there are no parts in it to read.", &[("path", &tilde(&dir))]);
                     } else {
                         self.status = tf("{path} is not an LDraw library: it has no parts folder.", &[("path", &tilde(&dir))]);
                     }
                 }
             }
-            Action::DefaultLdraw => {
-                self.settings.files.ldraw_path.clear();
-                self.status = t("Litor finds the library by itself from the next launch.").into();
+            Action::DefaultLdraw | Action::NoParts => {
+                let previous = (self.settings.files.ldraw_path.clone(), self.settings.files.parts_path.clone());
+                if action == Action::NoParts {
+                    self.settings.files.parts_path.clear();
+                } else {
+                    self.settings.files.ldraw_path.clear();
+                }
+                self.reload_library(previous);
             }
             Action::ClearCache => {
                 let n = self.thumbnails.cached();

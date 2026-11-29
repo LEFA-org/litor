@@ -53,6 +53,7 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod library_swap;
 mod file_notes;
 mod reasons;
 pub mod lefa;
@@ -436,6 +437,9 @@ pub struct LitorApp {
     build_log: Vec<litor_build::revision::BuildLogRecord>,
     /// The part library being read on another thread, until it arrives.
     loading: Option<std::sync::mpsc::Receiver<Catalog>>,
+    /// Set while a library chosen in Preferences is read; see
+    /// `app/library_swap.rs`.
+    library_reload: Option<library_swap::Reload>,
     /// A session that did not end cleanly, offered once at startup.
     recovery: Option<Recovered>,
     photo_draft: ui::photo::Draft,
@@ -703,9 +707,10 @@ impl LitorApp {
         let lefa = lefa::Lefa::new(settings.lefa.resolved_server());
         // The library chosen in Preferences, Files, if there is one.
         let ldraw = settings.files.ldraw_override();
+        let extra = settings.files.extra_parts();
         let (send, loading) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(ldraw.map_or_else(Catalog::with_default_ldraw, Catalog::with_ldraw));
+            let _ = send.send(crate::settings::Files::open_catalog(ldraw, &extra));
         });
         let catalog = Catalog::new();
         let renderer = litor_render::Renderer::new(&rs.device);
@@ -808,6 +813,7 @@ impl LitorApp {
             model_bounds: None,
             status: t("Reading the part library…").into(),
             loading: Some(loading),
+            library_reload: None,
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
             rig_at: u64::MAX,
@@ -860,6 +866,11 @@ impl LitorApp {
         let Some(rx) = &self.loading else { return false };
         let Ok(catalog) = rx.try_recv() else { return false };
         self.loading = None;
+        // A library changed in Preferences, not the one read at launch.
+        if let Some(reload) = self.library_reload.take() {
+            self.install_reloaded(catalog, reload);
+            return false;
+        }
         self.catalog = catalog;
         self.active_part = self.catalog.find("3001").unwrap_or(PartId(0));
         self.thumbnails.forget_all();
@@ -3430,8 +3441,12 @@ impl LitorApp {
                         to[u] = a;
                         from[v] = b;
                         to[v] = b;
-                        lines.push(LineVertex::new(missing.at + from, c));
-                        lines.push(LineVertex::new(missing.at + to, c));
+                        // Turned as the part was, so the marker says which
+                        // way it went on as well as where.
+                        let [x, y, z] = missing.rotation.map(Vec3::from);
+                        let turn = |v: Vec3| x * v.x + y * v.y + z * v.z;
+                        lines.push(LineVertex::new(missing.at + turn(from), c));
+                        lines.push(LineVertex::new(missing.at + turn(to), c));
                     }
                 }
             }

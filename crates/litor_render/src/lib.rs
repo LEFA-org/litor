@@ -1757,6 +1757,16 @@ impl Renderer {
             .or_insert_with(|| upload_mesh(device, &catalog.mesh(part)));
     }
 
+    /// Drop every part's geometry and instance batch. A part id names a part
+    /// only within one catalog, so when the catalog is replaced by another
+    /// what is on the GPU under an id may be some other part's shape.
+    pub fn forget_geometry(&mut self) {
+        self.geometry.clear();
+        self.batches.clear();
+        self.blended_batches.clear();
+        self.ghost_batches.clear();
+    }
+
     /// How many parts currently have geometry on the GPU.
     pub fn uploaded_parts(&self) -> usize {
         self.geometry.len()

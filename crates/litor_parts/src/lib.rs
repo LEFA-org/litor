@@ -235,7 +235,17 @@ impl Catalog {
     ///
     /// Falls back to [`Catalog::new`] when the directory is not a library.
     pub fn with_ldraw(root: impl AsRef<std::path::Path>) -> Self {
-        let Ok(library) = litor_ldraw::Library::open_with(root, &extra_ldraw_paths()) else {
+        Self::with_ldraw_and(root, &[])
+    }
+
+    /// The same, with further part folders after [`extra_ldraw_paths`] — a
+    /// folder of unofficial parts the builder keeps, say. Each is a library
+    /// in shape (a `parts/` folder in it) and, like every extra, only adds
+    /// numbers the library lacks.
+    pub fn with_ldraw_and(root: impl AsRef<std::path::Path>, more: &[std::path::PathBuf]) -> Self {
+        let mut extras = extra_ldraw_paths();
+        extras.extend(more.iter().filter(|p| !extras.contains(p)).cloned().collect::<Vec<_>>());
+        let Ok(library) = litor_ldraw::Library::open_with(root, &extras) else {
             return Self::new();
         };
 

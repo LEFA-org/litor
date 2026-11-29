@@ -586,13 +586,18 @@ pub struct Files {
     /// later" rather than recovering or discarding.
     pub keep_backups: u32,
     /// The LDraw library to read, when not the one found by itself. Empty
-    /// means that one. Read once, at launch; `LITOR_LDRAW_PATH` still wins.
+    /// means that one. Read at launch and again when it is changed;
+    /// `LITOR_LDRAW_PATH` still wins.
     pub ldraw_path: String,
+    /// A folder of parts no library has — unofficial ones the builder keeps
+    /// — read after the library. Shaped like a library: a `parts/` folder in
+    /// it. Empty means none.
+    pub parts_path: String,
 }
 
 impl Default for Files {
     fn default() -> Self {
-        Self { autosave: true, interval_minutes: 5, keep_backups: 10, ldraw_path: String::new() }
+        Self { autosave: true, interval_minutes: 5, keep_backups: 10, ldraw_path: String::new(), parts_path: String::new() }
     }
 }
 
@@ -608,6 +613,22 @@ impl Files {
         }
         let path = std::path::PathBuf::from(self.ldraw_path.trim());
         path.join("parts").is_dir().then_some(path)
+    }
+
+    /// The extra parts folder, when one is chosen and still holds parts.
+    pub fn extra_parts(&self) -> Vec<std::path::PathBuf> {
+        let path = std::path::PathBuf::from(self.parts_path.trim());
+        if self.parts_path.trim().is_empty() || !path.join("parts").is_dir() { Vec::new() } else { vec![path] }
+    }
+
+    /// The catalog these settings ask for, read now: the chosen library or
+    /// the one found by itself, with the extra parts folder. Slow — every
+    /// part's header — so the app calls it on a thread.
+    pub fn open_catalog(ldraw: Option<std::path::PathBuf>, extra: &[std::path::PathBuf]) -> litor_parts::Catalog {
+        match ldraw.or_else(litor_parts::default_ldraw_path) {
+            Some(root) => litor_parts::Catalog::with_ldraw_and(root, extra),
+            None => litor_parts::Catalog::new(),
+        }
     }
 
     pub fn interval(&self) -> std::time::Duration {

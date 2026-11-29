@@ -153,9 +153,11 @@
 "Scene and thumbnail cache" = "장면과 썸네일 캐시"
 "Clear cache" = "캐시 지우기"
 "No LDraw library found · the built-in stand-in parts are in use" = "LDraw 라이브러리를 찾지 못했어요 · 기본 대체 부품을 쓰고 있어요"
-"Next launch reads {path}" = "다음 실행부터 {path}을(를) 읽어요"
 "LDraw library" = "LDraw 라이브러리"
 "Use default" = "기본값 사용"
+"Extra parts folder" = "추가 부품 폴더"
+"Unofficial parts you keep, read after the library · none" = "따로 모아 둔 비공식 부품, 라이브러리 다음에 읽어요 · 없음"
+"Unofficial parts you keep, read after the library · {path}" = "따로 모아 둔 비공식 부품, 라이브러리 다음에 읽어요 · {path}"
 
 "Off" = "끔"
 
@@ -195,9 +197,14 @@
 "Kilograms" = "킬로그램"
 
 # --- Preferences, the app side (app/prefs.rs) ------------------------------
-"Litor reads the library at {path} from the next launch." = "다음 실행부터 Litor가 {path}의 라이브러리를 읽어요."
 "{path} is not an LDraw library: it has no parts folder." = "{path}은(는) LDraw 라이브러리가 아니에요. parts 폴더가 없어요."
-"Litor finds the library by itself from the next launch." = "다음 실행부터 Litor가 라이브러리를 스스로 찾아요."
+"{path} has no parts folder, so there are no parts in it to read." = "{path}에 parts 폴더가 없어서 읽을 부품이 없어요."
+
+# --- Changing the library while running (app/library_swap.rs) -------------
+"That folder could not be read as an LDraw library, so Litor keeps the one it had." = "그 폴더를 LDraw 라이브러리로 읽지 못해서 쓰던 라이브러리를 그대로 써요."
+"The new library lacks {parts} this model uses, {first} among them. Litor reads it from the next launch." = "새 라이브러리에는 이 모델이 쓰는 부품 중 {parts}이(가) 없어요({first} 등). 다음 실행부터 새 라이브러리를 읽어요."
+"Library changed · {n} parts · the open model kept every part, and its undo history starts here." = "라이브러리를 바꿨어요 · 부품 {n}개 · 열린 모델의 부품은 모두 그대로이고, 실행 취소 기록은 여기서부터 시작해요."
+"Library changed · {n} parts." = "라이브러리를 바꿨어요 · 부품 {n}개."
 "{n} thumbnail cleared; it is drawn again when it is seen." = "썸네일 {n}개를 지웠어요. 화면에 보이면 다시 그려요."
 "{n} thumbnails cleared; they are drawn again as they are seen." = "썸네일 {n}개를 지웠어요. 화면에 보이면 다시 그려요."
 "Diagnostics copied." = "진단 정보를 복사했어요."

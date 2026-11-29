@@ -161,6 +161,10 @@ pub enum Action {
     ChooseProjectsFolder,
     ChoosePhotoFolder,
     ChooseLdraw,
+    /// Choose the extra parts folder.
+    ChooseParts,
+    /// Read no extra parts folder.
+    NoParts,
     /// Go back to the library found by itself.
     DefaultLdraw,
     ClearCache,
@@ -880,13 +884,26 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
         None => t("No LDraw library found · the built-in stand-in parts are in use").to_owned(),
     };
     let chosen = !f.ldraw_path.trim().is_empty();
-    let description = if chosen { format!("{library}\n{}", tf("Next launch reads {path}", &[("path", &f.ldraw_path.trim())])) } else { library };
-    setting(ui, t("LDraw library"), &description, |ui| {
+    setting(ui, t("LDraw library"), &library, |ui| {
         if button(ui, t("Change…")).clicked() {
             actions.push(Action::ChooseLdraw);
         }
         if chosen && button(ui, t("Use default")).clicked() {
             actions.push(Action::DefaultLdraw);
+        }
+    });
+    let extra = f.parts_path.trim();
+    let description = if extra.is_empty() {
+        t("Unofficial parts you keep, read after the library · none").to_owned()
+    } else {
+        tf("Unofficial parts you keep, read after the library · {path}", &[("path", &extra)])
+    };
+    setting(ui, t("Extra parts folder"), &description, |ui| {
+        if button(ui, t("Choose…")).clicked() {
+            actions.push(Action::ChooseParts);
+        }
+        if !extra.is_empty() && button(ui, t("Remove")).clicked() {
+            actions.push(Action::NoParts);
         }
     });
 }

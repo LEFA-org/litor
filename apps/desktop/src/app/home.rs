@@ -74,7 +74,17 @@ fn modified(path: &Path) -> Option<u64> {
     Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
 }
 
+/// The user guide: `docs/user` in the repository, read on GitHub.
+pub const USER_GUIDE_URL: &str = "https://github.com/LEFA-org/litor/tree/main/docs/user";
+
 impl LitorApp {
+    /// Help › User guide and Home's Docs: the guide, in the browser.
+    pub(super) fn open_user_guide(&mut self) {
+        if let Err(e) = crate::reveal::open(USER_GUIDE_URL) {
+            self.status = tf("Could not open the browser — {e}", &[("e", &e)]);
+        }
+    }
+
     // -- when Home shows -----------------------------------------------------
 
     /// File, Home: show Home, with a way back to the model if one is open.
@@ -272,6 +282,7 @@ impl LitorApp {
             Action::Import => self.pick_and_import(),
             Action::Sample => self.guard(Pending::Sample),
             Action::Shortcuts => self.help_open = true,
+            Action::Docs => self.open_user_guide(),
             Action::Preferences => self.settings_window.open = true,
             Action::Back => self.leave_home(),
             Action::OpenRecent(path) => self.guard(Pending::Open(PathBuf::from(path))),

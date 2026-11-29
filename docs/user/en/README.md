@@ -1,0 +1,153 @@
+# Litor user guide
+
+Litor is a desktop app for building brick models, posing them, checking
+their weight and balance, and making product photos and building
+instructions. This guide describes the app as it is in this repository;
+what is not built yet says so. The Korean guide ([../README.md](../README.md))
+is the primary one and goes into more detail.
+
+Shortcuts are written the Mac way. On Windows read `Ctrl` for `Cmd` and
+File Explorer for Finder; the app does the same.
+
+| | |
+|---|---|
+| macOS | Supported |
+| Windows | Supported |
+| Linux | Not supported: it compiles, but is not tested (README, "Platforms") |
+
+## Install
+
+**There are no installers yet** — no signed `.app`/`.dmg` and no Windows
+installer. Build from source:
+
+- Rust 1.85 or later (<https://rustup.rs>), git, and the platform's C
+  toolchain (Xcode Command Line Tools on macOS, Visual Studio Build Tools
+  with C++ on Windows).
+- Read access to the private design-system repository
+  (`officeshinyujun/ultima-rust`), with git signed in to GitHub as an
+  account that has it. Without it the first build cannot fetch
+  `ultima-egui`.
+
+```sh
+git clone https://github.com/LEFA-org/litor.git
+cd litor
+cargo run --release -p litor-desktop
+```
+
+The binary is `target/release/litor`. Settings, recents, recovery copies
+and logs live in `~/Library/Application Support/Litor` (macOS) or
+`%APPDATA%\Litor` (Windows).
+
+## The LDraw library
+
+Litor draws parts from the LDraw parts library, which is not bundled.
+Download `complete.zip` from <https://library.ldraw.org>, unpack it (about
+600 MB; a folder `ldraw` with `parts`, `p` and `LDConfig.ldr` in it), and
+choose that folder in **Preferences › Files › LDraw library › Change…**.
+`LITOR_LDRAW_PATH` overrides the setting; on Windows `%USERPROFILE%\ldraw`,
+`C:\LDraw` and Studio's copy are found by themselves. Without a library
+Litor runs on about twenty built-in stand-in parts, and the sample model
+opens as a small tower. LDraw parts are licensed by LDraw.org under CC BY 2.0
+and CC BY 4.0 (`CAreadme.txt` in the library).
+
+Unofficial parts go in **Preferences › Files › Extra parts folder**; they
+never replace an official part. A part the library lacks is drawn as a
+placeholder and keeps its part number; **Project › Missing parts…** lists
+them.
+
+## Open, import, save
+
+- `.litor` is a Litor project (model, steps, rig, poses, shots, manuals).
+  `.io` (Studio), `.ldr` and `.mpd` (LDraw) are imported. `.lxf`/`.lxfml`
+  are not read yet.
+- **File › Open…** (`Cmd+O`) opens either by extension; **File › Import ›
+  Model…** (`Cmd+I`) imports; dropping a file on the window works too.
+  An import shows a preview first and becomes a new project; the original
+  file is never changed. **Project › Import report** says what was read.
+- A **password-protected `.io`** cannot be opened. In Studio, export the
+  model as `.ldr`, or save it as `.io` without a password, and open that.
+- **Save** (`Cmd+S`) keeps the previous version beside the file as a hidden
+  `.<name>.litor.bak`. **File › Save revision** adds a note to the build
+  log; **Project › History…** lists revisions.
+- **Autosave** (Preferences › Files; on, every 5 minutes) writes a recovery
+  copy only, never over your file. After a session that did not end
+  cleanly, Home shows **Unsaved work from your last session** with
+  **Restore** (opens it unsaved) and **Discard** (sets it aside; the last
+  few are kept, see **Recovery copies kept**).
+- A project that will not open offers **Open the backup** or **Open the
+  autosave** when it has one; both open unsaved.
+- After a crash a notice offers **Open crash log**. **View › Diagnostics… ›
+  Export logs…** makes one file to attach to a report, with paths and
+  sign-in details taken out.
+
+## The five workspaces
+
+Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
+`Cmd+K` is the command palette, `Tab` moves keyboard focus.
+
+- **Build** — find parts in the Parts tab (`Cmd+F`) and click to place them;
+  select, move, rotate (`R`), colour, delete; lock parts; steps in the
+  bottom panel; submodels in Structure.
+- **Pose** — **Run auto rig** finds the joints, each with a confidence;
+  turn joints or drag a hand or foot; save poses. A pose never edits the
+  model.
+- **Analyze** — connections, collisions, weight, centre of mass, ground
+  contact, stability, each with its result in words. Weights are estimates
+  where nothing was measured: a reference, not a promise.
+- **Photo** — shots (camera, light, backdrop, pose), **Take photo**, and the
+  render queue for many shots at once.
+- **Manual** — **Create from steps** lays the build out as pages; edit
+  pictures, part lists, arrows and text; review changes when the model moves
+  on.
+
+## Export
+
+Exporting writes files on this computer and uploads nothing.
+
+- **File › Export…**: LDraw model (`.ldr`), LDraw multi-part model
+  (`.mpd`), a `.litor` copy, and saved shots via the render queue. Rig, poses
+  and shots are not part of LDraw files. A parts list CSV, BrickLink XML and
+  a viewer package are not built yet.
+- **Photos**: PNG or WebP, sizes from 720p to 4K and print, transparent
+  background, from PHOTO's Output tab.
+- **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /
+  a section, print (300 dpi) or screen (150 dpi), a credit line. Problems that
+  block export are listed first.
+
+## LEFA
+
+Optional; Litor works fully without an account and sends nothing until you
+connect.
+
+- **Connect**: **Connect LEFA** in the top bar — approve Litor in the browser,
+  or paste a personal access token from LEFA › Settings › Connections. The
+  token is kept in the Keychain / Credential Manager, never in a project.
+- **Link**: **Share › Link to LEFA…** creates a private LEFA project for the
+  model or links an existing one. Linking publishes nothing.
+- **Sync vs publish**: **Sync changes…** uploads saved revisions as private
+  versions; only you see them. **Publish version…** chooses the version
+  everyone sees. Auto-sync on save is in Preferences › Account & LEFA. When
+  both sides changed, Litor never merges: Keep both, Use the LEFA version,
+  Upload local as a new revision, or Decide later.
+- **Home › LEFA** lists your projects; **Download & open** brings one here.
+- **Feedback**: the rail's Feedback button opens LEFA comments on this
+  model; comments on a part are pins on it. Reply, resolve, reopen.
+- **Photos and manual**: **Add to LEFA…** in PHOTO and in the manual's export
+  dialog (one PDF per project, up to 50 MB). Shown once a version is
+  published.
+- **Get parts**: Parts tab › `⋯` › **Get parts on LEFA…** sends the model's
+  parts to LEFA to check what you own, get a quote and order.
+
+## Troubleshooting
+
+- *Build cannot fetch ultima-rust*: git needs access to the private
+  repository (see Install).
+- *Only a few parts / the sample is a tower*: no LDraw library found; check
+  Preferences › Files.
+- *Some parts are placeholders*: the library lacks them; see Project ›
+  Missing parts…, use a newer complete.zip or the extra parts folder.
+- *An `.io` will not open*: if it is password-protected, re-export from
+  Studio as `.ldr`.
+- *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
+  the file; older recovery copies in the support folder's `recovery`.
+- *LEFA refused the saved token*: Share › Reconnect to LEFA….

@@ -42,6 +42,8 @@ pub enum Action {
     ImportReport,
     MissingParts,
     Concepts,
+    /// The user guide, in the browser.
+    UserGuide,
     /// A control for something not built yet: drawn greyed, does nothing.
     Planned,
     /// Leave Litor. The same door as closing the window, unsaved-changes
@@ -357,6 +359,7 @@ fn project(facts: &Facts<'_>) -> Menu {
 fn help(facts: &Facts<'_>) -> Menu {
     let mut entries = vec![
         item(Item::new(t("Getting started"), Action::Home).tip(t("Home: start a model, open one, or try the sample"))),
+        item(Item::new(t("User guide"), Action::UserGuide).tip(t("Opens the user guide on GitHub in your browser"))),
         command(facts, Command::KeyboardHelp),
         command(facts, Command::Palette),
         item(Item::new(t("Concepts…"), Action::Concepts).tip(t("The words Litor uses, and the tips to show again"))),
@@ -561,6 +564,7 @@ impl LitorApp {
             Action::ImportReport => self.open_import_report(),
             Action::MissingParts => self.open_missing_parts(),
             Action::Concepts => self.onboarding.guide.concepts_open = true,
+            Action::UserGuide => self.open_user_guide(),
             // Handled above, or by AppKit, or nothing to do.
             Action::New | Action::Close | Action::LoadSample | Action::Quit | Action::Planned | Action::System(_) => {}
         }
@@ -783,6 +787,21 @@ mod tests {
             });
         }
         assert!(seen > 20);
+    }
+
+    #[test]
+    fn help_opens_the_user_guide_that_is_in_the_repository() {
+        let help = model(&facts()).into_iter().find(|m| m.label == "Help").expect("a Help menu");
+        let guide = rows(&help.entries).into_iter().find_map(|r| match r {
+            Row::Item { action: Action::UserGuide, label, enabled, .. } => Some((label, enabled)),
+            _ => None,
+        });
+        assert_eq!(guide, Some(("User guide".to_owned(), true)));
+        // The address is the repository's docs/user, which is there.
+        let url = super::super::home::USER_GUIDE_URL;
+        let path = url.split_once("/tree/main/").map(|(_, p)| p).expect("a path in the repository");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        assert!(root.join(path).join("README.md").is_file(), "{url} names {path}, which has no README.md here");
     }
 
     #[test]

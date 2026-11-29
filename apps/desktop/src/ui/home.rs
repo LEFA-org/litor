@@ -102,6 +102,8 @@ pub enum Action {
     Import,
     Sample,
     Shortcuts,
+    /// The user guide, in the browser.
+    Docs,
     Preferences,
     /// Back to the model open behind Home.
     Back,
@@ -210,10 +212,12 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<
     if nav_row(&mut ui_help, lucide::KEYBOARD, t("Keyboard shortcuts"), Some(Trail::Keys("F1")), false).clicked() {
         *action = Some(Action::Shortcuts);
     }
-    ui_help
-        .add_enabled_ui(false, |ui| nav_row(ui, lucide::BOOK_OPEN, t("Docs"), Some(Trail::Icon(lucide::EXTERNAL_LINK)), false))
-        .response
-        .disabled_tip(t("Coming soon — the online docs are not published yet. F1 lists every key."));
+    if nav_row(&mut ui_help, lucide::BOOK_OPEN, t("Docs"), Some(Trail::Icon(lucide::EXTERNAL_LINK)), false)
+        .tip(t("Opens the user guide on GitHub in your browser"))
+        .clicked()
+    {
+        *action = Some(Action::Docs);
+    }
 
     // The account, which there is not one of yet.
     let account = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - account_h), rect.max);

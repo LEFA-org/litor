@@ -8,6 +8,12 @@ assemble them, and see the weight, connections and balance update as you build.
 
 ![demo](litor-scratch/demo.png)
 
+**Using Litor** — installing it, the LDraw library, opening and saving,
+recovery, the five workspaces, exporting and LEFA: the user guide is
+[`docs/user`](docs/user/README.md) (Korean), with an English version in
+[`docs/user/en`](docs/user/en/README.md). The app opens it from Help › User
+guide.
+
 ## Run
 
 ```sh

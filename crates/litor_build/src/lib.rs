@@ -16,6 +16,7 @@ pub mod export;
 pub mod hull;
 pub mod ik;
 pub mod import;
+pub mod inspect;
 pub mod instructions;
 mod link;
 mod lock;
@@ -357,48 +358,20 @@ impl Workspace {
             .filter(|r| r.state == connect::RelationState::Confirmed)
             .map(|r| r.parts)
             .collect();
-        let mut shapes: std::collections::HashMap<PartId, hull::Shape> = std::collections::HashMap::new();
-        let mut shape_of = |part: PartId| -> hull::Shape {
-            shapes
-                .entry(part)
-                .or_insert_with(|| {
-                    // The body only: studs go into the next part's tubes
-                    // and an underside's tubes surround the studs below, and
-                    // neither is a collision.
-                    let mesh = catalog.mesh(part);
-                    let body = mesh.lod_indices[mesh.lod_indices.len() - 1] as usize;
-                    let mut points: Vec<glam::Vec3> = mesh.indices[..body.min(mesh.indices.len())]
-                        .iter()
-                        .map(|i| glam::Vec3::from(mesh.vertices[*i as usize].position))
-                        .collect();
-                    points.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
-                    points.dedup();
-                    hull::Shape::shrunk(&points, occupancy::NEAR_TOUCH)
-                })
-                .clone()
-        };
-        let placed = |inst: &PartInstance| -> (glam::Mat3, glam::Vec3) {
-            let t = inst.transform();
-            (glam::Mat3::from_cols(t.cols[0].into(), t.cols[1].into(), t.cols[2].into()), t.translation())
-        };
+        let mut shapes = std::collections::HashMap::new();
+        // By id once, rather than a search of the model per pair: that search
+        // was most of what this cost at ten thousand parts.
+        let by_id: std::collections::HashMap<PartInstanceId, &PartInstance> =
+            self.model.iter().map(|i| (i.id, i)).collect();
         self.occ
             .overlapping_pairs()
             .into_iter()
             .filter(|(a, b, _)| !connected.contains(&(*a, *b)) && !exempt.contains(&(*a, *b)))
             .filter_map(|(a, b, depth)| {
-                let (ia, ib) = (self.model.get(a)?, self.model.get(b)?);
-                let (sa, sb) = (shape_of(ia.part), shape_of(ib.part));
-                let (ra, ta) = placed(ia);
-                let (rb, tb) = placed(ib);
-                let meet = hull::intersects(
-                    &hull::Placed { shape: &sa, rotation: ra, translation: ta },
-                    &hull::Placed { shape: &sb, rotation: rb, translation: tb },
-                );
-                meet.then(|| Collision {
-                    parts: (a, b),
-                    depth,
-                    reason: format!("bodies intersect; boxes overlap by up to {depth:.1} LDU"),
-                })
+                let (ia, ib) = (*by_id.get(&a)?, *by_id.get(&b)?);
+                let sa = inspect::shape(&mut shapes, catalog, ia.part);
+                let sb = inspect::shape(&mut shapes, catalog, ib.part);
+                inspect::bodies_meet(&sa, ia, &sb, ib).then(|| inspect::collision((a, b), depth))
             })
             .collect()
     }

@@ -16,10 +16,11 @@
 //! draws, and are skipped while a drag is under way.
 
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use litor_build::Workspace;
+use litor_build::inspect::Inspector;
 use litor_build::stability::PoseReport;
 use litor_model::{Model, PartInstanceId};
 use litor_parts::Catalog;
@@ -51,23 +52,30 @@ impl Background {
     }
 }
 
-/// The worker's collision check: connections and overlaps of `model`, in a
-/// workspace of its own. `None` once cancelled.
+/// The worker's collision check: connections and overlaps of `model`.
+/// `None` once cancelled.
+///
+/// `cache` is the app's one [`Inspector`], which remembers the last model it
+/// was shown and works out only what changed since — a part moved on a
+/// 10,000-part model is a millisecond rather than a fifth of a second. It is
+/// shared rather than handed over, so a check that is cancelled or lands
+/// stale still leaves it caught up for the next one.
 pub fn inspect(
     catalog: &Catalog,
     model: Model,
     exempt: &HashSet<(PartInstanceId, PartInstanceId)>,
+    cache: &Mutex<Inspector>,
     ticket: &Ticket,
 ) -> Option<Inspection> {
     ticket.stage("Indexing the parts");
-    let mut workspace = Workspace::new();
-    workspace.load_model(catalog, model);
+    let mut inspector = Inspector::lock(cache);
+    inspector.update(catalog, &model);
     ticket.check().ok()?;
     ticket.stage("Finding connections");
-    let relations = workspace.relations();
+    let relations = inspector.relations();
     ticket.check().ok()?;
     ticket.stage("Checking for overlaps");
-    let collisions = workspace.collisions(catalog, exempt);
+    let collisions = inspector.collisions(catalog, exempt);
     ticket.check().ok()?;
     Some(Inspection { relations, collisions })
 }
@@ -105,7 +113,8 @@ impl LitorApp {
             return;
         }
         let (model, catalog) = (self.workspace.model().clone(), self.catalog.clone());
-        let job = jobs::spawn("collisions", move |ticket| inspect(&catalog, model, &exempt, ticket));
+        let cache = self.inspect_cache.clone();
+        let job = jobs::spawn("collisions", move |ticket| inspect(&catalog, model, &exempt, &cache, ticket));
         self.background.inspecting.start(key, job);
     }
 
@@ -180,7 +189,7 @@ mod tests {
         let exempt = HashSet::new();
         let job = jobs::spawn("test", {
             let (catalog, model, exempt) = (Arc::new(Catalog::new()), model.clone(), exempt.clone());
-            move |ticket| inspect(&catalog, model, &exempt, ticket)
+            move |ticket| inspect(&catalog, model, &exempt, &Mutex::default(), ticket)
         });
         let found = job.wait().expect("finishes");
         assert_eq!(found.collisions, live.collisions(&catalog, &exempt));
@@ -196,7 +205,7 @@ mod tests {
         let mut checks: Keyed<Key, Inspection> = Keyed::default();
         let at = Arc::as_ptr(&catalog) as usize;
         let shared = catalog.clone();
-        let job = jobs::spawn("test", move |ticket| inspect(&shared, model, &HashSet::new(), ticket));
+        let job = jobs::spawn("test", move |ticket| inspect(&shared, model, &HashSet::new(), &Mutex::default(), ticket));
         checks.start((3, at), job);
         std::thread::sleep(Duration::from_millis(100));
         assert!(checks.poll(&(4, at)).is_none(), "rev 3's overlaps are not rev 4's");
@@ -205,7 +214,7 @@ mod tests {
         // swapped in, at the same revision.
         let shared = catalog.clone();
         let model = crowded(&catalog);
-        checks.start((4, at), jobs::spawn("test", move |ticket| inspect(&shared, model, &HashSet::new(), ticket)));
+        checks.start((4, at), jobs::spawn("test", move |ticket| inspect(&shared, model, &HashSet::new(), &Mutex::default(), ticket)));
         let new = Arc::new(Catalog::new());
         assert!(checks.poll(&(4, Arc::as_ptr(&new) as usize)).is_none());
     }

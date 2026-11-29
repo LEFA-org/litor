@@ -595,6 +595,10 @@ pub struct LitorApp {
     replace: p1build::ReplaceDialog,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
+    /// What works `inspection` out, kept between edits so each one costs
+    /// what it changed rather than the whole model. Shared with the worker
+    /// that does it on a large model (`background.rs`).
+    inspect_cache: std::sync::Arc<std::sync::Mutex<litor_build::inspect::Inspector>>,
     /// BUILD's right dock: its tabs, and what it worked out.
     inspector: inspector::Inspector,
     /// The saved pose being shown because the pointer is over it.
@@ -871,6 +875,7 @@ impl LitorApp {
             preview: None,
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
+            inspect_cache: Default::default(),
             inspector: inspector::Inspector::default(),
             pose_preview: None,
             ik_drag: None,

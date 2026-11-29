@@ -143,6 +143,17 @@ fn a_retry_that_finds_the_first_still_running_keeps_the_outcome_unknown() {
 }
 
 #[test]
+fn a_server_that_cannot_be_reached_is_not_tried_twice() {
+    let started = std::time::Instant::now();
+    let e = Client::new(format!("http://127.0.0.1:{}", common::closed_port()), Some(TOKEN.into())).create_project("A").unwrap_err();
+    assert!(e.is_offline(), "{e:?}");
+    // Windows itself takes about 2 s to give up on a closed port, so the clock only says something elsewhere.
+    if !cfg!(windows) {
+        assert!(started.elapsed() < std::time::Duration::from_millis(900), "no pause for a retry");
+    }
+}
+
+#[test]
 fn an_answer_that_says_what_happened_is_not_sent_again() {
     let mock = Mock::start(|_| Reply::error(400, "Give the project a title."));
     let e = mock.client(Some(TOKEN)).create_project("").unwrap_err();

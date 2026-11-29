@@ -418,12 +418,14 @@ impl Client {
             Body::Json(bytes) => Sent::Json(bytes),
             Body::Empty => Sent::Empty,
         };
-        let first = match self.send_once(method, path, &body, route, key.as_deref()) {
+        let (first, never_sent) = match self.send_once(method, path, &body, route, key.as_deref()) {
             Ok(answer) => return Ok(answer),
-            Err(f) => f.error,
+            Err(f) => (f.error, f.never_sent),
         };
         let cancelled = matches!(&body, Sent::Form { progress, .. } if progress.is_cancelled());
-        if key.is_none() || cancelled || !first.outcome_unknown() {
+        // LEFA could not be reached at all: nothing went out, and trying again
+        // at once would only meet the same closed door.
+        if key.is_none() || cancelled || never_sent || !first.outcome_unknown() {
             return Err(first);
         }
         std::thread::sleep(RETRY_AFTER);
@@ -439,7 +441,7 @@ impl Client {
     fn send_once(&self, method: Method, path: &str, body: &Sent<'_>, route: Route, key: Option<&str>) -> Result<Answer, Failed> {
         let url = format!("{}{API_PREFIX}{path}", self.base_url);
         let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
-        let failed = |error: LefaError| Failed { error, status: None, replayed: false };
+        let failed = |error: LefaError| Failed { error, status: None, replayed: false, never_sent: false };
         macro_rules! authed {
             ($rb:expr) => {{
                 let rb = $rb.header("Accept", "application/json");
@@ -485,7 +487,7 @@ impl Client {
         let mut response = match result {
             Ok(r) => r,
             Err(_) if cancelled_by.as_ref().is_some_and(Progress::is_cancelled) => return Err(failed(LefaError::Cancelled)),
-            Err(e) => return Err(failed(from_transport(e))),
+            Err(e) => return Err(Failed { never_sent: never_sent(&e), ..failed(from_transport(e)) }),
         };
         let status = response.status().as_u16();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
@@ -497,7 +499,7 @@ impl Client {
             response.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| failed(from_transport(e)))?
         };
         if !(200..300).contains(&status) {
-            return Err(Failed { error: from_status(status, &bytes, route), status: Some(status), replayed });
+            return Err(Failed { error: from_status(status, &bytes, route), status: Some(status), replayed, never_sent: false });
         }
         Ok(Answer { disposition, bytes })
     }
@@ -519,6 +521,19 @@ struct Failed {
     status: Option<u16>,
     /// LEFA played back the first answer to this `Idempotency-Key`.
     replayed: bool,
+    /// No connection was made, so the request never reached LEFA.
+    never_sent: bool,
+}
+
+/// The transport failed before a connection was made.
+fn never_sent(e: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    match e {
+        ureq::Error::ConnectionFailed | ureq::Error::HostNotFound => true,
+        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(io) => matches!(io.kind(), ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable | ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable),
+        _ => false,
+    }
 }
 
 /// The request body as it is read off to the socket, counted.

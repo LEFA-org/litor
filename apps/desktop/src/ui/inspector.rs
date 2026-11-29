@@ -972,7 +972,7 @@ pub fn weight_row(ui: &mut Ui, draft: &mut WeightDraft, part: PartId, row: &Weig
                     .tip(t("Type what this part weighs; every one in the model takes it"))
                     .clicked();
                 let shown = ui.add(
-                    egui::Label::new(egui::RichText::new(&value).monospace().size(theme::text::BODY).color(theme::INK))
+                    egui::Label::new(egui::RichText::new(&value).size(theme::text::BODY).color(theme::INK))
                         .sense(Sense::click()),
                 );
                 crate::ui::name(&shown, &value);

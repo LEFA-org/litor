@@ -122,6 +122,43 @@ fn drawer_on(fb: Feedback, lefa: Option<Lefa>, other: Option<&str>, base: Option
     harness
 }
 
+/// Over the viewport: how many pins have no part here, and the camera chip
+/// of one that has none.
+#[test]
+fn the_viewport_says_which_pins_have_no_part_here() {
+    #[derive(Default)]
+    struct Chips {
+        show: bool,
+        back: bool,
+    }
+    let mut harness = Harness::<Chips>::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut Chips| {
+                let ctx = ui.ctx();
+                let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+                if view::gone_chip(ctx, viewport, 2) {
+                    s.show = true;
+                }
+                let top = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+                if view::camera_chip(ctx, top, Some(4)) {
+                    s.back = true;
+                }
+            },
+            Chips::default(),
+        );
+    harness.run();
+    assert!(has(&harness, "2 pins have no part in this model"));
+    assert!(has(&harness, "Where pin 4 was seen from · its part isn't in this model"));
+    harness.get_by_label("Show").click();
+    harness.run();
+    assert!(harness.state().show, "Show lists them in the drawer");
+    harness.get_by_label("Back to my view").click();
+    harness.run();
+    assert!(harness.state().back);
+}
+
 #[test]
 fn a_thread_written_on_another_revision_says_so() {
     // Every canned thread is on v4; this copy was synced from v6.

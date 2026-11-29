@@ -15,7 +15,10 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 /// Version 13 stores the document's link to its project on LEFA: which
 /// server and project, and the revision and content last synced. Absent when
 /// the document is not linked, so an unlinked project writes what 12 wrote
-/// (under the new number), and an older file loads unlinked.
+/// (under the new number), and an older file loads unlinked. The link's
+/// account (`user_id`, `user_handle`) came later inside the same record,
+/// optional and with no new number: a link without it loads as nobody's,
+/// and an older build reading one with it ignores the two fields.
 /// Version 12 stores the weights a builder set for part definitions, in grams
 /// by designation. Absent when there are none, so a model without any writes
 /// what 11 wrote, and an older file loads with every part at its catalog
@@ -1887,6 +1890,24 @@ mod tests {
         assert_eq!(back.lefa, Some(link.clone()));
         // And it writes the same bytes again.
         assert_eq!(linked(&back.model, back.lefa.as_ref()), json);
+    }
+
+    #[test]
+    fn a_link_records_its_account_and_one_from_before_loads_without() {
+        // Version 13 as first written: a link with no account in it.
+        let old = LefaLink { base_revision: Some(3), ..LefaLink::new("http://localhost:3000", "p") };
+        let json = linked(&model(), Some(&old));
+        assert!(!json.contains("user_id"), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa.as_ref().and_then(|l| l.user_id.clone()), None);
+        // Linked now: the account goes with it, in the same version — an
+        // older Litor reading it ignores the two fields, and loses nothing
+        // it knew how to use.
+        let now = old.owned_by("u-17", "mira");
+        let json = linked(&model(), Some(&now));
+        assert!(json.contains("\"schema_version\": 13") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa, Some(now));
     }
 
     #[test]

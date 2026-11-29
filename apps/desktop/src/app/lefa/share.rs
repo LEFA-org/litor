@@ -235,6 +235,19 @@ impl LitorApp {
         if next > 0 { tf("Revision {n}", &[("n", &next)]) } else { t("This Mac").to_owned() }
     }
 
+    /// The document is another account's link: say whose, and send nothing.
+    /// True when it was refused.
+    pub(crate) fn share_refuse_other_account(&mut self) -> bool {
+        let Some(handle) = self.lefa_other_account() else { return false };
+        self.status = format!("{}. {}", super::other_account_words(&handle), super::other_account_hint(&handle));
+        true
+    }
+
+    /// The account signed in, as a link records it.
+    fn share_me(&self) -> Option<(String, String)> {
+        self.lefa.me().map(|m| (m.user.id.clone(), m.user.handle.clone()))
+    }
+
     /// A save made by Share itself: no sync after save from it.
     fn share_save(&mut self) {
         self.lefa.share.own_save = true;
@@ -314,7 +327,16 @@ impl LitorApp {
                 self.lefa.activity = None;
                 self.lefa.note_latest(&project, number);
                 let (hash, at) = (taken.hash.clone(), taken.at);
-                self.share_update_link(&path, &project, |l| sync::after_sync(l, number, hash.clone(), at));
+                // A link from before accounts were recorded is claimed by
+                // the first account LEFA lets sync it: the project is its.
+                let me = self.share_me();
+                self.share_update_link(&path, &project, |l| {
+                    let synced = sync::after_sync(l, number, hash.clone(), at);
+                    match &me {
+                        Some((id, handle)) if synced.user_id.is_none() => synced.owned_by(id, handle),
+                        _ => synced,
+                    }
+                });
                 self.lefa.notice(tf("Synced as v{n} · only you can see it.", &[("n", &number)]));
                 self.lefa.share.revisions.at = 0;
                 if let Some(Then::Publish(mut plan)) = self.lefa.share.then.take() {
@@ -598,10 +620,10 @@ impl LitorApp {
                     self.lefa.share.create_attempt = attempt.map(|(a, _)| (a, true));
                     self.share_link_error(tf(
                         "LEFA did not answer, so it may have made the project — {e}. Link project again looks on LEFA first and does not make it twice.",
-                        &[("e", &e.message())],
+                        &[("e", &crate::app::reasons::lefa(&e))],
                     ));
                 } else {
-                    self.share_link_error(tf("LEFA could not make the project — {e}", &[("e", &e.message())]));
+                    self.share_link_error(tf("LEFA could not make the project — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
                 }
             }
         }
@@ -612,6 +634,9 @@ impl LitorApp {
     /// so the sync goes up on top of it.
     fn share_link_to(&mut self, project: Project) {
         let mut link = LefaLink::new(self.lefa.server_url(), &project.id);
+        if let Some((id, handle)) = self.share_me() {
+            link = link.owned_by(id, handle);
+        }
         link.base_revision = project.latest_revision.as_ref().map(|r| r.number);
         if let Some(n) = link.base_revision {
             self.lefa.note_latest(&project.id, n);
@@ -645,6 +670,9 @@ impl LitorApp {
         };
         if super::tokens_differ(&link.server, self.lefa.server_url()) {
             self.status = tf("This model is linked to a project on {server}. Connect to that LEFA to sync it.", &[("server", &link.server)]);
+            return;
+        }
+        if self.share_refuse_other_account() {
             return;
         }
         if let Some(failed) = self.lefa.share.failed.take()
@@ -1011,7 +1039,7 @@ impl LitorApp {
             }
             Err(e) => {
                 self.lefa.note_error(&e);
-                self.share_conflict_error(tf("That did not work — {e}", &[("e", &e.message())]));
+                self.share_conflict_error(tf("That did not work — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
             }
         }
     }
@@ -1031,6 +1059,9 @@ impl LitorApp {
             self.lefa.request(LefaAction::Link { project: None });
             return;
         };
+        if self.share_refuse_other_account() {
+            return;
+        }
         self.share_refresh_revisions(false);
         let state = self.lefa_link_state();
         let pick = match (preset, link.base_revision) {
@@ -1217,7 +1248,7 @@ impl LitorApp {
             }
             PublishEnd::Failed(e) => {
                 self.lefa.note_error(&e);
-                let words = tf("Not published — {e}", &[("e", &e.message())]);
+                let words = tf("Not published — {e}", &[("e", &crate::app::reasons::lefa(&e))]);
                 if let Some(Dialog::Publish { error, .. }) = &mut self.lefa.share.dialog {
                     *error = Some(words);
                 } else {
@@ -1282,9 +1313,10 @@ impl LitorApp {
         };
         let name = self.share_name();
         let project = self.share_project().map_or_else(|| name.clone(), |p| p.title);
-        let owner = match self.lefa.me() {
-            Some(me) => tf("by @{handle} on LEFA", &[("handle", &me.user.handle)]),
-            None => t("on LEFA").to_owned(),
+        let owner = match (self.lefa_other_account(), self.lefa.me()) {
+            (Some(handle), _) => super::other_account_words(&handle),
+            (None, Some(me)) => tf("by @{handle} on LEFA", &[("handle", &me.user.handle)]),
+            (None, None) => t("on LEFA").to_owned(),
         };
         let state = self.lefa_link_state();
         let synced_when = link.base_revision.map(|n| match link.last_synced_at {
@@ -1368,7 +1400,7 @@ impl LitorApp {
     /// in hand (or `now`, whatever its age).
     fn share_refresh_revisions(&mut self, force: bool) {
         let Some(link) = &self.lefa_link else { return };
-        if !self.lefa.is_connected() {
+        if !self.lefa.is_connected() || self.lefa_other_account().is_some() {
             return;
         }
         let id = link.project_id.clone();
@@ -1404,7 +1436,7 @@ impl LitorApp {
             }
             Err(e) => {
                 self.lefa.note_error(&e);
-                self.lefa.share.revisions.error = Some(tf("LEFA's revisions could not be listed — {e}", &[("e", &e.message())]));
+                self.lefa.share.revisions.error = Some(tf("LEFA's revisions could not be listed — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
             }
         }
     }
@@ -1418,25 +1450,7 @@ impl LitorApp {
         let revisions = &self.lefa.share.revisions;
         let fresh = revisions.project == link.project_id;
         let rows_in = if fresh { revisions.rows.clone().unwrap_or_default() } else { Vec::new() };
-        let at = now();
-        let offset = crate::app::import_flow::utc_offset();
-        let mut rows: Vec<RemoteRow> = rows_in
-            .iter()
-            .map(|r| RemoteRow {
-                number: r.number,
-                label: r.label.clone(),
-                badge: if r.status == litor_lefa::RevisionStatus::Failed {
-                    Badge::Failed
-                } else if r.status.is_pending() {
-                    Badge::Uploading
-                } else if r.is_current && published {
-                    Badge::Published
-                } else {
-                    Badge::Synced
-                },
-                when: super::remote::iso_seconds(&r.created_at).map(|s| crate::ui::history::when(at, s, offset)).unwrap_or_default(),
-            })
-            .collect();
+        let mut rows = history_rows(&rows_in, published, now(), crate::app::import_flow::utc_offset());
         // The upload on its way, before LEFA lists it.
         if let Some((run, _)) = &self.lefa.share.sync
             && run.plan.project_id == link.project_id
@@ -1469,12 +1483,19 @@ impl LitorApp {
             .collect();
         let newest = self.build_log.iter().map(|r| r.revision).max();
         let offer_sync = newest.filter(|n| local.iter().any(|(r, b)| r == n && *b == Badge::LocalOnly)).filter(|_| self.lefa.share.sync.is_none());
+        // Another account's project: its revisions are not this account's
+        // to list, and the reason is said instead of a 404.
+        let other = self.lefa_other_account();
+        let error = match &other {
+            Some(handle) => Some(format!("{}. {}", super::other_account_words(handle), super::other_account_hint(handle))),
+            None => self.lefa.share.revisions.error.clone(),
+        };
         Some(LefaHistory {
             source: self.lefa.share.history.source,
-            rows,
+            rows: if other.is_some() { Vec::new() } else { rows },
             selected: self.lefa.share.history.selected,
             loading: self.lefa.share.revisions.job.is_some(),
-            error: self.lefa.share.revisions.error.clone(),
+            error,
             local,
             offer_sync,
             base: link.base_revision,
@@ -1489,16 +1510,13 @@ impl LitorApp {
     /// **The History drawer's hook:** something on a LEFA row was pressed.
     pub(crate) fn lefa_history_action(&mut self, action: RemoteAction) {
         let Some(link) = self.lefa_link.clone() else { return };
-        match action {
-            RemoteAction::Select(n) => {
-                let open = &mut self.lefa.share.history.selected;
-                *open = if *open == Some(n) { None } else { Some(n) };
-            }
-            RemoteAction::Compare(_) => self.lefa_open_web(&format!("/studio/projects/{}/versions", link.project_id)),
-            RemoteAction::Restore(n) => self.share_restore(n, link),
-            RemoteAction::MakePublic(n) => self.share_open_publish(Some(n)),
-            RemoteAction::Sync => self.lefa.request(LefaAction::Sync),
-            RemoteAction::Refresh => self.share_refresh_revisions(true),
+        match history_step(action, &link, self.lefa.share.history.selected) {
+            HistoryStep::Open(open) => self.lefa.share.history.selected = open,
+            HistoryStep::Web(path) => self.lefa_open_web(&path),
+            HistoryStep::Restore(n) => self.share_restore(n, link),
+            HistoryStep::Publish(n) => self.share_open_publish(Some(n)),
+            HistoryStep::Sync => self.lefa.request(LefaAction::Sync),
+            HistoryStep::Refresh => self.share_refresh_revisions(true),
         }
     }
 
@@ -1534,7 +1552,7 @@ impl LitorApp {
             }
             Err(e) => {
                 self.lefa.note_error(&e);
-                self.status = tf("Could not restore v{n} — {e}", &[("n", &n), ("e", &e.message())]);
+                self.status = tf("Could not restore v{n} — {e}", &[("n", &n), ("e", &crate::app::reasons::lefa(&e))]);
             }
         }
     }
@@ -1673,6 +1691,61 @@ impl LitorApp {
     }
 }
 
+/// LEFA's revisions as History lists them, newest first, each with where it
+/// stands. **Published** is the revision others see, and only that one: the
+/// current revision of a project that is published. The newest revision is
+/// not it unless it was made current — a sync never is — and a private
+/// project's current revision is only Synced · private.
+pub fn history_rows(revisions: &[Revision], published: bool, now: u64, utc_offset: i64) -> Vec<RemoteRow> {
+    let mut rows: Vec<RemoteRow> = revisions
+        .iter()
+        .map(|r| RemoteRow {
+            number: r.number,
+            label: r.label.clone(),
+            badge: if r.status == litor_lefa::RevisionStatus::Failed {
+                Badge::Failed
+            } else if r.status.is_pending() {
+                Badge::Uploading
+            } else if r.is_current && published {
+                Badge::Published
+            } else {
+                Badge::Synced
+            },
+            when: super::remote::iso_seconds(&r.created_at).map(|s| crate::ui::history::when(now, s, utc_offset)).unwrap_or_default(),
+        })
+        .collect();
+    rows.sort_by(|a, b| b.number.cmp(&a.number));
+    rows
+}
+
+/// What a press on a LEFA row of History comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryStep {
+    /// The row now open, if any.
+    Open(Option<u32>),
+    /// A LEFA page in the browser.
+    Web(String),
+    /// Download revision `n` and open it beside the model.
+    Restore(u32),
+    /// The Publish dialog, preset to revision `n`.
+    Publish(u32),
+    Sync,
+    Refresh,
+}
+
+/// The step for `action` on `link`'s project, with `open` the row open now.
+pub fn history_step(action: RemoteAction, link: &LefaLink, open: Option<u32>) -> HistoryStep {
+    match action {
+        RemoteAction::Select(n) => HistoryStep::Open(if open == Some(n) { None } else { Some(n) }),
+        // LEFA compares versions on the web; Litor does not rebuild one here.
+        RemoteAction::Compare(_) => HistoryStep::Web(format!("/studio/projects/{}/versions", link.project_id)),
+        RemoteAction::Restore(n) => HistoryStep::Restore(n),
+        RemoteAction::MakePublic(n) => HistoryStep::Publish(n),
+        RemoteAction::Sync => HistoryStep::Sync,
+        RemoteAction::Refresh => HistoryStep::Refresh,
+    }
+}
+
 /// LEFA's half of History, owned, for one frame's drawing.
 pub struct LefaHistory {
     pub source: Source,
@@ -1789,6 +1862,72 @@ mod tests {
         let form = requests[0].form();
         assert_eq!(field(&form, "current").unwrap().text(), "false");
         assert_eq!(field(&form, "label").unwrap().text(), "Autosync");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn revision(number: u32, status: &str, current: bool, label: &str) -> Revision {
+        serde_json::from_value(json!({
+            "id": format!("r{number}"), "number": number, "label": label, "status": status, "isCurrent": current,
+            "createdAt": format!("2026-11-2{number}T03:00:00.000Z")
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn history_never_calls_the_latest_revision_published_unless_it_is_current() {
+        // Newest first as LEFA lists them, but out of order to show the sort.
+        let revisions = vec![
+            revision(4, "ready", true, "Ready for v4"),
+            revision(6, "ready", false, "Wings rebuilt"),
+            revision(5, "converting", false, ""),
+            revision(3, "failed", false, "Bad upload"),
+        ];
+        let at = super::super::remote::iso_seconds("2026-11-29T05:00:00Z").unwrap();
+        let rows = history_rows(&revisions, true, at, 0);
+        let badges: Vec<(u32, Badge)> = rows.iter().map(|r| (r.number, r.badge)).collect();
+        assert_eq!(badges, vec![(6, Badge::Synced), (5, Badge::Uploading), (4, Badge::Published), (3, Badge::Failed)]);
+        assert_eq!(rows.iter().filter(|r| r.badge == Badge::Published).count(), 1, "one revision is what others see");
+        assert_eq!(rows[0].label, "Wings rebuilt");
+        assert!(!rows[0].when.is_empty());
+        // A private project shows nobody anything: its current is private.
+        let private = history_rows(&revisions, false, at, 0);
+        assert!(private.iter().all(|r| r.badge != Badge::Published), "{private:?}");
+        assert_eq!(private[2].badge, Badge::Synced);
+        // A project never published has no current at all.
+        let never = vec![revision(2, "ready", false, ""), revision(1, "ready", false, "")];
+        assert!(history_rows(&never, true, at, 0).iter().all(|r| r.badge == Badge::Synced));
+    }
+
+    #[test]
+    fn history_actions_compare_on_lefa_restore_beside_and_publish_preset() {
+        let l = link(Some(5), None, SyncPolicy::Manual);
+        assert_eq!(history_step(RemoteAction::Select(6), &l, None), HistoryStep::Open(Some(6)));
+        assert_eq!(history_step(RemoteAction::Select(6), &l, Some(6)), HistoryStep::Open(None), "pressed again, it closes");
+        assert_eq!(history_step(RemoteAction::Select(4), &l, Some(6)), HistoryStep::Open(Some(4)));
+        assert_eq!(history_step(RemoteAction::Compare(6), &l, Some(6)), HistoryStep::Web("/studio/projects/p/versions".into()));
+        assert_eq!(history_step(RemoteAction::Restore(4), &l, Some(4)), HistoryStep::Restore(4));
+        assert_eq!(history_step(RemoteAction::MakePublic(6), &l, Some(6)), HistoryStep::Publish(6));
+        assert_eq!(history_step(RemoteAction::Sync, &l, None), HistoryStep::Sync);
+        assert_eq!(history_step(RemoteAction::Refresh, &l, None), HistoryStep::Refresh);
+    }
+
+    #[test]
+    fn restore_here_downloads_beside_the_model_and_publishes_nothing() {
+        let mock = Mock::start(|r| {
+            assert_eq!(r.method, "GET", "restoring never writes to LEFA");
+            Reply::bytes(200, "application/octet-stream", br#"{"schema_version":13,"name":"Gao Icarus","parts":[]}"#.to_vec())
+                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+        });
+        let dir = std::env::temp_dir().join(format!("litor-restore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc = dir.join("Gao Icarus.litor");
+        std::fs::write(&doc, "{}").unwrap();
+        let l = link(Some(6), Some("h"), SyncPolicy::Manual);
+        let HistoryStep::Restore(n) = history_step(RemoteAction::Restore(4), &l, Some(4)) else { panic!() };
+        let copy = sync::keep_both(&mock.client(Some("lefa_t")), &l.project_id, n, &doc).unwrap();
+        assert_eq!(copy, dir.join("Gao Icarus (LEFA v4).litor"));
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "{}", "the model here is not written over");
+        assert!(mock.only().target.ends_with("/projects/p/revisions/4/source"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

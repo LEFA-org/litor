@@ -558,7 +558,7 @@ fn a_server_that_is_not_there_is_offline() {
     let port = common::closed_port();
     let e = litor_lefa::Client::new(format!("http://127.0.0.1:{port}"), None).me().unwrap_err();
     assert!(e.is_offline(), "{e:?}");
-    let e = litor_lefa::Client::new("http://no-such-host.invalid", None).me().unwrap_err();
+    let e = litor_lefa::Client::new("https://no-such-host.invalid", None).me().unwrap_err();
     assert!(e.is_offline(), "{e:?}");
 }
 
@@ -576,4 +576,69 @@ fn a_job_carries_an_error_to_the_ui() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     assert!(result.unwrap_err().is_unauthorized());
+}
+
+// ---------------------------------------------------------------------------
+// the token goes nowhere else
+// ---------------------------------------------------------------------------
+
+/// A LEFA that answers every request by sending it to `to`, with `status`.
+fn redirecting(status: u16, to: &str) -> Mock {
+    let to = to.to_owned();
+    Mock::start(move |r| Reply::empty(status).with_header("Location", &format!("{to}{}", r.target)))
+}
+
+#[test]
+fn a_redirect_to_another_origin_never_carries_the_token() {
+    for status in [301, 302, 303, 307, 308] {
+        // Another origin: the same host on another port.
+        let elsewhere = Mock::start(|_| Reply::error(401, "Missing or invalid token."));
+        let lefa = redirecting(status, &elsewhere.base);
+        let e = lefa.client(Some(TOKEN)).me().unwrap_err();
+        let asked = lefa.only();
+        assert_eq!(asked.bearer(), Some(TOKEN), "{status}: LEFA itself is sent the token");
+        let followed = elsewhere.requests();
+        assert_eq!(followed.len(), 1, "{status}: the redirect was followed");
+        assert!(followed[0].target.ends_with("/api/litor/v1/me"));
+        assert_eq!(followed[0].header("authorization"), None, "{status}: no Authorization to another origin");
+        assert!(followed.iter().all(|r| r.headers.iter().all(|(_, v)| !v.contains(TOKEN))), "{status}: not under any name");
+        // So it reads as not signed in there, and nothing more.
+        assert!(e.is_unauthorized(), "{status}: {e:?}");
+    }
+}
+
+#[test]
+fn a_write_that_is_redirected_does_not_carry_the_token_either() {
+    let elsewhere = Mock::start(|_| Reply::error(401, "Missing or invalid token."));
+    let lefa = redirecting(307, &elsewhere.base);
+    let _ = lefa.client(Some(TOKEN)).create_project("Car");
+    let _ = lefa.client(Some(TOKEN)).upload_revision(P, b"{}", "car.litor", None, false, Some(3), false);
+    assert!(elsewhere.requests().iter().all(|r| r.header("authorization").is_none()), "{:#?}", elsewhere.requests());
+}
+
+#[test]
+fn a_redirect_home_does_not_get_the_token_back_either() {
+    // `RedirectAuthHeaders::Never`: not even to the same origin. LEFA's API
+    // never redirects, so this costs nothing, and it is one rule to check.
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = calls.clone();
+    let lefa = Mock::start(move |r| {
+        if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            Reply::empty(302).with_header("Location", &format!("{}2", r.target))
+        } else {
+            Reply::error(401, "Missing or invalid token.")
+        }
+    });
+    let _ = lefa.client(Some(TOKEN)).me();
+    let all = lefa.requests();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].bearer(), Some(TOKEN));
+    assert_eq!(all[1].header("authorization"), None);
+}
+
+#[test]
+fn an_insecure_server_is_refused_before_anything_is_sent() {
+    let e = litor_lefa::Client::new("http://lefa.example", Some(TOKEN.into())).projects().unwrap_err();
+    assert_eq!(e, LefaError::Insecure { server: "http://lefa.example".into() });
+    assert!(is_secure_server("http://localhost:3000") && !is_secure_server("http://lefa.example"));
 }

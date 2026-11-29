@@ -108,7 +108,7 @@ impl Lefa {
                     self.remote.error = None;
                 }
                 Err(e) => {
-                    self.remote.error = Some(e.message().to_owned());
+                    self.remote.error = Some(crate::app::reasons::lefa(&e));
                     self.note_error(&e);
                 }
             }
@@ -142,7 +142,7 @@ impl Lefa {
                     open.error = Some(match &e {
                         LefaError::Offline { .. } => t("Can't reach LEFA. Try again.").to_owned(),
                         LefaError::NotFound { .. } => t("LEFA has no file for this revision.").to_owned(),
-                        other => other.message().to_owned(),
+                        other => crate::app::reasons::lefa(other),
                     });
                     self.note_error(&e);
                 }
@@ -235,13 +235,16 @@ pub struct OpenDocument<'a> {
     pub state: LinkState,
 }
 
-/// The rows, from the server's list, the index and the open document.
-/// `exists` says whether a file is on the disk (a test hands in its own).
+/// The rows, from the server's list, the index and the open document, for
+/// the account `user` (its id, when known). `exists` says whether a file is
+/// on the disk (a test hands in its own).
+#[allow(clippy::too_many_arguments)]
 pub fn rows(
     projects: &[Project],
     missing: &HashSet<String>,
     index: &LinkIndex,
     server: &str,
+    user: Option<&str>,
     open: Option<OpenDocument<'_>>,
     now: u64,
     exists: &dyn Fn(&str) -> bool,
@@ -266,12 +269,13 @@ pub fn rows(
         })) else {
             continue;
         };
-        out.push(RemoteRow {
-            project,
-            status: RemoteStatus::Unavailable,
-            detail: t("removed from LEFA, or no longer yours").to_owned(),
-            local: Some(entry.path.clone()),
-        });
+        // Another account's link is not a project gone: it was never this
+        // account's to list.
+        let detail = match user {
+            Some(user) if entry.is_other_account(user) => super::other_account_words(entry.user_handle.as_deref().unwrap_or("")),
+            _ => t("removed from LEFA, or no longer yours").to_owned(),
+        };
+        out.push(RemoteRow { project, status: RemoteStatus::Unavailable, detail, local: Some(entry.path.clone()) });
     }
     out
 }
@@ -333,6 +337,7 @@ fn row(p: &Project, entry: Option<&Entry>, open: Option<OpenDocument<'_>>, missi
                 None => t("LEFA and this Mac both changed").to_owned(),
             },
         ),
+        LinkState::OtherAccount => make(RemoteStatus::Unavailable, t("linked by another account").to_owned()),
     }
 }
 
@@ -533,9 +538,9 @@ impl LitorApp {
                 free_path(&dir, &stem, &ext)
             };
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+                std::fs::create_dir_all(dir).map_err(|e| LefaError::Local { message: crate::app::reasons::io(&e) })?;
             }
-            crate::storage::write_atomic(&path, &bytes).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+            crate::storage::write_atomic(&path, &bytes).map_err(|e| LefaError::Local { message: crate::app::reasons::io(&e) })?;
             Ok(Downloaded { path, bytes: bytes.len() as u64 })
         }));
     }
@@ -602,7 +607,27 @@ mod tests {
             last_synced_hash: Some("h1".into()),
             last_synced_at: None,
             saved_hash: Some(saved.into()),
+            user_id: None,
+            user_handle: None,
         }
+    }
+
+    #[test]
+    fn a_copy_linked_by_another_account_says_whose_it_is() {
+        let mut index = LinkIndex::default();
+        index.insert(Entry { user_id: Some("u-ana".into()), user_handle: Some("ana".into()), ..entry("anas", 3, "h1") });
+        index.insert(entry("gone", 1, "h1"));
+        let rows = rows(&[], &HashSet::new(), &index, "http://lefa", Some("u-mira"), None, now(), &|_| true);
+        let detail: Vec<(&str, &str)> = rows.iter().map(|r| (r.project.id.as_str(), r.detail.as_str())).collect();
+        assert_eq!(detail, vec![("anas", "Linked by another account — @ana"), ("gone", "removed from LEFA, or no longer yours")]);
+        assert!(rows.iter().all(|r| r.status == RemoteStatus::Unavailable), "neither is offered to sync");
+        // Signed in as the account that linked it: the old words.
+        let rows = rows_for(&index, Some("u-ana"));
+        assert_eq!(rows[0].detail, "removed from LEFA, or no longer yours");
+    }
+
+    fn rows_for(index: &LinkIndex, user: Option<&str>) -> Vec<RemoteRow> {
+        rows(&[], &HashSet::new(), index, "http://lefa", user, None, now(), &|_| true)
     }
 
 
@@ -627,7 +652,7 @@ mod tests {
         index.insert(entry("behind", 2, "h1"));
         index.insert(entry("both", 5, "h2"));
         index.insert(entry("gone", 1, "h1"));
-        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", None, now(), &|_| true);
+        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", None, None, now(), &|_| true);
         let status: Vec<(&str, RemoteStatus)> = rows.iter().map(|r| (r.project.id.as_str(), r.status)).collect();
         assert_eq!(
             status,
@@ -654,7 +679,7 @@ mod tests {
         let projects = vec![project("synced", Some(5), true)];
         let mut index = LinkIndex::default();
         index.insert(entry("synced", 5, "h1"));
-        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", None, now(), &|_| false);
+        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", None, None, now(), &|_| false);
         assert_eq!(rows[0].status, RemoteStatus::OnlineOnly);
         assert_eq!(rows.len(), 1);
     }
@@ -665,7 +690,7 @@ mod tests {
         let mut index = LinkIndex::default();
         index.insert(entry("synced", 5, "h1"));
         let open = OpenDocument { project_id: "synced", state: LinkState::LocalChanges };
-        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", Some(open), now(), &|_| true);
+        let rows = rows(&projects, &HashSet::new(), &index, "http://lefa", None, Some(open), now(), &|_| true);
         assert_eq!(rows[0].status, RemoteStatus::LocalChanges);
     }
 

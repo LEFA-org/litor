@@ -4,6 +4,7 @@
 use egui::{Key, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use litor_desktop::app::keymap;
 use litor_desktop::settings::Settings;
 use litor_desktop::ui::command_palette::{self, Entry, Kind, Reply};
 use litor_desktop::ui::settings::{self, Action, Cell, Diagnostics, Section, View, Window};
@@ -116,16 +117,108 @@ fn every_page_draws() {
 }
 
 #[test]
-fn input_lists_every_command_key_read_only() {
+fn input_lists_every_command_and_its_key() {
     let harness = prefs(Section::Input, mac_rows());
     for label in ["Command palette", "Cmd+K", "Save", "Cmd+S", "Undo", "Cmd+Z", "Global"] {
         assert!(has(&harness, label), "{label} is missing");
     }
     // The shipped table fights over nothing.
     assert!(!has(&harness, "1 shortcut conflict"));
-    // Read-only: no pencil, and the reset says why it cannot.
-    assert!(!has(&harness, "Edit shortcut"));
-    assert!(harness.get_by_label("Reset all to defaults").accesskit_node().is_disabled());
+    // Every key is a button that records a new one; a command with none
+    // can be given one.
+    assert!(has(&harness, "Change the key for Command palette"));
+    assert!(has(&harness, "Change the key for Isolate selection"));
+    assert!(has(&harness, "Add key"));
+    // Nothing changed, so there is nothing to reset.
+    assert!(harness.get_by_label("Reset all shortcuts").accesskit_node().is_disabled());
+    assert!(!has(&harness, "Reset the key for Command palette") || {
+        // Drawn invisible, keeping its place: not a control anyone can reach.
+        harness.query_all_by_label("Reset the key for Command palette").all(|n| n.accesskit_node().is_hidden())
+    });
+}
+
+/// Preferences as the app draws it: the builder's keys installed and the
+/// table read again every frame.
+fn live_prefs() -> Harness<'static, Prefs> {
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
+    let state = Prefs {
+        window: Window { open: true, section: Section::Input, ..Window::default() },
+        settings: Settings::default(),
+        view: View::default(),
+        actions: Vec::new(),
+    };
+    let mut harness = Harness::<Prefs>::builder()
+        .with_size(egui::vec2(1440.0, 900.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, state: &mut Prefs| {
+                settings::capture(ui.ctx(), &mut state.window, &mut state.settings);
+                keymap::install(&state.settings.shortcuts);
+                state.view.shortcuts = shortcuts::rows();
+                let actions = settings::show(ui.ctx(), &mut state.window, &mut state.settings, &state.view);
+                state.actions.extend(actions);
+            },
+            state,
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn a_key_is_recorded_a_taken_one_is_asked_about_and_both_reset() {
+    let mut harness = live_prefs();
+    harness.state_mut().window.query = "frame model".into();
+    harness.run();
+
+    // Click the key, press a new one: it is Frame model's.
+    harness.get_by_label("Change the key for Frame model").click();
+    harness.run();
+    assert!(has(&harness, "Press a key…"));
+    assert!(harness.state().window.keys.is_recording());
+    harness.key_press(Key::J);
+    harness.run();
+    assert!(!harness.state().window.keys.is_recording());
+    assert_eq!(harness.state().settings.shortcuts.get("frame_model").map(String::as_str), Some("J"));
+    assert!(has(&harness, "J"));
+    assert!(has(&harness, "Reset the key for Frame model"));
+    assert!(!harness.get_by_label("Reset all shortcuts").accesskit_node().is_disabled());
+
+    // A key the system keeps is refused, and the row keeps listening.
+    harness.get_by_label("Change the key for Frame model").click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND, Key::Q);
+    harness.run();
+    assert!(has(&harness, "Cmd+Q belongs to macOS, so no command can have it. Press another key, or Esc to stop."));
+    assert!(harness.state().window.keys.is_recording());
+    // Esc stops, and does not close the window.
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(!harness.state().window.keys.is_recording());
+    assert!(harness.state().window.open, "Esc went to the recorder");
+
+    // H is Hide selection's: the row says so and waits.
+    harness.get_by_label("Change the key for Frame model").click();
+    harness.run();
+    harness.key_press(Key::H);
+    harness.run();
+    assert!(has(&harness, "H already runs Hide selection. Replace takes it from there."));
+    assert_eq!(harness.state().settings.shortcuts.get("frame_model").map(String::as_str), Some("J"), "nothing changed yet");
+    harness.get_by_label("Replace").click();
+    harness.run();
+    assert_eq!(harness.state().settings.shortcuts.get("frame_model").map(String::as_str), Some("H"));
+    assert_eq!(harness.state().settings.shortcuts.get("hide").map(String::as_str), Some("none"), "Hide gave it up");
+
+    // Reset one: Frame model goes back to F.
+    harness.get_by_label("Reset the key for Frame model").click();
+    harness.run();
+    assert_eq!(harness.state().settings.shortcuts.get("frame_model"), None);
+    assert!(has(&harness, "F"));
+
+    // Reset all: Hide has H again.
+    harness.get_by_label("Reset all shortcuts").click();
+    harness.run();
+    assert!(harness.state().settings.shortcuts.is_empty());
+    keymap::install(&Default::default());
 }
 
 #[test]

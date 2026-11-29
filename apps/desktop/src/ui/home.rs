@@ -16,6 +16,7 @@
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
 use ultima_egui::icons as lucide;
 
+use crate::app::command::Command;
 use crate::i18n::{t, tf};
 use crate::storage::{Reach, RecentFile, Touch};
 use crate::theme;
@@ -209,7 +210,7 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
         ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::INK_MUTED));
     });
     ui_account.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if crate::icon::button(ui, crate::icon::Icon::Gear, t("Preferences · Cmd+,"), false).clicked() {
+        if crate::icon::button(ui, crate::icon::Icon::Gear, &Command::Preferences.with_key(t("Preferences")), false).clicked() {
             *action = Some(Action::Preferences);
         }
     });
@@ -316,18 +317,18 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
         ui.spacing_mut().item_spacing.x = GAP;
         let each = (width - GAP * 2.0) / 3.0;
         let cards = [
-            (lucide::PLUS, t("New project"), t("Empty model in BUILD"), "Cmd+N", Action::New),
-            (lucide::FOLDER_OPEN, t("Open project"), t("A .litor file on this Mac"), "Cmd+O", Action::Open),
+            (lucide::PLUS, t("New project"), t("Empty model in BUILD"), Command::NewDocument.shortcut_label(), Action::New),
+            (lucide::FOLDER_OPEN, t("Open project"), t("A .litor file on this Mac"), Command::Open.shortcut_label(), Action::Open),
             (
                 lucide::FILE_INPUT,
                 t("Import model"),
                 t(".io · .ldr · .mpd — the original stays untouched"),
-                "Cmd+I",
+                Command::Import.shortcut_label(),
                 Action::Import,
             ),
         ];
         for (icon, title, under, keys, what) in cards {
-            if action_card(ui, each, icon, title, under, keys).clicked() {
+            if action_card(ui, each, icon, title, under, &keys).clicked() {
                 *action = Some(what);
             }
         }
@@ -428,6 +429,10 @@ fn tile(ui: &Ui, rect: Rect, icon: char, ink: Color32) {
 
 /// A key hint in a box: `Cmd+N`.
 fn keys(ui: &Ui, right_top: egui::Pos2, text: &str) {
+    // A command whose key was taken away in Preferences shows none.
+    if text.is_empty() {
+        return;
+    }
     let text = &*crate::i18n::native(text);
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
@@ -460,7 +465,7 @@ fn line(ui: &Ui, text: &str, size: f32, weight: u16, colour: Color32, width: f32
 fn action_card(ui: &mut Ui, width: f32, icon: char, title: &str, under: &str, shortcut: &str) -> egui::Response {
     let shortcut = &*crate::i18n::native(shortcut);
     let (rect, response) = ui.allocate_exact_size(vec2(width, ACTION_HEIGHT), Sense::click());
-    let name = format!("{title} · {shortcut}");
+    let name = if shortcut.is_empty() { title.to_owned() } else { format!("{title} · {shortcut}") };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
     let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
     ui.painter().rect(rect, CARD_RADIUS, fill, Stroke::new(1.0, theme::HAIRLINE), StrokeKind::Inside);
@@ -932,16 +937,16 @@ fn keys_card(ui: &mut Ui) {
     card(ui, None, |ui| {
         heading(ui, t("Three keys to start"));
         for (what, key) in [
-            (t("Every shortcut, any time"), "F1"),
-            (t("Command palette"), "Cmd+K"),
-            (t("Frame the whole model"), "F"),
+            (t("Every shortcut, any time"), Command::KeyboardHelp.shortcut_label()),
+            (t("Command palette"), Command::Palette.shortcut_label()),
+            (t("Frame the whole model"), Command::FrameModel.shortcut_label()),
         ] {
             ui.horizontal(|ui| {
                 ui.set_min_height(theme::metric::ROW);
                 ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK_MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
-                    keys(ui, rect.right_top(), key);
+                    keys(ui, rect.right_top(), &key);
                 });
             });
         }

@@ -422,15 +422,18 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
     if state.actionable() {
         response.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    response.tip(t(match state {
-        SaveState::Synced => "Saved here and on LEFA",
-        SaveState::Local => "Everything is written to this machine · Cmd+S",
-        SaveState::Offline => "Saved here; LEFA could not be reached",
-        SaveState::Unsaved => "Changes since the last save · Cmd+S",
-        SaveState::Saving => "Writing the file",
-        SaveState::Failed => "The last save did not reach the disk · click to try again",
-        SaveState::NotSaved => "This model is not in a file yet · Cmd+S asks where",
-    }))
+    // The key is whatever Save answers to now, and none when it has none.
+    let save = Command::Save.shortcut_label();
+    response.tip(match state {
+        SaveState::Synced => t("Saved here and on LEFA").to_owned(),
+        SaveState::Local => Command::Save.with_key(t("Everything is written to this machine")),
+        SaveState::Offline => t("Saved here; LEFA could not be reached").to_owned(),
+        SaveState::Unsaved => Command::Save.with_key(t("Changes since the last save")),
+        SaveState::Saving => t("Writing the file").to_owned(),
+        SaveState::Failed => t("The last save did not reach the disk · click to try again").to_owned(),
+        SaveState::NotSaved if save.is_empty() => t("This model is not in a file yet").to_owned(),
+        SaveState::NotSaved => tf("This model is not in a file yet · {key} asks where", &[("key", &save)]),
+    })
 }
 
 /// A hairline standing up between two groups in a bar.
@@ -803,7 +806,7 @@ impl LitorApp {
             // Feedback and Settings sit at the bottom, away from the
             // workspaces: neither is a place to work.
             .footer(|ui| {
-                if crate::icon::button(ui, Icon::Gear, t("Settings · Cmd+,"), settings_open).clicked() {
+                if crate::icon::button(ui, Icon::Gear, &Command::Preferences.with_key(t("Settings")), settings_open).clicked() {
                     settings_open = !settings_open;
                 }
                 let _ = ui
@@ -1173,7 +1176,7 @@ impl LitorApp {
                     .leading_icon(lucide::HISTORY)
                     .size(ultima_egui::Size::Sm),
             )
-            .tip(t("Every revision, what changed since, compare and restore · Cmd+Y"));
+            .tip(Command::History.with_key(t("Every revision, what changed since, compare and restore")));
         if history.clicked() {
             self.open_history();
         }

@@ -56,6 +56,20 @@ impl LitorApp {
         self.run(command);
     }
 
+    /// Open Preferences on Input's shortcut table.
+    pub fn headless_preferences_input(&mut self) {
+        self.settings_window.open = true;
+        self.settings_window.section = crate::ui::settings::Section::Input;
+    }
+
+    /// Click `command`'s key in Input and press `key` with `modifiers`, as
+    /// the recorder hears it.
+    pub fn headless_record_key(&mut self, command: Command, key: egui::Key, modifiers: egui::Modifiers) {
+        let keys = &mut self.settings_window.keys;
+        keys.start(command);
+        keys.press(&mut self.settings.shortcuts, key, modifiers, crate::i18n::platform());
+    }
+
     /// Open the bottom panel of the current workspace on `which`.
     pub fn headless_bottom_tab(&mut self, which: BottomTab) {
         self.shell.show(self.tab, which);

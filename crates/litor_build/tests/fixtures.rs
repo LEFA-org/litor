@@ -1,0 +1,382 @@
+//! Real `.litor` files, one per schema that still loads, opened and saved
+//! the way the app does it.
+//!
+//! The round-trip tests in `project.rs` write a file and read it straight
+//! back, which proves this build agrees with itself. These files were
+//! written once and are kept as they are, so they prove the other thing: a
+//! file saved by an older Litor still opens, and saving it again loses
+//! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
+//! poses, the scene and its shots, the manual, the weights and the link.
+//!
+//! They are made from the procedural catalog, so no library is needed:
+//! `v13` is the procedural tower with one of everything a project holds
+//! (and one part no catalog has, which has to be carried), and each older
+//! one is the newer without what its version added. `v3-steps` is steps and
+//! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
+//! this file; `cargo test -p litor_build --test fixtures -- --ignored`
+//! writes them again, which is only ever right when adding a new one.
+
+use std::path::{Path, PathBuf};
+
+use litor_build::project::{self, Loaded};
+use litor_parts::Catalog;
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/projects")
+}
+
+fn read(name: &str) -> String {
+    std::fs::read_to_string(dir().join(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+}
+
+/// Open a project as the app does: designations looked up in the catalog.
+fn open(catalog: &Catalog, text: &str) -> Loaded {
+    project::from_json_full(text, |d| catalog.find(d), |p| catalog.size(p).extent()).expect("opens")
+}
+
+/// Save it as the app does: everything it held handed back.
+fn save(catalog: &Catalog, loaded: &Loaded) -> String {
+    project::to_json_carrying(
+        &loaded.model,
+        &loaded.name,
+        |p| catalog.designation(p).to_owned(),
+        &loaded.poses,
+        &loaded.edits,
+        loaded.scene.clone(),
+        &loaded.shots,
+        &loaded.instructions,
+        loaded.lefa.as_ref(),
+        &loaded.carried,
+    )
+}
+
+/// Everything a document holds, written out field by field in an order
+/// that does not depend on how the model stores its parts.
+fn document(catalog: &Catalog, loaded: &Loaded) -> String {
+    let m = &loaded.model;
+    let mut out = format!("name {}\n", loaded.name);
+    for step in m.steps() {
+        out.push_str(&format!("step {:?} {:?} {:?}\n", step.id, step.name, step.note));
+    }
+    for sub in m.submodels() {
+        out.push_str(&format!("submodel {:?} {:?} {:?}\n", sub.id, sub.name, sub.parent));
+    }
+    for group in m.groups() {
+        out.push_str(&format!("group {group:?}\n"));
+    }
+    let mut parts: Vec<String> = m
+        .iter()
+        .map(|i| {
+            format!(
+                "part {:?} {} {} {:?} {:?} {:?} hidden={} {:?}\n",
+                i.id,
+                catalog.designation(i.part),
+                i.color,
+                i.placement,
+                i.step,
+                i.submodel,
+                i.hidden,
+                i.slot
+            )
+        })
+        .collect();
+    parts.sort();
+    out.extend(parts);
+    let mut weights: Vec<String> =
+        m.weight_overrides().iter().map(|(p, g)| format!("weight {} {g}\n", catalog.designation(*p))).collect();
+    weights.sort();
+    out.extend(weights);
+    for pose in &loaded.poses.poses {
+        out.push_str(&format!("pose {pose:?}\n"));
+    }
+    out.push_str(&format!("rig cuts {:?} welds {:?} bonds {:?}\n", loaded.edits.cuts, loaded.edits.welds, loaded.edits.bonds));
+    out.push_str(&format!("rig root {:?} effectors {:?}\n", loaded.edits.root, loaded.edits.effectors));
+    let mut tuning: Vec<String> = loaded.edits.tuning.iter().map(|(k, t)| format!("tune {k:?} {t:?}\n")).collect();
+    tuning.sort();
+    out.extend(tuning);
+    out.push_str(&format!("connections {:?}\n", loaded.edits.connections));
+    out.push_str(&format!("scene {:?}\nshots {:?}\n", loaded.scene, loaded.shots));
+    out.push_str(&format!("manuals {:?}\n", loaded.instructions));
+    out.push_str(&format!("lefa {:?}\n", loaded.lefa));
+    out.push_str(&format!("carried {:?}\n", loaded.carried.markers()));
+    out
+}
+
+/// What every fixture has to survive: opened, saved and opened again it is
+/// the same document, and saving that writes the same bytes.
+fn survives(name: &str) -> (Catalog, Loaded) {
+    let catalog = Catalog::new();
+    let first = open(&catalog, &read(name));
+    let saved = save(&catalog, &first);
+    let second = open(&catalog, &saved);
+    assert_eq!(document(&catalog, &second), document(&catalog, &first), "{name}: open, save, open");
+    assert_eq!(save(&catalog, &second), saved, "{name}: a second save writes what the first did");
+    (catalog, first)
+}
+
+const FIXTURES: [&str; 6] = ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor"];
+
+#[test]
+fn every_fixture_is_there() {
+    for name in FIXTURES {
+        assert!(dir().join(name).is_file(), "{name}");
+    }
+}
+
+#[test]
+fn a_version_one_project_opens_where_it_was_built() {
+    let (catalog, loaded) = survives("v1.litor");
+    let m = &loaded.model;
+    assert_eq!(m.len(), 3);
+    assert_eq!(m.steps().len(), 1, "before steps, the model is one");
+    // Whole cells became LDU, and each corner the part's centre.
+    let mut origins: Vec<[i32; 3]> = m
+        .iter()
+        .map(|i| i.grid().expect("on the grid").0)
+        .map(|p| [p.x, p.y, p.z])
+        .collect();
+    origins.sort();
+    // The second brick was one cell up: a plate's height, in version 1's
+    // cells. The third was turned a quarter, about its own corner.
+    assert_eq!(origins, vec![[-20, 0, 20], [40, 0, 20], [40, 8, 20]]);
+    assert!(m.iter().all(|i| catalog.designation(i.part) == "3001"));
+}
+
+#[test]
+fn a_project_of_steps_alone_keeps_every_step_and_its_parts() {
+    let (_, loaded) = survives("v3-steps.litor");
+    let m = &loaded.model;
+    let names: Vec<&str> = m.steps().iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["Base", "Walls", "Nothing yet", "Roof"]);
+    let per_step: Vec<usize> = m.steps().iter().map(|s| m.parts_in_step(s.id).count()).collect();
+    assert_eq!(per_step, vec![2, 2, 0, 1], "an empty step is still a step");
+}
+
+#[test]
+fn a_version_ten_project_has_its_groups_and_no_manual() {
+    let (_, loaded) = survives("v10.litor");
+    assert_eq!(loaded.model.groups().len(), 2);
+    assert!(loaded.instructions.is_empty());
+    assert!(loaded.model.weight_overrides().is_empty());
+}
+
+#[test]
+fn a_version_eleven_project_has_its_manual() {
+    let (_, loaded) = survives("v11.litor");
+    assert_eq!(loaded.instructions.len(), 1);
+    assert_eq!(loaded.instructions[0].title, "Tower manual");
+    // Its steps are the model's, by id.
+    for page in &loaded.instructions[0].pages {
+        for step in page.steps() {
+            assert!(loaded.model.step(step).is_some(), "{step:?}");
+        }
+    }
+}
+
+#[test]
+fn a_version_twelve_project_has_its_weights() {
+    let (catalog, loaded) = survives("v12.litor");
+    let brick = catalog.find("3001").unwrap();
+    assert_eq!(loaded.model.weight_override(brick), Some(2.5));
+    assert!(loaded.lefa.is_none());
+}
+
+#[test]
+fn a_version_thirteen_project_keeps_everything_it_holds() {
+    let (catalog, loaded) = survives("v13.litor");
+    let m = &loaded.model;
+    assert_eq!(m.len(), 18, "the tower, every part");
+    assert_eq!(m.steps().len(), 10);
+    assert_eq!(m.submodels().len(), 2, "the model and the cap");
+    assert_eq!(m.groups().len(), 2);
+    assert_eq!(m.iter().filter(|i| i.hidden).count(), 1);
+    assert_eq!(loaded.poses.poses.len(), 1);
+    assert_eq!(loaded.edits.cuts.len(), 1);
+    assert_eq!(loaded.edits.effectors.len(), 1);
+    assert!(!loaded.edits.connections.is_empty(), "a locked connection");
+    assert_eq!(loaded.shots.len(), 1);
+    assert!(loaded.scene.is_some());
+    assert_eq!(loaded.instructions.len(), 1);
+    assert_eq!(loaded.lefa.as_ref().map(|l| l.project_id.as_str()), Some("8a3c7d2e-0000-4000-8000-000000000001"));
+    // The part this catalog does not have is carried, and saved again.
+    let carried = loaded.carried.markers();
+    assert_eq!(carried.len(), 1);
+    assert_eq!(carried[0].designation, "99999");
+    assert!(save(&catalog, &loaded).contains("\"99999\""));
+    // Stable ids: the file's, not new ones.
+    let mut ids: Vec<u64> = m.iter().map(|i| i.id.0).collect();
+    ids.sort_unstable();
+    assert_eq!(ids.first(), Some(&100), "the file numbers its parts from 100");
+}
+
+// ---------------------------------------------------------------------------
+// how they were made
+// ---------------------------------------------------------------------------
+
+/// The richest document: the procedural tower with one of everything a
+/// project can hold, as version 13 writes it.
+fn version_13(catalog: &Catalog) -> serde_json::Value {
+    use litor_build::rig::{Effector, NamedPose, PoseLibrary, RigEdits};
+    use litor_model::{PartInstanceId, SubmodelId};
+
+    let mut model = litor_build::demo::tower(catalog).model().clone();
+    let ids: Vec<PartInstanceId> = {
+        let mut ids: Vec<_> = model.iter().map(|i| i.id).collect();
+        ids.sort();
+        ids
+    };
+    let cap = model.add_submodel("Cap", None);
+    model.set_part_submodel(&ids[16..], cap);
+    model.create_group("Left wall", &ids[0..2]).unwrap();
+    model.create_group("Cap tiles", &ids[16..18]).unwrap();
+    model.get_mut(ids[5]).unwrap().hidden = true;
+    let first = model.steps()[0].id;
+    model.set_step_note(first, "Start square to the plate");
+    let mut poses = PoseLibrary::default();
+    poses.poses.push(NamedPose {
+        name: "Leaning".into(),
+        angles: vec![((ids[0], ids[1]), [0.0, 0.25, 0.0])],
+        note: "for the photo".into(),
+        created: 1_790_000_000,
+    });
+    let mut edits = RigEdits::default();
+    edits.cut(ids[14], ids[15], litor_parts::joints::Port::Turntable);
+    edits.effectors = vec![Effector { part: ids[17], label: "Top".into(), chain: 2, pinned: false }];
+    edits.connections.set_locked(ids[0], ids[2], true);
+    let manual = {
+        let mut doc = litor_build::instructions::create_from_steps(&model, litor_build::instructions::Template::TwoPerPage);
+        doc.title = "Tower manual".into();
+        doc
+    };
+    let link = litor_model::lefa::LefaLink {
+        base_revision: Some(3),
+        ..litor_model::lefa::LefaLink::new("http://localhost:3000", "8a3c7d2e-0000-4000-8000-000000000001")
+    };
+    let brick = catalog.find("3001").unwrap();
+    model.set_weight_override(brick, Some(2.5));
+    let _ = SubmodelId::ROOT;
+    let json = project::to_json_linked(
+        &model,
+        "Tower",
+        |p| catalog.designation(p).to_owned(),
+        &poses,
+        &edits,
+        Some(serde_json::json!({ "exposure_ev": 0.5 })),
+        &[serde_json::json!({ "name": "Front" })],
+        std::slice::from_ref(&manual),
+        Some(&link),
+    );
+    let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    // Ids as a file that has lived a while numbers them, and one part this
+    // catalog has never had, which a project must carry rather than drop.
+    let parts = value["parts"].as_array_mut().unwrap();
+    let mut unknown = parts[0].clone();
+    unknown["part"] = "99999".into();
+    unknown["id"] = 400.into();
+    unknown["x"] = 200.into();
+    parts.push(unknown);
+    renumber(&mut value, 100);
+    value
+}
+
+/// Move every part id up by `by`, everywhere one is named. (Through
+/// `get_mut` only: indexing a JSON object by a key it lacks adds the key.)
+fn renumber(value: &mut serde_json::Value, by: u64) {
+    use serde_json::Value;
+    fn shift(v: Option<&mut Value>, by: u64) {
+        if let Some(v) = v
+            && let Some(n) = v.as_u64()
+        {
+            *v = (n + by).into();
+        }
+    }
+    fn rows<'a>(v: &'a mut Value, key: &str) -> impl Iterator<Item = &'a mut Value> {
+        v.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten()
+    }
+    // The two leading numbers of each row are parts.
+    fn pairs<'a>(rows: impl Iterator<Item = &'a mut Value>, by: u64) {
+        for row in rows {
+            shift(row.get_mut(0), by);
+            shift(row.get_mut(1), by);
+        }
+    }
+    for part in rows(value, "parts") {
+        if part.get("part").and_then(Value::as_str) != Some("99999") {
+            shift(part.get_mut("id"), by);
+        }
+    }
+    shift(value.get_mut("next_part_id"), by + 400);
+    for pose in rows(value, "poses") {
+        pairs(rows(pose, "joints"), by);
+    }
+    if let Some(rig) = value.get_mut("rig") {
+        pairs(rows(rig, "cuts"), by);
+        for effector in rows(rig, "effectors") {
+            shift(effector.get_mut(0), by);
+        }
+    }
+    for group in rows(value, "groups") {
+        for member in rows(group, "members") {
+            shift(Some(member), by);
+        }
+    }
+    if let Some(connections) = value.get_mut("connections") {
+        pairs(rows(connections, "locked"), by);
+        pairs(rows(connections, "rejected"), by);
+    }
+}
+
+fn write(name: &str, value: &serde_json::Value) {
+    std::fs::create_dir_all(dir()).unwrap();
+    std::fs::write(dir().join(name), serde_json::to_string_pretty(value).unwrap() + "\n").unwrap();
+}
+
+#[test]
+#[ignore = "writes the fixtures; only for adding one"]
+fn write_fixtures() {
+    let catalog = Catalog::new();
+    let mut v = version_13(&catalog);
+    write("v13.litor", &v);
+    // Each older one is the newer without what its version added.
+    v["schema_version"] = 12.into();
+    v.as_object_mut().unwrap().remove("lefa");
+    write("v12.litor", &v);
+    v["schema_version"] = 11.into();
+    v.as_object_mut().unwrap().remove("weights");
+    write("v11.litor", &v);
+    v["schema_version"] = 10.into();
+    v.as_object_mut().unwrap().remove("instructions");
+    write("v10.litor", &v);
+    write(
+        "v3-steps.litor",
+        &serde_json::json!({
+            "schema_version": 3,
+            "name": "Steps only",
+            "steps": [
+                { "id": 0, "name": "Base" },
+                { "id": 1, "name": "Walls" },
+                { "id": 2, "name": "Nothing yet" },
+                { "id": 3, "name": "Roof" }
+            ],
+            "parts": [
+                { "part": "3001", "color": 4, "x": 40, "y": 0, "z": 20, "orient": 0, "step": 0 },
+                { "part": "3001", "color": 4, "x": 120, "y": 0, "z": 20, "orient": 0, "step": 0 },
+                { "part": "3001", "color": 15, "x": 40, "y": 24, "z": 20, "orient": 0, "step": 1 },
+                { "part": "3001", "color": 15, "x": 120, "y": 24, "z": 20, "orient": 0, "step": 1 },
+                { "part": "3001", "color": 1, "x": 80, "y": 48, "z": 20, "orient": 0, "step": 3 }
+            ]
+        }),
+    );
+    write(
+        "v1.litor",
+        &serde_json::json!({
+            "schema_version": 1,
+            "name": "First tower",
+            "parts": [
+                { "part": "3001", "color": 4, "x": 0, "y": 0, "z": 0, "rot": "Deg0" },
+                { "part": "3001", "color": 4, "x": 0, "y": 1, "z": 0, "rot": "Deg0" },
+                { "part": "3001", "color": 4, "x": -2, "y": 0, "z": -1, "rot": "Deg90" }
+            ]
+        }),
+    );
+}

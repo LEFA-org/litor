@@ -2084,10 +2084,12 @@ dependencies = [
  "bytemuck",
  "glam",
  "litor_build",
+ "litor_io",
  "litor_model",
  "litor_parts",
  "png",
  "pollster 0.4.0",
+ "serde_json",
  "wgpu",
 ]
 

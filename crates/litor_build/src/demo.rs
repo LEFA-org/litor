@@ -169,6 +169,65 @@ pub fn tower(catalog: &Catalog) -> Workspace {
     w
 }
 
+/// A model of `parts` parts made by laying copies of `model` side by side.
+///
+/// What the benchmarks measure a large model with. A synthetic wall of 2 x 4
+/// bricks is the renderer's best case and the connection engine's easiest —
+/// one part, one orientation, every stud on the lattice — and a real model of
+/// fifty thousand parts is not something anybody ships. Repeating a real one
+/// keeps what makes it hard: hundreds of distinct parts, free rotations, pins
+/// and ball joints, and the dense corners where connectors crowd each other.
+///
+/// The copies stand on a square of the plate a stud apart, a whole number of
+/// studs from one another so a part on the lattice stays on it, and far enough
+/// apart that no copy touches the next. The last copy is cut short to make the
+/// count exact; steps and assemblies are the original's, shared by every copy.
+pub fn tiled(model: &litor_model::Model, catalog: &Catalog, parts: usize) -> litor_model::Model {
+    let mut out = model.clone();
+    let source: Vec<litor_model::PartInstance> = model.iter().cloned().collect();
+    if source.is_empty() || parts <= source.len() {
+        let keep: std::collections::HashSet<_> = source.iter().take(parts).map(|i| i.id).collect();
+        for inst in &source {
+            if !keep.contains(&inst.id) {
+                out.remove(inst.id);
+            }
+        }
+        return out;
+    }
+    let (mut lo, mut hi) = (glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+    for inst in &source {
+        let b = inst.aabb(catalog.size(inst.part).extent());
+        lo = lo.min(glam::Vec3::from(b.min));
+        hi = hi.max(glam::Vec3::from(b.max));
+    }
+    let stud = litor_model::LDU_PER_STUD as i32;
+    let pitch = |span: f32| ((span / stud as f32).ceil() as i32 + 1) * stud;
+    let (dx, dz) = (pitch(hi.x - lo.x), pitch(hi.z - lo.z));
+    let copies = parts.div_ceil(source.len());
+    let side = (copies as f32).sqrt().ceil() as i32;
+    let mut placed = source.len();
+    'copies: for copy in 1..copies as i32 {
+        let delta = Pos::new((copy % side) * dx, 0, (copy / side) * dz);
+        for inst in &source {
+            if placed == parts {
+                break 'copies;
+            }
+            let placement = match inst.placement {
+                litor_model::Placement::Grid { pos, orient } => {
+                    litor_model::Placement::Grid { pos: pos + delta, orient }
+                }
+                litor_model::Placement::Free(t) => litor_model::Placement::Free(t.translated(
+                    glam::Vec3::new(delta.x as f32, delta.y as f32, delta.z as f32),
+                )),
+            };
+            let id = out.allocate_id();
+            out.insert(litor_model::PartInstance { id, placement, ..inst.clone() });
+            placed += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

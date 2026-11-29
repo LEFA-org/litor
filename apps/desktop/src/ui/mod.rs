@@ -27,6 +27,7 @@ pub mod instructions_print;
 pub mod kit;
 pub mod lefa;
 pub mod lefa_share;
+pub mod lefa_feedback;
 pub mod onboarding;
 pub mod parts;
 pub mod photo;

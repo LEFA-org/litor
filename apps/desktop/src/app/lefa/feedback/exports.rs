@@ -1,0 +1,595 @@
+//! The exports to LEFA: photos from PHOTO (LF-17), the manual's PDF from
+//! INSTRUCTIONS (LF-17b) and a Wanted list from the parts (LF-18).
+//!
+//! Each is a dialog over the workspace, opened by its `LefaAction`. The files
+//! are made the way Litor already makes them — a shot rendered through
+//! PHOTO's own render-to-file, the PDF the instructions export wrote — and
+//! sent through [`litor_lefa::Jobs`], with the upload's progress in
+//! `Lefa::activity` for the status bar.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use litor_lefa::{Client, Instructions, Job, Jobs, LefaError, MediaFile, MediaTarget, MediaUploaded, ProjectStatus, Wanted, WantedRequest};
+use litor_model::PartInstanceId;
+
+use super::wanted::{self, Scope, Tally};
+use crate::app::LitorApp;
+use crate::app::lefa::{Activity, LefaAction};
+use crate::i18n::{plural, t, tf};
+use crate::ui::lefa_feedback::{self as view, ManualAction, PartsAction, PhotosAction};
+
+/// LEFA's limit for an instructions PDF.
+pub const MANUAL_LIMIT: u64 = 50 * 1024 * 1024;
+/// The most photos one upload takes.
+pub const PHOTO_LIMIT: usize = 12;
+
+/// The three dialogs, while they are up, and the last PDF exported.
+#[derive(Default)]
+pub struct Exports {
+    pub photos: Option<Photos>,
+    pub manual: Option<Manual>,
+    pub parts: Option<Parts>,
+    /// The instructions PDF last written here, and its page count.
+    pub manual_pdf: Option<(PathBuf, usize)>,
+}
+
+/// Add to LEFA, photos.
+#[derive(Default)]
+pub struct Photos {
+    /// By shot index.
+    pub selected: Vec<bool>,
+    pub project: String,
+    pub target: Option<MediaTarget>,
+    job: Option<Job<MediaUploaded>>,
+    pub error: Option<String>,
+    pub done: Option<MediaUploaded>,
+}
+
+/// Add to LEFA, the manual.
+#[derive(Default)]
+pub struct Manual {
+    pub project: String,
+    pub for_version: bool,
+    job: Option<Job<Instructions>>,
+    pub error: Option<String>,
+    pub done: Option<Instructions>,
+}
+
+/// Get parts on LEFA.
+#[derive(Default)]
+pub struct Parts {
+    pub scope: Scope,
+    job: Option<Job<Wanted>>,
+    pub error: Option<String>,
+}
+
+/// What the status bar says while an upload of ours runs; ours is the one
+/// with this label, so a sync's is never cleared from here.
+fn activity(label: String, progress: Option<f32>) -> Activity {
+    Activity { label, progress, ..Activity::default() }
+}
+
+impl LitorApp {
+    /// `LefaAction::ExportPhotos`: Add to LEFA with PHOTO's shots.
+    pub(crate) fn lefa_export_photos(&mut self) {
+        if !self.lefa_require_connection() {
+            return;
+        }
+        let project = self.feedback_project().or_else(|| self.lefa.projects().and_then(|p| p.first()).map(|p| p.id.clone())).unwrap_or_default();
+        // The shot being worked on is ticked to start with; else the first.
+        let n = self.shots.len();
+        let first = self.photo_draft.current.filter(|i| *i < n).unwrap_or(0);
+        let selected = (0..n).map(|i| i == first).collect();
+        self.lefa_feedback.exports.photos = Some(Photos { selected, project, target: Some(MediaTarget::Gallery), ..Photos::default() });
+    }
+
+    /// `LefaAction::ExportManual`: Add to LEFA with the PDF just exported.
+    pub(crate) fn lefa_export_manual(&mut self) {
+        if !self.lefa_require_connection() {
+            return;
+        }
+        if self.lefa_feedback.exports.manual_pdf.as_ref().is_none_or(|(p, _)| !p.exists()) {
+            self.status = t("Export the manual as a PDF first (Export… in INSTRUCTIONS), then add it to LEFA.").into();
+            return;
+        }
+        let project = self.feedback_project().or_else(|| self.lefa.projects().and_then(|p| p.first()).map(|p| p.id.clone())).unwrap_or_default();
+        let for_version = self.manual_version().is_some();
+        self.lefa_feedback.exports.manual = Some(Manual { project, for_version, ..Manual::default() });
+    }
+
+    /// `LefaAction::GetParts`: a Wanted list from the parts, on LEFA.
+    pub(crate) fn lefa_get_parts(&mut self) {
+        if !self.lefa_require_connection() {
+            return;
+        }
+        self.lefa_feedback.exports.parts = Some(Parts::default());
+    }
+
+    /// INSTRUCTIONS wrote a PDF: it is the one Add to LEFA offers.
+    pub(crate) fn lefa_note_manual(&mut self, path: &std::path::Path, pages: usize) {
+        self.lefa_feedback.exports.manual_pdf = Some((path.to_path_buf(), pages));
+    }
+
+    /// The revision the model is, when it is one: synced, nothing changed.
+    fn manual_version(&self) -> Option<u32> {
+        let link = self.lefa_link.as_ref()?;
+        (self.lefa_link_state() == litor_lefa::LinkState::Synced).then_some(link.base_revision).flatten()
+    }
+
+    /// The account's projects, as `(id, title)`.
+    fn export_projects(&self) -> Vec<(String, String)> {
+        self.lefa.projects().map(|all| all.iter().map(|p| (p.id.clone(), p.title.clone())).collect()).unwrap_or_default()
+    }
+
+    /// The dialogs, and the jobs behind them.
+    pub(crate) fn lefa_export_windows(&mut self, ctx: &egui::Context) {
+        self.photos_window(ctx);
+        self.manual_window(ctx);
+        self.parts_window(ctx);
+    }
+
+    // -- photos ----------------------------------------------------------------
+
+    fn photos_window(&mut self, ctx: &egui::Context) {
+        let Some(mut photos) = self.lefa_feedback.exports.photos.take() else { return };
+        photos.selected.resize(self.shots.len(), false);
+        let title = self.export_title(&photos.project);
+        // What finished.
+        if let Some(job) = &mut photos.job {
+            let fraction = job.progress().fraction();
+            match job.poll() {
+                None => {
+                    self.set_activity(tf("Uploading photos to {name}", &[("name", &title)]), fraction);
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Some(result) => {
+                    photos.job = None;
+                    self.clear_activity();
+                    match result {
+                        Ok(done) => {
+                            self.status = plural(done.media.len(), "{n} photo added to LEFA.", "{n} photos added to LEFA.");
+                            photos.done = Some(done);
+                        }
+                        Err(e) => {
+                            self.lefa.note_error(&e);
+                            photos.error = Some(tf("The photos were not uploaded — {e}", &[("e", &e.message())]));
+                        }
+                    }
+                }
+            }
+        }
+        let busy = photos.job.is_some();
+        let picked = photos.selected.iter().filter(|s| **s).count();
+        let info = &self.photo_draft.info.shots;
+        let thumbs: Vec<view::Thumb> = self
+            .shots
+            .iter()
+            .enumerate()
+            .map(|(i, shot)| {
+                let (w, h) = shot.scene.export_resolution();
+                view::Thumb {
+                    name: shot.name.clone(),
+                    meta: format!("{w} × {h} · {}", shot.scene.export_format.label()),
+                    texture: info.get(i).and_then(|s| s.thumb),
+                    selected: photos.selected.get(i).copied().unwrap_or(false),
+                }
+            })
+            .collect();
+        // About a byte a pixel, as PNG.
+        let bytes: u64 = self
+            .shots
+            .iter()
+            .zip(&photos.selected)
+            .filter(|(_, on)| **on)
+            .map(|(s, _)| {
+                let (w, h) = s.scene.export_resolution();
+                u64::from(w) * u64::from(h)
+            })
+            .sum();
+        let public = self
+            .lefa
+            .projects()
+            .and_then(|all| all.iter().find(|p| p.id == photos.project))
+            .filter(|p| p.status == ProjectStatus::Published && photos.target != Some(MediaTarget::PostDraft))
+            .map(|p| tf("{name} is public. The gallery changes for everyone when you upload.", &[("name", &p.title)]));
+        let mut error = photos.error.clone();
+        if picked > PHOTO_LIMIT && error.is_none() {
+            error = Some(tf("LEFA takes up to {n} photos at a time.", &[("n", &PHOTO_LIMIT)]));
+        }
+        let shown = view::PhotosView {
+            under: tf("{name} · rendered shots from PHOTO", &[("name", &self.feedback_name(self.feedback_project().as_deref()))]),
+            thumbs,
+            projects: self.export_projects(),
+            project: photos.project.clone(),
+            target: photos.target,
+            public,
+            footer: tf("Full-size {format} · about {size}", &[
+                ("format", &self.scene.export_format.label()),
+                ("size", &crate::ui::instructions_print::bytes(bytes)),
+            ]),
+            busy,
+            progress: photos.job.as_ref().and_then(|j| j.progress().fraction()),
+            error,
+            done: photos.done.as_ref().map(|d| plural(d.media.len(), "{n} photo is on LEFA.", "{n} photos are on LEFA.")),
+        };
+        let keep = match view::photos_dialog(ctx, &shown) {
+            Some(PhotosAction::Toggle(i)) => {
+                if let Some(on) = photos.selected.get_mut(i) {
+                    *on = !*on;
+                }
+                photos.error = None;
+                true
+            }
+            Some(PhotosAction::Project(id)) => {
+                photos.project = id;
+                true
+            }
+            Some(PhotosAction::Target(target)) => {
+                photos.target = Some(target);
+                true
+            }
+            Some(PhotosAction::Upload) => {
+                if picked <= PHOTO_LIMIT {
+                    self.start_photos(&mut photos);
+                }
+                true
+            }
+            Some(PhotosAction::View) => {
+                let url = photos.done.as_ref().and_then(|d| d.post.as_ref().map(|p| p.url.clone()).or_else(|| d.media.first().map(|_| format!("/projects/{}", photos.project))));
+                if let Some(url) = url {
+                    self.lefa_open_web(&url);
+                }
+                false
+            }
+            Some(PhotosAction::Cancel) => {
+                if let Some(job) = &photos.job {
+                    job.cancel();
+                    self.clear_activity();
+                }
+                false
+            }
+            None => true,
+        };
+        if keep {
+            self.lefa_feedback.exports.photos = Some(photos);
+        }
+    }
+
+    /// Render the ticked shots through PHOTO's own render-to-file, then send
+    /// them up.
+    fn start_photos(&mut self, photos: &mut Photos) {
+        let (Some(client), Some(target)) = (self.lefa.client(), photos.target) else { return };
+        let dir = std::env::temp_dir().join(format!("litor-lefa-photos-{}", std::process::id()));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            photos.error = Some(tf("Cannot write to {path} — {e}", &[("path", &dir.display()), ("e", &e)]));
+            return;
+        }
+        let mut files = Vec::new();
+        for (i, shot) in self.shots.iter().enumerate() {
+            if !photos.selected.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let ext = shot.scene.export_format.extension();
+            let name = format!("{}.{ext}", file_safe(&shot.name, i));
+            let path = dir.join(&name);
+            let made = self.render_shot(shot, &path).and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()));
+            let _ = std::fs::remove_file(&path);
+            match made {
+                Ok(bytes) => files.push(MediaFile::new(name, bytes)),
+                Err(e) => {
+                    photos.error = Some(tf("{shot} could not be rendered — {e}", &[("shot", &shot.name), ("e", &e)]));
+                    return;
+                }
+            }
+        }
+        if files.is_empty() {
+            return;
+        }
+        photos.error = None;
+        let project = photos.project.clone();
+        let jobs = self.lefa.jobs().clone();
+        photos.job = Some(upload_photos(&jobs, client, project, files, target));
+        let title = self.export_title(&photos.project);
+        self.set_activity(tf("Uploading photos to {name}", &[("name", &title)]), Some(0.0));
+    }
+
+    // -- the manual ------------------------------------------------------------
+
+    fn manual_window(&mut self, ctx: &egui::Context) {
+        let Some(mut manual) = self.lefa_feedback.exports.manual.take() else { return };
+        let Some((path, pages)) = self.lefa_feedback.exports.manual_pdf.clone() else { return };
+        let title = self.export_title(&manual.project);
+        if let Some(job) = &mut manual.job {
+            let fraction = job.progress().fraction();
+            match job.poll() {
+                None => {
+                    self.set_activity(tf("Uploading the manual to {name}", &[("name", &title)]), fraction);
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Some(result) => {
+                    manual.job = None;
+                    self.clear_activity();
+                    match result {
+                        Ok(done) => {
+                            self.status = t("The manual is on LEFA.").into();
+                            manual.done = Some(done);
+                        }
+                        Err(e) => {
+                            self.lefa.note_error(&e);
+                            manual.error = Some(tf("The manual was not uploaded — {e}", &[("e", &e.message())]));
+                        }
+                    }
+                }
+            }
+        }
+        let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+        let version = self.manual_version();
+        let shown = view::ManualView {
+            under: tf("{name} · exported instructions", &[("name", &self.feedback_name(self.feedback_project().as_deref()))]),
+            file: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            pages: plural(pages, "{n} page", "{n} pages"),
+            projects: self.export_projects(),
+            project: manual.project.clone(),
+            version: version.map(|n| tf("Make it the manual for v{n}", &[("n", &n)])),
+            for_version: manual.for_version,
+            footer: tf("PDF · about {size}", &[("size", &crate::ui::instructions_print::bytes(size))]),
+            too_big: (size > MANUAL_LIMIT).then(|| t("This PDF is over LEFA's 50 MB limit. Export it at a lower quality, then try again.").to_owned()),
+            busy: manual.job.is_some(),
+            progress: manual.job.as_ref().and_then(|j| j.progress().fraction()),
+            error: manual.error.clone(),
+            done: manual.done.as_ref().map(|_| t("The manual on LEFA is this one now.").to_owned()),
+        };
+        let keep = match view::manual_dialog(ctx, &shown) {
+            Some(ManualAction::Project(id)) => {
+                manual.project = id;
+                true
+            }
+            Some(ManualAction::ForVersion(on)) => {
+                manual.for_version = on;
+                true
+            }
+            Some(ManualAction::Upload) => {
+                if let Some(client) = self.lefa.client()
+                    && size <= MANUAL_LIMIT
+                {
+                    let project = manual.project.clone();
+                    let revision = if manual.for_version { version } else { None };
+                    let jobs = self.lefa.jobs().clone();
+                    manual.error = None;
+                    manual.job = Some(upload_manual(&jobs, client, project, path, revision));
+                    self.set_activity(tf("Uploading the manual to {name}", &[("name", &title)]), Some(0.0));
+                }
+                true
+            }
+            Some(ManualAction::View) => {
+                if let Some(done) = &manual.done {
+                    let url = done.url.clone();
+                    self.lefa_open_web(&url);
+                }
+                false
+            }
+            Some(ManualAction::Cancel) => {
+                if let Some(job) = &manual.job {
+                    job.cancel();
+                    self.clear_activity();
+                }
+                false
+            }
+            None => true,
+        };
+        if keep {
+            self.lefa_feedback.exports.manual = Some(manual);
+        }
+    }
+
+    // -- get parts -------------------------------------------------------------
+
+    /// The submodel Current submodel means: the one being built into, else
+    /// the selected part's.
+    fn parts_submodel(&self) -> Option<litor_model::SubmodelId> {
+        let model = self.workspace.model();
+        self.active_submodel
+            .or_else(|| self.selection.primary().and_then(|id| model.get(id)).map(|p| p.submodel))
+            .filter(|s| *s != litor_model::SubmodelId::ROOT)
+    }
+
+    /// The Wanted list's lines for a scope.
+    pub(crate) fn wanted_lines(&self, scope: Scope) -> Option<Vec<litor_lefa::WantedLine>> {
+        let selection: Vec<PartInstanceId> = self.selection.iter().collect();
+        let parts = wanted::scoped(self.workspace.model(), scope, &selection, self.parts_submodel())?;
+        Some(wanted::lines(parts.iter().map(|p| (self.catalog.designation(p.part), p.color))))
+    }
+
+    fn parts_window(&mut self, ctx: &egui::Context) {
+        let Some(mut parts) = self.lefa_feedback.exports.parts.take() else { return };
+        if let Some(job) = &mut parts.job {
+            match job.poll() {
+                None => ctx.request_repaint_after(Duration::from_millis(100)),
+                Some(Ok(wanted)) => {
+                    self.lefa_open_web(&wanted.url);
+                    self.status = t("The parts list is open on LEFA.").into();
+                    return;
+                }
+                Some(Err(e)) => {
+                    parts.job = None;
+                    self.lefa.note_error(&e);
+                    parts.error = Some(tf("The list was not made — {e}", &[("e", &e.message())]));
+                }
+            }
+        }
+        let model = self.workspace.model();
+        let all = model.len();
+        let selected: Vec<PartInstanceId> = self.selection.iter().filter(|id| model.get(*id).is_some()).collect();
+        let selected_words = match selected.as_slice() {
+            [] => None,
+            [one] => model.get(*one).map(|p| format!("{} · {}", plural(1, "{n} part", "{n} parts"), self.catalog.description(p.part))),
+            many => Some(plural(many.len(), "{n} part", "{n} parts")),
+        };
+        let submodel = self.parts_submodel().and_then(|s| model.submodel(s)).map(|s| s.name.clone());
+        // A scope that can no longer take anything falls back to all.
+        if (parts.scope == Scope::Selected && selected_words.is_none()) || (parts.scope == Scope::Submodel && submodel.is_none()) {
+            parts.scope = Scope::All;
+        }
+        let tally = self.wanted_lines(parts.scope).map(|l| Tally::of(&l)).unwrap_or_default();
+        let project = self.feedback_project();
+        let shown = view::PartsView {
+            under: tf("{name} · this Mac", &[("name", &self.feedback_name(project.as_deref()))]),
+            tally,
+            scope: parts.scope,
+            all: (all > 0).then(|| plural(all, "{n} part", "{n} parts")),
+            selected: selected_words,
+            submodel,
+            linked: project.is_some(),
+            busy: parts.job.is_some(),
+            error: parts.error.clone(),
+        };
+        let keep = match view::parts_dialog(ctx, &shown) {
+            Some(PartsAction::Scope(scope)) => {
+                parts.scope = scope;
+                true
+            }
+            Some(PartsAction::Continue) => {
+                match (self.lefa.client(), project, self.wanted_lines(parts.scope)) {
+                    (Some(client), Some(project), Some(lines)) => {
+                        let request = WantedRequest { name: None, revision: self.manual_version(), lines };
+                        let jobs = self.lefa.jobs().clone();
+                        parts.error = None;
+                        parts.job = Some(jobs.run(move |_| client.create_wanted(&project, &request)));
+                    }
+                    (None, ..) => {
+                        self.lefa_require_connection();
+                    }
+                    _ => {}
+                }
+                true
+            }
+            Some(PartsAction::Link) => {
+                self.lefa.request(LefaAction::Link { project: None });
+                false
+            }
+            Some(PartsAction::Cancel) => false,
+            None => true,
+        };
+        if keep {
+            self.lefa_feedback.exports.parts = Some(parts);
+        }
+    }
+
+    // -- shared ----------------------------------------------------------------
+
+    fn export_title(&self, project: &str) -> String {
+        self.lefa
+            .projects()
+            .and_then(|all| all.iter().find(|p| p.id == project))
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| self.feedback_name(Some(project)))
+    }
+
+    /// Show an upload of ours in the status bar, unless a sync has it.
+    fn set_activity(&mut self, label: String, progress: Option<f32>) {
+        let ours = self.lefa_feedback.exports_activity.as_deref();
+        let free = match &self.lefa.activity {
+            None => true,
+            Some(a) => ours == Some(a.label.as_str()),
+        };
+        if free {
+            self.lefa.activity = Some(activity(label.clone(), progress));
+            self.lefa_feedback.exports_activity = Some(label);
+        }
+    }
+
+    fn clear_activity(&mut self) {
+        if let Some(label) = self.lefa_feedback.exports_activity.take()
+            && self.lefa.activity.as_ref().is_some_and(|a| a.label == label)
+        {
+            self.lefa.activity = None;
+        }
+    }
+}
+
+/// Photos up to a project, in the background, counting the bytes sent.
+pub fn upload_photos(jobs: &Jobs, client: Client, project: String, files: Vec<MediaFile>, to: MediaTarget) -> Job<MediaUploaded> {
+    jobs.run(move |progress| client.upload_media_tracked(&project, &files, to, progress))
+}
+
+/// The manual's PDF up to a project, read from where the export wrote it.
+/// One over LEFA's limit is refused here, before a byte is sent.
+pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf, revision: Option<u32>) -> Job<Instructions> {
+    jobs.run(move |progress| {
+        let pdf = std::fs::read(&path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+        if pdf.len() as u64 > MANUAL_LIMIT {
+            return Err(LefaError::Server { status: 413, message: "over 50 MB".into() });
+        }
+        client.put_instructions_tracked(&project, &pdf, revision, progress)
+    })
+}
+
+/// A shot's name as a file name.
+fn file_safe(name: &str, index: usize) -> String {
+    let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+    let clean = clean.trim();
+    if clean.is_empty() { format!("shot-{}", index + 1) } else { clean.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::lefa::mock::{Mock, Reply, field};
+    use serde_json::json;
+
+    fn client(mock: &Mock) -> Client {
+        Client::new(&mock.base, Some("lefa_good".into()))
+    }
+
+    #[test]
+    fn photos_go_up_with_where_they_go_and_count_their_bytes() {
+        let mock = Mock::start(|_| Reply::json(201, json!({ "media": [{ "id": "m1", "url": "/files/m1.png" }], "post": { "id": "p9", "url": "/studio/posts/p9" } })));
+        let files = vec![MediaFile::new("Hero.png", vec![0x89, b'P', b'N', b'G']), MediaFile::new("Front.webp", b"RIFF".to_vec())];
+        let job = upload_photos(&Jobs::new(), client(&mock), "p1".into(), files, MediaTarget::PostDraft);
+        let progress = job.progress().clone();
+        let done = job.wait().expect("uploaded");
+        assert_eq!(done.post.map(|p| p.url).as_deref(), Some("/studio/posts/p9"));
+        assert_eq!(progress.fraction(), Some(1.0), "every byte counted");
+        let r = mock.only();
+        assert_eq!((r.method.as_str(), r.target.as_str()), ("POST", "/api/litor/v1/projects/p1/media"));
+        assert_eq!(r.bearer(), Some("lefa_good"));
+        let form = r.form();
+        assert_eq!(field(&form, "to").unwrap().text(), "post_draft");
+        let names: Vec<_> = form.iter().filter(|p| p.name == "files").map(|p| (p.file_name.clone().unwrap(), p.content_type.clone().unwrap())).collect();
+        assert_eq!(names, [("Hero.png".to_owned(), "image/png".to_owned()), ("Front.webp".to_owned(), "image/webp".to_owned())]);
+    }
+
+    #[test]
+    fn the_manual_goes_up_from_the_exported_file() {
+        let mock = Mock::start(|_| Reply::json(200, json!({ "instructions": { "id": "i1", "url": "/files/i1.pdf", "bytes": 9 } })));
+        let dir = std::env::temp_dir().join(format!("litor-lefa-manual-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Gao Icarus - Full build.pdf");
+        std::fs::write(&path, b"%PDF-1.7 x").unwrap();
+        let done = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path.clone(), Some(5)).wait().expect("uploaded");
+        assert_eq!(done.url, "/files/i1.pdf");
+        let r = mock.only();
+        assert_eq!((r.method.as_str(), r.target.as_str()), ("PUT", "/api/litor/v1/projects/p1/instructions"));
+        let form = r.form();
+        assert_eq!(field(&form, "file").unwrap().body, b"%PDF-1.7 x");
+        assert_eq!(field(&form, "file").unwrap().content_type.as_deref(), Some("application/pdf"));
+        assert_eq!(field(&form, "revision").unwrap().text(), "5");
+
+        // A file gone since the export is said, and nothing is sent.
+        let _ = std::fs::remove_file(&path);
+        let gone = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path, None).wait();
+        assert!(matches!(gone, Err(LefaError::Invalid { .. })), "{gone:?}");
+        assert_eq!(mock.requests().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_upload_is_the_servers_sentence() {
+        let mock = Mock::start(|_| Reply::error(413, "Each image must be 20 MB or less"));
+        let files = vec![MediaFile::new("Hero.png", vec![0; 16])];
+        let e = upload_photos(&Jobs::new(), client(&mock), "p1".into(), files, MediaTarget::Gallery).wait().unwrap_err();
+        assert_eq!(e.status(), Some(413));
+        assert_eq!(e.message(), "Each image must be 20 MB or less");
+    }
+}

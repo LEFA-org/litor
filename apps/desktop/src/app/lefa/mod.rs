@@ -61,7 +61,7 @@
 //! hold nothing else, so the three pieces of work never edit one file.
 
 pub mod connect;
-mod feedback;
+pub mod feedback;
 pub mod index;
 pub mod indicator;
 pub mod remote;
@@ -729,6 +729,7 @@ impl LitorApp {
         self.lefa.connect_window(ctx);
         self.lefa_open_remote_window(ctx);
         self.lefa_share_windows(ctx);
+        self.lefa_feedback_frame(ctx);
     }
 
     /// The open document against its project on LEFA.

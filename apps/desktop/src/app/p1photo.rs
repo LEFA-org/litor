@@ -467,7 +467,7 @@ impl LitorApp {
     }
 
     /// Render a shot as it was saved to a file.
-    fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
+    pub(super) fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
         let (subject, camera) = self.shot_view(shot);
         crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path, self.env_image.as_ref())
             .map(|_| ())

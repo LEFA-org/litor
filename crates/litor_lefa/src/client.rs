@@ -313,12 +313,26 @@ impl Client {
 
     /// Resolve (`Resolved`) or reopen (`Open`) a pin.
     pub fn set_feedback_status(&self, project: &str, comment_id: &str, status: FeedbackStatus) -> Result<Feedback, LefaError> {
-        self.update_feedback(project, comment_id, &FeedbackPatch { status: Some(status), part_id: None })
+        self.update_feedback(project, comment_id, &FeedbackPatch { status: Some(status), ..FeedbackPatch::default() })
     }
 
     /// Re-attach a `needs_review` pin to `part` on the pin's revision.
     pub fn reattach_feedback(&self, project: &str, comment_id: &str, part: u64) -> Result<Feedback, LefaError> {
-        self.update_feedback(project, comment_id, &FeedbackPatch { status: None, part_id: Some(part) })
+        self.update_feedback(project, comment_id, &FeedbackPatch { part_id: Some(part), ..FeedbackPatch::default() })
+    }
+
+    /// The same, at a point on the part (and its normal), in the part's own
+    /// frame in mm: where the pin now sits.
+    pub fn reattach_feedback_at(
+        &self,
+        project: &str,
+        comment_id: &str,
+        part: u64,
+        local_point: [f32; 3],
+        local_normal: Option<[f32; 3]>,
+    ) -> Result<Feedback, LefaError> {
+        let patch = FeedbackPatch { status: None, part_id: Some(part), local_point: Some(local_point), local_normal };
+        self.update_feedback(project, comment_id, &patch)
     }
 
     // -----------------------------------------------------------------------

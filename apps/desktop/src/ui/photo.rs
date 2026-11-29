@@ -301,6 +301,8 @@ pub struct PanelAction {
     pub update_shot: bool,
     /// Choose the folder photographs are saved to.
     pub pick_folder: bool,
+    /// Add to LEFA: rendered shots to the project (`app/lefa/feedback`).
+    pub add_to_lefa: bool,
 }
 
 /// Loading or dropping the environment picture.
@@ -2011,6 +2013,14 @@ fn output_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, current:
         ui,
         &result_line(&d.settings.filename_template, &d.draft.info.project, shot, index, &d.draft.info.date, d.scene),
     );
+    ui.add_space(theme::space::SM);
+    if ui
+        .add(ultima_egui::Button::new(t("Add to LEFA…")).secondary().size(ultima_egui::Size::Sm).leading_icon(lucide::CLOUD_UPLOAD))
+        .tip(t("Rendered shots to your LEFA project: its gallery, its cover or a draft post"))
+        .clicked()
+    {
+        action.add_to_lefa = true;
+    }
 
     ui.add_space(theme::space::MD);
     fold(ui, "More", false, |ui| {

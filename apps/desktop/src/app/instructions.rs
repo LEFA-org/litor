@@ -1806,6 +1806,9 @@ impl LitorApp {
                     d.exported = Some(now_secs());
                     self.side_revision += 1;
                 }
+                if job.settings.format == ExportFormat::Pdf {
+                    self.lefa_note_manual(&job.target, job.pages.len());
+                }
                 self.status = tf("Exported {file}.", &[("file", &job.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]);
                 self.manual.export = ExportState::Done { target: job.target, line };
             }
@@ -1910,7 +1913,8 @@ impl LitorApp {
             }
             ExportState::Done { target, line } => {
                 let file = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                match print_view::export_done(ctx, &file, &line) {
+                let pdf = target.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+                match print_view::export_done(ctx, &file, &line, pdf) {
                     Some(DoneAction::ShowInFinder) => {
                         if let Err(e) = crate::reveal::reveal(&target) {
                             self.status = tf("Could not show the file — {e}", &[("e", &e)]);
@@ -1922,6 +1926,10 @@ impl LitorApp {
                         }
                     }
                     Some(DoneAction::Close) => {}
+                    Some(DoneAction::AddToLefa) => {
+                        self.lefa_note_manual(&target, self.lefa_feedback.exports.manual_pdf.as_ref().map_or(0, |(_, n)| *n));
+                        self.lefa.request(super::lefa::LefaAction::ExportManual);
+                    }
                     None => self.manual.export = ExportState::Done { target, line },
                 }
             }
@@ -2160,6 +2168,11 @@ impl LitorApp {
             ExportState::Failed { reason, .. } => Err(reason.clone()),
             _ => Err("the export did not run".into()),
         }
+    }
+
+    /// Put the export's last dialog away, as its close mark does.
+    pub(super) fn manual_export_close(&mut self) {
+        self.manual.export = ExportState::Closed;
     }
 
     /// Open Page setup, as its button does.

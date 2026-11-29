@@ -97,7 +97,6 @@
 
 # --- rail (app/shell.rs) --------------------------------------------------
 "Feedback" = "피드백"
-"Feedback goes through LEFA, which is not connected yet" = "피드백은 LEFA로 보내는데, LEFA가 아직 연결되지 않았어요"
 
 # --- health line and findings (app/shell.rs) ------------------------------
 "{n} to review" = "검토 {n}개"

@@ -427,6 +427,14 @@ pub struct FeedbackPatch {
     /// Sent as a decimal string: a `u64` does not survive JSON's numbers.
     #[serde(skip_serializing_if = "Option::is_none", serialize_with = "part_id_text")]
     pub part_id: Option<u64>,
+    /// With `part_id`: the point on that part, in the part's own frame (mm).
+    /// Left out, the server keeps the stored point; a pin that had no part
+    /// must send one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_point: Option<[f32; 3]>,
+    /// With `part_id`: the surface normal there, in the part's frame.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_normal: Option<[f32; 3]>,
 }
 
 fn part_id_text<S: serde::Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S::Error> {
@@ -679,9 +687,11 @@ mod tests {
 
     #[test]
     fn a_feedback_patch_sends_the_part_as_text() {
-        let p = FeedbackPatch { status: None, part_id: Some(u64::MAX) };
+        let p = FeedbackPatch { part_id: Some(u64::MAX), ..FeedbackPatch::default() };
         assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"partId":"18446744073709551615"}"#);
-        let p = FeedbackPatch { status: Some(FeedbackStatus::Resolved), part_id: None };
+        let p = FeedbackPatch { part_id: Some(7), local_point: Some([1.5, 0.0, -2.0]), local_normal: Some([0.0, 1.0, 0.0]), ..FeedbackPatch::default() };
+        assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"partId":"7","localPoint":[1.5,0.0,-2.0],"localNormal":[0.0,1.0,0.0]}"#);
+        let p = FeedbackPatch { status: Some(FeedbackStatus::Resolved), ..FeedbackPatch::default() };
         assert_eq!(serde_json::to_string(&p).unwrap(), r#"{"status":"resolved"}"#);
     }
 }

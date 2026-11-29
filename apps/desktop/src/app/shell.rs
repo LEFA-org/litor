@@ -56,8 +56,8 @@ const SETTLE: Duration = Duration::from_millis(750);
 /// The widest the status bar's message gets before it is cut with "…".
 const STATUS_MESSAGE: f32 = 440.0;
 
-/// Why Feedback is greyed out.
-pub const FEEDBACK_BLOCKED: &str = "Feedback goes through LEFA, which is not connected yet";
+/// What the rail's Feedback button opens.
+pub const FEEDBACK_TIP: &str = "Feedback · comments on this model from LEFA";
 
 // ---------------------------------------------------------------------------
 // the bottom panel's tabs
@@ -805,6 +805,9 @@ impl LitorApp {
     pub(super) fn mode_rail(&mut self, ui: &mut egui::Ui) {
         let mut settings_open = self.settings_window.open;
         let mut tab_pressed = None;
+        let feedback_open = self.lefa_feedback.open;
+        let unread = self.feedback_unread();
+        let mut feedback_pressed = false;
         let current = self.tab;
         ultima_egui::Rail::new()
             // Feedback and Settings sit at the bottom, away from the
@@ -813,12 +816,19 @@ impl LitorApp {
                 if crate::icon::button(ui, Icon::Gear, &Command::Preferences.with_key(t("Settings")), settings_open).clicked() {
                     settings_open = !settings_open;
                 }
-                let _ = ui
-                    .add_enabled(
-                        false,
-                        ultima_egui::IconButton::new(lucide::MESSAGE_CIRCLE, t("Feedback")).size(ultima_egui::Size::Sm),
-                    )
-                    .disabled_tip(t(FEEDBACK_BLOCKED));
+                // LEFA's comments: the drawer explains itself when there is
+                // no account or no project yet. A white dot while anything
+                // is unread; no count, no orange.
+                let feedback = ui
+                    .add(ultima_egui::IconButton::new(lucide::MESSAGE_CIRCLE, t("Feedback")).size(ultima_egui::Size::Sm).selected(feedback_open))
+                    .tip(t(FEEDBACK_TIP));
+                if unread {
+                    let c = feedback.rect.right_top() + vec2(-6.0, 6.0);
+                    ui.painter().circle(c, 3.5, theme::INK, Stroke::new(1.5, theme::PANEL));
+                }
+                if feedback.clicked() {
+                    feedback_pressed = true;
+                }
             })
             .show(ui, |ui| {
                 for tab in Tab::ALL {
@@ -831,6 +841,9 @@ impl LitorApp {
                 }
             });
         self.settings_window.open = settings_open;
+        if feedback_pressed {
+            self.feedback_rail_click();
+        }
         if let Some(tab) = tab_pressed {
             self.tab = tab;
         }

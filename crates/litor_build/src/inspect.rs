@@ -42,8 +42,8 @@ use litor_ldraw::ConnectorKind;
 use litor_snap::Index;
 
 use crate::connect::{self, Candidate, Mate, Relation, RelationState, Rod, Verdict};
-use crate::occupancy::{self, Occupancy};
-use crate::{Collision, hull};
+use crate::occupancy::Occupancy;
+use crate::{Collision, surface};
 
 type Pair = (PartInstanceId, PartInstanceId);
 
@@ -105,7 +105,7 @@ pub struct Inspector {
 
     overlaps: BTreeMap<Pair, Overlap>,
     overlaps_of: HashMap<PartInstanceId, Vec<PartInstanceId>>,
-    shapes: HashMap<PartId, hull::Shape>,
+    shapes: Shapes,
 }
 
 /// What [`Inspector::update`] did, for the benchmarks and the tests.
@@ -565,8 +565,11 @@ fn rod_cells(rod: &Rod) -> Vec<IVec3> {
     out
 }
 
-/// A part's body as a convex shape, worked out once per part.
-pub(crate) fn shape(shapes: &mut HashMap<PartId, hull::Shape>, catalog: &Catalog, part: PartId) -> hull::Shape {
+/// A part's body as its faces, worked out once per part. See [`surface`].
+pub type Shapes = HashMap<PartId, std::sync::Arc<surface::Surface>>;
+
+/// A part's body, from the cache or worked out now.
+pub(crate) fn shape(shapes: &mut Shapes, catalog: &Catalog, part: PartId) -> std::sync::Arc<surface::Surface> {
     shapes
         .entry(part)
         .or_insert_with(|| {
@@ -574,29 +577,96 @@ pub(crate) fn shape(shapes: &mut HashMap<PartId, hull::Shape>, catalog: &Catalog
             // underside's tubes surround the studs below, and neither is a
             // collision.
             let mesh = catalog.mesh(part);
-            let body = mesh.lod_indices[mesh.lod_indices.len() - 1] as usize;
-            let mut points: Vec<glam::Vec3> = mesh.indices[..body.min(mesh.indices.len())]
-                .iter()
-                .map(|i| glam::Vec3::from(mesh.vertices[*i as usize].position))
-                .collect();
-            points.sort_by(|a, b| a.to_array().partial_cmp(&b.to_array()).unwrap_or(std::cmp::Ordering::Equal));
-            points.dedup();
-            hull::Shape::shrunk(&points, occupancy::NEAR_TOUCH)
+            let body = (mesh.lod_indices[mesh.lod_indices.len() - 1] as usize).min(mesh.indices.len());
+            let at = |i: u32| glam::Vec3::from(mesh.vertices[i as usize].position);
+            let faces = mesh.indices[..body - body % 3].chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])]);
+            std::sync::Arc::new(surface::Surface::new(faces))
         })
         .clone()
 }
 
-/// Whether two parts' bodies, where they stand, run into each other.
-pub(crate) fn bodies_meet(sa: &hull::Shape, ia: &PartInstance, sb: &hull::Shape, ib: &PartInstance) -> bool {
-    let placed = |inst: &PartInstance| -> (glam::Mat3, glam::Vec3) {
-        let t = inst.transform();
-        (glam::Mat3::from_cols(t.cols[0].into(), t.cols[1].into(), t.cols[2].into()), t.translation())
+fn placed(inst: &PartInstance) -> glam::Mat4 {
+    glam::Mat4::from_cols_array(&inst.transform().to_mat4())
+}
+
+/// Whether two parts' bodies, where they stand, run into each other: their
+/// faces through each other, or lying on each other with material behind
+/// both. See [`surface`].
+pub(crate) fn bodies_meet(sa: &surface::Surface, ia: &PartInstance, sb: &surface::Surface, ib: &PartInstance) -> bool {
+    surface::collide(sa, placed(ia), sb, placed(ib), surface::Tolerance::PARTS)
+}
+
+/// Which of `ids` touch some other part of `model` within
+/// [`crate::occupancy::NEAR_TOUCH`]. See [`surface::touches`].
+///
+/// All of each part, studs and tubes too, unlike the collision check: a stud
+/// in somebody's hole is exactly the kind of contact this is for.
+///
+/// For the few parts nothing is joined to, not the whole model: every part's
+/// box is worked out once, and only the parts near one of these are looked
+/// at face by face.
+///
+/// `whole` keeps each part's faces between calls; it belongs to `catalog`.
+pub fn touching(catalog: &Catalog, model: &litor_model::Model, ids: &[PartInstanceId], whole: &mut Shapes) -> HashSet<PartInstanceId> {
+    let mut out = HashSet::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let grow = crate::occupancy::NEAR_TOUCH;
+    let boxes: Vec<(&PartInstance, glam::Vec3, glam::Vec3)> = model
+        .iter()
+        .map(|inst| {
+            let (lo, hi) = catalog.mesh(inst.part).bounds();
+            let m = placed(inst);
+            let (mut a, mut b) = (glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+            for k in 0..8 {
+                let c = glam::Vec3::new(
+                    if k & 1 == 0 { lo[0] } else { hi[0] },
+                    if k & 2 == 0 { lo[1] } else { hi[1] },
+                    if k & 4 == 0 { lo[2] } else { hi[2] },
+                );
+                let p = m.transform_point3(c);
+                a = a.min(p);
+                b = b.max(p);
+            }
+            (inst, a, b)
+        })
+        .collect();
+    let mut whole = |part: PartId| {
+        whole
+            .entry(part)
+            .or_insert_with(|| {
+                let mesh = catalog.mesh(part);
+                let at = |i: u32| glam::Vec3::from(mesh.vertices[i as usize].position);
+                std::sync::Arc::new(surface::Surface::new(mesh.indices.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])])))
+            })
+            .clone()
     };
-    let ((ra, ta), (rb, tb)) = (placed(ia), placed(ib));
-    hull::intersects(
-        &hull::Placed { shape: sa, rotation: ra, translation: ta },
-        &hull::Placed { shape: sb, rotation: rb, translation: tb },
-    )
+    for id in ids {
+        let Some(&(ia, alo, ahi)) = boxes.iter().find(|(i, ..)| i.id == *id) else { continue };
+        let sa = whole(ia.part);
+        let near = boxes.iter().filter(|(ib, blo, bhi)| {
+            ib.id != *id && alo.cmple(*bhi + grow).all() && blo.cmple(ahi + grow).all()
+        });
+        for (ib, ..) in near {
+            let sb = whole(ib.part);
+            if surface::touches(&sa, placed(ia), &sb, placed(ib), grow) {
+                out.insert(*id);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Where two parts' bodies run into each other, up to `limit` places — the
+/// faces behind a [`Collision`], for a probe or an explanation. With
+/// `surface::Tolerance::PARTS` these are what the collision check sees; a
+/// smaller `press` shows the fits it lets through as well.
+pub fn meetings(catalog: &Catalog, ia: &PartInstance, ib: &PartInstance, tolerance: surface::Tolerance, limit: usize) -> Vec<surface::Meeting> {
+    let mut shapes = Shapes::new();
+    let (sa, sb) = (shape(&mut shapes, catalog, ia.part), shape(&mut shapes, catalog, ib.part));
+    surface::meetings(&sa, placed(ia), &sb, placed(ib), tolerance, limit)
 }
 
 pub(crate) fn collision(parts: Pair, depth: f32) -> Collision {

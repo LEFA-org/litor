@@ -31,7 +31,7 @@ pub fn bodies(model: &Model, rig: &Rig, parts: &impl PartMetrics) -> Vec<BodyMas
     let mut sums: HashMap<Option<SegmentId>, (usize, f32, [f32; 3])> = HashMap::new();
     for inst in model.iter() {
         let w = crate::analyze::effective_weight_g(model, parts, inst.part);
-        let c = inst.aabb(parts.extent(inst.part)).center();
+        let c = crate::analyze::weight_centre(inst, parts);
         let entry = sums.entry(rig.segment_of(inst.id)).or_insert((0, 0.0, [0.0; 3]));
         entry.0 += 1;
         entry.1 += w;

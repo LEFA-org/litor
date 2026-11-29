@@ -597,6 +597,9 @@ impl LitorApp {
                     Measure::text(t("Separate groups"), thousands(groups.max(1) as u64)),
                     Measure::text(t("Unsupported parts"), thousands(a.floating.len() as u64)),
                 ];
+                if !a.held_by_contact.is_empty() {
+                    measured.push(Measure::text(t("Held by contact only"), thousands(a.held_by_contact.len() as u64)));
+                }
                 if review > 0 {
                     measured.push(Measure::text(t("Joints to review"), thousands(review as u64)));
                 }
@@ -624,6 +627,12 @@ impl LitorApp {
                     ))
                 } else if !a.floating.is_empty() {
                     Some(plural(a.floating.len(), "{n} part with nothing under it.", "{n} parts with nothing under them."))
+                } else if !a.held_by_contact.is_empty() {
+                    Some(plural(
+                        a.held_by_contact.len(),
+                        "{n} part touches the model but is joined by nothing Litor reads: a clip, a bar, an unmarked hole.",
+                        "{n} parts touch the model but are joined by nothing Litor reads: clips, bars, unmarked holes.",
+                    ))
                 } else if review > 0 {
                     Some(plural(
                         review,
@@ -808,6 +817,12 @@ impl LitorApp {
                 measured.push(Measure::text(t("Total weight"), view::weight(a.total_weight_g, units.weight)));
                 let mut based_on = weights.basis();
                 based_on.push(Basis::new(BasisKind::Assumption, t("Rigid parts, no clutch slip, flat and level ground")));
+                if a.lean_deg >= 0.05 {
+                    based_on.push(Basis::new(
+                        BasisKind::Assumption,
+                        tf("Rocks onto its lowest points, leaning {deg}°", &[("deg", &format!("{:.1}", a.lean_deg))]),
+                    ));
+                }
                 let mut note = match a.balance {
                     Balance::Stable => tf(
                         "The centre of mass sits {margin} inside the edge of the support area.",

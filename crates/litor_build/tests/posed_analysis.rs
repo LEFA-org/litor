@@ -204,10 +204,51 @@ fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
         with.groups.len(),
         without.groups.len()
     );
+    // Joined to nothing: floating, or only touching. Contact takes a part
+    // out of "floating" either way, so the rig's worth is in the sum.
+    let unjoined = |a: &litor_build::Analysis| a.floating.len() + a.held_by_contact.len();
     assert!(
-        with.floating.len() < without.floating.len(),
-        "and less floating: {} vs {}",
-        with.floating.len(),
-        without.floating.len()
+        unjoined(&with) < unjoined(&without),
+        "and fewer parts joined to nothing: {} vs {}",
+        unjoined(&with),
+        unjoined(&without)
     );
+}
+
+/// The sample is an official set, and it stands up and holds together. The
+/// counts are exact so that a change in what is read shows up as itself.
+#[test]
+fn the_sample_stands_and_nothing_floats() {
+    let catalog = litor_parts::Catalog::shared();
+    if !catalog.has_ldraw() {
+        litor_parts::skip::no_library();
+        return;
+    }
+    let sample = litor_build::demo::sample(catalog);
+    let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+    let workspace = sample.workspace;
+    let rig = workspace.rig(&catalog);
+    let view = posed::View::of(&catalog, workspace.model(), &HashMap::new(), None);
+    let joined: Vec<litor_build::analyze::Joined> = rig
+        .links
+        .iter()
+        .filter(|l| litor_build::select::is_confirmed(l.verdict))
+        .map(|l| (l.parts.0, l.parts.1, litor_snap::Freedom::Fixed))
+        .collect();
+    let a = workspace.analyze_posed_with(&catalog, &view, &joined);
+
+    // Every part the connectors and the rig leave unjoined touches the model:
+    // clips on bars, round plates on bar ends, pins through holes the library
+    // does not mark. None of them is in the air.
+    assert!(a.floating.is_empty(), "{:?}", a.floating);
+    assert_eq!(a.held_by_contact.len(), 29);
+
+    // It lands on its two inverted tiles — the lowest faces, the feet are
+    // built at a slight angle — and rocks back about a degree onto the
+    // tyres and the brackets behind them. Measured on the boxes it was
+    // "Unstable, 0.3 mm outside" two tyres.
+    assert_eq!(a.balance, litor_build::analyze::Balance::Stable, "{} mm", a.balance_margin_mm);
+    assert_eq!(a.ground_contacts, 6);
+    assert!(a.lean_deg > 1.0 && a.lean_deg < 1.3, "{}", a.lean_deg);
+    assert!(a.balance_margin_mm > 35.0 && a.balance_margin_mm < 45.0, "{}", a.balance_margin_mm);
 }

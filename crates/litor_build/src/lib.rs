@@ -13,7 +13,6 @@ pub mod rig;
 pub mod edit;
 mod group;
 pub mod export;
-pub mod hull;
 pub mod ik;
 pub mod import;
 pub mod inspect;
@@ -29,7 +28,9 @@ pub mod mirror;
 pub mod replace;
 pub mod revision;
 pub mod select;
+pub mod settle;
 pub mod stability;
+pub mod surface;
 pub mod turn;
 pub mod unionfind;
 
@@ -52,6 +53,10 @@ impl PartMetrics for Catalog {
     }
     fn has_top_studs(&self, part: PartId) -> bool {
         self.part(part).has_top_studs
+    }
+    fn centre(&self, part: PartId) -> Option<[f32; 3]> {
+        let (lo, hi) = self.mesh(part).bounds();
+        Some([0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5))
     }
 }
 
@@ -172,6 +177,35 @@ pub struct Workspace {
     /// every edit in [`Workspace::apply`]. Behind a lock because picking is
     /// a question (`&self`) that keeps the tree up to date as it asks.
     picking: std::sync::Mutex<pick::PickCache>,
+    /// What the contact and floor passes of the analysis worked out last.
+    /// The analysis is asked again for a hover or a selection, which moves
+    /// no part; these two are a third of what it costs on the sample.
+    floor: std::sync::Mutex<FloorCache>,
+}
+
+/// See [`Workspace::floor`]: one answer of each kind, by what it was asked of.
+#[derive(Default)]
+struct FloorCache {
+    /// The catalog the faces came from, by address.
+    catalog: usize,
+    /// Every part's whole mesh, studs and all, as faces.
+    whole: inspect::Shapes,
+    touching: Option<(u64, std::collections::HashSet<PartInstanceId>)>,
+    settled: Option<(u64, Option<settle::Settled>)>,
+}
+
+/// What a model's geometry is, as a key: every part and where it is.
+fn placements_key(model: &Model, more: impl std::hash::Hash) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for inst in model.iter() {
+        (inst.id, inst.part).hash(&mut h);
+        for x in inst.transform().to_mat4() {
+            x.to_bits().hash(&mut h);
+        }
+    }
+    more.hash(&mut h);
+    h.finish()
 }
 
 /// How many edits the journal holds before it gives up and lets the next save
@@ -200,7 +234,26 @@ impl Workspace {
             allow_overlap: false,
             held: std::collections::BTreeSet::new(),
             picking: Default::default(),
+            floor: Default::default(),
         }
+    }
+
+    /// The floor and contact cache, emptied for a different catalog, and
+    /// started again if a thread panicked holding it.
+    fn floor(&self, catalog: &Catalog) -> std::sync::MutexGuard<'_, FloorCache> {
+        let mut guard = match self.floor.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => {
+                let mut guard = poisoned.into_inner();
+                *guard = FloorCache::default();
+                guard
+            }
+        };
+        let key = catalog as *const Catalog as usize;
+        if guard.catalog != key {
+            *guard = FloorCache { catalog: key, ..Default::default() };
+        }
+        guard
     }
 
     /// The picking cache, started again if a pick panicked holding it.
@@ -395,9 +448,10 @@ impl Workspace {
 
     /// Every pair of parts that run into each other.
     ///
-    /// Boxes first, then the parts' bodies as convex shapes ([`hull`]): a box
+    /// Boxes first, then the faces of the parts' bodies ([`surface`]): a box
     /// is a poor fit for a ball joint or a pin, and on a real model most box
-    /// overlaps are parts that do not touch.
+    /// overlaps are parts that do not touch — so is a convex hull, for any
+    /// part with a corner something else is built into.
     ///
     /// **Connected parts are exempt**, and so is anything in `exempt` — the
     /// rig's joints, say. A pin goes inside the beam it holds and a ball
@@ -414,7 +468,7 @@ impl Workspace {
             .filter(|r| r.state == connect::RelationState::Confirmed)
             .map(|r| r.parts)
             .collect();
-        let mut shapes = std::collections::HashMap::new();
+        let mut shapes = inspect::Shapes::new();
         // By id once, rather than a search of the model per pair: that search
         // was most of what this cost at ten thousand parts.
         let by_id: std::collections::HashMap<PartInstanceId, &PartInstance> =
@@ -574,7 +628,11 @@ impl Workspace {
     }
 
     pub fn analyze(&self, catalog: &Catalog) -> Analysis {
-        analyze::analyze(&self.model, &self.occ, catalog)
+        let mut out = analyze::analyze(&self.model, &self.occ, catalog);
+        if out.ground_contacts > 0 {
+            self.settle_onto_floor(catalog, &self.model, &mut out);
+        }
+        out
     }
 
     /// Weigh and balance the model **as a pose makes it look**.
@@ -603,14 +661,38 @@ impl Workspace {
         // A posed view has moved parts, so it gets its own — connectivity on
         // a posed model is a question about where the parts are *now*.
         let sockets = connect::index_of(&view.model, catalog);
-        analyze::analyze_connected(
+        let mut out = analyze::analyze_connected(
             &view.model,
             &view.occ,
             &sockets,
             catalog,
             &view.moved,
             also,
-        )
+        );
+        // Joined to nothing is not the same as touching nothing. A part
+        // touching the model is held by contact — by a clip, a bar, a hole
+        // the library does not mark — and only a part touching nothing at all
+        // has nothing under it.
+        let touching = {
+            let mut cache = self.floor(catalog);
+            let key = placements_key(&view.model, &out.floating);
+            match &cache.touching {
+                Some((at, found)) if *at == key => found.clone(),
+                _ => {
+                    let found = inspect::touching(catalog, &view.model, &out.floating, &mut cache.whole);
+                    cache.touching = Some((key, found.clone()));
+                    found
+                }
+            }
+        };
+        let (held, floating): (Vec<_>, Vec<_>) = out.floating.iter().partition(|id| touching.contains(id));
+        out.floating = floating;
+        out.held_by_contact = held;
+        // And the model stands on its faces, not its boxes.
+        if out.ground_contacts > 0 {
+            self.settle_onto_floor(catalog, &view.model, &mut out);
+        }
+        out
     }
 
     // -- mutation -----------------------------------------------------------
@@ -2278,5 +2360,81 @@ mod collision_tests {
             "stacking on top hits nothing"
         );
         assert_eq!(w.model().len(), 1, "asking places nothing");
+    }
+}
+
+/// Put the model down on a flat floor and let it settle ([`settle`]).
+fn settled_on_floor(catalog: &Catalog, model: &Model, com: glam::Vec3) -> Option<settle::Settled> {
+    let placed: Vec<(glam::Mat4, ([f32; 3], [f32; 3]))> = model
+        .iter()
+        .map(|inst| (glam::Mat4::from_cols_array(&inst.transform().to_mat4()), catalog.mesh(inst.part).bounds()))
+        .collect();
+    let corners = |m: glam::Mat4, (lo, hi): ([f32; 3], [f32; 3])| {
+        (0..8).map(move |k| {
+            m.transform_point3(glam::Vec3::new(
+                if k & 1 == 0 { lo[0] } else { hi[0] },
+                if k & 2 == 0 { lo[1] } else { hi[1] },
+                if k & 4 == 0 { lo[2] } else { hi[2] },
+            ))
+        })
+    };
+    let (mut lo, mut hi) = (glam::Vec3::splat(f32::INFINITY), glam::Vec3::splat(f32::NEG_INFINITY));
+    let mut lows = Vec::with_capacity(placed.len());
+    for (m, b) in &placed {
+        let low = corners(*m, *b).fold(f32::INFINITY, |y, p| y.min(p.y));
+        for p in corners(*m, *b) {
+            lo = lo.min(p);
+            hi = hi.max(p);
+        }
+        lows.push(low);
+    }
+    // Only geometry the floor can reach before the model leans past the
+    // limit: the floor rises at most that steeply across the whole model.
+    let span = glam::Vec2::new(hi.x - lo.x, hi.z - lo.z).length();
+    let reach = lo.y + span * settle::LEAN_LIMIT.to_radians().tan() + settle::ON_FLOOR;
+    let mut points = Vec::new();
+    for (i, inst) in model.iter().enumerate() {
+        if lows[i] > reach {
+            continue;
+        }
+        let mesh = catalog.mesh(inst.part);
+        let m = placed[i].0;
+        points.extend(
+            mesh.vertices.iter().map(|v| m.transform_point3(glam::Vec3::from(v.position))).filter(|p| p.y <= reach).map(|p| (p, i)),
+        );
+    }
+    settle::settle(&points, com)
+}
+
+impl Workspace {
+    /// Put the model down on a flat floor, let it settle, and take the
+    /// support, the margin and the verdict from where it comes to rest.
+    fn settle_onto_floor(&self, catalog: &Catalog, model: &Model, out: &mut Analysis) {
+        let com = glam::Vec3::from(out.centre_of_mass);
+        let settled = {
+            let mut cache = self.floor(catalog);
+            let key = placements_key(model, com.to_array().map(f32::to_bits));
+            match &cache.settled {
+                Some((at, settled)) if *at == key => settled.clone(),
+                _ => {
+                    let settled = settled_on_floor(catalog, model, com);
+                    cache.settled = Some((key, settled.clone()));
+                    settled
+                }
+            }
+        };
+        let Some(settled) = settled else { return };
+        out.support_area_mm2 = analyze::polygon_area(&settled.polygon) * analyze::MM_PER_LDU * analyze::MM_PER_LDU;
+        out.ground_contacts = settled.owners.len();
+        out.support_polygon = settled.polygon;
+        out.lean_deg = settled.lean_deg;
+        // Where the floor holds the model is geometry and is always worth
+        // drawing; whether it stands is not judged on a model that is mostly
+        // parts nothing can be said about.
+        if out.balance == analyze::Balance::Indeterminate {
+            return;
+        }
+        out.balance_margin_mm = settled.margin * analyze::MM_PER_LDU;
+        out.balance = if settled.falls { analyze::Balance::Unstable } else { analyze::grade(out.balance_margin_mm) };
     }
 }

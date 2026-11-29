@@ -90,6 +90,15 @@ pub struct Analysis {
     /// that are plainly holding each other up is worse than saying nothing.
     /// [`Analysis::free_parts`] is how many were left out.
     pub floating: Vec<PartInstanceId>,
+    /// Parts joined to nothing this can confirm that touch another part all
+    /// the same — taken out of [`Analysis::floating`], because a part
+    /// touching the model has something under it or beside it.
+    ///
+    /// Contact, not a connection: the honest name for a clip on a bar, a pin
+    /// in a hole the library does not mark, a part held by a joint this
+    /// does not read — and for a tile laid loose on another. Only the
+    /// connector path fills it; it needs the parts' faces.
+    pub held_by_contact: Vec<PartInstanceId>,
     /// Parts carrying a free transform — imported, off the lattice — whose
     /// connections this cannot yet work out.
     ///
@@ -106,6 +115,9 @@ pub struct Analysis {
     /// Positive is inside. Millimetres, per §21.1.
     pub balance_margin_mm: f32,
     pub balance: Balance,
+    /// How far the model leans, degrees, once it has settled onto its
+    /// lowest points. See [`crate::settle`]. Zero on the lattice path.
+    pub lean_deg: f32,
     /// Distinct (part, colour) pairs — the quantity draw calls scale with
     /// (§11.1), which is why it is surfaced next to the part count.
     pub distinct_batches: usize,
@@ -122,11 +134,13 @@ impl Analysis {
             ground_contacts: 0,
             support_area_mm2: 0.0,
             floating: Vec::new(),
+            held_by_contact: Vec::new(),
             free_parts: 0,
             posed_parts: 0,
             support_polygon: Vec::new(),
             balance_margin_mm: 0.0,
             balance: Balance::Unknown,
+            lean_deg: 0.0,
             distinct_batches: 0,
         }
     }
@@ -140,6 +154,22 @@ pub trait PartMetrics {
     /// [`effective_weight_g`], which a builder's own figure overrides.
     fn weight_g(&self, part: PartId) -> f32;
     fn has_top_studs(&self, part: PartId) -> bool;
+    /// Where the part's geometry is centred, in part space — what its weight
+    /// is taken to act through. `None` takes the middle of
+    /// [`PartMetrics::extent`], which is the part's footprint on the grid and
+    /// not where its plastic is: a tyre, a pin, a minifig tool are all some
+    /// way off their footprint's middle.
+    fn centre(&self, _part: PartId) -> Option<[f32; 3]> {
+        None
+    }
+}
+
+/// Where one part's weight acts, world LDU. See [`PartMetrics::centre`].
+pub fn weight_centre(inst: &litor_model::PartInstance, parts: &impl PartMetrics) -> [f32; 3] {
+    match parts.centre(inst.part) {
+        Some(c) => inst.transform().transform_point(glam::Vec3::from(c)).to_array(),
+        None => inst.aabb(parts.extent(inst.part)).center(),
+    }
 }
 
 /// What one of a part weighs **in this model**, in grams: the weight the
@@ -316,14 +346,18 @@ fn verdict(
     }
     let d = signed_distance_to_polygon(support_polygon, [centre_of_mass[0], centre_of_mass[2]]);
     let mm = d * MM_PER_LDU;
-    let grade = if mm <= 0.0 {
+    (mm, grade(mm))
+}
+
+/// The verdict for a centre of mass `mm` inside the support's edge.
+pub(crate) fn grade(mm: f32) -> Balance {
+    if mm <= 0.0 {
         Balance::Unstable
     } else if mm < 5.0 {
         Balance::Marginal
     } else {
         Balance::Stable
-    };
-    (mm, grade)
+    }
 }
 
 /// Least free first, so the most constrained join wins when several hold one
@@ -360,9 +394,8 @@ pub fn analyze_with(
     let mut batches = std::collections::HashSet::new();
 
     for inst in model.iter() {
-        let extent = parts.extent(inst.part);
         let w = effective_weight_g(model, parts, inst.part);
-        let c = inst.aabb(extent).center();
+        let c = weight_centre(inst, parts);
         total_weight += w;
         for i in 0..3 {
             moment[i] += c[i] * w;
@@ -468,6 +501,7 @@ pub fn analyze_with(
         centre_of_mass,
         connections,
         floating,
+        held_by_contact: Vec::new(),
         groups: Vec::new(),
         ground_contacts,
         support_area_mm2,
@@ -476,12 +510,13 @@ pub fn analyze_with(
         support_polygon,
         balance_margin_mm,
         balance,
+        lean_deg: 0.0,
         distinct_batches: batches.len(),
     }
 }
 
 /// Area of a convex polygon, by the shoelace formula.
-fn polygon_area(points: &[[f32; 2]]) -> f32 {
+pub(crate) fn polygon_area(points: &[[f32; 2]]) -> f32 {
     if points.len() < 3 {
         return 0.0;
     }

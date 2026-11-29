@@ -337,6 +337,29 @@ fn failure_of(error: &litor_io::Error) -> Failure {
             )
             .into(),
         },
+        // Past a limit set so that a hostile or broken file ends in this
+        // sentence rather than in the app running out of memory.
+        litor_io::Error::TooLarge(limit) => Failure {
+            reason: t("The file is too large to open").into(),
+            detail: match limit {
+                litor_io::Limit::File(_) => tf(
+                    "Litor opens model files of up to {mb} MB.",
+                    &[("mb", &(litor_io::limits::FILE_BYTES / (1024 * 1024)))],
+                ),
+                litor_io::Limit::Entries(n) => tf(
+                    "The archive holds {n} files, far more than a Studio model has. It may not be a Studio file, or it may be damaged.",
+                    &[("n", &super::thousands(*n as u64))],
+                ),
+                litor_io::Limit::Unpacked => tf(
+                    "Unpacked, the archive would take more than {mb} MB, far more than a model needs. It may be damaged, or built to fill memory.",
+                    &[("mb", &(litor_io::limits::UNPACKED_BYTES / (1024 * 1024)))],
+                ),
+                litor_io::Limit::Parts => tf(
+                    "The model places more than {parts} parts, counting every copy of every submodel. Litor stops there rather than run out of memory.",
+                    &[("parts", &super::thousands(litor_io::limits::PARTS as u64))],
+                ),
+            },
+        },
         litor_io::Error::Io(e) => Failure { reason: t("The file could not be read").into(), detail: super::reasons::io(e) },
     }
 }
@@ -1507,6 +1530,15 @@ mod tests {
         assert_eq!(f.reason, "The file is password-protected");
         assert!(f.detail.contains(".ldr") && f.detail.contains("no password"), "{}", f.detail);
         assert_ne!(f, failure_of(&litor_io::Error::NoModel));
+    }
+
+    #[test]
+    fn a_file_past_a_limit_says_which_and_why_it_stopped() {
+        let f = failure_of(&litor_io::Error::TooLarge(litor_io::Limit::Unpacked));
+        assert_eq!(f.reason, "The file is too large to open");
+        assert!(f.detail.contains("512 MB"), "{}", f.detail);
+        let f = failure_of(&litor_io::Error::TooLarge(litor_io::Limit::Parts));
+        assert!(f.detail.contains("250,000 parts"), "{}", f.detail);
     }
 
     #[test]

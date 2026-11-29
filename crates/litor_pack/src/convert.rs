@@ -126,7 +126,8 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
     }
     let imported = match ext.as_str() {
         "io" => litor_io::from_io(bytes).map_err(|e| Failure::new("parse", e.to_string()))?,
-        "ldr" | "mpd" | "dat" => litor_io::from_ldr(&String::from_utf8_lossy(bytes)),
+        "ldr" | "mpd" | "dat" => litor_io::parse_ldr(&String::from_utf8_lossy(bytes))
+            .map_err(|e| Failure::new("parse", e.to_string()))?,
         other => {
             return Err(Failure::new(
                 "read",

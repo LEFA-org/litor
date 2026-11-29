@@ -171,21 +171,34 @@ pub fn from_ldr(text: &str) -> Imported {
     let Some(root) = order.first() else { return out };
 
     out.submodels.push(ImportedSubmodel { name: out.name.clone(), parent: None });
-    let mut walker = Walker { sections: &sections, out: &mut out, next_step: 0 };
+    let mut walker = Walker { sections: &sections, out: &mut out, next_step: 0, budget: crate::limits::PARTS, over: false };
     let main = [Placement { transform: Mat4::IDENTITY, color: INHERIT, submodel: 0 }];
     let steps = sections[root].steps();
     for lines in steps {
         let pending = walker.step(lines, &main, 0);
         walker.close(pending);
     }
-    let steps = walker.next_step;
+    let (steps, over) = (walker.next_step, walker.over);
     out.steps = steps;
+    if over {
+        out.skipped.push(format!("stopped after {} parts and submodels: the file places more", crate::limits::PARTS));
+    }
     for key in &order {
         if let Some(Section { name, lines, part: Some(folder) }) = sections.get(key) {
             out.part_files.push((format!("{folder}/{name}"), lines.join("\n")));
         }
     }
     out
+}
+
+/// [`from_ldr`], refusing a file that places more than
+/// [`crate::limits::PARTS`] parts rather than handing back the part of it
+/// that fit.
+pub fn parse_ldr(text: &str) -> Result<Imported, crate::Error> {
+    let imported = from_ldr(text);
+    let over = imported.parts.len() + imported.submodels.len() > crate::limits::PARTS
+        || imported.skipped.last().is_some_and(|s| s.starts_with("stopped after"));
+    if over { Err(crate::Error::TooLarge(crate::Limit::Parts)) } else { Ok(imported) }
 }
 
 /// Split an MPD into its named sections, keeping their order.
@@ -249,9 +262,30 @@ struct Walker<'a> {
     out: &'a mut Imported,
     /// The step the next closed step becomes.
     next_step: usize,
+    /// How many more parts and submodel placements may be made; see
+    /// [`crate::limits::PARTS`]. Depth alone does not bound a file: eight
+    /// levels of a submodel placing the next eight times is sixteen
+    /// million parts.
+    budget: usize,
+    /// Whether the budget ran out, and the rest of the file was not read.
+    over: bool,
 }
 
 impl Walker<'_> {
+    /// Spend one of the budget, or say it has run out.
+    fn spend(&mut self) -> bool {
+        match self.budget.checked_sub(1) {
+            Some(left) => {
+                self.budget = left;
+                true
+            }
+            None => {
+                self.over = true;
+                false
+            }
+        }
+    }
+
     /// Give these parts the next step of the build.
     fn close(&mut self, pending: Vec<ImportedPart>) {
         let step = self.next_step;
@@ -327,6 +361,9 @@ impl Walker<'_> {
             // `part_files` for the catalog to read.
             let is_submodel = self.sections.get(&key).is_some_and(|s| s.part.is_none());
             for placement in placements {
+                if !self.spend() {
+                    break;
+                }
                 // 16 means the colour the caller asked for; so does a colour
                 // this build has no code for, since the alternative is to
                 // throw the part away over its paint.

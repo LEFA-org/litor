@@ -32,6 +32,13 @@ pub(super) fn load(error: &LoadError) -> String {
             "It was saved by a newer Litor (format {v}; this one reads up to {max}). Update Litor to open it.",
             &[("v", v), ("max", &SCHEMA_VERSION)],
         ),
+        LoadError::TooLarge { .. } => tf(
+            "The file is larger than a Litor project gets (up to {mb} MB and {parts} parts), so it was not read.",
+            &[
+                ("mb", &(litor_build::project::MAX_FILE_BYTES / (1024 * 1024))),
+                ("parts", &super::thousands(litor_build::project::MAX_PARTS as u64)),
+            ],
+        ),
     }
 }
 

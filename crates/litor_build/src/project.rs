@@ -320,7 +320,18 @@ pub enum LoadError {
     Json(serde_json::Error),
     /// A newer file than this build understands (§16.1).
     UnsupportedVersion(u32),
+    /// Past what a project is read to: this many bytes, or this many parts.
+    /// See [`MAX_FILE_BYTES`] and [`MAX_PARTS`].
+    TooLarge { bytes: usize, parts: usize },
 }
+
+/// The largest `.litor` this reads. A project of the largest models LDraw
+/// ships is a few megabytes; a file a hundred times that is not one.
+pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+/// The most parts a project may hold — the importer's own limit
+/// (`litor_io::limits::PARTS`), so a model that imports can be saved and
+/// opened again.
+pub const MAX_PARTS: usize = litor_io::limits::PARTS;
 
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -329,6 +340,10 @@ impl std::fmt::Display for LoadError {
             Self::UnsupportedVersion(v) => {
                 write!(f, "project uses schema version {v}, this build supports {SCHEMA_VERSION}")
             }
+            Self::TooLarge { bytes, parts } => write!(
+                f,
+                "project is {bytes} bytes with {parts} parts; this reads up to {MAX_FILE_BYTES} bytes and {MAX_PARTS} parts"
+            ),
         }
     }
 }
@@ -1124,13 +1139,26 @@ pub struct Loaded {
     pub notes: Vec<Note>,
 }
 
+/// The file, refused before anything is built from it when it is past
+/// [`MAX_FILE_BYTES`] or [`MAX_PARTS`].
+fn parse_file(json: &str) -> Result<ProjectFile, LoadError> {
+    if json.len() > MAX_FILE_BYTES {
+        return Err(LoadError::TooLarge { bytes: json.len(), parts: 0 });
+    }
+    let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
+    if file.parts.len() > MAX_PARTS {
+        return Err(LoadError::TooLarge { bytes: json.len(), parts: file.parts.len() });
+    }
+    Ok(file)
+}
+
 /// Read a project, scene and shots included.
 pub fn from_json_full(
     json: &str,
     lookup: impl Fn(&str) -> Option<litor_model::PartId>,
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
 ) -> Result<Loaded, LoadError> {
-    let file: ProjectFile = serde_json::from_str(json).map_err(LoadError::Json)?;
+    let file = parse_file(json)?;
     let (model, mut carried, mut notes) = read_model(&file, &lookup, extent_of)?;
 
     // What a joint's two numbers name. A version 8 file wrote part ids, and
@@ -1941,6 +1969,19 @@ mod tests {
             from_json(json, |_| Some(PartId(0)), extent_of),
             Err(LoadError::UnsupportedVersion(99))
         ));
+    }
+
+    #[test]
+    fn a_project_past_the_part_limit_is_refused_before_it_is_built() {
+        let part = r#"{"part":"3001","color":4,"x":0,"y":0,"z":0}"#;
+        let parts = vec![part; MAX_PARTS + 1].join(",");
+        let json = format!(r#"{{"schema_version":2,"name":"x","parts":[{parts}]}}"#);
+        let error = from_json(&json, |_| Some(PartId(0)), extent_of).expect_err("too many parts");
+        assert!(matches!(error, LoadError::TooLarge { parts, .. } if parts == MAX_PARTS + 1), "{error:?}");
+        // A few is a project.
+        let parts = vec![part; 3].join(",");
+        let json = format!(r#"{{"schema_version":2,"name":"x","parts":[{parts}]}}"#);
+        assert!(from_json(&json, |_| Some(PartId(0)), extent_of).is_ok());
     }
 
     #[test]

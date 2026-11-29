@@ -140,6 +140,8 @@
 "Scaled — the image is {studs} studs wide." = "크기를 맞췄어요 — 이미지 너비는 {studs} 스터드예요."
 "{plane} image loaded." = "{plane} 이미지를 불러왔어요."
 "Could not read {path} — {e}" = "{path}을(를) 읽지 못했어요 — {e}"
+"the file is over {mb} MB, more than an image here needs" = "파일이 {mb}MB를 넘어요. 여기서 쓰는 이미지에 필요한 크기보다 커요"
+"it is {w} × {h} pixels; Litor opens images of up to {mp} million pixels" = "{w} × {h}픽셀이에요. Litor는 {mp}백만 픽셀까지의 이미지를 열어요"
 "Reference image {path} is missing — {e}" = "참고 이미지 {path}이(가) 누락됐어요 — {e}"
 "Now the second point." = "이제 두 번째 점이에요."
 "{studs} studs apart as placed — type the real length and Apply." = "놓인 대로는 {studs} 스터드 떨어져 있어요 — 실제 길이를 입력하고 적용하세요."

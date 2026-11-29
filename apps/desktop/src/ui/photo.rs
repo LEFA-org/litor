@@ -2371,12 +2371,7 @@ impl EnvImage {
     /// Read an equirectangular picture: Radiance `.hdr` as it is, PNG or
     /// JPG from sRGB to linear. Halved until it is at most 2048 wide.
     pub fn read(path: &std::path::Path) -> Result<Self, String> {
-        let decoded = image::ImageReader::open(path)
-            .map_err(|e| e.to_string())?
-            .with_guessed_format()
-            .map_err(|e| e.to_string())?
-            .decode()
-            .map_err(|e| e.to_string())?;
+        let decoded = crate::reference::decode_image(path)?;
         let hdr = matches!(decoded, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
         let decoded = if decoded.width() > 2048 {
             decoded.resize(2048, 1024, image::imageops::FilterType::Triangle)

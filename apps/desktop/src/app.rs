@@ -25,11 +25,12 @@ use litor_render::{FLAG_HOVERED, FLAG_INVALID, FLAG_SELECTED, Instance, LineVert
 
 use crate::camera::OrbitCamera;
 use crate::selection::SelectMode;
-use crate::ui::{self, Chrome, Tier};
+use crate::ui::{self, Chrome};
 use crate::ui::photo;
 use crate::thumbnails::Thumbnails;
 
 pub mod command;
+pub mod menu;
 pub mod keymap;
 mod palette;
 mod prefs;
@@ -57,8 +58,6 @@ mod onboarding;
 mod pose_docks;
 mod headless;
 mod instructions;
-
-use command::Command;
 
 // The palette lives in `theme.rs`, which is read off the exported design.
 // These are the names the rest of this file already used, kept so that
@@ -1013,257 +1012,17 @@ impl LitorApp {
     // The title bar, the rail, the status bar and the bottom panel are the
     // shell's: see `app/shell.rs`.
 
-    /// File / Edit / View.
+    /// File / Edit / View / Project / Help.
     ///
     /// Studio's own menu is where half the checklist lives — import and export
     /// formats, the clipboard, the view toggles — so the shell needs the menu
     /// itself, not just the handful of buttons that happen to work.
+    ///
+    /// The rows are data (`app/menu.rs`): the Mac's system menu bar is built
+    /// from the same list, so the two always say the same.
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
-        let chrome = self.chrome;
         theme::ghost(ui);
-        kit::menu_button(ui, t("File"), |ui| {
-            chrome.live(ui, |ui| {
-                if kit::button(ui, t("Home")).clicked() {
-                    self.open_home();
-                    ui.close();
-                }
-                kit::separator(ui);
-                if kit::button(ui, t("New")).clicked() {
-                    self.guard(Pending::New);
-                    ui.close();
-                }
-                if kit::button(ui, t("Open…")).clicked() {
-                    self.open_project();
-                    ui.close();
-                }
-                if kit::button(ui, t("Save")).clicked() {
-                    self.save_project();
-                    ui.close();
-                }
-                if kit::button(ui, t("Save As…")).clicked() {
-                    self.save_project_as();
-                    ui.close();
-                }
-                if kit::button(ui, t("Close")).tip(t("Close this model and go Home")).clicked() {
-                    self.guard(Pending::Close);
-                    ui.close();
-                }
-            });
-            kit::separator(ui);
-            // Checklist §22: the formats a Studio user arrives with.
-            kit::menu_button(ui, t("Import"), |ui| {
-                chrome.live(ui, |ui| {
-                    if kit::button(ui, t("Model…"))
-                        .tip(t(".io from Studio, or .ldr / .mpd. Dropping a file on the window does the same thing."))
-                        .clicked()
-                    {
-                        self.pick_and_import();
-                        ui.close();
-                    }
-                });
-                chrome.planned(ui, Tier::P2, |ui| {
-                    for label in [".lxf", ".lxfml"] {
-                        let _ = kit::button(ui, label);
-                    }
-                });
-            });
-            // §23. `.litor` is Save; the rest are conversions, all in the
-            // export center. A photograph is still taken in PHOTO, where
-            // the camera and the light are.
-            chrome.live(ui, |ui| {
-                if self.command_item(ui, Command::Export) {
-                    self.run(Command::Export);
-                    ui.close();
-                }
-            });
-            kit::separator(ui);
-            // A save with something to say about it. The note goes into the
-            // build log beside the project; everything else about the save is
-            // the same.
-            let mut save_with_note = false;
-            chrome.live(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t("Note"));
-                    ui.add(
-                        kit::TextEdit::singleline(&mut self.revision_note)
-                            .hint_text(t("What changed"))
-                            .desired_width(150.0),
-                    );
-                });
-                if kit::button(ui, t("Save revision"))
-                    .tip(t("Save, and record the note in this project's build log"))
-                    .clicked()
-                {
-                    save_with_note = true;
-                    ui.close();
-                }
-            });
-            if save_with_note {
-                self.save_project();
-            }
-            kit::separator(ui);
-            chrome.live(ui, |ui| {
-                if kit::button(ui, t("Load sample model")).clicked() {
-                    self.guard(Pending::Sample);
-                    ui.close();
-                }
-                let prefs = kit::Button::new(t("Preferences…")).shortcut_text("Cmd+,");
-                if ui.add(prefs).clicked() {
-                    self.settings_window.open = true;
-                    ui.close();
-                }
-            });
-        });
-
-        kit::menu_button(ui, t("Edit"), |ui| {
-            // Every row is a `Command`, so the shortcut printed is the one
-            // the keyboard runs and the palette lists the same thing.
-            let mut pressed: Option<Command> = None;
-            let groups: [&[Command]; 4] = [
-                &[Command::Undo, Command::Redo],
-                &[Command::Cut, Command::Copy, Command::Paste, Command::Duplicate, Command::Delete],
-                &[Command::SelectAll, Command::Deselect],
-                &[
-                    Command::MirrorCopy(command::Axis::X),
-                    Command::MirrorCopy(command::Axis::Z),
-                    Command::Replace,
-                ],
-            ];
-            for (n, group) in groups.into_iter().enumerate() {
-                if n > 0 {
-                    kit::separator(ui);
-                }
-                chrome.live(ui, |ui| {
-                    for command in group {
-                        if self.command_item(ui, *command) {
-                            pressed = Some(*command);
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            kit::menu_button(ui, t("Select"), |ui| {
-                chrome.live(ui, |ui| {
-                    for by in litor_build::select::SelectBy::SIMPLE {
-                        let command = Command::Select(by);
-                        if self.command_item(ui, command) {
-                            pressed = Some(command);
-                            ui.close();
-                        }
-                    }
-                    if self.command_item(ui, Command::SelectThroughStep) {
-                        pressed = Some(Command::SelectThroughStep);
-                        ui.close();
-                    }
-                });
-            });
-            kit::separator(ui);
-            chrome.live(ui, |ui| {
-                if self.command_item(ui, Command::Palette) {
-                    pressed = Some(Command::Palette);
-                    ui.close();
-                }
-            });
-            if let Some(command) = pressed {
-                self.run(command);
-            }
-        });
-
-        kit::menu_button(ui, t("View"), |ui| {
-            // The way back from Hide, which is not undoable. Always reachable
-            // and always says how much there is to bring back.
-            let hidden = self.workspace.hidden_count();
-            let mut show_all = false;
-            chrome.live(ui, |ui| {
-                let button = kit::Button::new(match hidden {
-                    0 => t("Show all").to_owned(),
-                    n => tf("Show all ({n} hidden)", &[("n", &n)]),
-                });
-                if ui.add_enabled(hidden > 0, button).disabled_tip(t("Nothing is hidden")).clicked() {
-                    show_all = true;
-                    ui.close();
-                }
-            });
-            if show_all {
-                let n = self.workspace.show_all();
-                self.status = plural(n, "Showing {n} part again.", "Showing {n} parts again.");
-            }
-            kit::separator(ui);
-            chrome.live(ui, |ui| {
-                kit::checkbox(ui, &mut self.settings.viewport.show_grid, t("Grid"));
-                if kit::checkbox(ui, &mut self.settings.viewport.show_edges, t("Edges"))
-                    .tip(t(
-                        "Part outlines — real parts meet with no gap, so without these adjacent bricks read as one block",
-                    ))
-                    .changed()
-                {
-                    self.renderer.set_show_edges(self.settings.viewport.show_edges);
-                }
-                kit::checkbox(ui, &mut self.settings.viewport.show_centre_of_mass, t("Centre of mass overlay"));
-                kit::checkbox(ui, &mut self.settings.viewport.show_collisions, t("Collision overlay"))
-                    .tip(t("Outline every pair of parts whose bodies run into each other"));
-                kit::checkbox(ui, &mut self.settings.viewport.show_hints, t("Mouse hints"))
-                    .tip(t("The line along the bottom of the viewport saying what the mouse does here"));
-            });
-            kit::separator(ui);
-            for command in [Command::ToggleContext, Command::ToggleInspector] {
-                if self.command_item(ui, command) {
-                    self.run(command);
-                    ui.close();
-                }
-            }
-            let mut bottom = self.shell.is_open(self.tab);
-            if kit::checkbox(ui, &mut bottom, t("Bottom panel")).changed() {
-                self.shell.set_open(self.tab, bottom);
-            }
-            kit::separator(ui);
-            chrome.live(ui, |ui| {
-                for preset in litor_photo::CameraPreset::ALL {
-                    if kit::button(ui, t(preset.label())).clicked() {
-                        self.apply_camera_preset(preset);
-                        ui.close();
-                    }
-                }
-            });
-            kit::separator(ui);
-            let mut diagnostics = false;
-            chrome.live(ui, |ui| {
-                diagnostics = self.command_item(ui, Command::Diagnostics);
-            });
-            if diagnostics {
-                self.run(Command::Diagnostics);
-                ui.close();
-            }
-        });
-        self.project_menu(ui);
-        self.help_menu(ui);
-    }
-
-    /// Where to find out how the rest works.
-    fn help_menu(&mut self, ui: &mut egui::Ui) {
-        kit::menu_button(ui, t("Help"), |ui| {
-            if kit::button(ui, t("Getting started")).tip(t("Home: start a model, open one, or try the sample")).clicked() {
-                self.open_home();
-                ui.close();
-            }
-            for command in [Command::KeyboardHelp, Command::Palette] {
-                if self.command_item(ui, command) {
-                    self.run(command);
-                    ui.close();
-                }
-            }
-            if kit::button(ui, t("Concepts…")).tip(t("The words Litor uses, and the tips to show again")).clicked() {
-                self.onboarding.guide.concepts_open = true;
-                ui.close();
-            }
-            kit::separator(ui);
-            for tab in Tab::ALL {
-                if self.command_item(ui, Command::Mode(tab)) {
-                    self.run(Command::Mode(tab));
-                    ui.close();
-                }
-            }
-        });
+        self.draw_menus(ui);
     }
 
     /// Read the build log that sits beside the open document.
@@ -4249,6 +4008,24 @@ impl LitorApp {
 
 impl eframe::App for LitorApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // What was picked in the Mac's menu bar since the last frame, run
+        // before anything else reads the keyboard, as a click in the top
+        // bar's menus would be (`crate::macos::menu`).
+        #[cfg(target_os = "macos")]
+        for action in crate::macos::menu::take() {
+            self.perform(action);
+        }
+        self.window(ui, frame);
+        // And the menu bar brought up to date with what this frame did:
+        // greyed rows, ticks, titles in the current language, keys.
+        #[cfg(target_os = "macos")]
+        crate::macos::menu::sync(frame, ui.ctx(), menu::native_bar(self.menus()));
+    }
+}
+
+impl LitorApp {
+    /// One frame of the whole window.
+    fn window(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // The traffic lights, centred on the top bar (`crate::macos`). In
         // AppKit points, so the interface scale counts.
         #[cfg(target_os = "macos")]
@@ -4295,12 +4072,11 @@ impl eframe::App for LitorApp {
 
         // Closing the window is the fifth door onto unsaved work, and the
         // only one that cannot be reached from a menu.
+        // Quit in the Mac's application menu (Cmd+Q) is the same action.
         if ui.ctx().input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.is_dirty() {
+            self.perform(menu::Action::Quit);
+            if !self.quitting {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                self.confirm = Some(Pending::Quit);
-            } else {
-                self.quitting = true;
             }
         }
         if self.quitting {
@@ -4348,6 +4124,7 @@ impl eframe::App for LitorApp {
         // typed in keeps everything but the global ones.
         let typing = ui.ctx().egui_wants_keyboard_input();
         self.run_shortcuts(ui.ctx(), typing);
+        self.run_clipboard_keys(ui.ctx(), typing);
         self.undo_log.sync(&self.workspace);
         self.palette_window(ui.ctx());
         if self.batch.is_some() {
@@ -4860,6 +4637,7 @@ mod tests {
     const UI_SOURCES: &[(&str, &str)] = &[
         ("app.rs", include_str!("app.rs")),
         ("app/command.rs", include_str!("app/command.rs")),
+        ("app/menu.rs", include_str!("app/menu.rs")),
         ("app/palette.rs", include_str!("app/palette.rs")),
         ("app/p1build.rs", include_str!("app/p1build.rs")),
         ("app/p1pose.rs", include_str!("app/p1pose.rs")),

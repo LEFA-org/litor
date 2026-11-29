@@ -424,3 +424,16 @@
 
 # --- the implementation-status chrome (ui/mod.rs) ---------------------------
 "Not available yet" = "아직 쓸 수 없어요"
+
+# --- the Mac's menu bar: the application and Window menus (app/menu.rs) ----
+# The words macOS itself uses in Korean, so Litor's rows read like every
+# other app's. "Minimise" is the caption button's, above: the same word.
+"About Litor" = "Litor에 관하여"
+"Settings…" = "설정…"
+"Services" = "서비스"
+"Hide Litor" = "Litor 가리기"
+"Hide Others" = "기타 가리기"
+"Show All" = "모두 보기"
+"Quit Litor" = "Litor 종료"
+"Window" = "윈도우"
+"Zoom" = "확대/축소"

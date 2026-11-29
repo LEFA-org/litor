@@ -368,3 +368,13 @@
 "The copy opens unsaved. The damaged file stays as it is until you save." = "사본은 저장하지 않은 상태로 열려요. 저장하기 전까지 손상된 파일은 그대로예요."
 "Opened the backup from {when} — not saved yet." = "{when}의 백업을 열었어요 — 아직 저장하지 않았어요."
 "Opened the autosave from {when} — not saved yet." = "{when}의 자동 저장본을 열었어요 — 아직 저장하지 않았어요."
+
+# --- reading a file off the UI thread (ui/dialogs.rs, app/open_flow.rs) ----
+"Opening {file}" = "{file} 여는 중"
+"Reading {file}" = "{file} 읽는 중"
+"What is open now stays as it is until this is done." = "끝날 때까지 지금 열린 모델은 그대로예요."
+"Reading the file" = "파일을 읽는 중"
+"Building the model" = "모델을 만드는 중"
+"Placing the parts" = "부품을 놓는 중"
+"Stopped reading the file. Nothing changed." = "파일 읽기를 멈췄어요. 바뀐 것은 없어요."
+"Could not read {file} — reading it stopped unexpectedly. Nothing changed." = "{file} 파일을 읽지 못했어요 — 읽다가 예기치 않게 멈췄어요. 바뀐 것은 없어요."

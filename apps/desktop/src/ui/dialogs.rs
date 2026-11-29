@@ -1134,6 +1134,46 @@ pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueC
     choice
 }
 
+/// A file being read off the UI thread.
+pub struct BusyView<'a> {
+    /// "Opening Gao Icarus.litor"
+    pub title: &'a str,
+    /// What the worker is doing now: "Reading the file".
+    pub stage: &'a str,
+}
+
+/// While a file is read: what is happening and the way out. True when
+/// Cancel (or Escape) was pressed. The window keeps drawing underneath; it
+/// is the model that waits, not the app.
+pub fn busy(ctx: &egui::Context, view: &BusyView<'_>) -> bool {
+    let mut cancel = false;
+    let shown = modal(
+        ctx,
+        Frame {
+            id: "litor.busy",
+            width: 360.0,
+            icon: None,
+            title: view.title,
+            under: None,
+            note: Some(t("What is open now stays as it is until this is done.")),
+            close: false,
+        },
+        |ui| {
+            section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::SM;
+                ui.add(ultima_egui::Progress::indeterminate());
+                ui.label(RichText::new(view.stage).size(theme::text::LABEL).color(theme::INK_MUTED));
+            });
+        },
+        |ui| {
+            if ghost(ui, t("Cancel")).clicked() {
+                cancel = true;
+            }
+        },
+    );
+    cancel || shown.dismissed
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CrashAction {
     Open,

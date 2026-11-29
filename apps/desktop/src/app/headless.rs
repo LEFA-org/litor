@@ -94,6 +94,7 @@ impl LitorApp {
     /// file dialog.
     pub fn headless_preview_import(&mut self, path: &Path) {
         self.preview_import(path);
+        self.finish_open_blocking();
     }
 
     /// INSTRUCTIONS: press a button on the documents page.

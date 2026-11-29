@@ -191,3 +191,13 @@
 "{margin} from the edge" = "가장자리에서 {margin}"
 "{margin} outside the edge" = "가장자리 밖 {margin}"
 "Support area" = "받침 영역"
+
+# --- work off the UI thread (app/background.rs) ------------------------------
+"Indexing the parts" = "부품을 정리하는 중"
+"Finding connections" = "연결을 찾는 중"
+"Checking for overlaps" = "겹침을 검사하는 중"
+"Checking for overlaps…" = "겹침을 검사하는 중…"
+"Weighing each pose" = "포즈마다 무게를 재는 중"
+"Cancelled. Run it to check this revision for overlaps." = "취소했어요. 이 리비전의 겹침을 검사하려면 실행하세요."
+"Stopped checking for overlaps." = "겹침 검사를 멈췄어요."
+"Stopped weighing the poses." = "포즈 무게 재기를 멈췄어요."

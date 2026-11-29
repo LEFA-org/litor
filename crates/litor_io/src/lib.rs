@@ -27,6 +27,11 @@ pub enum Error {
     Zip(String),
     /// The archive had no model in it.
     NoModel,
+    /// The model is there but locked: the archive was saved with a password.
+    /// Told apart from [`Error::NoModel`] because the two want different
+    /// things done about them, and "no model" for a file that plainly has one
+    /// sends the builder looking for a problem that is not there.
+    Encrypted,
     Io(std::io::Error),
 }
 
@@ -35,6 +40,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::Zip(e) => write!(f, "not a readable .io archive: {e}"),
             Self::NoModel => write!(f, "the archive contains no model.ldr"),
+            Self::Encrypted => write!(f, "the archive is password-protected"),
             Self::Io(e) => write!(f, "{e}"),
         }
     }
@@ -56,15 +62,26 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
     let reader = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(reader).map_err(|e| Error::Zip(e.to_string()))?;
 
+    // An entry saved with a password is still listed under its own name —
+    // only its contents are locked — so a locked model is found and refused,
+    // not missed.
+    let mut locked = false;
     for name in MODEL_ENTRIES {
-        let Ok(mut entry) = archive.by_name(name) else { continue };
+        let mut entry = match archive.by_name(name) {
+            Ok(entry) => entry,
+            Err(zip::result::ZipError::UnsupportedArchive(why)) if why == zip::result::ZipError::PASSWORD_REQUIRED => {
+                locked = true;
+                continue;
+            }
+            Err(_) => continue,
+        };
         let mut text = String::new();
         entry.read_to_string(&mut text).map_err(Error::Io)?;
         let mut imported = from_ldr(&text);
         imported.source = name.to_owned();
         return Ok(imported);
     }
-    Err(Error::NoModel)
+    Err(if locked { Error::Encrypted } else { Error::NoModel })
 }
 
 /// Read a `.io` or `.ldr`/`.mpd` file from disk, by extension.
@@ -75,4 +92,72 @@ pub fn read(path: &std::path::Path) -> Result<Imported, Error> {
         return from_io(&bytes);
     }
     Ok(from_ldr(&String::from_utf8_lossy(&bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const ONE_BRICK: &str = "1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n";
+
+    /// A `.io` made in memory: these entries, stored uncompressed.
+    fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// The same archive as if saved with a password: bit 0 of each entry's
+    /// general-purpose flags set, in its local header and in the central
+    /// directory. The bytes are not really enciphered — the reader refuses on
+    /// the flag before it reads one, and the refusal is what is tested.
+    fn locked(mut bytes: Vec<u8>) -> Vec<u8> {
+        const LOCAL: [u8; 4] = [b'P', b'K', 3, 4];
+        const CENTRAL: [u8; 4] = [b'P', b'K', 1, 2];
+        for at in 0..bytes.len().saturating_sub(10) {
+            if bytes[at..at + 4] == LOCAL {
+                bytes[at + 6] |= 1;
+            } else if bytes[at..at + 4] == CENTRAL {
+                bytes[at + 8] |= 1;
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_studio_archive_reads_its_model() {
+        let imported = from_io(&archive(&[("thumbnail.png", ""), ("model.ldr", ONE_BRICK)])).expect("reads");
+        assert_eq!(imported.source, "model.ldr");
+        assert_eq!(imported.parts.len(), 1);
+        assert_eq!(imported.parts[0].designation, "3001");
+    }
+
+    #[test]
+    fn an_older_encoding_is_read_when_model_ldr_is_missing() {
+        let imported = from_io(&archive(&[("modelv2.ldr", ONE_BRICK)])).expect("reads");
+        assert_eq!(imported.source, "modelv2.ldr");
+    }
+
+    #[test]
+    fn an_archive_without_a_model_says_so() {
+        assert!(matches!(from_io(&archive(&[("thumbnail.png", "")])), Err(Error::NoModel)));
+    }
+
+    #[test]
+    fn a_password_protected_archive_is_not_reported_as_empty() {
+        let bytes = locked(archive(&[("model.ldr", ONE_BRICK)]));
+        let error = from_io(&bytes).expect_err("a locked model cannot be read");
+        assert!(matches!(error, Error::Encrypted), "{error:?}");
+        assert!(error.to_string().contains("password"), "{error}");
+    }
+
+    #[test]
+    fn something_that_is_not_an_archive_is_a_zip_error() {
+        assert!(matches!(from_io(b"0 not a zip at all"), Err(Error::Zip(_))));
+    }
 }

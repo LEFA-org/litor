@@ -65,16 +65,11 @@ impl LitorApp {
     /// write over today.
     pub(super) fn open_revision(&mut self, target: u64) {
         let Some(document) = self.document.clone() else { return };
-        let snapshot = |name: &str| -> Result<litor_model::Model, String> {
-            let json = crate::storage::read_object(&document, name).map_err(|e| e.to_string())?;
-            litor_build::project::from_json(&json, |d| self.catalog.find(d), |p| self.catalog.size(p).extent())
-                .map(|(model, _)| model)
-                .map_err(|e| e.to_string())
-        };
+        let snapshot = |name: &str| super::reasons::snapshot(&document, name, &self.catalog);
         let model = match revision::reconstruct(&self.build_log, target, &snapshot, &|d| self.catalog.find(d)) {
             Ok(model) => model,
             Err(e) => {
-                self.status = tf("Cannot open revision {rev} — {e}", &[("rev", &target), ("e", &e)]);
+                self.status = tf("Cannot open revision {rev} — {e}", &[("rev", &target), ("e", &super::reasons::restore(&e))]);
                 return;
             }
         };

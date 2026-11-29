@@ -53,6 +53,8 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod file_notes;
+mod reasons;
 pub mod lefa;
 mod inspector;
 mod onboarding;
@@ -472,6 +474,9 @@ pub struct LitorApp {
     /// An import being previewed, its dialogs, and the open project's
     /// import record. See `import_flow.rs`.
     import_flow: import_flow::ImportFlow,
+    /// What the open project's file held that the model could not, carried
+    /// to every save, and what was off about it. See `file_notes.rs`.
+    opened: file_notes::Opened,
     /// The parts the selected joint moves — lit up in the viewport.
     posing: std::collections::HashSet<PartInstanceId>,
     /// Named poses, saved with the project.
@@ -776,6 +781,7 @@ impl LitorApp {
             rig_edits: litor_build::rig::RigEdits::default(),
             missing_parts: Vec::new(),
             import_flow: import_flow::ImportFlow::default(),
+            opened: file_notes::Opened::default(),
             posed: std::collections::HashMap::new(),
             document: None,
             active_submodel: None,
@@ -1162,7 +1168,7 @@ impl LitorApp {
     /// The same, under a name. Save, autosave and checkpoints all write this
     /// one thing, so none of them can leave a part of the document out.
     fn document_json_named(&self, name: &str) -> String {
-        project::to_json_linked(
+        project::to_json_carrying(
             self.workspace.model(),
             name,
             |p| self.catalog.designation(p).to_string(),
@@ -1190,6 +1196,7 @@ impl LitorApp {
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
             &self.manuals,
             self.lefa_link.as_ref(),
+            &self.opened.carried,
         )
     }
 
@@ -1214,7 +1221,7 @@ impl LitorApp {
         self.autosaved_revision = self.document_revision();
         if let Err(e) = crate::storage::write_recovery(&json, &about) {
             // Said once, not once a frame.
-            self.status = tf("Could not write the recovery copy — {e}", &[("e", &e)]);
+            self.status = tf("Could not write the recovery copy — {e}", &[("e", &reasons::io(&e))]);
         }
     }
 
@@ -3806,7 +3813,7 @@ impl LitorApp {
                 self.lefa_saved(&json);
                 tf("Saved to {path} (revision {revision})", &[("path", &path.display()), ("revision", &self.doc_revision_saved)])
             }
-            Err(e) => tf("Save failed — {e}", &[("e", &e)]),
+            Err(e) => tf("Save failed — {e}", &[("e", &reasons::io(&e))]),
         };
     }
 
@@ -3839,7 +3846,7 @@ impl LitorApp {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) => {
-                self.status = tf("Open failed — {e}", &[("e", &e)]);
+                self.status = tf("Open failed — {e}", &[("e", &reasons::io(&e))]);
                 return;
             }
         };
@@ -3855,7 +3862,13 @@ impl LitorApp {
             |p| self.catalog.size(p).extent(),
         ) {
             Ok(loaded) => {
-                let project::Loaded { model, name, poses, edits, scene, shots, instructions, lefa } = loaded;
+                let project::Loaded { mut model, name, poses, edits, scene, shots, instructions, lefa, carried, notes } =
+                    loaded;
+                let file = path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
+                let noted = self.take_file_notes(&mut model, carried, &notes, file);
                 self.manuals = instructions;
                 self.lefa_link = lefa;
                 self.manual = instructions::ManualView::default();
@@ -3877,6 +3890,10 @@ impl LitorApp {
                     .and_then(|v| serde_json::from_value(v).ok())
                     .unwrap_or_default();
                 self.restore_import(scene.as_ref());
+                // The parts the file keeps that this library does not have,
+                // drawn where they stand as an import's would be.
+                let markers = self.carried_markers();
+                self.missing_parts.extend(markers);
                 self.reload_references();
                 let hdri = scene.as_ref().and_then(|v| v.get("hdri_path")).and_then(|v| v.as_str()).map(str::to_owned);
                 self.set_hdri(hdri);
@@ -3901,11 +3918,19 @@ impl LitorApp {
                 self.reload_log();
                 self.last_written = Some(self.workspace.model().clone());
                 self.begin_session();
-                self.status = tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &self.workspace.model().len())]);
+                let n = self.workspace.model().len();
+                self.status = if noted == 0 {
+                    tf("Opened '{name}' ({n} parts).", &[("name", &name), ("n", &n)])
+                } else {
+                    tf(
+                        "Opened '{name}' ({n} parts) · {notes} — click the health line to see them.",
+                        &[("name", &name), ("n", &n), ("notes", &plural(noted, "{n} note", "{n} notes"))],
+                    )
+                };
                 let opened = self.document.clone();
                 self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
             }
-            Err(e) => self.status = tf("Open failed — {e}", &[("e", &e)]),
+            Err(e) => self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]),
         }
     }
 }

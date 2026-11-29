@@ -942,6 +942,15 @@ impl LitorApp {
                     },
                     Go::Result(Kind::Weight),
                 ),
+                Look::FileNotes => (
+                    FindingRow {
+                        tone: Tone::Warn,
+                        title: finding.long(),
+                        detail: t("What the file held that this model cannot use, kept for the next save").to_owned(),
+                        action: t("Show list"),
+                    },
+                    Go::Shell(*finding),
+                ),
                 Look::Unsupported => (
                     FindingRow {
                         tone: Tone::Warn,

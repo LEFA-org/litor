@@ -774,7 +774,10 @@ pub struct ReportLine {
 }
 
 pub struct ReportView<'a> {
-    pub file: &'a str,
+    /// "Import report", or the notes on opening a project.
+    pub title: &'a str,
+    /// The line under the title: where the lines came from.
+    pub under: &'a str,
     pub lines: &'a [ReportLine],
     /// A time of day for a line, in the builder's time zone.
     pub clock: &'a dyn Fn(u64) -> String,
@@ -787,8 +790,8 @@ pub enum ReportAction {
 }
 
 /// The report as plain text, for the clipboard.
-pub fn report_text(file: &str, lines: &[ReportLine], clock: &dyn Fn(u64) -> String) -> String {
-    let mut text = format!("Import report · {file}\n");
+pub fn report_text(title: &str, file: &str, lines: &[ReportLine], clock: &dyn Fn(u64) -> String) -> String {
+    let mut text = format!("{title} · {file}\n");
     for line in lines {
         let mark = match line.tone {
             Tone::Info => "info",
@@ -801,18 +804,18 @@ pub fn report_text(file: &str, lines: &[ReportLine], clock: &dyn Fn(u64) -> Stri
     text
 }
 
-/// Project, Import report: what happened when the model came in.
+/// Project, Import report: what happened when the model came in. Drawn the
+/// same way for what was off about a project file when it was opened.
 pub fn import_report(ctx: &egui::Context, view: &ReportView<'_>) -> Option<ReportAction> {
     let mut action = None;
-    let under = tf("Kept with the project · from {file}", &[("file", &view.file)]);
     let shown = modal(
         ctx,
         Frame {
             id: "litor.import.report",
             width: 640.0,
             icon: None,
-            title: t("Import report"),
-            under: Some(&under),
+            title: view.title,
+            under: Some(view.under),
             note: None,
             close: true,
         },
@@ -1090,7 +1093,7 @@ mod tests {
             ReportLine { at: 0, tone: Tone::Info, text: "Read a.io".into() },
             ReportLine { at: 1, tone: Tone::Warn, text: "99999 × 6 · not in any library".into() },
         ];
-        let text = report_text("a.io", &lines, &|at| format!("t{at}"));
+        let text = report_text("Import report", "a.io", &lines, &|at| format!("t{at}"));
         assert_eq!(text.lines().count(), 3);
         assert!(text.contains("t1 warn  99999 × 6"), "{text}");
     }

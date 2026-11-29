@@ -194,6 +194,9 @@ pub enum Look {
     Collisions,
     /// Parts the library here does not have, drawn as markers.
     Placeholders,
+    /// What was off about the project file when it was opened, until the
+    /// list has been looked at (`app/file_notes.rs`).
+    FileNotes,
     /// Parts with nothing under them.
     Unsupported,
     /// The model is in more than one piece.
@@ -217,6 +220,7 @@ impl Finding {
             Look::Review => tf("{n} to review", &[("n", &super::thousands(n as u64))]),
             Look::Collisions => plural(n, "{n} collision", "{n} collisions"),
             Look::Placeholders => plural(n, "{n} placeholder", "{n} placeholders"),
+            Look::FileNotes => plural(n, "{n} file note", "{n} file notes"),
             Look::Unsupported => tf("{n} unsupported", &[("n", &super::thousands(n as u64))]),
             Look::Groups => tf("{n} separate groups", &[("n", &n)]),
             Look::TipsOver => t("tips over").into(),
@@ -230,6 +234,7 @@ impl Finding {
             Look::Review => plural(n, "{n} joint to review", "{n} joints to review"),
             Look::Collisions => plural(n, "{n} pair of parts colliding", "{n} pairs of parts colliding"),
             Look::Placeholders => plural(n, "{n} part shown as a placeholder", "{n} parts shown as placeholders"),
+            Look::FileNotes => plural(n, "{n} note about the opened file", "{n} notes about the opened file"),
             Look::Unsupported => plural(n, "{n} part with nothing under it", "{n} parts with nothing under them"),
             Look::Groups => tf("The model is in {n} separate groups", &[("n", &n)]),
             Look::TipsOver => t("The model tips over").into(),
@@ -242,6 +247,7 @@ impl Finding {
             Look::Review => t("Open rig review"),
             Look::Collisions => t("Show collisions"),
             Look::Placeholders => t("Why"),
+            Look::FileNotes => t("Show list"),
             Look::Unsupported | Look::Groups | Look::TipsOver => t("Open in Analyze"),
         }
     }
@@ -883,6 +889,7 @@ impl LitorApp {
             (Look::Review, review),
             (Look::Collisions, collisions),
             (Look::Placeholders, self.missing_parts.len()),
+            (Look::FileNotes, self.unseen_file_notes()),
             (Look::Unsupported, self.analysis.floating.len()),
             (Look::Groups, if self.analysis.groups.len() > 1 { self.analysis.groups.len() } else { 0 }),
             (Look::TipsOver, usize::from(matches!(self.analysis.balance, litor_build::Balance::Unstable))),
@@ -908,6 +915,7 @@ impl LitorApp {
                     &[("what", &finding.long())],
                 );
             }
+            Look::FileNotes => self.open_file_notes(),
             Look::Unsupported | Look::Groups | Look::TipsOver => {
                 self.tab = Tab::Analyze;
                 self.shell.show(Tab::Analyze, BottomTab::Findings);

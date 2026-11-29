@@ -211,23 +211,45 @@ mod sample_tests {
         let Some(catalog) = ldraw() else { return };
         let s = sample(&catalog);
         // `.info` inside the archive says total_parts: 2671, and how close
-        // this gets depends on how many libraries the machine has.
+        // this gets depends on what the libraries on the machine have.
         //
-        // Official LDraw alone reaches 2,644: twenty-seven references are to
-        // parts that are still uncertified, or are Studio's own `bl_` numbers.
-        // With Studio's uncertified library also on the machine that falls to
-        // seven — all of them `bl_7510`, "Technic, Brick Modified 1 x 2 with
-        // Hole and Ball Socket", a 2026 part that no LDraw library has yet
-        // and that Studio's bundled copy predates. Drop that one file into
-        // the parts directory and the whole model arrives.
+        // Twenty-seven references are to parts no official library had when
+        // the sample was chosen: flexible parts still uncertified, and two of
+        // Studio's own `bl_` numbers. They are listed here with how many times
+        // the file uses each, and the expectation is the whole build less the
+        // ones this library still lacks — so the number follows the library
+        // as parts get certified, and stays exact.
         //
-        // Every number is exact. A range would hide an importer that started
-        // losing parts, which is the whole thing this is here to catch.
-        let expected = match (catalog.find("bl_7510").is_some(), catalog.unofficial_count() > 0) {
-            (true, _) => 2_671,
-            (false, true) => 2_664,
-            (false, false) => 2_644,
-        };
+        // That happens. `5997`, "Technic Suspension Arm 1 x 3", was certified
+        // in LDraw's 2026-09 update and brought its two references with it:
+        // official LDraw alone went from 2,644 to 2,646. With Studio's
+        // uncertified library also on the machine only `bl_7510` is left —
+        // "Technic, Brick Modified 1 x 2 with Hole and Ball Socket", a 2026
+        // part that no LDraw library has yet and that Studio's bundled copy
+        // predates. Drop that one file into the parts directory and the whole
+        // model arrives.
+        //
+        // Not a range. A range would hide an importer that started losing
+        // parts, which is the whole thing this is here to catch: a part not
+        // in this table that fails to arrive still fails the test.
+        const UNCERTIFIED: [(&str, usize); 8] = [
+            ("5414", 1),
+            ("5415", 1),
+            ("5997", 2),
+            ("7205", 2),
+            ("7206", 2),
+            ("7302", 2),
+            ("bl_7510", 7),
+            ("bl_7826", 10),
+        ];
+        let imported = litor_io::read(&sample_path().expect("checked by ldraw()")).expect("reads");
+        for (part, n) in UNCERTIFIED {
+            let used = imported.parts.iter().filter(|p| p.designation.eq_ignore_ascii_case(part)).count();
+            assert_eq!(used, n, "the file uses {part} {n} times");
+        }
+        let lacking: usize =
+            UNCERTIFIED.iter().filter(|(part, _)| catalog.find_redirecting(part).is_none()).map(|(_, n)| n).sum();
+        let expected = 2_671 - lacking;
         assert_eq!(s.workspace.model().len(), expected, "{}", s.status);
         assert_eq!(s.workspace.model().steps().len(), 19);
         assert!(s.status.contains("gao-icarus.io"), "{}", s.status);

@@ -245,6 +245,9 @@ impl LitorApp {
         let selected = self.history.selected;
         let writing_note = self.history.writing_note;
         let has_document = self.document.is_some();
+        // LEFA's revisions beside these, when the model is linked (LF-13).
+        let lefa = self.lefa_history();
+        let lefa_view = lefa.as_ref().map(|l| l.view());
         let mut note = std::mem::take(&mut self.history.note);
         let mut action = None;
         egui::Area::new(egui::Id::unique("litor.history.drawer"))
@@ -268,6 +271,7 @@ impl LitorApp {
                             writing_note,
                             comparing,
                             autosave: &autosave,
+                            lefa: lefa_view.as_ref(),
                         };
                         action = view::drawer(ui, &view, &mut note);
                     });
@@ -306,6 +310,8 @@ impl LitorApp {
             HistoryAction::ExitCompare => self.exit_compare(),
             HistoryAction::Restore(revision) => self.restore_revision(revision),
             HistoryAction::Settings => self.settings_window.open = true,
+            HistoryAction::Source(source) => self.lefa_history_source(source),
+            HistoryAction::Lefa(action) => self.lefa_history_action(action),
         }
     }
 

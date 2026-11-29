@@ -262,6 +262,7 @@ const EN_WINDOWS: &[(&str, &str)] = &[
     ("Finder", "File Explorer"),
     ("between Macs", "between PCs"),
     ("this Mac", "this PC"),
+    ("This Mac", "This PC"),
     ("your Mac", "your PC"),
     ("macOS", "Windows"),
 ];
@@ -270,6 +271,7 @@ const EN_LINUX: &[(&str, &str)] = &[
     ("Finder", "the file manager"),
     ("between Macs", "between computers"),
     ("this Mac", "this computer"),
+    ("This Mac", "This computer"),
     ("your Mac", "your computer"),
     ("macOS", "the system"),
 ];

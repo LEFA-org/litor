@@ -1,0 +1,1073 @@
+//! The work behind Sync, Publish and a conflict's three choices, apart from
+//! the app: each is a small machine polled once a frame, or a function run
+//! on a worker thread, so the tests drive them against the stand-in server
+//! with no window and no GPU. `share.rs` holds them and draws them.
+//!
+//! - [`SyncRun`]: read the saved file, upload it as a private revision
+//!   (`current=false`, `base`), then ask after its conversion every 1.5 s
+//!   until it is ready or failed. Its [`SyncRun::steps`] are the checklist
+//!   the status bar's popover shows.
+//! - [`PublishRun`]: rename if asked, then make a revision current; while the
+//!   revision is still converting the server says NotReady, and it asks
+//!   again.
+//! - [`keep_both`] / [`take_lefa`]: a conflict's downloads, written beside
+//!   the document. Nothing is merged, and nothing is written over without a
+//!   backup first.
+//! - [`with_link`] / [`write_link`]: the link written into a `.litor` file
+//!   on its own, leaving the content (and so its content hash) alone.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use litor_build::project::content_hash;
+use litor_build::revision::{self, BuildLogRecord, DeltaOp};
+use litor_lefa::{
+    Client, Job, Jobs, LefaError, LefaLink, Project, ProjectPatch, Publish, Revision, RevisionStatus, RevisionUpload,
+    UploadedRevision, Visibility,
+};
+use litor_model::{Model, PartId};
+
+use super::{Activity, LefaAction, Step, StepState};
+use crate::i18n::{t, tf};
+
+/// How often a conversion is asked after.
+pub const POLL_EVERY: Duration = Duration::from_millis(1500);
+/// Errors in a row while asking after a conversion before the sync is
+/// called failed. One dropped poll is not a failed sync.
+const POLL_ERRORS: u32 = 3;
+/// How many times a publish asks again while the revision converts: about
+/// ten minutes at the usual pace.
+const PUBLISH_TRIES: u32 = 400;
+
+/// Seconds since the epoch.
+pub fn now() -> u64 {
+    super::now()
+}
+
+// ---------------------------------------------------------------------------
+// the link
+// ---------------------------------------------------------------------------
+
+/// The link after revision `number` was uploaded from content `hash`, taken
+/// at `at`, and converted.
+pub fn after_sync(link: &LefaLink, number: u32, hash: Option<String>, at: u64) -> LefaLink {
+    LefaLink { base_revision: Some(number), last_synced_at: Some(at), last_synced_hash: hash, ..link.clone() }
+}
+
+/// The link after revision `number` was uploaded but LEFA could not convert
+/// it. The server's newest is now `number`, so the next upload names it as
+/// its base; the content is not counted as synced, so it still says Local
+/// changes and Retry uploads again.
+pub fn after_failed_conversion(link: &LefaLink, number: u32) -> LefaLink {
+    LefaLink { base_revision: Some(number.max(link.base_revision.unwrap_or(0))), ..link.clone() }
+}
+
+/// A `.litor` file's text with its link set to `link`, or taken out with
+/// `None`. Everything else is kept as it is, so the content hash stays the
+/// same. `None` for text that is not a project.
+pub fn with_link(text: &str, link: Option<&LefaLink>) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let object = value.as_object_mut()?;
+    match link {
+        Some(link) => {
+            object.insert("lefa".into(), serde_json::to_value(link).ok()?);
+        }
+        None => {
+            object.remove("lefa");
+        }
+    }
+    serde_json::to_string_pretty(&value).ok()
+}
+
+/// Write `link` into the `.litor` file at `path`, quietly: the document's
+/// content is untouched, so it does not become a revision, does not look
+/// changed, and its content hash does not move.
+pub fn write_link(path: &Path, link: Option<&LefaLink>) -> Result<(), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let written = with_link(&text, link).ok_or_else(|| t("the file is not a Litor project").to_owned())?;
+    crate::storage::write_atomic(path, written.as_bytes()).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// what changed since the last sync
+// ---------------------------------------------------------------------------
+
+/// What the document is against the revision last synced from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Changes {
+    pub added: usize,
+    pub removed: usize,
+    /// Parts that are in both, moved, recoloured or moved to another step.
+    pub modified: usize,
+    /// A save since then changed the poses.
+    pub poses: bool,
+    pub parts_then: usize,
+    pub parts_now: usize,
+}
+
+/// The local revision that was uploaded at the last sync: the newest one
+/// saved at or before `synced_at` (the moment the sync read the file).
+pub fn synced_record(log: &[BuildLogRecord], synced_at: u64) -> Option<u64> {
+    log.iter().filter(|r| r.at <= synced_at).map(|r| r.revision).max()
+}
+
+/// Whether any save after revision `since` changed the poses.
+pub fn poses_changed_after(log: &[BuildLogRecord], since: u64) -> bool {
+    log.iter().filter(|r| r.revision > since).any(|r| r.delta.iter().any(|op| matches!(op, DeltaOp::PoseChange { .. })))
+}
+
+/// The parts of `then` against `now`: added, removed, and changed in place
+/// (each part once, however many ways it changed).
+pub fn changes(then: &Model, now: &Model, designation: &impl Fn(PartId) -> String) -> Changes {
+    let mut changed = std::collections::HashSet::new();
+    let mut out = Changes { parts_then: then.len(), parts_now: now.len(), ..Changes::default() };
+    for op in revision::diff(then, now, designation) {
+        match op {
+            DeltaOp::AddPart { .. } => out.added += 1,
+            DeltaOp::RemovePart { .. } => out.removed += 1,
+            DeltaOp::TransformPart { id, .. } | DeltaOp::ChangeColor { id, .. } | DeltaOp::ChangeStep { id, .. } => {
+                changed.insert(id);
+            }
+            _ => {}
+        }
+    }
+    out.modified = changed.len();
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Sync
+// ---------------------------------------------------------------------------
+
+/// What one sync uploads, and where to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncPlan {
+    pub project_id: String,
+    /// The saved `.litor` file, read on the worker thread.
+    pub path: PathBuf,
+    /// The document's name, for the status bar.
+    pub name: String,
+    /// The revision note.
+    pub label: Option<String>,
+    pub base: Option<u32>,
+    /// Upload over a newer revision (the conflict's third choice).
+    pub force: bool,
+    /// The local revision being uploaded, when the document has a history.
+    pub local: Option<u64>,
+    /// The number LEFA will most likely give it, for the words before it
+    /// answers.
+    pub expect: Option<u32>,
+    /// After a save, with no dialog: a conflict waits for the builder
+    /// rather than opening a dialog over their work.
+    pub auto: bool,
+}
+
+/// What was uploaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    pub bytes: u64,
+    /// The content hash of the bytes uploaded.
+    pub hash: Option<String>,
+    /// When the file was read: the link's `last_synced_at`.
+    pub at: u64,
+}
+
+enum Phase {
+    Upload(Job<(UploadedRevision, Taken)>),
+    Wait(Instant),
+    Poll(Job<Revision>),
+    Over,
+}
+
+/// How a sync ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SyncEnd {
+    /// Uploaded and converted.
+    Ready { number: u32, taken: Taken, parts: Option<u32> },
+    /// Uploaded, and LEFA could not convert it.
+    ConvertFailed { number: u32, message: String },
+    /// A newer revision is on LEFA; nothing was stored.
+    Conflict(Box<Revision>),
+    /// The upload, or asking after it, failed.
+    Failed(LefaError),
+}
+
+/// One sync, from reading the file to the converted revision.
+pub struct SyncRun {
+    pub plan: SyncPlan,
+    phase: Phase,
+    taken: Option<Taken>,
+    uploaded: Option<UploadedRevision>,
+    /// The conversion's percent, as last heard.
+    converting: Option<f32>,
+    /// How far the upload got, for the failure's words.
+    sent: Option<f32>,
+    poll_errors: u32,
+    pub poll_every: Duration,
+    /// Set once it has ended, for the checklist a failure leaves up.
+    failed_step: Option<(usize, String)>,
+}
+
+impl SyncRun {
+    /// Start: the file is read and uploaded on a worker thread.
+    pub fn start(plan: SyncPlan, client: &Client, jobs: &Jobs) -> Self {
+        let job = {
+            let client = client.clone();
+            let plan = plan.clone();
+            jobs.run(move |progress| {
+                let at = now();
+                let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
+                let hash = std::str::from_utf8(&bytes).ok().and_then(content_hash);
+                let file_name = plan.path.file_name().map_or_else(|| "model.litor".to_owned(), |n| n.to_string_lossy().into_owned());
+                let upload = RevisionUpload {
+                    file: &bytes,
+                    file_name: &file_name,
+                    label: plan.label.as_deref().filter(|l| !l.trim().is_empty()),
+                    current: false,
+                    base: plan.base,
+                    force: plan.force,
+                };
+                let up = client.upload_revision_tracked(&plan.project_id, &upload, progress)?;
+                Ok((up.revision, Taken { bytes: bytes.len() as u64, hash, at }))
+            })
+        };
+        Self {
+            plan,
+            phase: Phase::Upload(job),
+            taken: None,
+            uploaded: None,
+            converting: None,
+            sent: None,
+            poll_errors: 0,
+            poll_every: POLL_EVERY,
+            failed_step: None,
+        }
+    }
+
+    /// The revision number, once LEFA has given one.
+    pub fn number(&self) -> Option<u32> {
+        self.uploaded.as_ref().map(|u| u.number)
+    }
+
+    /// Still uploading the file.
+    pub fn uploading(&self) -> bool {
+        matches!(self.phase, Phase::Upload(_))
+    }
+
+    /// Everything that happened since the last frame; `Some` once it ended.
+    pub fn poll(&mut self, client: &Client, jobs: &Jobs) -> Option<SyncEnd> {
+        match &mut self.phase {
+            Phase::Upload(job) => {
+                if let Some(f) = job.progress().fraction() {
+                    self.sent = Some(f);
+                }
+                let result = job.poll()?;
+                match result {
+                    Ok((revision, taken)) => {
+                        self.taken = Some(taken);
+                        self.uploaded = Some(revision.clone());
+                        self.sent = Some(1.0);
+                        self.after_status(revision.number, revision.status, None, None)
+                    }
+                    Err(LefaError::Conflict { latest, .. }) => {
+                        self.phase = Phase::Over;
+                        Some(SyncEnd::Conflict(latest))
+                    }
+                    Err(e) => {
+                        let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(e.message()) };
+                        self.failed_step = Some((1, note));
+                        self.phase = Phase::Over;
+                        Some(SyncEnd::Failed(e))
+                    }
+                }
+            }
+            Phase::Wait(since) => {
+                if since.elapsed() >= self.poll_every {
+                    let (client, project) = (client.clone(), self.plan.project_id.clone());
+                    let id = self.uploaded.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+                    self.phase = Phase::Poll(jobs.run(move |_| client.revision(&project, &id)));
+                }
+                None
+            }
+            Phase::Poll(job) => {
+                let result = job.poll()?;
+                match result {
+                    Ok(revision) => {
+                        self.poll_errors = 0;
+                        let message = revision.failure.as_ref().map(|f| f.message.clone());
+                        let pct = revision.progress.as_ref().map(|p| p.pct);
+                        self.after_status(revision.number, revision.status, message, pct.or(self.converting)).map(|end| match end {
+                            SyncEnd::Ready { number, taken, .. } => SyncEnd::Ready { number, taken, parts: revision.part_count },
+                            other => other,
+                        })
+                    }
+                    Err(e) => {
+                        self.poll_errors += 1;
+                        if self.poll_errors >= POLL_ERRORS || e.is_unauthorized() {
+                            self.failed_step = Some((2, short(e.message())));
+                            self.phase = Phase::Over;
+                            return Some(SyncEnd::Failed(e));
+                        }
+                        self.phase = Phase::Wait(Instant::now());
+                        None
+                    }
+                }
+            }
+            Phase::Over => None,
+        }
+    }
+
+    fn after_status(&mut self, number: u32, status: RevisionStatus, message: Option<String>, pct: Option<f32>) -> Option<SyncEnd> {
+        match status {
+            RevisionStatus::Ready => {
+                self.phase = Phase::Over;
+                let taken = self.taken.clone().unwrap_or(Taken { bytes: 0, hash: None, at: now() });
+                Some(SyncEnd::Ready { number, taken, parts: None })
+            }
+            RevisionStatus::Failed => {
+                self.phase = Phase::Over;
+                let message = message.filter(|m| !m.is_empty()).unwrap_or_else(|| t("LEFA could not convert it").to_owned());
+                self.failed_step = Some((2, short(&message)));
+                Some(SyncEnd::ConvertFailed { number, message })
+            }
+            _ => {
+                self.converting = pct;
+                self.phase = Phase::Wait(Instant::now());
+                None
+            }
+        }
+    }
+
+    /// When to draw again: soon while bytes go up, at the next poll after.
+    pub fn wake_after(&self) -> Option<Duration> {
+        match &self.phase {
+            Phase::Upload(_) => Some(Duration::from_millis(120)),
+            Phase::Wait(since) => Some(self.poll_every.saturating_sub(since.elapsed())),
+            Phase::Poll(_) | Phase::Over => None,
+        }
+    }
+
+    /// The checklist: Prepare package, Upload revision, Convert on LEFA,
+    /// Update feedback pins.
+    pub fn steps(&self) -> Vec<Step> {
+        let labels = [t("Prepare package"), t("Upload revision"), t("Convert on LEFA"), t("Update feedback pins")];
+        let size = match (&self.taken, &self.phase) {
+            (Some(taken), _) => Some(taken.bytes),
+            (None, Phase::Upload(job)) => Some(job.progress().total()).filter(|n| *n > 0),
+            _ => None,
+        };
+        let size = size.map(crate::diagnostics::bytes).unwrap_or_default();
+        // How far along: 0 prepare, 1 upload, 2 convert, 3 pins, 4 done.
+        let at = match &self.phase {
+            Phase::Upload(job) if job.progress().total() == 0 => 0,
+            Phase::Upload(_) => 1,
+            Phase::Wait(_) | Phase::Poll(_) => 2,
+            Phase::Over => self.failed_step.as_ref().map_or(4, |(i, _)| *i),
+        };
+        let pct = |f: Option<f32>| f.map(|f| format!("{:.0}%", (f * 100.0).clamp(0.0, 100.0))).unwrap_or_default();
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let failed = self.failed_step.as_ref().filter(|(at, _)| *at == i);
+                let state = match (failed, i.cmp(&at)) {
+                    (Some(_), _) => StepState::Failed,
+                    (None, std::cmp::Ordering::Less) => StepState::Done,
+                    (None, std::cmp::Ordering::Equal) => StepState::Current,
+                    (None, std::cmp::Ordering::Greater) => StepState::Waiting,
+                };
+                let note = match (i, failed) {
+                    (_, Some((_, why))) => why.clone(),
+                    (0, _) => size.clone(),
+                    (1, _) if state == StepState::Current => pct(self.sent),
+                    (2, _) if state == StepState::Current => pct(self.converting.map(|p| p / 100.0)),
+                    _ => String::new(),
+                };
+                Step::new(*label, state).note(note)
+            })
+            .collect()
+    }
+
+    /// `Revision 16 goes up as v6 · private`
+    pub fn detail(&self) -> String {
+        let here = match self.plan.local {
+            Some(n) => tf("Revision {n}", &[("n", &n)]),
+            None => t("This Mac").to_owned(),
+        };
+        match self.number().or(self.plan.expect) {
+            Some(n) => tf("{here} goes up as v{n} · private", &[("here", &here), ("n", &n)]),
+            None => tf("{here} goes up as a private revision", &[("here", &here)]),
+        }
+    }
+
+    /// The status bar's account of it while it runs.
+    pub fn activity(&self) -> Activity {
+        let progress = match &self.phase {
+            Phase::Upload(_) => self.sent,
+            _ => self.converting.map(|p| (p / 100.0).clamp(0.0, 1.0)),
+        };
+        Activity {
+            label: tf("Syncing {name}", &[("name", &self.plan.name)]),
+            detail: self.detail(),
+            progress,
+            steps: self.steps(),
+            error: None,
+            retry: None,
+        }
+    }
+
+    /// The status bar's account of it after it failed: the checklist where
+    /// it stopped, what happened, and Retry.
+    pub fn failed_activity(&self, error: &str) -> Activity {
+        Activity {
+            label: t("Sync failed").to_owned(),
+            detail: self.detail(),
+            progress: None,
+            steps: self.steps(),
+            error: Some(error.to_owned()),
+            retry: Some(LefaAction::Sync),
+        }
+    }
+
+    /// What a failure says, in a sentence.
+    pub fn failure_words(&self, end: &SyncEnd) -> String {
+        let here = match self.plan.local {
+            Some(n) => tf("Revision {n}", &[("n", &n)]),
+            None => t("The model").to_owned(),
+        };
+        match end {
+            SyncEnd::Failed(e) if e.is_offline() => match self.sent.filter(|f| *f > 0.0 && *f < 1.0) {
+                Some(f) => tf(
+                    "The connection to LEFA dropped at {pct}%. {here} is safe on this Mac, and nothing changed on LEFA.",
+                    &[("pct", &format!("{:.0}", f * 100.0)), ("here", &here)],
+                ),
+                None => tf("LEFA could not be reached. {here} is safe on this Mac, and nothing changed on LEFA.", &[("here", &here)]),
+            },
+            SyncEnd::Failed(e) => tf("LEFA said: {e}. {here} is safe on this Mac.", &[("e", &e.message()), ("here", &here)]),
+            SyncEnd::ConvertFailed { number, message } => tf(
+                "LEFA could not convert v{n} — {why}. {here} is safe on this Mac; what others see did not change.",
+                &[("n", number), ("why", message), ("here", &here)],
+            ),
+            SyncEnd::Ready { .. } | SyncEnd::Conflict(_) => String::new(),
+        }
+    }
+}
+
+/// A server sentence short enough for a checklist's right edge.
+fn short(text: &str) -> String {
+    const MAX: usize = 40;
+    if text.chars().count() <= MAX {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+// ---------------------------------------------------------------------------
+// Publish
+// ---------------------------------------------------------------------------
+
+/// What a publish does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublishPlan {
+    pub project_id: String,
+    /// `None` until a "sync first" has given it a number.
+    pub revision: Option<u32>,
+    pub visibility: Visibility,
+    pub note: Option<String>,
+    /// A new title, when it was changed.
+    pub title: Option<String>,
+    /// Exports to ask for once it is published.
+    pub photos: bool,
+    pub manual: bool,
+}
+
+/// One try at publishing: whether a rename went through first, and what the
+/// publish said.
+struct Attempt {
+    renamed: bool,
+    publish: Result<Project, LefaError>,
+}
+
+enum PublishPhase {
+    Call(Job<Attempt>),
+    Wait(Instant),
+    Over,
+}
+
+/// How a publish ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PublishEnd {
+    Done(Box<Project>),
+    Failed(LefaError),
+}
+
+/// A publish, asking again while the revision converts.
+pub struct PublishRun {
+    pub plan: PublishPlan,
+    phase: PublishPhase,
+    /// The server said NotReady at least once: "Converting on LEFA…".
+    pub converting: bool,
+    tries: u32,
+    pub poll_every: Duration,
+}
+
+impl PublishRun {
+    pub fn start(plan: PublishPlan, client: &Client, jobs: &Jobs) -> Self {
+        let mut run = Self { plan, phase: PublishPhase::Over, converting: false, tries: 0, poll_every: POLL_EVERY };
+        run.call(client, jobs);
+        run
+    }
+
+    fn call(&mut self, client: &Client, jobs: &Jobs) {
+        self.tries += 1;
+        let client = client.clone();
+        let plan = self.plan.clone();
+        self.phase = PublishPhase::Call(jobs.run(move |_| {
+            let mut renamed = false;
+            if let Some(title) = plan.title.as_deref() {
+                client.update_project(&plan.project_id, &ProjectPatch { title: Some(title.to_owned()), publish: None })?;
+                renamed = true;
+            }
+            let publish = Publish { revision: plan.revision.unwrap_or(0), visibility: plan.visibility, note: plan.note.clone() };
+            Ok(Attempt { renamed, publish: client.publish(&plan.project_id, publish) })
+        }));
+    }
+
+    pub fn poll(&mut self, client: &Client, jobs: &Jobs) -> Option<PublishEnd> {
+        match &mut self.phase {
+            PublishPhase::Call(job) => {
+                let result = job.poll()?;
+                match result {
+                    Err(e) => {
+                        self.phase = PublishPhase::Over;
+                        Some(PublishEnd::Failed(e))
+                    }
+                    Ok(attempt) => {
+                        if attempt.renamed {
+                            self.plan.title = None;
+                        }
+                        match attempt.publish {
+                            Ok(project) => {
+                                self.phase = PublishPhase::Over;
+                                Some(PublishEnd::Done(Box::new(project)))
+                            }
+                            Err(LefaError::NotReady { message }) => {
+                                if self.tries >= PUBLISH_TRIES {
+                                    self.phase = PublishPhase::Over;
+                                    return Some(PublishEnd::Failed(LefaError::NotReady { message }));
+                                }
+                                self.converting = true;
+                                self.phase = PublishPhase::Wait(Instant::now());
+                                None
+                            }
+                            Err(e) => {
+                                self.phase = PublishPhase::Over;
+                                Some(PublishEnd::Failed(e))
+                            }
+                        }
+                    }
+                }
+            }
+            PublishPhase::Wait(since) => {
+                if since.elapsed() >= self.poll_every {
+                    self.call(client, jobs);
+                }
+                None
+            }
+            PublishPhase::Over => None,
+        }
+    }
+
+    pub fn wake_after(&self) -> Option<Duration> {
+        match &self.phase {
+            PublishPhase::Wait(since) => Some(self.poll_every.saturating_sub(since.elapsed())),
+            _ => None,
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        if let PublishPhase::Call(job) = &self.phase {
+            job.cancel();
+        }
+        self.phase = PublishPhase::Over;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// a conflict's downloads
+// ---------------------------------------------------------------------------
+
+/// `dir/stem.ext`, or `dir/stem 2.ext` and on, whichever is free.
+pub fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let first = dir.join(format!("{stem}.{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..1000).map(|n| dir.join(format!("{stem} {n}.{ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// `<name> (<what>).<ext>` beside `doc`, free.
+pub fn beside(doc: &Path, what: &str, ext: &str) -> PathBuf {
+    let dir = doc.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = doc.file_stem().map_or_else(|| "model".to_owned(), |s| s.to_string_lossy().into_owned());
+    free_path(&dir, &format!("{stem} ({what})"), ext)
+}
+
+/// `2026-11-29 14.32`, in local time: a backup's name.
+pub fn stamp(at: u64) -> String {
+    let local = at as i64 + crate::app::import_flow::utc_offset();
+    let (y, m, d) = crate::ui::home::civil(local.max(0) as u64 / 86_400);
+    let s = local.rem_euclid(86_400);
+    format!("{y:04}-{m:02}-{d:02} {:02}.{:02}", s / 3_600, s % 3_600 / 60)
+}
+
+fn io(e: impl std::fmt::Display) -> LefaError {
+    LefaError::Invalid { message: e.to_string() }
+}
+
+/// The file's extension, from the name LEFA gave it.
+fn extension(name: &str) -> String {
+    Path::new(name).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "litor".into())
+}
+
+/// Keep both: revision `number`, downloaded and saved beside `doc` as
+/// `<name> (LEFA vN).litor`, with no link of its own — the document stays
+/// the project's copy here. Returns where it went.
+pub fn keep_both(client: &Client, project: &str, number: u32, doc: &Path) -> Result<PathBuf, LefaError> {
+    let (name, bytes) = client.download_source(project, number)?;
+    let ext = extension(&name);
+    let path = beside(doc, &format!("LEFA v{number}"), &ext);
+    let bytes = match std::str::from_utf8(&bytes).ok().filter(|_| ext == "litor").and_then(|text| with_link(text, None)) {
+        Some(text) => text.into_bytes(),
+        None => bytes,
+    };
+    crate::storage::write_atomic(&path, &bytes).map_err(io)?;
+    Ok(path)
+}
+
+/// What Use the LEFA version did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken2 {
+    /// Where the copy from this Mac was kept.
+    pub backup: PathBuf,
+    /// The document's text now: revision `number`, with the link moved to it.
+    pub text: String,
+    pub link: LefaLink,
+}
+
+/// Use the LEFA version: keep `current` (the document as it stands here,
+/// saved or not) as `<name> (backup <date>).litor` beside `doc`, then write
+/// revision `number` over `doc`, linked with `number` as its base.
+pub fn take_lefa(client: &Client, link: &LefaLink, number: u32, doc: &Path, current: &str, at: u64) -> Result<Taken2, LefaError> {
+    let (name, bytes) = client.download_source(&link.project_id, number)?;
+    if extension(&name) != "litor" {
+        return Err(LefaError::Invalid {
+            message: tf("v{n} is a .{ext} file, not a Litor project; Keep both saves it beside this one", &[("n", &number), ("ext", &extension(&name))]),
+        });
+    }
+    let text = String::from_utf8(bytes).map_err(io)?;
+    let hash = content_hash(&text).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    let backup = beside(doc, &format!("backup {}", stamp(at)), "litor");
+    crate::storage::write_atomic(&backup, current.as_bytes()).map_err(io)?;
+    let link = after_sync(link, number, Some(hash), at);
+    let text = with_link(&text, Some(&link)).ok_or_else(|| io(t("the file is not a Litor project")))?;
+    crate::storage::write_atomic(doc, text.as_bytes()).map_err(io)?;
+    Ok(Taken2 { backup, text, link })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mock::{Mock, Reply, field};
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// A folder of its own, removed afterwards.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let dir = std::env::temp_dir().join(format!("litor-share-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn until<T>(mut poll: impl FnMut() -> Option<T>) -> T {
+        let start = Instant::now();
+        loop {
+            if let Some(v) = poll() {
+                return v;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn revision(number: u32, status: &str) -> serde_json::Value {
+        json!({ "id": format!("r{number}"), "number": number, "label": "", "status": status, "partCount": 2662, "isCurrent": false, "createdAt": "2026-11-29T03:00:00.000Z" })
+    }
+
+    fn project_json(id: &str, current: Option<u32>) -> serde_json::Value {
+        json!({ "id": id, "title": "Gao Icarus", "url": format!("/projects/{id}"), "status": "published", "currentRevision": current })
+    }
+
+    fn doc(dir: &Path, text: &str) -> PathBuf {
+        let path = dir.join("Gao Icarus.litor");
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn sample_text(link: Option<&LefaLink>) -> String {
+        let mut value = json!({ "schema_version": 13, "name": "Gao Icarus", "parts": [ { "id": 1, "part": "3001" } ] });
+        if let Some(link) = link {
+            value["lefa"] = serde_json::to_value(link).unwrap();
+        }
+        serde_json::to_string_pretty(&value).unwrap()
+    }
+
+    fn plan(path: PathBuf, base: Option<u32>, force: bool) -> SyncPlan {
+        SyncPlan {
+            project_id: "p".into(),
+            path,
+            name: "Gao Icarus".into(),
+            label: Some("Wings".into()),
+            base,
+            force,
+            local: Some(16),
+            expect: Some(6),
+            auto: false,
+        }
+    }
+
+    #[test]
+    fn a_sync_uploads_privately_then_waits_for_the_conversion() {
+        let polls = Arc::new(AtomicU32::new(0));
+        let seen = polls.clone();
+        let mock = Mock::start(move |r| {
+            if r.method == "POST" {
+                Reply::json(202, json!({ "revision": { "id": "r6", "number": 6, "status": "uploaded" }, "status_url": "/x", "page": "/y" }))
+            } else if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                Reply::json(200, json!({ "revision": { "id": "r6", "number": 6, "status": "converting", "progress": { "stage": "convert", "pct": 40 } } }))
+            } else {
+                Reply::json(200, json!({ "revision": revision(6, "ready") }))
+            }
+        });
+        let dir = TempDir::new();
+        let text = sample_text(None);
+        let path = doc(dir.path(), &text);
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        run.poll_every = Duration::from_millis(10);
+        assert_eq!(run.steps()[3].state, StepState::Waiting);
+        let mut saw_converting = false;
+        let end = until(|| {
+            let end = run.poll(&client, &jobs);
+            if run.steps()[2].state == StepState::Current {
+                saw_converting = true;
+            }
+            end
+        });
+        let SyncEnd::Ready { number, taken, parts } = end else { panic!("{end:?}") };
+        assert_eq!(number, 6);
+        assert_eq!(parts, Some(2662));
+        assert_eq!(taken.hash, content_hash(&text), "the hash of what went up");
+        assert!(saw_converting, "Convert on LEFA was the current step while it converted");
+        assert!(run.steps().iter().all(|s| s.state == StepState::Done), "{:?}", run.steps());
+
+        let requests = mock.requests();
+        let upload = &requests[0];
+        assert_eq!(upload.method, "POST");
+        let form = upload.form();
+        assert_eq!(field(&form, "current").unwrap().text(), "false", "a sync never changes what others see");
+        assert_eq!(field(&form, "base").unwrap().text(), "5");
+        assert!(field(&form, "force").is_none());
+        assert_eq!(field(&form, "label").unwrap().text(), "Wings");
+        assert!(requests[1..].iter().all(|r| r.method == "GET" && r.target.contains("revisions?id=r6")), "polled by id");
+        assert!(requests.len() >= 3, "polled until ready");
+    }
+
+    #[test]
+    fn a_conflict_stores_nothing_and_says_which_revision_is_newer() {
+        let mock = Mock::start(|_| Reply::json(409, json!({ "error": "Revision 6 is newer", "conflict": { "latest": revision(6, "ready") } })));
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        let SyncEnd::Conflict(latest) = end else { panic!("{end:?}") };
+        assert_eq!(latest.number, 6);
+    }
+
+    #[test]
+    fn a_dropped_upload_leaves_retry_and_the_step_that_failed() {
+        let base = format!("http://127.0.0.1:{}", super::super::mock::closed_port());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = Client::new(&base, Some("lefa_t".into()));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        assert!(matches!(&end, SyncEnd::Failed(e) if e.is_offline()), "{end:?}");
+        let words = run.failure_words(&end);
+        let activity = run.failed_activity(&words);
+        assert_eq!(activity.retry, Some(LefaAction::Sync));
+        assert!(activity.error.as_deref().is_some_and(|e| e.contains("Revision 16 is safe on this Mac")), "{activity:?}");
+        assert_eq!(activity.steps[1].state, StepState::Failed);
+        assert_eq!(activity.steps[1].note, "Connection lost");
+        assert_eq!(activity.steps[2].state, StepState::Waiting);
+    }
+
+    #[test]
+    fn a_failed_conversion_moves_the_base_but_not_the_hash() {
+        let mock = Mock::start(|r| {
+            if r.method == "POST" {
+                Reply::json(202, json!({ "revision": { "id": "r6", "number": 6, "status": "converting" } }))
+            } else {
+                Reply::json(200, json!({ "revision": { "id": "r6", "number": 6, "status": "failed", "failure": { "step": "parse", "message": "Unknown part 9999" } } }))
+            }
+        });
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        run.poll_every = Duration::from_millis(5);
+        let end = until(|| run.poll(&client, &jobs));
+        assert_eq!(end, SyncEnd::ConvertFailed { number: 6, message: "Unknown part 9999".into() });
+        assert_eq!(run.steps()[2].state, StepState::Failed);
+        let link = LefaLink { base_revision: Some(5), last_synced_hash: Some("h5".into()), ..LefaLink::new("http://x", "p") };
+        let after = after_failed_conversion(&link, 6);
+        assert_eq!(after.base_revision, Some(6), "the next upload names 6 as its base");
+        assert_eq!(after.last_synced_hash.as_deref(), Some("h5"), "still Local changes");
+    }
+
+    #[test]
+    fn the_link_after_a_sync_names_the_new_revision_and_the_content() {
+        use litor_lefa::{LinkState, Local};
+        let link = LefaLink { base_revision: Some(5), last_synced_hash: Some("old".into()), ..LefaLink::new("http://x", "p") };
+        // Before: changed here.
+        let here = Local { hash: Some("new"), unsaved: false };
+        assert_eq!(LinkState::derive(Some(&link), here, Some(5)), LinkState::LocalChanges);
+        let after = after_sync(&link, 6, Some("new".into()), 1_790_000_000);
+        assert_eq!(after.base_revision, Some(6));
+        assert_eq!(after.last_synced_at, Some(1_790_000_000));
+        assert_eq!(after.published_revision, link.published_revision, "a sync publishes nothing");
+        // After, with the server's newest noted: synced.
+        assert_eq!(LinkState::derive(Some(&after), here, Some(6)), LinkState::Synced);
+        // An edit after it: local changes again; someone else's v7: conflict.
+        assert_eq!(LinkState::derive(Some(&after), Local { hash: Some("new"), unsaved: true }, Some(6)), LinkState::LocalChanges);
+        assert_eq!(LinkState::derive(Some(&after), Local { hash: Some("newer"), unsaved: false }, Some(7)), LinkState::Conflict);
+    }
+
+    #[test]
+    fn writing_the_link_leaves_the_content_hash_alone() {
+        let dir = TempDir::new();
+        let text = sample_text(None);
+        let path = doc(dir.path(), &text);
+        let before = content_hash(&text);
+        let link = LefaLink { base_revision: Some(6), last_synced_hash: before.clone(), ..LefaLink::new("http://x", "p") };
+        write_link(&path, Some(&link)).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"lefa\""), "{written}");
+        assert_eq!(content_hash(&written), before, "the link is not content");
+        let back: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::from_value::<LefaLink>(back["lefa"].clone()).unwrap(), link);
+        // And with the real project writer's output too.
+        let model = litor_model::Model::new();
+        let real = litor_build::project::to_json(&model, "m", |_| "3001".into());
+        assert_eq!(content_hash(&with_link(&real, Some(&link)).unwrap()), content_hash(&real));
+    }
+
+    #[test]
+    fn unlinking_takes_the_link_out_of_the_file_and_keeps_the_rest() {
+        let dir = TempDir::new();
+        let link = LefaLink { base_revision: Some(6), ..LefaLink::new("http://x", "p") };
+        let text = sample_text(Some(&link));
+        let path = doc(dir.path(), &text);
+        write_link(&path, None).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("lefa"), "{written}");
+        assert_eq!(content_hash(&written), content_hash(&text));
+        assert!(written.contains("Gao Icarus") && written.contains("3001"));
+    }
+
+    #[test]
+    fn keep_both_saves_lefa_s_copy_beside_the_document_unlinked() {
+        let theirs = sample_text(Some(&LefaLink { base_revision: Some(5), ..LefaLink::new("http://x", "p") })).replace("3001", "3003");
+        let served = theirs.clone();
+        let mock = Mock::start(move |_| {
+            Reply::bytes(200, "application/octet-stream", served.clone().into_bytes())
+                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+        });
+        let dir = TempDir::new();
+        let mine = sample_text(None);
+        let path = doc(dir.path(), &mine);
+        let client = mock.client(Some("lefa_t"));
+        let copy = keep_both(&client, "p", 6, &path).unwrap();
+        assert_eq!(copy, dir.path().join("Gao Icarus (LEFA v6).litor"));
+        let written = std::fs::read_to_string(&copy).unwrap();
+        assert!(written.contains("3003") && !written.contains("\"lefa\""), "{written}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mine, "the document is untouched");
+        assert!(mock.only().target.ends_with("/projects/p/revisions/6/source"));
+        // A second time does not write over the first copy.
+        assert_eq!(keep_both(&client, "p", 6, &path).unwrap(), dir.path().join("Gao Icarus (LEFA v6) 2.litor"));
+    }
+
+    #[test]
+    fn use_the_lefa_version_backs_up_first_then_takes_revision_n() {
+        let theirs = sample_text(None).replace("3001", "3003");
+        let served = theirs.clone();
+        let mock = Mock::start(move |_| {
+            Reply::bytes(200, "application/octet-stream", served.clone().into_bytes())
+                .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\"")
+        });
+        let dir = TempDir::new();
+        let link = LefaLink { base_revision: Some(5), last_synced_hash: Some("old".into()), ..LefaLink::new("http://x", "p") };
+        let on_disk = sample_text(Some(&link));
+        let path = doc(dir.path(), &on_disk);
+        // What is open, with an edit not yet saved.
+        let open_now = on_disk.replace("3001", "3010");
+        let client = mock.client(Some("lefa_t"));
+        let taken = take_lefa(&client, &link, 6, &path, &open_now, 1_790_000_000).unwrap();
+        assert!(taken.backup.file_name().unwrap().to_string_lossy().starts_with("Gao Icarus (backup "), "{:?}", taken.backup);
+        assert_eq!(std::fs::read_to_string(&taken.backup).unwrap(), open_now, "what was open is kept, unsaved edit and all");
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(written, taken.text);
+        assert!(written.contains("3003"));
+        assert_eq!(taken.link.base_revision, Some(6));
+        assert_eq!(taken.link.last_synced_hash, content_hash(&theirs), "what is here now is v6");
+        let back: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(serde_json::from_value::<LefaLink>(back["lefa"].clone()).unwrap(), taken.link, "the file carries its link");
+    }
+
+    #[test]
+    fn upload_local_as_a_new_revision_forces_past_the_newer_one() {
+        let mock = Mock::start(|r| {
+            if r.method == "POST" {
+                Reply::json(202, json!({ "revision": { "id": "r7", "number": 7, "status": "ready" } }))
+            } else {
+                Reply::error(500, "not asked")
+            }
+        });
+        let dir = TempDir::new();
+        let text = sample_text(None);
+        let path = doc(dir.path(), &text);
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), true), &client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        let SyncEnd::Ready { number, taken, .. } = end else { panic!("{end:?}") };
+        assert_eq!(number, 7);
+        let form = mock.only().form();
+        assert_eq!(field(&form, "force").unwrap().text(), "true");
+        assert_eq!(field(&form, "base").unwrap().text(), "5");
+        let link = after_sync(&LefaLink { base_revision: Some(5), ..LefaLink::new("http://x", "p") }, number, taken.hash, taken.at);
+        assert_eq!(link.base_revision, Some(7), "the base is the new revision");
+    }
+
+    #[test]
+    fn a_publish_waits_while_the_revision_converts_then_goes_through() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let mock = Mock::start(move |r| {
+            let body = r.json();
+            if body.get("title").is_some() {
+                return Reply::json(200, json!({ "project": project_json("p", Some(4)) }));
+            }
+            if seen.fetch_add(1, Ordering::SeqCst) < 2 {
+                Reply::json(409, json!({ "error": "Revision 6 is still converting" }))
+            } else {
+                Reply::json(200, json!({ "project": project_json("p", Some(6)) }))
+            }
+        });
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let plan = PublishPlan {
+            project_id: "p".into(),
+            revision: Some(6),
+            visibility: Visibility::Public,
+            note: Some("Wings rebuilt".into()),
+            title: Some("Gao Icarus II".into()),
+            photos: false,
+            manual: false,
+        };
+        let mut run = PublishRun::start(plan, &client, &jobs);
+        run.poll_every = Duration::from_millis(5);
+        let mut saw_converting = false;
+        let end = until(|| {
+            let end = run.poll(&client, &jobs);
+            saw_converting |= run.converting;
+            end
+        });
+        let PublishEnd::Done(project) = end else { panic!("{end:?}") };
+        assert_eq!(project.current_revision, Some(6));
+        assert!(saw_converting, "NotReady reads as converting, not as failed");
+        let requests = mock.requests();
+        assert!(requests.iter().all(|r| r.method == "PATCH"));
+        let renames = requests.iter().filter(|r| r.json().get("title").is_some()).count();
+        assert_eq!(renames, 1, "renamed once, not once per try");
+        let publishes: Vec<_> = requests.iter().map(|r| r.json()).filter(|b| b.get("publish").is_some()).collect();
+        assert_eq!(publishes.len(), 3);
+        assert_eq!(publishes[2]["publish"], json!({ "revision": 6, "visibility": "public", "note": "Wings rebuilt" }));
+    }
+
+    #[test]
+    fn the_synced_record_is_the_last_save_before_the_sync_read_the_file() {
+        let record = |revision: u64, at: u64, delta: Vec<DeltaOp>| BuildLogRecord {
+            revision,
+            parent: None,
+            at,
+            note: String::new(),
+            thumbnail: None,
+            stats: Default::default(),
+            delta,
+            checkpoint: None,
+        };
+        let log = vec![
+            record(14, 100, vec![]),
+            record(15, 200, vec![]),
+            record(16, 300, vec![DeltaOp::PoseChange { what: "2 poses".into() }]),
+        ];
+        assert_eq!(synced_record(&log, 250), Some(15));
+        assert_eq!(synced_record(&log, 50), None);
+        assert!(poses_changed_after(&log, 15));
+        assert!(!poses_changed_after(&log, 16));
+    }
+
+    #[test]
+    fn changes_count_each_part_once() {
+        use litor_model::{Orientation, PartInstance, PartInstanceId, Pos, StepId};
+        let brick = |id: u64, x: i32| {
+            PartInstance::on_grid(PartInstanceId(id), PartId(0), 4, Pos::from_cells(x, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+        };
+        let mut then = Model::new();
+        for (id, x) in [(0, 0), (1, 4), (2, 8)] {
+            then.insert(brick(id, x));
+        }
+        let mut now = then.clone();
+        now.remove(PartInstanceId(2));
+        let moved = now.get_mut(PartInstanceId(1)).unwrap();
+        moved.placement = brick(1, 12).placement;
+        moved.color = 4;
+        now.insert(brick(7, 20));
+        let c = changes(&then, &now, &|_| "3001".to_owned());
+        assert_eq!((c.added, c.removed, c.modified, c.parts_then, c.parts_now), (1, 1, 1, 3, 3));
+    }
+}

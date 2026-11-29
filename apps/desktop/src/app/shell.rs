@@ -985,7 +985,12 @@ impl LitorApp {
                 let line = ui.scope(|ui| health_line(ui, health_findings));
                 picked = line.inner;
                 health = (!health_findings.is_empty()).then_some(line.response.rect);
-                let (_, asked) = crate::ui::lefa::indicator(ui, lefa_shown, self.lefa.activity.as_ref());
+                let (shown, asked) = crate::ui::lefa::indicator(ui, lefa_shown, self.lefa.activity.as_ref());
+                if let Some(shown) = &shown
+                    && std::mem::take(&mut self.lefa.share.show_activity)
+                {
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(shown));
+                }
                 lefa_picked = asked;
                 open_logs = self.status_line(ui, now);
             });

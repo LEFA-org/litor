@@ -141,6 +141,8 @@ pub struct HistoryView<'a> {
     pub comparing: Option<u64>,
     /// `Autosaves a recovery copy every 2 minutes · only Save writes a revision`
     pub autosave: &'a str,
+    /// LEFA's revisions, when the model is linked (LF-13).
+    pub lefa: Option<&'a crate::ui::lefa_share::LefaRevisions<'a>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +159,10 @@ pub enum HistoryAction {
     ExitCompare,
     Restore(u64),
     Settings,
+    /// All · On this Mac · On LEFA.
+    Source(crate::ui::lefa_share::Source),
+    /// A LEFA revision's row asked for something.
+    Lefa(crate::ui::lefa_share::RemoteAction),
 }
 
 /// The drawer's contents, filling `ui`.
@@ -181,8 +187,16 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
                 action = Some(HistoryAction::Close);
             }
         });
+        if let Some(lefa) = view.lefa {
+            ui.add_space(theme::space::LG);
+            if let Some(source) = crate::ui::lefa_share::source_filter(ui, lefa.source) {
+                action = Some(HistoryAction::Source(source));
+            }
+        }
     });
     theme::hairline(ui);
+    let source = view.lefa.map_or(crate::ui::lefa_share::Source::Mac, |l| l.source);
+    let show_mac = source != crate::ui::lefa_share::Source::Lefa;
 
     if !view.has_document {
         inset(ui, PAD_X, 20.0, |ui| {
@@ -197,6 +211,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
     }
 
     // The working copy.
+    if show_mac {
     inset(ui, PAD_X, 14.0, |ui| {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -239,6 +254,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
         }
     });
     theme::hairline(ui);
+    }
 
     // The revisions, leaving the footer its room.
     let list_h = (ui.available_height() - FOOTER_H - 1.0).max(80.0);
@@ -249,15 +265,37 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
             ui.set_min_height(list_h);
             inset(ui, 12.0, 8.0, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
-                if view.rows.is_empty() {
+                if show_mac && view.rows.is_empty() {
                     ui.add_space(theme::space::MD);
                     ui.add(egui::Label::new(muted(t("Every save records a revision here, with what changed in it."))).wrap());
                 }
-                for row in view.rows {
+                if show_mac && source == crate::ui::lefa_share::Source::All {
+                    ui.add_space(theme::space::SM);
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(muted(t("On this Mac")));
+                    });
+                }
+                for row in view.rows.iter().filter(|_| show_mac) {
                     let open = view.selected == Some(row.revision);
                     let detail = view.detail.filter(|d| open && d.revision == row.revision);
-                    if let Some(a) = revision_row(ui, row, open, detail, view.comparing) {
+                    let badge = view.lefa.and_then(|l| l.badge_of(row.revision));
+                    let offer = view.lefa.is_some_and(|l| l.offer_sync == Some(row.revision));
+                    if let Some(a) = revision_row(ui, row, open, detail, view.comparing, badge, offer) {
                         action = Some(a);
+                    }
+                }
+                if let Some(lefa) = view.lefa.filter(|_| source != crate::ui::lefa_share::Source::Mac) {
+                    if source == crate::ui::lefa_share::Source::All {
+                        ui.add_space(theme::space::LG);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.label(muted(t("On LEFA")));
+                        });
+                    }
+                    ui.add_space(theme::space::SM);
+                    if let Some(a) = crate::ui::lefa_share::remote_rows(ui, lefa) {
+                        action = Some(HistoryAction::Lefa(a));
                     }
                 }
             });
@@ -288,6 +326,8 @@ fn revision_row(
     open: bool,
     detail: Option<&Detail>,
     comparing: Option<u64>,
+    badge: Option<crate::ui::lefa_share::Badge>,
+    offer_sync: bool,
 ) -> Option<HistoryAction> {
     let mut action = None;
     let fill = if open { theme::GROUP } else { Color32::TRANSPARENT };
@@ -308,6 +348,16 @@ fn revision_row(
                 dot(ui, if open { theme::ACCENT } else { theme::INK_MUTED });
                 ui.label(muted(&tf("Rev {rev}", &[("rev", &row.revision)])));
                 ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
+                if badge.is_some() || offer_sync {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if offer_sync && crate::ui::lefa_share::sync_offer(ui) {
+                            action = Some(HistoryAction::Lefa(crate::ui::lefa_share::RemoteAction::Sync));
+                        }
+                        if let Some(badge) = badge {
+                            crate::ui::lefa_share::badge(ui, badge);
+                        }
+                    });
+                }
             });
             ui.horizontal(|ui| {
                 ui.add_space(theme::space::MD + 8.0);

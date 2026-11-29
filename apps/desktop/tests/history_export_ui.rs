@@ -61,6 +61,7 @@ fn drawer(has_document: bool, selected: Option<u64>) -> Harness<'static, Drawer>
             writing_note: state.writing_note,
             comparing: state.comparing,
             autosave: "Autosaves a recovery copy every 2 min · only Save writes a revision",
+            lefa: None,
         };
         let mut note = std::mem::take(&mut state.note);
         let shown = ui.allocate_ui(egui::vec2(history::WIDTH, 840.0), |ui| history::drawer(ui, &view, &mut note)).inner;

@@ -65,7 +65,8 @@ mod feedback;
 pub mod index;
 pub mod indicator;
 pub mod remote;
-mod share;
+pub mod share;
+pub mod sync;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -248,6 +249,8 @@ pub struct Lefa {
     typed_server: Option<(String, Instant)>,
     /// Open the Share button's menu on the next frame (headless captures).
     pub(crate) show_share_menu: bool,
+    /// Share, Sync and Publish's own state (`share.rs`).
+    pub(crate) share: share::Share,
 }
 
 impl std::fmt::Debug for Lefa {
@@ -293,6 +296,7 @@ impl Lefa {
             opener: Box::new(|url| crate::reveal::open(url)),
             typed_server: None,
             show_share_menu: false,
+            share: share::Share::default(),
         }
     }
 
@@ -677,6 +681,7 @@ impl LitorApp {
         self.lefa_refresh_saved_hash();
         self.lefa_watch_linked();
         self.lefa_poll_open_remote();
+        self.lefa_share_poll();
         for notice in self.lefa.take_notices() {
             self.status = notice;
         }
@@ -723,6 +728,7 @@ impl LitorApp {
     pub(super) fn lefa_windows(&mut self, ctx: &egui::Context) {
         self.lefa.connect_window(ctx);
         self.lefa_open_remote_window(ctx);
+        self.lefa_share_windows(ctx);
     }
 
     /// The open document against its project on LEFA.
@@ -781,6 +787,7 @@ impl LitorApp {
     pub(super) fn lefa_saved(&mut self, json: &str) {
         self.lefa.set_saved_hash(litor_build::project::content_hash(json));
         self.lefa_remember_link();
+        self.lefa_after_save();
     }
 
     /// The linked project's newest revision, asked for once a session while

@@ -321,7 +321,142 @@ const SCENARIOS: &[Scenario] = &[
             app.headless_share_menu();
         },
     },
+    // Share, Sync and Publish (LF-06 to LF-15), from canned answers.
+    Scenario {
+        file: "share-link.png",
+        setup: |app| {
+            sample(app);
+            signed_in(app);
+            app.headless_share_link(Some("airship"));
+        },
+    },
+    Scenario {
+        file: "share-replace.png",
+        setup: |app| {
+            sample(app);
+            signed_in(app);
+            app.headless_share_replace("airship");
+        },
+    },
+    Scenario {
+        file: "share-sync.png",
+        setup: |app| {
+            linked(app);
+            let changes = litor_desktop::app::lefa::sync::Changes { added: 24, removed: 8, modified: 16, poses: true, parts_then: 2646, parts_now: 2662 };
+            app.headless_share_sync(Some(changes), "Chest bracket reworked, wing tips");
+        },
+    },
+    Scenario {
+        file: "share-sync-progress.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_activity(sync_activity(None));
+        },
+    },
+    Scenario {
+        file: "share-sync-failed.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_activity(sync_activity(Some(
+                "The connection to LEFA dropped at 68%. Revision 16 is safe on this Mac, and nothing changed on LEFA.",
+            )));
+        },
+    },
+    Scenario {
+        file: "share-publish.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_publish(None, "Wings rebuilt");
+        },
+    },
+    Scenario {
+        file: "share-publish-done.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_published(5, Some(4), "Public · 2,646 parts · just now");
+        },
+    },
+    Scenario {
+        file: "share-revisions-lefa.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_history(litor_desktop::ui::lefa_share::Source::All, Some(5));
+        },
+    },
+    Scenario {
+        file: "share-conflict.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_conflict(revision(6, "From the other Mac", 2674, 0, false));
+        },
+    },
+    Scenario {
+        file: "share-connection.png",
+        setup: |app| {
+            linked(app);
+            app.headless_share_connection();
+        },
+    },
 ];
+
+/// A LEFA revision, as the server lists it.
+fn revision(number: u32, label: &str, parts: u32, days_ago: u64, current: bool) -> litor_lefa::Revision {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) - days_ago * 86_400 - 300;
+    let (y, m, d) = civil(secs / 86_400);
+    serde_json::from_value(serde_json::json!({
+        "id": format!("r{number}"), "number": number, "label": label, "status": "ready", "partCount": parts, "isCurrent": current,
+        "createdAt": format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:00.000Z", (secs % 86_400) / 3_600, (secs % 3_600) / 60)
+    }))
+    .expect("a canned revision")
+}
+
+/// The sample, saved to a file and linked to Gao Icarus: synced as v5
+/// yesterday, changed here since, with v4 public.
+fn linked(app: &mut LitorApp) {
+    sample(app);
+    signed_in(app);
+    app.headless_lefa_link("gao", 5);
+    // A folder of its own, emptied, so each scenario starts a fresh history.
+    let dir = out_dir().join("lefa-linked");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    app.headless_save_to(&dir.join("Gao Icarus.litor"));
+    app.headless_share_synced(5, 86_400 + 3_600, false);
+    app.headless_save_to(&dir.join("Gao Icarus.litor"));
+    let project: litor_lefa::Project = serde_json::from_value(serde_json::json!({
+        "id": "gao", "title": "Gao Icarus", "url": "/projects/gao", "status": "published", "hasModel": true, "currentRevision": 4,
+        "latestRevision": { "number": 5, "status": "ready", "partCount": 2646 }
+    }))
+    .expect("a canned project");
+    app.headless_share_project(project);
+    app.headless_share_revisions(vec![
+        revision(5, "Wings rebuilt", 2646, 1, false),
+        revision(4, "First complete build", 2610, 9, true),
+        revision(3, "Head and crest", 2402, 17, false),
+    ]);
+}
+
+/// The status bar's account of a sync at 68%, or of one that failed there.
+fn sync_activity(failed: Option<&str>) -> litor_desktop::app::lefa::Activity {
+    use litor_desktop::app::lefa::{Activity, LefaAction, Step, StepState};
+    let upload = match failed {
+        Some(_) => Step::new("Upload revision", StepState::Failed).note("Connection lost"),
+        None => Step::new("Upload revision", StepState::Current).note("68%"),
+    };
+    Activity {
+        label: if failed.is_some() { "Sync failed".into() } else { "Syncing Gao Icarus".into() },
+        detail: "Revision 16 goes up as v6 · private".into(),
+        progress: failed.is_none().then_some(0.68),
+        steps: vec![
+            Step::new("Prepare package", StepState::Done).note("38.4 MB"),
+            upload,
+            Step::new("Convert on LEFA", StepState::Waiting),
+            Step::new("Update feedback pins", StepState::Waiting),
+        ],
+        error: failed.map(str::to_owned),
+        retry: failed.map(|_| LefaAction::Sync),
+    }
+}
 
 /// Signed out of LEFA, whatever this machine's keychain holds.
 fn signed_out(app: &mut LitorApp) {

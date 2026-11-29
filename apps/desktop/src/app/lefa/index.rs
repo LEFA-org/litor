@@ -126,6 +126,16 @@ impl LinkIndex {
         }
     }
 
+    /// The file at `path` is no longer linked (Unlink).
+    pub fn forget_path(&mut self, path: &Path) {
+        let text = path.display().to_string();
+        let before = self.entries.len();
+        self.entries.retain(|e| e.path != text);
+        if self.entries.len() != before {
+            self.save();
+        }
+    }
+
     /// An entry as it is, for tests and screenshots.
     #[doc(hidden)]
     pub fn insert(&mut self, entry: Entry) {

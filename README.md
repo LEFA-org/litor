@@ -194,6 +194,30 @@ licensed separately, by LDraw.org: parts last edited before 2023-03-05 under
 CC BY 2.0 (and CC BY 4.0 where every author agreed), later ones under
 CC BY 4.0 — `CAreadme.txt` in the library says which line marks which.
 
+## Platforms
+
+| | |
+|---|---|
+| **macOS** | Supported. Developed and tested here, and in CI on `macos-latest`. |
+| **Windows** | Supported. Built and tested in CI on `windows-latest`. |
+| **Linux** | **Not supported.** It compiles (CI type-checks it on `ubuntu-latest`), but nobody runs it and no test does. |
+
+What is known about Linux, for whoever tries it:
+
+- The window is undecorated and Litor draws its own title bar, caption
+  buttons and resize edges (`app/window_frame.rs`). On Wayland a client
+  cannot place its own window, and moving and resizing from those edges
+  depends on the compositor honouring winit's drag requests, and
+  compositors differ. Unsetting `WAYLAND_DISPLAY` makes winit use X11
+  (XWayland) instead; neither has been tried.
+- Drawing goes through wgpu, so it needs a Vulkan (or GL) driver.
+- File dialogs go through the XDG desktop portal (`xdg-desktop-portal` and
+  a backend such as `-gtk` or `-kde`); without one, Open and Save do nothing.
+- The LEFA token is kept in a `0600` file in Litor's settings folder
+  (`$XDG_CONFIG_HOME/litor`, else `~/.config/litor`), not in a keyring.
+- Shortcuts and words are written as on Windows (`Ctrl+S`, "this
+  computer"), and Show in folder runs `xdg-open`.
+
 ## What this is not
 
 The grid is the deliberate simplification. Placement is quantised to studs and

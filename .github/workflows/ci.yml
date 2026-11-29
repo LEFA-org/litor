@@ -1,4 +1,5 @@
-# Build and test on the two desktops Litor ships for.
+# Build and test on the two desktops Litor ships for, and check that it
+# still builds on the one it does not (yet) support.
 #
 # The tests run against the real LDraw library. It is not in the repository
 # (it is ~600 MB, and licensed on its own terms: CC BY 2.0 / CC BY 4.0, see
@@ -117,3 +118,33 @@ jobs:
             echo "### LDraw-dependent tests skipped: $n"
             if [ "$n" -gt 0 ]; then echo; echo '```'; sort -u "$log"; echo '```'; fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Linux is not a supported platform (README, "Platforms"): nothing here
+  # runs the app or its tests. This only type-checks it, so the day someone
+  # tries Litor on Linux it still compiles. No system packages are needed for
+  # that: winit's X11 and Wayland backends, xkbcommon and the file dialog's
+  # portal are all opened at run time, not linked, and the only C in the
+  # tree (ring, under the LEFA client) wants gcc and libc headers, which the
+  # image has. Checked from a Mac with `--target x86_64-unknown-linux-gnu`.
+  linux-build:
+    name: ubuntu-latest (check only)
+    runs-on: ubuntu-latest
+    env:
+      ULTIMA_RUST_TOKEN: ${{ secrets.ULTIMA_RUST_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Let git read the design system
+        if: env.ULTIMA_RUST_TOKEN != ''
+        shell: bash
+        run: >-
+          git config --global
+          url."https://x-access-token:${ULTIMA_RUST_TOKEN}@github.com/officeshinyujun/ultima-rust".insteadOf
+          "https://github.com/officeshinyujun/ultima-rust"
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check every target
+        run: cargo check --workspace --all-targets

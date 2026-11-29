@@ -93,6 +93,56 @@ pub const CAPTION_CLOSE_PRESSED: Color32 = Color32::from_rgb(0xa8, 0x25, 0x18);
 /// The cross on that red.
 pub const CAPTION_CLOSE_INK: Color32 = Color32::WHITE;
 
+/// A colour at an alpha, as the 3D view's overlay lines take it.
+pub fn line(colour: Color32, alpha: f32) -> [f32; 4] {
+    let [r, g, b, _] = colour.to_normalized_gamma_f32();
+    [r, g, b, alpha]
+}
+
+/// The 3D view's own marks: the gizmo, the rig's overlays, a measurement.
+///
+/// **Drawn over the model, not in the chrome**, so most are not Ultima's —
+/// but they are named here, like the page's, so the viewport reaches a colour
+/// by its role. What the view shares with the chrome it takes from the chrome:
+/// a problem in the view (a collision, a missing part, a refused fit) is
+/// [`BAD`](super::BAD), and the thing being worked on (the selected joint, an
+/// effector that has reached) is [`ACCENT`](super::ACCENT).
+pub mod viewport {
+    use egui::Color32;
+
+    /// The gizmo's arrows, and a ball joint's frame: X, Y and Z, red, green
+    /// and blue as in every 3D tool: the colours name an axis, not a verdict.
+    pub const AXIS_X: Color32 = Color32::from_rgb(242, 89, 89);
+    pub const AXIS_Y: Color32 = Color32::from_rgb(115, 230, 128);
+    pub const AXIS_Z: Color32 = Color32::from_rgb(102, 153, 242);
+    /// The gizmo's rotation ring.
+    pub const RING: Color32 = Color32::from_rgb(217, 204, 115);
+    /// POSE's connector overlay: a stud, a pin, anything that protrudes...
+    pub const STUD: Color32 = Color32::from_rgb(115, 217, 255);
+    /// ...and a hole, anything that receives.
+    pub const HOLE: Color32 = Color32::from_rgb(255, 153, 89);
+    /// Every joint at once, drawn faint.
+    pub const JOINT: Color32 = Color32::from_rgb(242, 179, 64);
+    /// The two points of a reference measurement.
+    pub const MEASURE: Color32 = Color32::from_rgb(255, 204, 51);
+    /// What POSE's link overlay says about each pair of parts it found.
+    pub const LINK_RIGID: Color32 = Color32::from_rgb(90, 200, 110);
+    pub const LINK_JOINT: Color32 = Color32::from_rgb(240, 150, 60);
+    pub const LINK_LOCKED: Color32 = Color32::from_rgb(230, 210, 70);
+    pub const LINK_SHALLOW: Color32 = Color32::from_rgb(230, 80, 70);
+    pub const LINK_INFERRED: Color32 = Color32::from_rgb(210, 90, 210);
+    pub const LINK_TOUCHING: Color32 = Color32::from_rgb(120, 170, 120);
+    /// POSE's pieces view: a part the rig put in no piece.
+    pub const NO_PIECE: Color32 = Color32::from_rgb(158, 158, 164);
+    /// ANALYZE's heatmap, lightest body to heaviest: blue, green, yellow, red.
+    pub const HEAT: [Color32; 4] = [
+        Color32::from_rgb(26, 64, 230),
+        Color32::from_rgb(26, 204, 102),
+        Color32::from_rgb(242, 217, 38),
+        Color32::from_rgb(242, 51, 26),
+    ];
+}
+
 /// An instruction page: white paper and dark ink.
 ///
 /// **Content, not chrome.** A page is what gets printed, so it is drawn as
@@ -579,6 +629,14 @@ mod tests {
             assert_eq!(spec.a, 255, "{spec} is translucent and cannot be a const");
             assert_eq!(role, token(spec));
         }
+    }
+
+    #[test]
+    fn an_overlay_line_is_the_token_as_it_is() {
+        // The overlay's lines take the token's own values, so a collision
+        // outline and a refused fit are the red the chrome calls BAD.
+        assert_eq!(line(BAD, 0.5), [BAD.r() as f32 / 255.0, BAD.g() as f32 / 255.0, BAD.b() as f32 / 255.0, 0.5]);
+        assert_eq!(line(Color32::from_rgb(255, 0, 51), 1.0), [1.0, 0.0, 0.2, 1.0]);
     }
 
     /// WCAG contrast ratio of two colours.

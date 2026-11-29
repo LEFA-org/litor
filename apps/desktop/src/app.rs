@@ -1395,23 +1395,12 @@ impl LitorApp {
                 self.stage.camera_locked |= locked;
                 self.uploaded = None;
 
-                // Visibility, then the pose. Both are restored by name rather
+                // Visibility and the pose, for PHOTO only: the model's own
+                // hidden parts and the pose BUILD and POSE show stay as they
+                // are (see `p1photo::Look`). Both are matched by part rather
                 // than by index, so a shot survives the model being edited
                 // under it — and says how much of it did not.
-                let all: Vec<PartInstanceId> =
-                    self.workspace.model().iter().map(|i| i.id).collect();
-                self.workspace.set_hidden(&all, false);
-                self.workspace.set_hidden(&shot.hidden, true);
-
-                self.pose.clear();
-                let mut lost = 0;
-                for (parts, angles) in &shot.pose {
-                    match self.rig.joints.iter().find(|j| j.parts == *parts).copied() {
-                        Some(joint) => self.pose.set(&joint, *angles),
-                        None => lost += 1,
-                    }
-                }
-                self.refresh_pose();
+                let lost = self.apply_look(&shot);
                 self.status = if lost > 0 {
                     tf("Applied {name} — {lost} joints no longer exist.", &[("name", &shot.name), ("lost", &lost)])
                 } else {
@@ -1436,12 +1425,19 @@ impl LitorApp {
         litor_photo::Shot {
             name,
             scene,
-            pose: self
-                .pose
-                .turned_joints()
-                .filter_map(|(id, angles)| Some((self.rig.joint(id)?.parts, angles)))
-                .collect(),
-            hidden: self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect(),
+            // What PHOTO shows: an applied shot's look where it still holds.
+            pose: match self.look_pose() {
+                Some(angles) => angles.to_vec(),
+                None => self
+                    .pose
+                    .turned_joints()
+                    .filter_map(|(id, angles)| Some((self.rig.joint(id)?.parts, angles)))
+                    .collect(),
+            },
+            hidden: match self.look_hidden() {
+                Some(hidden) => hidden.iter().copied().collect(),
+                None => self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect(),
+            },
             stage: (!self.stage.is_plain() || self.stage.camera_locked).then(|| self.stage.clone()),
             taken: None,
         }
@@ -3399,7 +3395,7 @@ impl LitorApp {
         // a part that failed to render — which is what it was taken for. A
         // marker says *nothing is here, and something should be*.
         for missing in &self.missing_parts {
-            let c = [0.95, 0.25, 0.35, 0.95];
+            let c = theme::line(theme::BAD, 0.95);
             let r = 10.0;
             // A cube of edges, not a cross: a cross is already what a joint
             // pivot looks like.
@@ -3426,8 +3422,7 @@ impl LitorApp {
         // wrong one hides, and this is how it is found.
         if self.tab == Tab::Pose && self.pose_draft.show_links {
             for link in &self.rig.links {
-                let [r, g, b] = ui::pose::link_color(link.verdict);
-                let c = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 0.9];
+                let c = theme::line(ui::pose::link_color(link.verdict), 0.9);
                 let size = if link.verdict == litor_build::rig::LinkVerdict::Rigid { 1.5 } else { 3.0 };
                 for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                     lines.push(LineVertex::new(link.at - axis * size, c));
@@ -3445,9 +3440,9 @@ impl LitorApp {
                 // colours because "there is a stud here" and "there is a hole
                 // here" are different facts.
                 let c = if socket.kind.is_male() {
-                    [0.45, 0.85, 1.0, 0.75]
+                    theme::line(theme::viewport::STUD, 0.75)
                 } else {
-                    [1.0, 0.6, 0.35, 0.6]
+                    theme::line(theme::viewport::HOLE, 0.6)
                 };
                 lines.push(LineVertex::new(socket.pos, c));
                 lines.push(LineVertex::new(socket.pos + socket.axis * 5.0, c));
@@ -3460,7 +3455,7 @@ impl LitorApp {
                 }
                 // Red for near misses: close enough to be a candidate and
                 // refused, which is the interesting kind of nothing.
-                let c = [1.0, 0.3, 0.3, 0.55];
+                let c = theme::line(theme::BAD, 0.55);
                 lines.push(LineVertex::new(mate.male_pos, c));
                 lines.push(LineVertex::new(mate.pos, c));
             }
@@ -3471,7 +3466,7 @@ impl LitorApp {
         // still reads as the selected one.
         if self.tab == Tab::Pose && self.pose_draft.show_joints {
             for joint in &self.rig.joints {
-                let c = [0.95, 0.70, 0.25, 0.55];
+                let c = theme::line(theme::viewport::JOINT, 0.55);
                 for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                     lines.push(LineVertex::new(joint.pivot - axis * 4.0, c));
                     lines.push(LineVertex::new(joint.pivot + axis * 4.0, c));
@@ -3492,7 +3487,7 @@ impl LitorApp {
             && let Some(joint) = self.pose_draft.selected.and_then(|id| self.rig.joint(id))
         {
             let pivot = joint.pivot;
-            let c = [0.35, 0.75, 1.0, 0.95];
+            let c = theme::line(theme::ACCENT, 0.95);
             // A small cross at the pivot, so it reads as a point rather than
             // a line that happens to pass through one.
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
@@ -3507,9 +3502,9 @@ impl LitorApp {
                 let (across, up) = joint.swing_axes();
                 let twist = joint.axis.normalize_or(Vec3::Y);
                 for (axis, colour) in [
-                    (across, [1.0, 0.35, 0.35, 0.9]),
-                    (up, [0.4, 0.9, 0.45, 0.9]),
-                    (twist, [0.45, 0.6, 1.0, 0.9]),
+                    (across, theme::line(theme::viewport::AXIS_X, 0.9)),
+                    (up, theme::line(theme::viewport::AXIS_Y, 0.9)),
+                    (twist, theme::line(theme::viewport::AXIS_Z, 0.9)),
                 ] {
                     lines.push(LineVertex::new(pivot, colour));
                     lines.push(LineVertex::new(pivot + axis * 26.0, colour));
@@ -3532,11 +3527,8 @@ impl LitorApp {
             let y = (p.pos.y + lo.y) as f32 + 0.5;
             let (x0, z0) = ((p.pos.x + lo.x) as f32, (p.pos.z + lo.z) as f32);
             let (x1, z1) = ((p.pos.x + hi.x) as f32, (p.pos.z + hi.z) as f32);
-            let c = if p.valid {
-                [0.25, 0.85, 0.45, 0.95]
-            } else {
-                [0.95, 0.30, 0.25, 0.95]
-            };
+            // Neutral where it fits; red only where it does not.
+            let c = theme::line(if p.valid { theme::INK } else { theme::BAD }, 0.95);
             let corners = [
                 Vec3::new(x0, y, z0),
                 Vec3::new(x1, y, z0),
@@ -3694,9 +3686,9 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let mut lines = Vec::new();
         let axes = [
-            (Vec3::X, [0.95, 0.35, 0.35, 0.9]),
-            (Vec3::Y, [0.45, 0.90, 0.50, 0.9]),
-            (Vec3::Z, [0.40, 0.60, 0.95, 0.9]),
+            (Vec3::X, theme::line(theme::viewport::AXIS_X, 0.9)),
+            (Vec3::Y, theme::line(theme::viewport::AXIS_Y, 0.9)),
+            (Vec3::Z, theme::line(theme::viewport::AXIS_Z, 0.9)),
         ];
         for (index, (axis, color)) in axes.into_iter().enumerate() {
             if !shows.axes[index] {
@@ -3719,7 +3711,7 @@ impl LitorApp {
         if !shows.ring {
             return lines;
         }
-        let ring = bright(lit == Some(Handle::Ring), [0.85, 0.80, 0.45, 0.55]);
+        let ring = bright(lit == Some(Handle::Ring), theme::line(theme::viewport::RING, 0.55));
         let (u, v) = viewport_chrome::ring_basis(ring_axis);
         const SEGMENTS: usize = 48;
         for i in 0..SEGMENTS {
@@ -4348,8 +4340,8 @@ fn swatch(
         if alpha < 255 {
             let inner = rect.shrink(2.0);
             let (left, right) = inner.split_left_right_at_fraction(0.5);
-            painter.rect_filled(left, 0.0, Color32::from_gray(32));
-            painter.rect_filled(right, 0.0, Color32::from_gray(216));
+            painter.rect_filled(left, 0.0, theme::CANVAS);
+            painter.rect_filled(right, 0.0, theme::INK);
         }
         painter.rect_filled(rect.shrink(1.0), 4.0, Color32::from_rgba_unmultiplied(r, g, b, alpha));
         if selected {
@@ -4459,7 +4451,7 @@ fn thousands(n: u64) -> String {
 /// Blue for light, through green and yellow, to red for the heaviest.
 fn heat_color(t: f32) -> [f32; 4] {
     let t = t.clamp(0.0, 1.0);
-    let stops = [[0.10, 0.25, 0.90], [0.10, 0.80, 0.40], [0.95, 0.85, 0.15], [0.95, 0.20, 0.10]];
+    let stops = theme::viewport::HEAT.map(|c| theme::line(c, 1.0));
     let x = t * 3.0;
     let i = (x.floor() as usize).min(2);
     let f = x - i as f32;
@@ -4474,7 +4466,10 @@ fn heat_color(t: f32) -> [f32; 4] {
 /// rig routinely has seventy pieces. Held to one saturation and one lightness
 /// so the picture reads as *groups*, not as a model repainted.
 fn piece_color(segment: Option<litor_build::rig::SegmentId>) -> [f32; 4] {
-    let Some(id) = segment else { return [0.35, 0.35, 0.38, 1.0] };
+    let Some(id) = segment else {
+        let [r, g, b, a] = theme::line(theme::viewport::NO_PIECE, 1.0);
+        return [r.powf(2.2), g.powf(2.2), b.powf(2.2), a];
+    };
     let hue = (id.0 as f32 * 0.618_034) % 1.0;
     let (s, v) = (0.62, 0.92);
     let h = hue * 6.0;

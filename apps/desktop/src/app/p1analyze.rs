@@ -13,7 +13,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use egui::Color32;
 use glam::{Mat4, Vec3, Vec4};
 use litor_build::Balance;
 use litor_build::rig::LinkVerdict;
@@ -167,12 +166,6 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// A theme colour at an alpha, as the overlay's lines take it.
-fn rgba(colour: Color32, alpha: f32) -> [f32; 4] {
-    let [r, g, b, _] = colour.to_normalized_gamma_f32();
-    [r, g, b, alpha]
-}
-
 /// The tone a balance verdict carries.
 fn balance_tone(balance: Balance) -> Tone {
     match balance {
@@ -222,7 +215,7 @@ impl LitorApp {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let color = rgba(theme::INK, 0.9);
+        let color = theme::line(theme::INK, 0.9);
         for body in self.bodies.iter().take(24) {
             let c = Vec3::from(body.centre);
             let r = 4.0 + body.mass_g.sqrt() * 2.0;
@@ -1128,7 +1121,7 @@ impl LitorApp {
         }
         let poly = &self.analysis.support_polygon;
         if poly.len() >= 3 {
-            let c = rgba(theme::INK, 0.35);
+            let c = theme::line(theme::INK, 0.35);
             for i in 0..poly.len() {
                 let a = poly[i];
                 let b = poly[(i + 1) % poly.len()];
@@ -1139,14 +1132,14 @@ impl LitorApp {
         // A crosshair, and its plumb line to the ground.
         let com = Vec3::from(self.analysis.centre_of_mass);
         let colour = balance_tone(self.analysis.balance).colour(theme::INK);
-        let c = rgba(colour, 1.0);
+        let c = theme::line(colour, 1.0);
         let arm = 14.0;
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             lines.push(LineVertex::new(com - axis * arm, c));
             lines.push(LineVertex::new(com + axis * arm, c));
         }
-        lines.push(LineVertex::new(com, rgba(colour, 0.9)));
-        lines.push(LineVertex::new(Vec3::new(com.x, 0.6, com.z), rgba(colour, 0.15)));
+        lines.push(LineVertex::new(com, theme::line(colour, 0.9)));
+        lines.push(LineVertex::new(Vec3::new(com.x, 0.6, com.z), theme::line(colour, 0.15)));
         lines
     }
 

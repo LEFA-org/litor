@@ -144,7 +144,7 @@ impl LitorApp {
     /// The points being measured, drawn as crosses.
     pub(super) fn reference_lines(&self) -> Vec<litor_render::LineVertex> {
         let Some((_, points)) = &self.reference_measure else { return Vec::new() };
-        let color = [1.0, 0.8, 0.2, 1.0];
+        let color = crate::theme::line(crate::theme::viewport::MEASURE, 1.0);
         let mut out = Vec::new();
         for p in points {
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {

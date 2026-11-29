@@ -31,7 +31,9 @@ litor_snap = { path = "crates/litor_snap" }
 litor_io = { path = "crates/litor_io" }
 litor_lefa = { path = "crates/litor_lefa" }
 
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
+# `accesskit` hands the labels every widget already carries to the OS, so
+# VoiceOver and Narrator can read the app. Without it they reach nothing.
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
 egui = "0.37.0"
 egui-wgpu = "0.37.0"
 # The design system: tokens, Wanted Sans, lucide, widgets. Pinned to a commit,

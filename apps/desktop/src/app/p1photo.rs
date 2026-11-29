@@ -1,7 +1,7 @@
 //! PHOTO: the stage, the camera lock and shot variants — the app side of
 //! `litor_photo::stage`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use glam::Vec3;
@@ -45,8 +45,70 @@ impl LitorApp {
 
     /// Everything on the stage, posed and coloured per instance, grouped by
     /// part for the renderer. One model's geometry, drawn once per instance.
+    ///
+    /// Shown as the applied shot has it, where its [`Look`] still holds; as
+    /// the model is everywhere else.
     pub(super) fn photo_instances(&self, stage: &Stage) -> Subject {
-        self.subject_of(stage, &self.posed, &|part| part.hidden)
+        let posed = self.look_pose().map(|angles| {
+            let (pose, _) = self.pose_by_parts(angles);
+            litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &pose)
+        });
+        let posed = posed.as_ref().unwrap_or(&self.posed);
+        match self.look_hidden() {
+            Some(hidden) => self.subject_of(stage, posed, &|part| hidden.contains(&part.id)),
+            None => self.subject_of(stage, posed, &|part| part.hidden),
+        }
+    }
+
+    /// Show `shot`'s visibility and pose in PHOTO, leaving the model's own
+    /// alone. Returns how many of its joints the rig no longer has.
+    pub(super) fn apply_look(&mut self, shot: &litor_photo::Shot) -> usize {
+        let (_, lost) = self.pose_by_parts(&shot.pose);
+        self.photo.look = Look {
+            hidden: Some((shot.hidden.iter().copied().collect(), self.hidden_parts())),
+            pose: Some((shot.pose.clone(), self.pose.clone())),
+        };
+        self.uploaded = None;
+        lost
+    }
+
+    /// Drop the applied shot's look: another model is open.
+    pub(super) fn forget_look(&mut self) {
+        self.photo.look = Look::default();
+    }
+
+    /// The parts PHOTO leaves out instead of the model's hidden ones, while
+    /// the model's are still what they were when the shot was applied.
+    pub(super) fn look_hidden(&self) -> Option<&HashSet<PartInstanceId>> {
+        let (hidden, over) = self.photo.look.hidden.as_ref()?;
+        (*over == self.hidden_parts()).then_some(hidden)
+    }
+
+    /// The angles PHOTO poses the model in instead of the pose, while the
+    /// pose is still what it was when the shot was applied.
+    pub(super) fn look_pose(&self) -> Option<&[((PartInstanceId, PartInstanceId), [f32; 3])]> {
+        let (angles, over) = self.photo.look.pose.as_ref()?;
+        (*over == self.pose).then_some(angles.as_slice())
+    }
+
+    /// The model's own hidden parts, in model order.
+    fn hidden_parts(&self) -> Vec<PartInstanceId> {
+        self.workspace.model().iter().filter(|i| i.hidden).map(|i| i.id).collect()
+    }
+
+    /// Angles saved against the parts each joint joins, on the rig as it is
+    /// now — and how many name a joint it no longer has.
+    fn pose_by_parts(&self, angles: &[((PartInstanceId, PartInstanceId), [f32; 3])]) -> (litor_build::rig::Pose, usize) {
+        let mut pose = litor_build::rig::Pose::default();
+        let mut lost = 0;
+        for (parts, angles) in angles {
+            let flipped = (parts.1, parts.0);
+            match self.rig.joints.iter().find(|j| j.parts == *parts || j.parts == flipped) {
+                Some(joint) => pose.set(joint, *angles),
+                None => lost += 1,
+            }
+        }
+        (pose, lost)
     }
 
     /// The same, for any pose and any notion of hidden — a shot's own, say,
@@ -450,13 +512,7 @@ impl LitorApp {
     /// The subject and camera of a shot as it was saved — pose, stage and
     /// what it hid — without putting any of it back into the open scene.
     fn shot_view(&self, shot: &litor_photo::Shot) -> (Subject, crate::camera::OrbitCamera) {
-        let mut pose = litor_build::rig::Pose::default();
-        for (parts, angles) in &shot.pose {
-            let flipped = (parts.1, parts.0);
-            if let Some(joint) = self.rig.joints.iter().find(|j| j.parts == *parts || j.parts == flipped) {
-                pose.set(joint, *angles);
-            }
-        }
+        let (pose, _) = self.pose_by_parts(&shot.pose);
         let posed = litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &pose);
         let hidden: std::collections::HashSet<PartInstanceId> = shot.hidden.iter().copied().collect();
         let stage = shot.stage.clone().unwrap_or_default();
@@ -561,7 +617,7 @@ impl LitorApp {
         }
 
         // Keyed on what the model looks like, not its revision: hiding a part
-        // to apply a shot must not redraw every thumbnail.
+        // in BUILD must not redraw every thumbnail.
         let model = self.model_digest();
         let keys: Vec<u64> = self.shots.iter().map(|s| thumb_key(model, s)).collect();
         self.photo.thumbs.retain(|k, _| keys.contains(k));
@@ -872,6 +928,25 @@ pub struct PhotoState {
     digest: Option<(u64, u64)>,
     /// Renders that finished or failed, oldest first.
     finished: Vec<Entry>,
+    /// The applied shot's visibility and pose.
+    look: Look,
+}
+
+/// What an applied shot shows in PHOTO in place of the model's own
+/// visibility and pose.
+///
+/// **A shot is a render setup, not an edit.** Applying one used to write its
+/// hidden parts into the model and its angles into the pose, so BUILD came
+/// back with parts missing and POSE with an arm raised that nobody raised
+/// there. Each half is kept with what it stands in for, and holds only while
+/// that is unchanged: hide a part in BUILD, or turn a joint in POSE, and
+/// PHOTO shows what was just done rather than the shot's older picture.
+#[derive(Debug, Default)]
+struct Look {
+    /// The shot's hidden parts, and the model's own hidden parts then.
+    hidden: Option<(HashSet<PartInstanceId>, Vec<PartInstanceId>)>,
+    /// The shot's angles, and the pose then.
+    pose: Option<(Vec<((PartInstanceId, PartInstanceId), [f32; 3])>, litor_build::rig::Pose)>,
 }
 
 /// Today as `YYYYMMDD`, from the Unix clock, in UTC.
@@ -913,5 +988,111 @@ mod tests {
         let t = super::today();
         assert_eq!(t.len(), 8);
         assert!(t.starts_with("20"), "{t}");
+    }
+
+    // -- against the real library, on a GPU -----------------------------------
+
+    use std::collections::HashMap;
+
+    use super::super::{LitorApp, Tab};
+    use crate::ui::photo::{ShotAction, Subject};
+
+    /// The app over a device with no surface, with the real part library
+    /// read in — or `None` where there is no GPU or no library.
+    fn app() -> Option<LitorApp> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+        let state = egui_wgpu::RenderState {
+            available_adapters: vec![adapter.clone()],
+            adapter,
+            instance,
+            device,
+            queue,
+            target_format: format,
+            renderer: std::sync::Arc::new(egui::mutex::RwLock::new(renderer)),
+        };
+        let mut app = LitorApp::with_render_state(&state);
+        let started = std::time::Instant::now();
+        while !app.take_catalog() {
+            if started.elapsed().as_secs() > 120 {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        app.catalog.has_ldraw().then_some(app)
+    }
+
+    fn parts(subject: &Subject) -> usize {
+        subject.0.values().map(Vec::len).sum()
+    }
+
+    /// Every transform drawn, as bits, in one order.
+    fn transforms(subject: &Subject) -> Vec<[u32; 16]> {
+        let mut all: Vec<[u32; 16]> =
+            subject.0.values().flatten().map(|i| i.transform.map(f32::to_bits)).collect();
+        all.sort_unstable();
+        all
+    }
+
+    #[test]
+    fn applying_a_shot_leaves_build_and_pose_as_they_were() {
+        let Some(mut app) = app() else {
+            eprintln!("no GPU or no LDraw library here — skipping");
+            return;
+        };
+        // The sample, without `load_demo`: that marks it saved, and saving
+        // clears this Mac's recovery copy.
+        app.workspace = litor_build::demo::sample(&app.catalog).workspace;
+        app.rebuild_rig_quietly();
+        let Some(joint) = app.rig.joints.iter().find(|j| !app.rig.moved_by(j.id).is_empty()).copied() else {
+            eprintln!("the sample has no joint — skipping");
+            return;
+        };
+        let moved = app.rig.moved_by(joint.id);
+        let left_out: Vec<_> =
+            app.workspace.model().iter().map(|i| i.id).filter(|id| !moved.contains(id)).take(2).collect();
+        let mut shot = app.current_shot("Hero".into());
+        shot.hidden = left_out.clone();
+        shot.pose = vec![(joint.parts, [0.5, 0.5, 0.5])];
+        app.shots.push(shot.clone());
+        let revision = app.workspace.revision();
+
+        app.tab = Tab::Photo;
+        app.shot_action(ShotAction::Apply(0));
+        app.tab = Tab::Build;
+
+        // BUILD and POSE: nothing hidden, nothing turned, nothing to undo.
+        assert!(app.workspace.model().iter().all(|i| !i.hidden), "the shot hid parts in the model");
+        assert!(app.pose.is_empty(), "the shot turned a joint in the pose");
+        assert!(app.posed.is_empty());
+        assert_eq!(app.workspace.revision(), revision, "applying a shot edited the model");
+        assert!(!app.undo_log.can_undo(&app.workspace), "applying a shot is not an edit");
+
+        // PHOTO still shows the shot: two parts fewer, and the joint turned.
+        let all = app.workspace.model().len();
+        let shown = app.photo_instances(&app.stage);
+        assert_eq!(parts(&shown), all - 2);
+        let unposed = app.subject_of(&app.stage, &HashMap::new(), &|p| left_out.contains(&p.id));
+        assert_ne!(transforms(&shown), transforms(&unposed), "the shot's pose is not shown");
+        // And a shot taken now is the one applied.
+        let again = app.current_shot("Hero".into());
+        assert_eq!((again.hidden, again.pose), (shot.clone().sorted().hidden, shot.clone().sorted().pose));
+
+        // Rendering the shot, as a batch or Add to LEFA does, leaves them out
+        // too, and writes a picture.
+        let (rendered, _) = app.shot_view(&shot);
+        assert_eq!(transforms(&rendered), transforms(&shown));
+        let path = std::env::temp_dir().join(format!("litor-shot-{}.png", std::process::id()));
+        app.render_shot(&shot, &path).expect("the shot renders");
+        assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
+        let _ = std::fs::remove_file(&path);
+
+        // Hiding a part in BUILD is newer than the shot: PHOTO shows it.
+        let third = app.workspace.model().iter().map(|i| i.id).find(|id| !left_out.contains(id)).unwrap();
+        app.workspace.set_hidden(&[third], true);
+        assert_eq!(parts(&app.photo_instances(&app.stage)), all - 1);
     }
 }

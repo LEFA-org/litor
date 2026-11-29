@@ -125,6 +125,7 @@ impl LitorApp {
             self.tab = Tab::Build;
         }
         self.lefa_loaded(path);
+        self.forget_look();
         self.home.imported = match touch {
             Touch::Imported => path.map(Path::to_path_buf),
             _ => None,

@@ -548,15 +548,16 @@ fn theme_label(ui: &mut Ui, text: &str) {
 }
 
 /// The colour a verdict is drawn in, in the viewport.
-pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> [u8; 3] {
+pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> egui::Color32 {
+    use crate::theme::viewport;
     use litor_build::rig::LinkVerdict;
     match verdict {
-        LinkVerdict::Rigid => [90, 200, 110],
-        LinkVerdict::Joint => [240, 150, 60],
-        LinkVerdict::Locked => [230, 210, 70],
-        LinkVerdict::Shallow => [230, 80, 70],
-        LinkVerdict::Inferred => [210, 90, 210],
-        LinkVerdict::Touching => [120, 170, 120],
+        LinkVerdict::Rigid => viewport::LINK_RIGID,
+        LinkVerdict::Joint => viewport::LINK_JOINT,
+        LinkVerdict::Locked => viewport::LINK_LOCKED,
+        LinkVerdict::Shallow => viewport::LINK_SHALLOW,
+        LinkVerdict::Inferred => viewport::LINK_INFERRED,
+        LinkVerdict::Touching => viewport::LINK_TOUCHING,
     }
 }
 

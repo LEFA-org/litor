@@ -48,7 +48,8 @@ impl LitorApp {
         if self.workspace.model().is_empty() {
             return None;
         }
-        let subject = self.photo_instances(&litor_photo::stage::Stage::default());
+        // The model as BUILD has it, not as an applied shot shows it.
+        let subject = self.subject_of(&litor_photo::stage::Stage::default(), &self.posed, &|part| part.hidden);
         let size = (320, 180);
         let mut scene = self.scene;
         scene.aspect = litor_photo::AspectRatio::Landscape169;

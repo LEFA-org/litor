@@ -106,7 +106,7 @@ impl LitorApp {
         let Some((_, inspection)) = &self.inspection else { return Vec::new() };
         let model = self.workspace.model();
         let mut lines = Vec::new();
-        let color = [0.93, 0.24, 0.24, 1.0];
+        let color = crate::theme::line(crate::theme::BAD, 1.0);
         for c in &inspection.collisions {
             for id in [c.parts.0, c.parts.1] {
                 let Some(inst) = model.get(id) else { continue };

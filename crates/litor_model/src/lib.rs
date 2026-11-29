@@ -1566,6 +1566,12 @@ impl Model {
         self.instances.iter()
     }
 
+    /// Every part, in the order [`Model::iter`] gives them — for an index
+    /// that remembers a part by where it is rather than by searching for it.
+    pub fn as_slice(&self) -> &[PartInstance] {
+        &self.instances
+    }
+
     pub fn get(&self, id: PartInstanceId) -> Option<&PartInstance> {
         self.instances.iter().find(|i| i.id == id)
     }

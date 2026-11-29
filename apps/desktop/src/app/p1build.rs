@@ -78,8 +78,13 @@ pub struct Inspection {
 }
 
 impl LitorApp {
-    /// Bring the inspection up to date, unless a drag is under way — it is
-    /// O(model) and a drag changes the model every frame.
+    /// Bring the inspection up to date, unless a drag is under way — a drag
+    /// changes the model every frame, and what it shows mid-drag is not worth
+    /// a check.
+    ///
+    /// Only what changed since the last check is worked out again
+    /// ([`litor_build::inspect::Inspector`]): a part moved on the sample is
+    /// half a millisecond, where the whole model was sixty.
     ///
     /// On a large model it is started on a worker and lands on a later frame
     /// (`background.rs`); until then the inspection is the last one, for an
@@ -101,10 +106,10 @@ impl LitorApp {
             return;
         }
         let started = std::time::Instant::now();
-        let inspection = Inspection {
-            relations: self.workspace.relations(),
-            collisions: self.workspace.collisions(&self.catalog, &exempt),
-        };
+        let mut inspector = litor_build::inspect::Inspector::lock(&self.inspect_cache);
+        inspector.update(&self.catalog, self.workspace.model());
+        let inspection = Inspection { relations: inspector.relations(), collisions: inspector.collisions(&self.catalog, &exempt) };
+        drop(inspector);
         self.diag.timings.record("connections and collisions", started.elapsed());
         self.inspection = Some((revision, inspection));
     }

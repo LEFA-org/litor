@@ -82,6 +82,16 @@ impl Index {
         }
     }
 
+    /// Every live connector of one part, with its id, in the order they were
+    /// inserted — which is also the order of their ids.
+    pub fn of_owner(&self, owner: PartInstanceId) -> impl Iterator<Item = (u32, &Socket)> {
+        self.by_owner
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .map(|&id| (id, &self.sockets[id as usize]))
+    }
+
     /// Every live connector, with its id.
     pub fn iter(&self) -> impl Iterator<Item = (u32, &Socket)> {
         self.sockets

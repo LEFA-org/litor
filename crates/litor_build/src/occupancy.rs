@@ -206,15 +206,7 @@ impl Occupancy {
                     if !seen.insert(key) {
                         continue;
                     }
-                    let (Some(ba), Some(bb)) = (self.boxes.get(a), self.boxes.get(b)) else { continue };
-                    if !overlaps(*ba, *bb) {
-                        continue;
-                    }
-                    let oa = self.turned.get(a).copied().unwrap_or_else(|| Obb::aligned(ba.0, ba.1));
-                    let ob = self.turned.get(b).copied().unwrap_or_else(|| Obb::aligned(bb.0, bb.1));
-                    let depth = oa.depth(&ob);
-                    let both_on_grid = !self.turned.contains_key(a) && !self.turned.contains_key(b);
-                    if both_on_grid || depth > NEAR_TOUCH {
+                    if let Some(depth) = self.pair_depth(key.0, key.1) {
                         out.push((key.0, key.1, depth));
                     }
                 }
@@ -222,6 +214,45 @@ impl Occupancy {
         }
         out.sort_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)));
         out
+    }
+
+    /// The pairs of [`Occupancy::overlapping_pairs`] that `inst` is in: the
+    /// other part of each, and how far, sorted by the other part.
+    ///
+    /// The same answer for one part that the whole-model call gives for all
+    /// of them — which is what lets [`crate::inspect::Inspector`] work out
+    /// only the parts an edit moved.
+    pub fn overlapping(&self, inst: &PartInstance, extent: Extent) -> Vec<(PartInstanceId, f32)> {
+        let mut seen: std::collections::HashSet<PartInstanceId> = Default::default();
+        let mut out = Vec::new();
+        for cell in inst.cells(extent) {
+            let Some(ids) = self.cells.get(&cell) else { continue };
+            for &other in ids {
+                if other == inst.id || !seen.insert(other) {
+                    continue;
+                }
+                let (a, b) = if inst.id < other { (inst.id, other) } else { (other, inst.id) };
+                if let Some(depth) = self.pair_depth(a, b) {
+                    out.push((other, depth));
+                }
+            }
+        }
+        out.sort_by_key(|(id, _)| *id);
+        out
+    }
+
+    /// Whether two parts that share a cell overlap, and by how much: boxes
+    /// first, and for a part off the lattice its real box.
+    fn pair_depth(&self, a: PartInstanceId, b: PartInstanceId) -> Option<f32> {
+        let (ba, bb) = (self.boxes.get(&a)?, self.boxes.get(&b)?);
+        if !overlaps(*ba, *bb) {
+            return None;
+        }
+        let oa = self.turned.get(&a).copied().unwrap_or_else(|| Obb::aligned(ba.0, ba.1));
+        let ob = self.turned.get(&b).copied().unwrap_or_else(|| Obb::aligned(bb.0, bb.1));
+        let depth = oa.depth(&ob);
+        let both_on_grid = !self.turned.contains_key(&a) && !self.turned.contains_key(&b);
+        (both_on_grid || depth > NEAR_TOUCH).then_some(depth)
     }
 
     /// Ids of everything blocking `inst`.

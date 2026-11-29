@@ -123,12 +123,14 @@ pub const MIN_ALIGNMENT: f32 = 0.98;
 /// makes occupancy mean something: in a dense corner a tube has several studs
 /// within reach, and exactly one of them is in it.
 ///
-/// Sorted, so two runs give the same answer.
+/// Sorted, so two runs give the same answer — and the same answer however the
+/// index came to hold what it holds (see [`rank`]).
+///
+/// [`crate::inspect::Inspector`] keeps the same answer up to date edit by
+/// edit; everything that decides a candidate lives in the helpers below, so
+/// the two cannot drift apart.
 pub fn mates(index: &Index) -> Vec<Mate> {
-    use litor_snap::mating::mating;
-
-    // (male id, female id, occupancy key of the male, mate)
-    let mut out: Vec<(u32, u32, u32, Mate)> = Vec::new();
+    let mut out: Vec<Candidate> = Vec::new();
     // How many receivers each male may take. A stud goes into one tube; a pin
     // rod into one hole per half; an axle through as many as it is long.
     let mut capacity: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
@@ -139,167 +141,231 @@ pub fn mates(index: &Index) -> Vec<Mate> {
             continue;
         }
         for (other_id, other) in index.near(socket.pos, TOLERANCE_LDU) {
-            if other.owner == socket.owner {
-                continue;
+            if let Some(mate) = stud_mate(socket, other) {
+                out.push(Candidate { male: id, female: other_id, mate });
             }
-            let Some(rule) = mating(socket.kind, other.kind) else { continue };
-            let alignment = -socket.axis.dot(other.axis);
-            out.push((
-                id,
-                other_id,
-                id,
-                Mate {
-                    male: (socket.owner, socket.kind),
-                    female: (other.owner, other.kind),
-                    freedom: rule.freedom,
-                    distance: socket.pos.distance(other.pos),
-                    along: 0.0,
-                    alignment,
-                    pos: (socket.pos + other.pos) * 0.5,
-                    male_pos: socket.pos,
-                    axis: socket.axis,
-                    verdict: if alignment >= MIN_ALIGNMENT {
-                        Verdict::Confirmed
-                    } else {
-                        Verdict::Misaligned
-                    },
-                },
-            ));
         }
     }
-
     // Pins and axles: a line through a hole.
-    //
-    // Measured on the shipped sample: every pin and axle within reach of a
-    // hole of its kind sat **exactly** on that hole's axis — 0.00 LDU off it —
-    // and between 1 and 30 LDU along it. A pin is recorded at the middle of
-    // its half and an axle at its tip, and a hole is recorded at its centre,
-    // so "within 2 LDU" could never be true of the joins that matter; the
-    // two halves of the model were held together by pins and nothing saw it.
-    //
-    // So a pin or an axle is the stretch of line its part occupies, and a
-    // hole mates with it when it lies on that line and inside that stretch.
-    {
-        struct Rod {
-            first: u32,
-            owner: PartInstanceId,
-            kind: ConnectorKind,
-            axis: glam::Vec3,
-            origin: glam::Vec3,
-            /// Along `axis` from `origin`.
-            lo: f32,
-            hi: f32,
-            ends: usize,
-        }
-        let mut rods: Vec<Rod> = Vec::new();
-        for (id, socket) in index.iter() {
-            if !matches!(socket.kind, ConnectorKind::Pin | ConnectorKind::Axle) {
-                continue;
-            }
-            let found = rods.iter_mut().find(|r| {
-                if r.owner != socket.owner || r.kind != socket.kind || r.axis.dot(socket.axis).abs() < MIN_ALIGNMENT {
-                    return false;
-                }
-                let d = socket.pos - r.origin;
-                (d - r.axis * d.dot(r.axis)).length() <= LINE_LDU
-            });
-            match found {
-                Some(rod) => {
-                    let t = (socket.pos - rod.origin).dot(rod.axis);
-                    rod.lo = rod.lo.min(t);
-                    rod.hi = rod.hi.max(t);
-                    rod.ends += 1;
-                }
-                None => rods.push(Rod {
-                    first: id,
-                    owner: socket.owner,
-                    kind: socket.kind,
-                    axis: socket.axis,
-                    origin: socket.pos,
-                    lo: 0.0,
-                    hi: 0.0,
-                    ends: 1,
-                }),
-            }
-        }
-        for rod in &rods {
-            capacity.insert(rod.first, if rod.kind == ConnectorKind::Pin { rod.ends } else { usize::MAX });
-            // How far past its recorded points a rod reaches. A pin is
-            // recorded mid-half, and a half is one stud long. An axle is
-            // recorded at its tips: between two of them is the axle; past a
-            // lone tip, the axle runs back into its part for a length this
-            // cannot know, so it is allowed two studs.
-            let (lo, hi) = match (rod.kind, rod.ends) {
-                (ConnectorKind::Pin, _) => (rod.lo - PIN_HALF, rod.hi + PIN_HALF),
-                (_, 1) => (-2.0 * LATTICE_LDU, TOLERANCE_LDU),
-                _ => (rod.lo - TOLERANCE_LDU, rod.hi + TOLERANCE_LDU),
-            };
-            // A lone axle tip points out of the axle, so "back into its part"
-            // is the negative direction; with two tips the sign is moot.
-            for (other_id, other) in index.iter() {
-                if other.owner == rod.owner {
-                    continue;
-                }
-                let Some(rule) = mating(rod.kind, other.kind) else { continue };
-                if other.kind.is_male() {
-                    continue;
-                }
-                let alignment = rod.axis.dot(other.axis).abs();
-                let d = other.pos - rod.origin;
-                let t = d.dot(rod.axis);
-                let lateral = (d - rod.axis * t).length();
-                if lateral > LINE_LDU || t < lo || t > hi {
-                    continue;
-                }
-                out.push((
-                    rod.first,
-                    other_id,
-                    rod.first,
-                    Mate {
-                        male: (rod.owner, rod.kind),
-                        female: (other.owner, other.kind),
-                        freedom: rule.freedom,
-                        distance: lateral,
-                        along: t.clamp(rod.lo, rod.hi) - t,
-                        alignment,
-                        pos: other.pos,
-                        male_pos: rod.origin,
-                        axis: rod.axis,
-                        verdict: if alignment >= MIN_ALIGNMENT {
-                            Verdict::Confirmed
-                        } else {
-                            Verdict::Misaligned
-                        },
-                    },
-                ));
+    for rod in rods(index.iter()) {
+        capacity.insert(rod.first, rod.capacity());
+        for (other_id, other) in rod.near(index) {
+            if let Some(mate) = rod.mate(other) {
+                out.push(Candidate { male: rod.first, female: other_id, mate });
             }
         }
     }
 
-    out.sort_by(|(ia, ja, _, a), (ib, jb, _, b)| {
-        (a.verdict != Verdict::Confirmed)
-            .cmp(&(b.verdict != Verdict::Confirmed))
-            .then(a.distance.total_cmp(&b.distance))
-            .then(a.along.abs().total_cmp(&b.along.abs()))
-            .then(b.alignment.total_cmp(&a.alignment))
-            .then((ia, ja).cmp(&(ib, jb)))
-    });
+    out.sort_by(rank);
+    assign(&mut out, |male| capacity.get(&male).copied().unwrap_or(1));
+    out.into_iter().map(|c| c.mate).collect()
+}
+
+/// One candidate, with the connectors it would take: the male's key (the
+/// stud, or the first connector of a rod) and the receiving connector.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Candidate {
+    pub male: u32,
+    pub female: u32,
+    pub mate: Mate,
+}
+
+/// The order candidates are offered their connectors in: passing ones first,
+/// then nearest, then least past the end of a rod, then straightest.
+///
+/// An exact tie — two parts in one place, on the lattice — is settled by the
+/// parts' ids, and only then by the connectors'. A connector's id is the
+/// order the index happened to receive it in, which depends on the edits
+/// that built the model; a part's id does not, and within one part its
+/// connectors are always numbered in the same order. So a model reached by
+/// editing and the same model loaded from a file agree on every tie.
+pub(crate) fn rank(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    let (x, y) = (&a.mate, &b.mate);
+    (x.verdict != Verdict::Confirmed)
+        .cmp(&(y.verdict != Verdict::Confirmed))
+        .then(x.distance.total_cmp(&y.distance))
+        .then(x.along.abs().total_cmp(&y.along.abs()))
+        .then(y.alignment.total_cmp(&x.alignment))
+        .then((x.male.0, a.male, x.female.0, a.female).cmp(&(y.male.0, b.male, y.female.0, b.female)))
+}
+
+/// Give each connector to the first candidate that wants it, in the order
+/// given, and turn the rest to [`Verdict::Occupied`].
+pub(crate) fn assign(ranked: &mut [Candidate], capacity: impl Fn(u32) -> usize) {
     let mut used: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut females: HashSet<u32> = HashSet::new();
-    for (_, female, male_key, mate) in &mut out {
-        if mate.verdict != Verdict::Confirmed {
+    for c in ranked {
+        if c.mate.verdict != Verdict::Confirmed {
             continue;
         }
-        let limit = capacity.get(male_key).copied().unwrap_or(1);
-        let count = used.entry(*male_key).or_default();
-        if *count >= limit || females.contains(female) {
-            mate.verdict = Verdict::Occupied;
+        let limit = capacity(c.male);
+        let count = used.entry(c.male).or_default();
+        if *count >= limit || females.contains(&c.female) {
+            c.mate.verdict = Verdict::Occupied;
             continue;
         }
         *count += 1;
-        females.insert(*female);
+        females.insert(c.female);
     }
-    out.into_iter().map(|(_, _, _, m)| m).collect()
+}
+
+/// A stud on a point: `socket` is the stud, `other` anything near it.
+pub(crate) fn stud_mate(socket: &Socket, other: &Socket) -> Option<Mate> {
+    if other.owner == socket.owner {
+        return None;
+    }
+    let rule = litor_snap::mating::mating(socket.kind, other.kind)?;
+    let alignment = -socket.axis.dot(other.axis);
+    Some(Mate {
+        male: (socket.owner, socket.kind),
+        female: (other.owner, other.kind),
+        freedom: rule.freedom,
+        distance: socket.pos.distance(other.pos),
+        along: 0.0,
+        alignment,
+        pos: (socket.pos + other.pos) * 0.5,
+        male_pos: socket.pos,
+        axis: socket.axis,
+        verdict: if alignment >= MIN_ALIGNMENT { Verdict::Confirmed } else { Verdict::Misaligned },
+    })
+}
+
+/// A pin or an axle: the stretch of line its part occupies.
+///
+/// Measured on the shipped sample: every pin and axle within reach of a hole
+/// of its kind sat **exactly** on that hole's axis — 0.00 LDU off it — and
+/// between 1 and 30 LDU along it. A pin is recorded at the middle of its half
+/// and an axle at its tip, and a hole is recorded at its centre, so "within
+/// 2 LDU" could never be true of the joins that matter; the two halves of the
+/// model were held together by pins and nothing saw it.
+///
+/// So a hole mates with a rod when it lies on that line and inside that
+/// stretch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Rod {
+    /// The id of its first connector, which stands for the rod.
+    pub first: u32,
+    pub owner: PartInstanceId,
+    pub kind: ConnectorKind,
+    pub axis: glam::Vec3,
+    pub origin: glam::Vec3,
+    /// Along `axis` from `origin`.
+    pub lo: f32,
+    pub hi: f32,
+    pub ends: usize,
+}
+
+/// The rods among some connectors, in the order they are met.
+///
+/// A rod never spans two parts, so the rods of a whole index are the rods of
+/// each part's connectors taken on their own.
+pub(crate) fn rods<'a>(sockets: impl Iterator<Item = (u32, &'a Socket)>) -> Vec<Rod> {
+    let mut rods: Vec<Rod> = Vec::new();
+    for (id, socket) in sockets {
+        if !matches!(socket.kind, ConnectorKind::Pin | ConnectorKind::Axle) {
+            continue;
+        }
+        let found = rods.iter_mut().find(|r| {
+            if r.owner != socket.owner || r.kind != socket.kind || r.axis.dot(socket.axis).abs() < MIN_ALIGNMENT {
+                return false;
+            }
+            let d = socket.pos - r.origin;
+            (d - r.axis * d.dot(r.axis)).length() <= LINE_LDU
+        });
+        match found {
+            Some(rod) => {
+                let t = (socket.pos - rod.origin).dot(rod.axis);
+                rod.lo = rod.lo.min(t);
+                rod.hi = rod.hi.max(t);
+                rod.ends += 1;
+            }
+            None => rods.push(Rod {
+                first: id,
+                owner: socket.owner,
+                kind: socket.kind,
+                axis: socket.axis,
+                origin: socket.pos,
+                lo: 0.0,
+                hi: 0.0,
+                ends: 1,
+            }),
+        }
+    }
+    rods
+}
+
+impl Rod {
+    /// How many holes it may go through: one per half of a pin, any number
+    /// for an axle.
+    pub fn capacity(&self) -> usize {
+        if self.kind == ConnectorKind::Pin { self.ends } else { usize::MAX }
+    }
+
+    /// How far past its recorded points it reaches, along its axis. A pin is
+    /// recorded mid-half, and a half is one stud long. An axle is recorded at
+    /// its tips: between two of them is the axle; past a lone tip, the axle
+    /// runs back into its part for a length this cannot know, so it is
+    /// allowed two studs. A lone axle tip points out of the axle, so "back
+    /// into its part" is the negative direction; with two tips the sign is
+    /// moot.
+    fn reach(&self) -> (f32, f32) {
+        match (self.kind, self.ends) {
+            (ConnectorKind::Pin, _) => (self.lo - PIN_HALF, self.hi + PIN_HALF),
+            (_, 1) => (-2.0 * LATTICE_LDU, TOLERANCE_LDU),
+            _ => (self.lo - TOLERANCE_LDU, self.hi + TOLERANCE_LDU),
+        }
+    }
+
+    /// Where its stretch starts and ends, and how far off the line between
+    /// them a hole may lie and still be on it.
+    pub fn span(&self) -> (glam::Vec3, glam::Vec3, f32) {
+        let (lo, hi) = self.reach();
+        (self.origin + self.axis * lo, self.origin + self.axis * hi, LINE_LDU)
+    }
+
+    /// Every connector that could be on its line, and some that are not.
+    ///
+    /// Anything on the stretch lies within half its length and `LINE_LDU` of
+    /// its middle, so a sphere there holds all of them; [`Rod::mate`] says
+    /// which really are. The extra LDU is for rounding: a hole on the very end
+    /// of the stretch must not be lost to it. (This used to test the rod
+    /// against every connector in the model — fine at two thousand parts, a
+    /// quarter of the time an edit took at ten thousand.)
+    pub fn near<'a>(&self, index: &'a Index) -> Vec<(u32, &'a Socket)> {
+        let (a, b, line) = self.span();
+        index.near((a + b) * 0.5, a.distance(b) * 0.5 + line + 1.0)
+    }
+
+    /// Whether `other` is a hole on its line, and the candidate if it is.
+    pub fn mate(&self, other: &Socket) -> Option<Mate> {
+        if other.owner == self.owner {
+            return None;
+        }
+        let rule = litor_snap::mating::mating(self.kind, other.kind)?;
+        if other.kind.is_male() {
+            return None;
+        }
+        let (lo, hi) = self.reach();
+        let alignment = self.axis.dot(other.axis).abs();
+        let d = other.pos - self.origin;
+        let t = d.dot(self.axis);
+        let lateral = (d - self.axis * t).length();
+        if lateral > LINE_LDU || t < lo || t > hi {
+            return None;
+        }
+        Some(Mate {
+            male: (self.owner, self.kind),
+            female: (other.owner, other.kind),
+            freedom: rule.freedom,
+            distance: lateral,
+            along: t.clamp(self.lo, self.hi) - t,
+            alignment,
+            pos: other.pos,
+            male_pos: self.origin,
+            axis: self.axis,
+            verdict: if alignment >= MIN_ALIGNMENT { Verdict::Confirmed } else { Verdict::Misaligned },
+        })
+    }
 }
 
 /// Where a relation between two parts stands (PRD §13: nearby, candidate,
@@ -813,7 +879,7 @@ pub struct TurningPair {
 ///
 /// The mating table's own tolerance. An imported part sits a fraction of an
 /// LDU off the lattice, and a join that a builder made is still a join.
-const TOLERANCE_LDU: f32 = 2.0;
+pub(crate) const TOLERANCE_LDU: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {

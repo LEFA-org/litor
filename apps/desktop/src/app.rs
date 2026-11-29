@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use egui::{Color32, RichText};
 use glam::Vec3;
-use litor_build::{BuildError, Workspace, camera_ray, pick, project, resolve_placement};
+use litor_build::{BuildError, Workspace, camera_ray, pick, project};
 use litor_model::{
     LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstanceId, Pos, StepId,
 };
@@ -595,6 +595,10 @@ pub struct LitorApp {
     replace: p1build::ReplaceDialog,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
+    /// What works `inspection` out, kept between edits so each one costs
+    /// what it changed rather than the whole model. Shared with the worker
+    /// that does it on a large model (`background.rs`).
+    inspect_cache: std::sync::Arc<std::sync::Mutex<litor_build::inspect::Inspector>>,
     /// BUILD's right dock: its tabs, and what it worked out.
     inspector: inspector::Inspector,
     /// The saved pose being shown because the pointer is over it.
@@ -871,6 +875,7 @@ impl LitorApp {
             preview: None,
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
+            inspect_cache: Default::default(),
             inspector: inspector::Inspector::default(),
             pose_preview: None,
             ik_drag: None,
@@ -2383,10 +2388,10 @@ impl LitorApp {
     /// Placement asks *which face am I stacking onto*, and a box has six faces
     /// where a mesh has ten thousand triangles that happen to point upward.
     fn pick_at(&self, ray: &pick::Ray) -> Option<pick::Hit> {
-        pick::pick_exact_where(
-            self.workspace.model(),
-            |p| self.catalog.size(p).extent(),
-            |p| Some(self.catalog.mesh(p)),
+        // Through the workspace's tree rather than a scan of the model: this
+        // runs every frame the cursor moves.
+        self.workspace.pick_exact_where(
+            &self.catalog,
             ray,
             // Only what is actually on screen. This also settles an older
             // oddity: a ghosted future-step part used to be clickable.
@@ -2437,14 +2442,8 @@ impl LitorApp {
         if !self.settings.build.fallback_to_grid && self.settings.build.snap {
             return None;
         }
-        resolve_placement(
-            self.workspace.model(),
-            self.workspace.occupancy(),
-            |p| self.catalog.size(p).extent(),
-            ray,
-            self.active_part,
-            self.active_orient,
-        )
+        self.workspace
+            .resolve_placement(&self.catalog, ray, self.active_part, self.active_orient)
         .map(|p| (p, None, 0))
     }
 

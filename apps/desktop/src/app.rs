@@ -30,6 +30,7 @@ use crate::ui::photo;
 use crate::thumbnails::Thumbnails;
 
 pub mod command;
+pub mod keymap;
 mod palette;
 mod prefs;
 mod undo;
@@ -4267,6 +4268,11 @@ impl eframe::App for LitorApp {
         // Preferences shows on the next one. An atomic store; System asked
         // the machine once.
         crate::i18n::set(self.settings.general.language.resolve());
+        // A key being recorded in Preferences goes there before anything
+        // else can answer it; then the builder's keys are the ones every
+        // lookup this frame reads (`Command::shortcuts`).
+        crate::ui::settings::capture(ui.ctx(), &mut self.settings_window, &mut self.settings);
+        keymap::install(&self.settings.shortcuts);
         // The chrome's tint is a preference; keep the copy it draws with in
         // step with the stored one.
         self.chrome.show_state = self.settings.advanced.implementation_status;

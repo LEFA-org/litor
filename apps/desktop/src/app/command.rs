@@ -13,24 +13,87 @@ use litor_build::select::SelectBy;
 use super::{LitorApp, Tab, Tool};
 
 /// A key and the modifiers held with it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// `command` is Cmd on the Mac and Ctrl everywhere else; `alt` is Opt on the
+/// Mac and Alt everywhere else. Ctrl on the Mac is not a shortcut modifier:
+/// a key pressed with it matches nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shortcut {
     pub key: egui::Key,
     pub command: bool,
     pub shift: bool,
+    pub alt: bool,
 }
 
 impl Shortcut {
-    const fn cmd(key: egui::Key) -> Self {
-        Self { key, command: true, shift: false }
+    pub const fn new(key: egui::Key, command: bool, shift: bool, alt: bool) -> Self {
+        Self { key, command, shift, alt }
     }
 
-    const fn cmd_shift(key: egui::Key) -> Self {
-        Self { key, command: true, shift: true }
+    pub const fn cmd(key: egui::Key) -> Self {
+        Self::new(key, true, false, false)
     }
 
-    const fn plain(key: egui::Key) -> Self {
-        Self { key, command: false, shift: false }
+    pub const fn cmd_shift(key: egui::Key) -> Self {
+        Self::new(key, true, true, false)
+    }
+
+    pub const fn plain(key: egui::Key) -> Self {
+        Self::new(key, false, false, false)
+    }
+
+    /// The key as it was pressed, or `None` when it was pressed with a
+    /// modifier a shortcut cannot hold (Ctrl on the Mac).
+    pub fn from_press(key: egui::Key, modifiers: egui::Modifiers) -> Option<Self> {
+        if stray_ctrl(modifiers) {
+            return None;
+        }
+        Some(Self::new(key, modifiers.command, modifiers.shift, modifiers.alt))
+    }
+
+    /// Whether it may fire while a text box has the keyboard: only with Cmd
+    /// (Ctrl) held, or on a function key, so a letter typed into a name is
+    /// never a command.
+    pub fn survives_typing(self) -> bool {
+        use egui::Key;
+        self.command
+            || matches!(
+                self.key,
+                Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12
+            )
+    }
+
+    /// How settings store it: `cmd+`, `shift+`, `alt+` and egui's name for
+    /// the key, the same on every platform. `"cmd+shift+Z"`, `"F"`,
+    /// `"cmd+Comma"`.
+    pub fn to_id(self) -> String {
+        let mut out = String::new();
+        for (on, word) in [(self.command, "cmd+"), (self.shift, "shift+"), (self.alt, "alt+")] {
+            if on {
+                out.push_str(word);
+            }
+        }
+        out.push_str(self.key.name());
+        out
+    }
+
+    /// The other way: `None` for anything [`Self::to_id`] did not write.
+    pub fn from_id(id: &str) -> Option<Self> {
+        let mut out = Self::plain(egui::Key::A);
+        let mut parts = id.trim().split('+').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                out.key = egui::Key::from_name(part)?;
+                return Some(out);
+            }
+            match part {
+                "cmd" => out.command = true,
+                "shift" => out.shift = true,
+                "alt" => out.alt = true,
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// How a menu prints it, on this platform: "Shift+Cmd+Z" on the Mac,
@@ -44,8 +107,11 @@ impl Shortcut {
         crate::i18n::native_in(platform, crate::i18n::Lang::En, &self.mac_label()).into_owned()
     }
 
-    /// The Mac's way of writing it, which the rest are rewritten from.
+    /// The Mac's way of writing it, which the rest are rewritten from:
+    /// Shift, Cmd, Opt, in an order `i18n::native_in` turns into Windows'
+    /// "Ctrl+Alt+Shift+".
     fn mac_label(self) -> String {
+        use egui::Key;
         let mut out = String::new();
         if self.shift {
             out.push_str("Shift+");
@@ -53,9 +119,31 @@ impl Shortcut {
         if self.command {
             out.push_str("Cmd+");
         }
+        if self.alt {
+            out.push_str("Opt+");
+        }
         out.push_str(match self.key {
-            egui::Key::Delete => "Del",
-            egui::Key::Comma => ",",
+            Key::Delete => "Del",
+            // The minus sign egui would print is not in every face.
+            Key::Minus => "-",
+            // Punctuation as itself: "Cmd+[" rather than "Cmd+OpenBracket".
+            Key::Colon
+            | Key::Comma
+            | Key::Period
+            | Key::Plus
+            | Key::Equals
+            | Key::Semicolon
+            | Key::Backslash
+            | Key::Slash
+            | Key::Pipe
+            | Key::Questionmark
+            | Key::Exclamationmark
+            | Key::OpenBracket
+            | Key::CloseBracket
+            | Key::OpenCurlyBracket
+            | Key::CloseCurlyBracket
+            | Key::Backtick => self.key.symbol_or_name(),
+            Key::Quote => "'",
             key => key.name(),
         });
         out
@@ -63,8 +151,18 @@ impl Shortcut {
 
     /// Whether this was pressed with exactly these modifiers.
     pub fn matches(self, key: egui::Key, modifiers: egui::Modifiers) -> bool {
-        self.key == key && self.command == modifiers.command && self.shift == modifiers.shift
+        self.key == key
+            && self.command == modifiers.command
+            && self.shift == modifiers.shift
+            && self.alt == modifiers.alt
+            && !stray_ctrl(modifiers)
     }
+}
+
+/// Ctrl held on the Mac, where it is not Cmd. (On Windows and Linux Ctrl is
+/// `command`, and `mac_cmd` is never set.)
+fn stray_ctrl(modifiers: egui::Modifiers) -> bool {
+    modifiers.ctrl && (!modifiers.command || modifiers.mac_cmd)
 }
 
 /// The three planes a selection can be mirrored across.
@@ -258,8 +356,19 @@ impl Command {
         }
     }
 
-    /// The keys that run it. The first is the one menus print.
+    /// The keys that run it: the builder's own from Preferences when there
+    /// are any, the defaults otherwise. The first is the one menus print.
+    ///
+    /// Every reader goes through here — the keyboard, the menus, tooltips,
+    /// the palette, the shortcut table — so a key changed in Preferences is
+    /// changed everywhere at once. The builder's keys are the ones
+    /// [`super::keymap::install`] was last given on this thread.
     pub fn shortcuts(self) -> &'static [Shortcut] {
+        super::keymap::installed(self).unwrap_or_else(|| self.default_shortcuts())
+    }
+
+    /// The keys it shipped with, whatever Preferences says.
+    pub fn default_shortcuts(self) -> &'static [Shortcut] {
         use egui::Key;
         const UNDO: [Shortcut; 1] = [Shortcut::cmd(Key::Z)];
         // Cmd+Y is History, as it is in a browser; redo is Shift+Cmd+Z only.
@@ -342,6 +451,97 @@ impl Command {
 
     pub fn shortcut_label_on(self, platform: crate::i18n::Platform) -> String {
         self.shortcuts().first().map(|s| s.label_on(platform)).unwrap_or_default()
+    }
+
+    /// A tooltip with the key after it: "Preferences · Cmd+,", or just
+    /// "Preferences" when nothing is bound. `text` is already translated.
+    pub fn with_key(self, text: &str) -> String {
+        let key = self.shortcut_label();
+        if key.is_empty() { text.to_owned() } else { format!("{text} · {key}") }
+    }
+
+    /// Every command a key can be given to: the palette's list and the
+    /// palette itself.
+    pub fn rebindable() -> Vec<Self> {
+        let mut out = Self::all();
+        out.push(Self::Palette);
+        out
+    }
+
+    /// The name settings store its keys under. Never an index: a command
+    /// added or moved must not hand a builder's key to its neighbour.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::Paste => "paste",
+            Self::Duplicate => "duplicate",
+            Self::Delete => "delete",
+            Self::SelectAll => "select_all",
+            Self::Deselect => "deselect",
+            Self::Select(by) => match by {
+                SelectBy::Colour => "select.colour",
+                SelectBy::Type => "select.type",
+                SelectBy::TypeAndColour => "select.type_and_colour",
+                SelectBy::Connected => "select.connected",
+                SelectBy::Submodel => "select.submodel",
+                SelectBy::Step => "select.step",
+                SelectBy::Visible => "select.visible",
+                SelectBy::Hidden => "select.hidden",
+                SelectBy::RigidBody => "select.rigid_body",
+                SelectBy::JointBranch => "select.joint_branch",
+                SelectBy::StepRange { .. } => "select.step_range",
+            },
+            Self::SelectThroughStep => "select_through_step",
+            Self::Group => "group",
+            Self::Ungroup => "ungroup",
+            Self::Hide => "hide",
+            Self::Isolate => "isolate",
+            Self::ShowAll => "show_all",
+            Self::FrameModel => "frame_model",
+            Self::MirrorCopy(Axis::X) => "mirror_copy.x",
+            Self::MirrorCopy(Axis::Y) => "mirror_copy.y",
+            Self::MirrorCopy(Axis::Z) => "mirror_copy.z",
+            Self::MirrorInPlace(Axis::X) => "mirror_in_place.x",
+            Self::MirrorInPlace(Axis::Y) => "mirror_in_place.y",
+            Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
+            Self::Replace => "replace_part",
+            Self::NewDocument => "new_model",
+            Self::Open => "open",
+            Self::Import => "import",
+            Self::Save => "save",
+            Self::SaveAs => "save_as",
+            Self::Preferences => "preferences",
+            Self::Palette => "command_palette",
+            Self::FindParts => "find_parts",
+            Self::Mode(Tab::Build) => "mode.build",
+            Self::Mode(Tab::Pose) => "mode.pose",
+            Self::Mode(Tab::Analyze) => "mode.analyze",
+            Self::Mode(Tab::Photo) => "mode.photo",
+            Self::Mode(Tab::Instructions) => "mode.instructions",
+            Self::AutoRig => "auto_rig",
+            Self::OpenRigReview => "open_rig_review",
+            Self::SavePose => "save_pose",
+            Self::ToggleCentreOfMass => "toggle_centre_of_mass",
+            Self::ToggleCollisions => "toggle_collisions",
+            Self::CreateShot => "create_shot",
+            Self::TakePhoto => "take_photo",
+            Self::RenderShots => "render_shots",
+            Self::SyncProgress => "sync_progress",
+            Self::History => "history",
+            Self::Export => "export",
+            Self::Diagnostics => "diagnostics",
+            Self::KeyboardHelp => "keyboard_help",
+            Self::ToggleContext => "toggle_context",
+            Self::ToggleInspector => "toggle_inspector",
+        }
+    }
+
+    /// The command stored under `id`, if it is one a key can be given to.
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::rebindable().into_iter().find(|c| c.id() == id)
     }
 
     /// The workspace its key is live in, for the shortcut table's conflict
@@ -556,6 +756,12 @@ impl LitorApp {
     /// `typing` is whether a text box has the keyboard, in which case only
     /// the global commands are listened for.
     pub(super) fn run_shortcuts(&mut self, ctx: &egui::Context, typing: bool) {
+        // A key being recorded in Preferences is a key being chosen, not
+        // pressed. (`capture_shortcut` has taken it already; this is the
+        // belt to that braces.)
+        if self.settings_window.keys.is_recording() {
+            return;
+        }
         let pressed: Vec<(egui::Key, egui::Modifiers)> = ctx.input(|i| {
             i.events
                 .iter()
@@ -568,12 +774,14 @@ impl LitorApp {
                 .collect()
         });
         for (key, modifiers) in pressed {
-            let found = Command::all()
-                .into_iter()
-                .chain([Command::Palette])
-                .find(|c| c.shortcuts().iter().any(|s| s.matches(key, modifiers)));
-            if let Some(command) = found
-                && (!typing || command.is_global())
+            let found = Command::rebindable().into_iter().find_map(|c| {
+                c.shortcuts().iter().find(|s| s.matches(key, modifiers)).map(|s| (c, *s))
+            });
+            // While a name is typed only the global commands listen, and only
+            // on a key no one types: a global command given a plain letter
+            // must not fire on that letter in a text box.
+            if let Some((command, shortcut)) = found
+                && (!typing || (command.is_global() && shortcut.survives_typing()))
             {
                 // Placing a part, Delete means nothing to put down; the key
                 // belongs to the selection only while selecting.

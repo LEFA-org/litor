@@ -411,6 +411,11 @@ pub struct Settings {
     pub pose: Pose,
     /// Favourites, recent parts and named palettes. See `palettes.rs`.
     pub palettes: crate::palettes::Palettes,
+    /// The keys the builder changed, by command id: `"command_palette":
+    /// "cmd+shift+P"`, `"frame_model": "none"`. Only what differs from the
+    /// defaults is here; a file from before the setting has none, and an id
+    /// or a value this build does not know is ignored. See `app/keymap.rs`.
+    pub shortcuts: crate::app::keymap::Overrides,
 }
 
 /// The language the interface is drawn in.
@@ -639,6 +644,29 @@ mod tests {
         s.general.language = Language::Korean;
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.language, Language::Korean);
+    }
+
+    #[test]
+    fn changed_keys_survive_a_round_trip_and_an_old_file_has_none() {
+        let old: Settings = serde_json::from_str(r#"{"general":{"seen_welcome":true},"build":{"snap":false}}"#).unwrap();
+        assert!(old.shortcuts.is_empty(), "every key is the default");
+
+        let mut s = Settings::default();
+        s.shortcuts.insert("command_palette".into(), "cmd+shift+P".into());
+        s.shortcuts.insert("frame_model".into(), "none".into());
+        let json = serde_json::to_string_pretty(&s).unwrap();
+        assert!(json.contains(r#""command_palette": "cmd+shift+P""#), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.shortcuts, s.shortcuts);
+
+        // A command this build does not have, or a key it cannot read, is
+        // ignored rather than losing the file.
+        let odd: Settings =
+            serde_json::from_str(r#"{"shortcuts":{"teleport":"cmd+T","undo":"cmd+Nonsense","redo":"cmd+Y"}}"#).unwrap();
+        use crate::app::command::{Command, Shortcut};
+        use crate::app::keymap::keys;
+        assert_eq!(keys(&odd.shortcuts, Command::Undo), vec![Shortcut::cmd(egui::Key::Z)]);
+        assert_eq!(keys(&odd.shortcuts, Command::Redo), vec![Shortcut::cmd(egui::Key::Y)]);
     }
 
     #[test]

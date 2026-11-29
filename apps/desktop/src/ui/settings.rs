@@ -15,6 +15,8 @@ use ultima_egui::icons as lucide;
 use ultima_egui::tokens::foundation as fd;
 
 use super::kit::{self, Tip};
+use crate::app::command::Command;
+use crate::app::keymap;
 use crate::i18n::{plural, t, tf};
 use super::shortcuts::{self, Scope, ShortcutRow};
 use crate::settings::{AddTo, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
@@ -84,6 +86,8 @@ pub struct Window {
     pub query: String,
     /// Input's workspace filter; `None` is All.
     pub scope: Option<Scope>,
+    /// Input's key recorder: the row waiting for a key, and what it heard.
+    pub keys: crate::app::keymap::Recorder,
 }
 
 /// One cell of the diagnostics card.
@@ -143,9 +147,31 @@ pub enum Action {
     CopyDiagnostics,
 }
 
+/// Hand this frame's key presses to Input's recorder, when it is listening,
+/// and take them out of the input so nothing else answers them. The app
+/// calls it before anything else reads the keyboard; [`show`] calls it too,
+/// for a window drawn on its own.
+pub fn capture(ctx: &egui::Context, window: &mut Window, settings: &mut Settings) {
+    if !window.open || window.section != Section::Input {
+        window.keys.cancel();
+        return;
+    }
+    if !window.keys.is_recording() {
+        return;
+    }
+    let presses = keymap::take_presses(ctx);
+    for (key, modifiers) in &presses {
+        window.keys.press(&mut settings.shortcuts, *key, *modifiers, crate::i18n::platform());
+    }
+    if !presses.is_empty() {
+        ctx.request_repaint();
+    }
+}
+
 /// Draw the window when it is open. Returns what was asked for.
 pub fn show(ctx: &egui::Context, window: &mut Window, settings: &mut Settings, view: &View) -> Vec<Action> {
     let mut actions = Vec::new();
+    capture(ctx, window, settings);
     if !window.open {
         return actions;
     }
@@ -263,7 +289,7 @@ fn page(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &View, 
         Section::Pose => pose(ui, settings),
         Section::Steps => steps(ui, settings),
         Section::Photo => photo(ui, settings, actions),
-        Section::Input => input(ui, window, &view.shortcuts),
+        Section::Input => input(ui, window, settings, &view.shortcuts),
         Section::Files => files(ui, settings, view, actions),
         Section::Integrations => integrations(ui),
         Section::Advanced => advanced(ui, settings, view, actions),
@@ -527,7 +553,7 @@ fn photo(ui: &mut Ui, settings: &mut Settings, actions: &mut Vec<Action>) {
     );
 }
 
-fn input(ui: &mut Ui, window: &mut Window, rows: &[ShortcutRow]) {
+fn input(ui: &mut Ui, window: &mut Window, settings: &mut Settings, rows: &[ShortcutRow]) {
     ui.horizontal(|ui| {
         ui.add(kit::TextEdit::singleline(&mut window.query).hint_text(t("Search actions or keys")).desired_width(260.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -559,17 +585,189 @@ fn input(ui: &mut Ui, window: &mut Window, rows: &[ShortcutRow]) {
             if n > 0 {
                 theme::hairline(ui);
             }
-            shortcut_row(ui, &rows[*index], tinted.contains(index));
+            if shortcut_row(ui, &rows[*index], tinted.contains(index), &mut window.keys, &mut settings.shortcuts) {
+                ui.ctx().request_repaint();
+            }
         }
     });
 
     ui.add_space(theme::space::XL);
     ui.horizontal(|ui| {
-        ui.add_enabled(false, ultima_egui::Button::new(t("Reset all to defaults")).ghost().size(ultima_egui::Size::Sm))
-            .disabled_tip(t("Shortcuts cannot be changed yet, so they are all the defaults"));
+        let any = !settings.shortcuts.is_empty();
+        let reset = ui
+            .add_enabled(any, ultima_egui::Button::new(t("Reset all shortcuts")).ghost().size(ultima_egui::Size::Sm))
+            .disabled_tip(t("Every key is the one Litor ships with"));
+        if reset.clicked() {
+            keymap::reset_all(&mut settings.shortcuts);
+            window.keys.cancel();
+            ui.ctx().request_repaint();
+        }
         ui.add_space(theme::space::MD);
-        ui.label(muted(t("Shortcuts cannot be changed yet. Every key Litor answers to is listed here.")));
+        ui.label(muted(t("Click a key to change it, or Add key to give a command one.")));
     });
+}
+
+/// One command's row: what it is, where it works, its keys as a button
+/// that records new ones, and a way back to the default. Under it, while
+/// it is being changed, what the recorder has to say. Returns whether a key
+/// changed.
+fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool, keys: &mut keymap::Recorder, overrides: &mut keymap::Overrides) -> bool {
+    let command = Command::from_id(row.id);
+    let listening = command.is_some() && keys.listening == command;
+    let clash = keys.clash.filter(|c| Some(c.command) == command);
+    let refused = keys.refused.filter(|(c, ..)| Some(*c) == command && listening);
+    let mut changed = false;
+    let fill = if conflict { theme::WARN.gamma_multiply(0.18) } else { egui::Color32::TRANSPARENT };
+    egui::Frame::NONE.fill(fill).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.set_height(38.0);
+            let action_w = 260.0;
+            ui.allocate_ui_with_layout(vec2(action_w, 38.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_width(action_w);
+                ui.label(RichText::new(&row.action).size(theme::text::BODY).color(theme::INK));
+            });
+            ui.label(muted(row.scope.label()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                // The reset keeps its place on every row, so the keys line up.
+                let reset = ui.add_visible(
+                    row.changed && command.is_some(),
+                    ultima_egui::IconButton::new(lucide::UNDO_2, tf("Reset the key for {action}", &[("action", &row.action)]))
+                        .size(ultima_egui::Size::Sm),
+                );
+                if reset.tip(t("Back to the key Litor ships with")).clicked()
+                    && let Some(command) = command
+                {
+                    keymap::reset(overrides, command);
+                    keys.cancel();
+                    changed = true;
+                }
+                if let Some(command) = command {
+                    if binding(ui, row, listening || clash.is_some()).clicked() {
+                        if listening {
+                            keys.cancel();
+                        } else {
+                            keys.start(command);
+                        }
+                    }
+                } else {
+                    for key in row.keys.iter().rev() {
+                        shortcuts::keycap(ui, key);
+                    }
+                }
+                if conflict {
+                    ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN))
+                        .tip(t("Another command answers to this key here too"));
+                }
+            });
+        });
+        if let Some(clash) = clash {
+            match clash_note(ui, clash) {
+                Some(true) => {
+                    keys.replace(overrides);
+                    changed = true;
+                }
+                Some(false) => {
+                    keys.cancel();
+                    changed = true;
+                }
+                None => {}
+            }
+        } else if listening {
+            let text = match refused {
+                Some((_, shortcut, why)) => {
+                    let key = shortcut.map(|s| s.label()).unwrap_or_default();
+                    format!("{} {}", why.note(&key), t("Press another key, or Esc to stop."))
+                }
+                None => t("Press the new key · Esc cancels · Delete leaves it without one").to_owned(),
+            };
+            let ink = if refused.is_some() { theme::WARN } else { theme::INK_MUTED };
+            ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(ink)).wrap());
+            ui.add_space(theme::space::MD);
+        }
+    });
+    changed
+}
+
+/// The keys a row answers to, drawn as keycaps on a button that records new
+/// ones: "Press a key…" while it listens, "Add key" when there are none.
+fn binding(ui: &mut Ui, row: &ShortcutRow, listening: bool) -> egui::Response {
+    let pad = theme::space::XS;
+    let gap = theme::space::SM;
+    let chip = |ui: &Ui, text: &str| {
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(theme::text::LABEL), theme::INK);
+        vec2(galley.size().x + 2.0 * theme::space::MD, 20.0)
+    };
+    let inner = if listening {
+        chip(ui, t("Press a key…"))
+    } else if row.keys.is_empty() {
+        chip(ui, t("Add key"))
+    } else {
+        let sizes: Vec<egui::Vec2> = row.keys.iter().map(|k| shortcuts::keycap_size(ui, k)).collect();
+        vec2(sizes.iter().map(|s| s.x).sum::<f32>() + gap * (sizes.len() - 1) as f32, 20.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(inner + vec2(2.0 * pad, 2.0 * pad), Sense::click());
+    let label = tf("Change the key for {action}", &[("action", &row.action)]);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.hovered() && !listening {
+        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+    }
+    let body = rect.shrink(pad);
+    let pill = |ui: &Ui, text: &str, ink: egui::Color32, fill: egui::Color32, edge: egui::Color32| {
+        ui.painter().rect(body, theme::radius::ITEM, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        ui.painter().text(body.center(), Align2::CENTER_CENTER, text, FontId::proportional(theme::text::LABEL), ink);
+        // Said as well as drawn, for a reader looking for it.
+        ui.interact(body, response.id.with("pill"), Sense::hover())
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    };
+    if listening {
+        pill(ui, t("Press a key…"), theme::ACCENT, theme::ACCENT.gamma_multiply(0.12), theme::ACCENT);
+    } else if row.keys.is_empty() {
+        pill(ui, t("Add key"), theme::INK_MUTED, egui::Color32::TRANSPARENT, theme::HAIRLINE);
+    } else {
+        // Real keycaps, so each key is still something a reader can find.
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::left_to_right(Align::Center)));
+        child.spacing_mut().item_spacing.x = gap;
+        for key in &row.keys {
+            shortcuts::keycap(&mut child, key);
+        }
+    }
+    response
+}
+
+/// "Cmd+K already runs Command palette", with Replace and Cancel. Returns
+/// `Some(true)` for Replace, `Some(false)` for Cancel.
+fn clash_note(ui: &mut Ui, clash: keymap::Clash) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::NONE
+        .fill(theme::WARN.gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.4)))
+        .corner_radius(theme::radius::BAR)
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::MD;
+                ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN));
+                let text = tf(
+                    "{key} already runs {command}. Replace takes it from there.",
+                    &[("key", &clash.shortcut.label()), ("command", &clash.other.label())],
+                );
+                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
+                        answer = Some(false);
+                    }
+                    if ui.add(ultima_egui::Button::new(t("Replace")).secondary().size(ultima_egui::Size::Sm)).clicked() {
+                        answer = Some(true);
+                    }
+                });
+            });
+        });
+    ui.add_space(theme::space::MD);
+    answer
 }
 
 fn conflict_banner(ui: &mut Ui, count: usize, first: &shortcuts::Conflict, rows: &[ShortcutRow]) {
@@ -605,32 +803,6 @@ fn conflict_banner(ui: &mut Ui, count: usize, first: &shortcuts::Conflict, rows:
                 });
             });
         });
-}
-
-fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool) {
-    let fill = if conflict { theme::WARN.gamma_multiply(0.18) } else { egui::Color32::TRANSPARENT };
-    egui::Frame::NONE.fill(fill).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.set_height(38.0);
-            let action_w = 260.0;
-            ui.allocate_ui_with_layout(vec2(action_w, 38.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_width(action_w);
-                ui.label(RichText::new(&row.action).size(theme::text::BODY).color(theme::INK));
-            });
-            ui.label(muted(row.scope.label()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::space::SM;
-                for key in row.keys.iter().rev() {
-                    shortcuts::keycap(ui, key);
-                }
-                if conflict {
-                    ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN))
-                        .tip(t("Another command answers to this key here too"));
-                }
-            });
-        });
-    });
 }
 
 fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Action>) {

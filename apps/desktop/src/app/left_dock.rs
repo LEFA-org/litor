@@ -83,7 +83,7 @@ impl LitorApp {
     /// Hangul only appears at all because `theme.rs` bundles a face that has
     /// it; egui's own draws every syllable as an empty box.
     fn search_box(&mut self, ui: &mut egui::Ui) {
-        let field = parts::search_field(ui, &mut self.search, t("Search parts"), "Cmd+F");
+        let field = parts::search_field(ui, &mut self.search, t("Search parts"), &super::command::Command::FindParts.shortcut_label());
         // Cmd+F asked for it (`Command::FindParts`).
         if std::mem::take(&mut self.focus_parts_search) {
             field.request_focus();

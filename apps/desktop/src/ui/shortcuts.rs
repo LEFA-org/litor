@@ -61,13 +61,25 @@ impl Scope {
 pub struct ShortcutRow {
     pub action: String,
     pub scope: Scope,
-    /// Every key that runs it, the one menus print first.
+    /// Every key that runs it, the one menus print first. Empty for a
+    /// command with no key.
     pub keys: Vec<String>,
+    /// The command's id (`Command::id`), for Preferences to change its keys
+    /// by; empty for a row a test made up.
+    pub id: &'static str,
+    /// Whether the keys are the builder's own rather than the defaults.
+    pub changed: bool,
 }
 
 impl ShortcutRow {
     pub fn new(action: impl Into<String>, scope: Scope, keys: &[&str]) -> Self {
-        Self { action: action.into(), scope, keys: keys.iter().map(|k| (*k).to_owned()).collect() }
+        Self {
+            action: action.into(),
+            scope,
+            keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+            id: "",
+            changed: false,
+        }
     }
 
     /// Whether a search box's words find this row, by action or by key.
@@ -105,16 +117,18 @@ pub fn conflicts(rows: &[ShortcutRow]) -> Vec<Conflict> {
     out
 }
 
-/// The table the app runs on: every command that has a key.
+/// The table the app runs on: every command, with the keys it answers to
+/// now, and none for a command that has none — which Preferences can give
+/// one.
 pub fn rows() -> Vec<ShortcutRow> {
-    Command::all()
+    Command::rebindable()
         .into_iter()
-        .chain([Command::Palette])
-        .filter(|c| !c.shortcuts().is_empty())
         .map(|c| ShortcutRow {
             action: c.label(),
             scope: c.scope(),
             keys: c.shortcuts().iter().map(|s| s.label()).collect(),
+            id: c.id(),
+            changed: c.shortcuts() != c.default_shortcuts(),
         })
         .collect()
 }
@@ -124,11 +138,18 @@ pub fn keycap(ui: &mut Ui, text: &str) -> egui::Response {
     keycap_tinted(ui, text, theme::INK_MUTED)
 }
 
+/// How much room [`keycap`] takes for `text`.
+pub fn keycap_size(ui: &Ui, text: &str) -> egui::Vec2 {
+    let text = &*crate::i18n::native(text);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    vec2((galley.size().x + 2.0 * theme::space::SM).max(20.0), 20.0)
+}
+
 pub fn keycap_tinted(ui: &mut Ui, text: &str, ink: Color32) -> egui::Response {
+    let size = keycap_size(ui, text);
     let text = &*crate::i18n::native(text);
     let font = egui::FontId::proportional(theme::text::LABEL);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
-    let size = vec2((galley.size().x + 2.0 * theme::space::SM).max(20.0), 20.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(rect, theme::radius::ITEM, theme::CANVAS, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);

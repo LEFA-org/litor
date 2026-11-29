@@ -60,6 +60,17 @@ struct Scenario {
 const SCENARIOS: &[Scenario] = &[
     Scenario { file: "home.png", setup: |_| {} },
     Scenario {
+        file: "prefs_shortcuts.png",
+        setup: |app| {
+            app.headless_preferences_input();
+            // Duplicate on a key of the builder's own, then Deselect
+            // asking for the key Hide selection has.
+            let cmd = egui::Modifiers::COMMAND | egui::Modifiers::MAC_CMD;
+            app.headless_record_key(Command::Duplicate, egui::Key::J, cmd);
+            app.headless_record_key(Command::Deselect, egui::Key::H, egui::Modifiers::NONE);
+        },
+    },
+    Scenario {
         file: "build.png",
         setup: |app| {
             sample(app);

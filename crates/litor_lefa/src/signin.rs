@@ -1,12 +1,16 @@
 //! Signing in through the browser, over a loopback redirect (RFC 8252 §7.3).
 //!
 //! 1. [`SignIn::start`] listens on `http://127.0.0.1:<port>/callback` and
-//!    makes the connect page's URL with a random `state`.
+//!    makes the connect page's URL with a random `state` and a PKCE
+//!    `code_challenge` (RFC 7636): the SHA-256 of a verifier that never
+//!    leaves this process until the exchange.
 //! 2. The caller opens [`SignIn::url`] in the browser (the desktop app has
 //!    `reveal::open`). The person signs in if they must, and says Connect or
 //!    Cancel.
 //! 3. The browser comes back to the callback. A background thread checks the
-//!    `state`, trades the code for a token ([`crate::Client::exchange`]), and
+//!    `state`, trades the code and the verifier for a token
+//!    ([`crate::Client::exchange`]) — a code caught on the way is useless
+//!    without the verifier — and
 //!    tells the browser it can go back to Litor.
 //! 4. The UI polls [`SignIn::poll`] each frame and gets the token, or why
 //!    there is none. Save it with [`crate::TokenStore::save`].
@@ -94,11 +98,13 @@ impl SignIn {
         let port = listener.local_addr().map_err(|e| SignInError::Listen(e.to_string()))?.port();
         let redirect_uri = format!("http://127.0.0.1:{port}/callback");
         let state = crate::util::random_hex(24);
-        let url = client.connect_url(&redirect_uri, &state, device);
+        // 64 hex characters: inside PKCE's 43–128 of [A-Za-z0-9-._~].
+        let verifier = crate::util::random_hex(32);
+        let url = client.connect_url(&redirect_uri, &state, device, &crate::util::pkce_challenge(&verifier));
 
         let stop = Arc::new(AtomicBool::new(false));
         let (send, receive) = mpsc::channel();
-        let waiting = Waiting { listener, state: state.clone(), client: client.clone(), stop: stop.clone() };
+        let waiting = Waiting { listener, state: state.clone(), verifier, client: client.clone(), stop: stop.clone() };
         std::thread::Builder::new()
             .name("lefa-sign-in".into())
             .spawn(move || {
@@ -168,6 +174,7 @@ impl Drop for SignIn {
 struct Waiting {
     listener: TcpListener,
     state: String,
+    verifier: String,
     client: Client,
     stop: Arc<AtomicBool>,
 }
@@ -236,7 +243,7 @@ impl Waiting {
             respond(&mut stream, 400, PAGE_FAILED);
             return Some(Err(SignInError::Refused("no code".into())));
         };
-        match self.client.exchange(code) {
+        match self.client.exchange(code, &self.verifier) {
             Ok(token) => {
                 respond(&mut stream, 200, PAGE_DONE);
                 Some(Ok(token))

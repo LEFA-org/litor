@@ -4,6 +4,7 @@
 //! [`crate::Jobs`] from UI code.
 
 use std::io::Read;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -110,15 +111,17 @@ impl Client {
     }
 
     /// The browser page that asks to connect this device:
-    /// `<LEFA>/connect/litor?redirect_uri=…&state=…&device=…`. See
-    /// [`crate::SignIn`], which builds it with its own `redirect_uri`.
-    pub fn connect_url(&self, redirect_uri: &str, state: &str, device: &str) -> String {
+    /// `<LEFA>/connect/litor?redirect_uri=…&state=…&device=…&code_challenge=…&code_challenge_method=S256`.
+    /// See [`crate::SignIn`], which builds it with its own `redirect_uri` and
+    /// PKCE pair.
+    pub fn connect_url(&self, redirect_uri: &str, state: &str, device: &str, code_challenge: &str) -> String {
         format!(
-            "{}/connect/litor?redirect_uri={}&state={}&device={}",
+            "{}/connect/litor?redirect_uri={}&state={}&device={}&code_challenge={}&code_challenge_method=S256",
             self.base_url,
             encode(redirect_uri),
             encode(state),
-            encode(device)
+            encode(device),
+            encode(code_challenge)
         )
     }
 
@@ -137,11 +140,13 @@ impl Client {
         self.send(Method::Delete, "/token", Body::Empty, Route::Plain).map(drop)
     }
 
-    /// `POST /connect/exchange`: trade the browser's one-time code for a
-    /// token. Sent without a Bearer, whatever this client holds. A wrong,
-    /// used or expired code is a [`LefaError::Server`] with status 400.
-    pub fn exchange(&self, code: &str) -> Result<String, LefaError> {
-        let body = serde_json::json!({ "code": code });
+    /// `POST /connect/exchange`: trade the browser's one-time code, and the
+    /// PKCE verifier whose challenge went to the connect page, for a token.
+    /// Sent without a Bearer, whatever this client holds. A wrong, used or
+    /// expired code, or a verifier that doesn't match, is a
+    /// [`LefaError::Server`] with status 400.
+    pub fn exchange(&self, code: &str, code_verifier: &str) -> Result<String, LefaError> {
+        let body = serde_json::json!({ "code": code, "code_verifier": code_verifier });
         let answer = self.anonymous().send(Method::Post, "/connect/exchange", json(&body), Route::Plain)?;
         field(&answer.bytes, "token")
     }
@@ -399,14 +404,51 @@ impl Client {
         parse(&answer.bytes)
     }
 
+    /// One request. A write sent with a token carries an `Idempotency-Key`,
+    /// and when no answer said what became of it (see
+    /// [`LefaError::outcome_unknown`]) it goes once more with the same key: if
+    /// LEFA did it the first time, it answers with that first result instead
+    /// of doing it again. If the second try finds the first still running, or
+    /// gets no answer either, the first error stands, and the app looks on
+    /// LEFA before sending again, as before.
     fn send(&self, method: Method, path: &str, body: Body<'_>, route: Route) -> Result<Answer, LefaError> {
+        let key = (!matches!(method, Method::Get) && self.token.is_some()).then(|| crate::util::random_hex(16));
+        let body = match body {
+            Body::Form { content_type, bytes, progress } => Sent::Form { content_type, bytes: Arc::new(bytes), progress },
+            Body::Json(bytes) => Sent::Json(bytes),
+            Body::Empty => Sent::Empty,
+        };
+        let first = match self.send_once(method, path, &body, route, key.as_deref()) {
+            Ok(answer) => return Ok(answer),
+            Err(f) => f.error,
+        };
+        let cancelled = matches!(&body, Sent::Form { progress, .. } if progress.is_cancelled());
+        if key.is_none() || cancelled || !first.outcome_unknown() {
+            return Err(first);
+        }
+        std::thread::sleep(RETRY_AFTER);
+        match self.send_once(method, path, &body, route, key.as_deref()) {
+            Ok(answer) => Ok(answer),
+            // 409 that isn't the first answer played back: the first is still running.
+            Err(f) if f.status == Some(409) && !f.replayed => Err(first),
+            Err(f) if f.error.outcome_unknown() => Err(first),
+            Err(f) => Err(f.error),
+        }
+    }
+
+    fn send_once(&self, method: Method, path: &str, body: &Sent<'_>, route: Route, key: Option<&str>) -> Result<Answer, Failed> {
         let url = format!("{}{API_PREFIX}{path}", self.base_url);
         let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        let failed = |error: LefaError| Failed { error, status: None, replayed: false };
         macro_rules! authed {
             ($rb:expr) => {{
                 let rb = $rb.header("Accept", "application/json");
-                match &bearer {
+                let rb = match &bearer {
                     Some(b) => rb.header("Authorization", b.as_str()),
+                    None => rb,
+                };
+                match key {
+                    Some(k) => rb.header("Idempotency-Key", k),
                     None => rb,
                 }
             }};
@@ -423,16 +465,16 @@ impl Client {
                 };
                 let rb = authed!(rb);
                 match body {
-                    Body::Empty => rb.send_empty(),
-                    Body::Json(bytes) => rb.header("Content-Type", "application/json").send(&bytes[..]),
-                    Body::Form { content_type, bytes, progress } => {
+                    Sent::Empty => rb.send_empty(),
+                    Sent::Json(bytes) => rb.header("Content-Type", "application/json").send(&bytes[..]),
+                    Sent::Form { content_type, bytes, progress } => {
                         if progress.is_cancelled() {
-                            return Err(LefaError::Cancelled);
+                            return Err(failed(LefaError::Cancelled));
                         }
                         let len = bytes.len() as u64;
                         progress.start(len);
-                        cancelled_by = Some(progress.clone());
-                        let reader = Counting { bytes: std::io::Cursor::new(bytes), progress: progress.clone() };
+                        cancelled_by = Some((*progress).clone());
+                        let reader = Counting { bytes: bytes.clone(), at: 0, progress: (*progress).clone() };
                         rb.header("Content-Type", content_type.as_str())
                             .header("Content-Length", len.to_string())
                             .send(ureq::SendBody::from_owned_reader(reader))
@@ -442,30 +484,47 @@ impl Client {
         };
         let mut response = match result {
             Ok(r) => r,
-            Err(_) if cancelled_by.as_ref().is_some_and(Progress::is_cancelled) => return Err(LefaError::Cancelled),
-            Err(e) => return Err(from_transport(e)),
+            Err(_) if cancelled_by.as_ref().is_some_and(Progress::is_cancelled) => return Err(failed(LefaError::Cancelled)),
+            Err(e) => return Err(failed(from_transport(e))),
         };
         let status = response.status().as_u16();
-        let disposition = response
-            .headers()
-            .get("content-disposition")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let disposition = header("content-disposition");
+        let replayed = header("idempotent-replayed").as_deref() == Some("true");
         let bytes = if status == 204 {
             Vec::new()
         } else {
-            response.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(from_transport)?
+            response.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(|e| failed(from_transport(e)))?
         };
         if !(200..300).contains(&status) {
-            return Err(from_status(status, &bytes, route));
+            return Err(Failed { error: from_status(status, &bytes, route), status: Some(status), replayed });
         }
         Ok(Answer { disposition, bytes })
     }
 }
 
+/// How long to wait before sending a write again with the same key.
+const RETRY_AFTER: Duration = Duration::from_secs(1);
+
+/// A body as it is sent, once or twice: a form is shared, not copied.
+enum Sent<'a> {
+    Empty,
+    Json(Vec<u8>),
+    Form { content_type: String, bytes: Arc<Vec<u8>>, progress: &'a Progress },
+}
+
+/// A try that did not end in a 2xx.
+struct Failed {
+    error: LefaError,
+    status: Option<u16>,
+    /// LEFA played back the first answer to this `Idempotency-Key`.
+    replayed: bool,
+}
+
 /// The request body as it is read off to the socket, counted.
 struct Counting {
-    bytes: std::io::Cursor<Vec<u8>>,
+    bytes: Arc<Vec<u8>>,
+    at: usize,
     progress: Progress,
 }
 
@@ -474,7 +533,9 @@ impl Read for Counting {
         if self.progress.is_cancelled() {
             return Err(std::io::Error::other("cancelled"));
         }
-        let n = self.bytes.read(buf)?;
+        let n = buf.len().min(self.bytes.len() - self.at);
+        buf[..n].copy_from_slice(&self.bytes[self.at..self.at + n]);
+        self.at += n;
         self.progress.add(n as u64);
         Ok(n)
     }
@@ -568,8 +629,9 @@ mod tests {
         assert_eq!(c.absolute("projects/p1"), "http://localhost:3000/projects/p1");
         assert_eq!(c.absolute("https://cdn.example/x.png"), "https://cdn.example/x.png");
         assert_eq!(
-            c.connect_url("http://127.0.0.1:5123/callback", "abc", "Ana's Mac"),
-            "http://localhost:3000/connect/litor?redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Fcallback&state=abc&device=Ana%27s%20Mac"
+            c.connect_url("http://127.0.0.1:5123/callback", "abc", "Ana's Mac", "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"),
+            "http://localhost:3000/connect/litor?redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Fcallback&state=abc&device=Ana%27s%20Mac\
+             &code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256"
         );
     }
 

@@ -63,6 +63,8 @@ fn the_whole_loopback_flow_ends_in_a_token() {
     assert_eq!(get("state"), sign_in.state());
     assert!(sign_in.state().len() >= 32, "unguessable");
     assert_eq!(get("device"), "Ana's Mac");
+    assert_eq!(get("code_challenge_method"), "S256");
+    let challenge = get("code_challenge");
     assert_eq!(sign_in.poll(), None, "waiting for the browser");
 
     // A browser asks for its favicon first; that is not the answer.
@@ -77,8 +79,12 @@ fn the_whole_loopback_flow_ends_in_a_token() {
     assert_eq!(wait(&mut sign_in), Ok("lefa_fresh".into()));
     assert_eq!(sign_in.poll(), None, "answered once");
 
+    // The verifier goes only to the exchange, and its SHA-256 is the challenge.
     let r = lefa.only();
-    assert_eq!(r.json(), json!({ "code": "good-code" }));
+    assert_eq!(r.json()["code"], "good-code");
+    let verifier = r.json()["code_verifier"].as_str().unwrap().to_owned();
+    assert!((43..=128).contains(&verifier.len()) && !url.contains(&verifier), "{verifier}");
+    assert_eq!(util::pkce_challenge(&verifier), challenge);
     assert_eq!(r.header("authorization"), None);
 }
 

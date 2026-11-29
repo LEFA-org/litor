@@ -68,6 +68,14 @@ impl LefaError {
         matches!(self, Self::Offline { .. })
     }
 
+    /// No answer said what became of the request: the connection dropped or
+    /// timed out while waiting, or LEFA (or a proxy in front of it) failed
+    /// with a 5xx. If the whole request went out, the server may have done
+    /// it, so a create or an upload is looked for before it is sent again.
+    pub fn outcome_unknown(&self) -> bool {
+        self.is_offline() || self.status().is_some_and(|s| s >= 500)
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid { message: message.into() }
     }
@@ -156,6 +164,16 @@ mod tests {
         assert_eq!(e.message(), "HTTP 500");
         let e = from_status(502, b"Bad Gateway", Route::Plain);
         assert_eq!(e, LefaError::Server { status: 502, message: "Bad Gateway".into() });
+    }
+
+    #[test]
+    fn a_lost_or_failed_answer_leaves_the_outcome_unknown() {
+        assert!(LefaError::Offline { message: "reset".into() }.outcome_unknown());
+        assert!(from_status(502, b"Bad Gateway", Route::Upload).outcome_unknown());
+        // Any answer below 500 says what happened.
+        assert!(!from_status(400, br#"{"error":"Use a .litor file."}"#, Route::Upload).outcome_unknown());
+        assert!(!from_status(401, b"", Route::Plain).outcome_unknown());
+        assert!(!LefaError::Cancelled.outcome_unknown());
     }
 
     #[test]

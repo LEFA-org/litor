@@ -15,15 +15,18 @@
 //!   backup first.
 //! - [`with_link`] / [`write_link`]: the link written into a `.litor` file
 //!   on its own, leaving the content (and so its content hash) alone.
+//! - [`find_ours`] / [`create_project`]: after a request whose answer was
+//!   lost, what LEFA already has of it, so a retry does not do it twice.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use litor_build::project::content_hash;
 use litor_build::revision::{self, BuildLogRecord, DeltaOp};
 use litor_lefa::{
-    Client, Job, Jobs, LefaError, LefaLink, Project, ProjectPatch, Publish, Revision, RevisionStatus, RevisionUpload,
-    UploadedRevision, Visibility,
+    Client, Job, Jobs, LefaError, LefaLink, Project, ProjectPatch, ProjectStatus, Publish, Revision, RevisionStatus,
+    RevisionUpload, UploadedRevision, Visibility,
 };
 use litor_model::{Model, PartId};
 
@@ -160,6 +163,11 @@ pub struct SyncPlan {
     /// After a save, with no dialog: a conflict waits for the builder
     /// rather than opening a dialog over their work.
     pub auto: bool,
+    /// The content hashes of earlier uploads to this project that went out
+    /// whole and got no answer: any of them may be on LEFA. While there are
+    /// some, LEFA's newest revisions are looked at before this one goes up
+    /// ([`find_ours`]), so a retry never uploads the same thing twice.
+    pub unsure: Vec<String>,
 }
 
 /// What was uploaded.
@@ -206,29 +214,74 @@ pub struct SyncRun {
     pub poll_every: Duration,
     /// Set once it has ended, for the checklist a failure leaves up.
     failed_step: Option<(usize, String)>,
+    /// The content hash of the file, once the worker has read it.
+    read_hash: Arc<Mutex<Option<String>>>,
+    /// It failed after the whole file went out, with no answer to say what
+    /// became of it: the hash of what may now be on LEFA.
+    unsure: Option<String>,
 }
 
 impl SyncRun {
-    /// Start: the file is read and uploaded on a worker thread.
+    /// Start: the file is read and uploaded on a worker thread. With
+    /// `plan.unsure`, LEFA is looked at first, and a revision that is this
+    /// upload already is taken as it instead of uploading again.
     pub fn start(plan: SyncPlan, client: &Client, jobs: &Jobs) -> Self {
+        let read_hash = Arc::new(Mutex::new(None));
         let job = {
             let client = client.clone();
             let plan = plan.clone();
+            let read_hash = read_hash.clone();
             jobs.run(move |progress| {
                 let at = now();
                 let bytes = std::fs::read(&plan.path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
                 let hash = std::str::from_utf8(&bytes).ok().and_then(content_hash);
+                if let Ok(mut slot) = read_hash.lock() {
+                    slot.clone_from(&hash);
+                }
+                let taken = Taken { bytes: bytes.len() as u64, hash: hash.clone(), at };
+                let mut base = plan.base;
+                if let Some(hash) = hash.as_deref()
+                    && !plan.unsure.is_empty()
+                {
+                    match find_ours(&client, &plan.project_id, plan.base, hash, &plan.unsure)? {
+                        Ours::Same(found) => return Ok((uploaded(&found), taken)),
+                        Ours::Earlier(found) => base = Some(found.number),
+                        Ours::Nothing => {}
+                    }
+                }
                 let file_name = plan.path.file_name().map_or_else(|| "model.litor".to_owned(), |n| n.to_string_lossy().into_owned());
-                let upload = RevisionUpload {
+                let mut upload = RevisionUpload {
                     file: &bytes,
                     file_name: &file_name,
                     label: plan.label.as_deref().filter(|l| !l.trim().is_empty()),
                     current: false,
-                    base: plan.base,
+                    base,
                     force: plan.force,
                 };
-                let up = client.upload_revision_tracked(&plan.project_id, &upload, progress)?;
-                Ok((up.revision, Taken { bytes: bytes.len() as u64, hash, at }))
+                let mut again = true;
+                loop {
+                    match client.upload_revision_tracked(&plan.project_id, &upload, progress) {
+                        Ok(up) => return Ok((up.revision, taken)),
+                        // The newer revision may be this very model, uploaded
+                        // by a try whose answer was lost: then the sync is
+                        // done. An earlier lost try's: go on top of it, once.
+                        Err(LefaError::Conflict { latest, message }) => {
+                            let ours = match hash.as_deref() {
+                                Some(hash) => recognise(&client, &plan.project_id, &latest, hash, &plan.unsure),
+                                None => Ours::Nothing,
+                            };
+                            match ours {
+                                Ours::Same(found) => return Ok((uploaded(&found), taken)),
+                                Ours::Earlier(found) if again => {
+                                    again = false;
+                                    upload.base = Some(found.number);
+                                }
+                                _ => return Err(LefaError::Conflict { latest, message }),
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
             })
         };
         Self {
@@ -241,7 +294,16 @@ impl SyncRun {
             poll_errors: 0,
             poll_every: POLL_EVERY,
             failed_step: None,
+            read_hash,
+            unsure: None,
         }
+    }
+
+    /// The content hash of an upload that went out whole and got no
+    /// answer: it may be on LEFA, so the next sync of the project looks
+    /// for it first.
+    pub fn unsure(&self) -> Option<&str> {
+        self.unsure.as_deref()
     }
 
     /// The revision number, once LEFA has given one.
@@ -274,6 +336,11 @@ impl SyncRun {
                         Some(SyncEnd::Conflict(latest))
                     }
                     Err(e) => {
+                        let progress = job.progress();
+                        let whole = progress.total() > 0 && progress.sent() >= progress.total();
+                        if whole && e.outcome_unknown() {
+                            self.unsure = self.read_hash.lock().ok().and_then(|h| h.clone());
+                        }
                         let note = if e.is_offline() { t("Connection lost").to_owned() } else { short(e.message()) };
                         self.failed_step = Some((1, note));
                         self.phase = Phase::Over;
@@ -436,6 +503,11 @@ impl SyncRun {
             None => t("The model").to_owned(),
         };
         match end {
+            // All of it went, and no answer came back: it may be there.
+            SyncEnd::Failed(e) if e.is_offline() && self.unsure.is_some() => tf(
+                "LEFA did not answer after the upload, so it may have arrived. {here} is safe on this Mac; Retry looks on LEFA first and does not upload it twice.",
+                &[("here", &here)],
+            ),
             SyncEnd::Failed(e) if e.is_offline() => match self.sent.filter(|f| *f > 0.0 && *f < 1.0) {
                 Some(f) => tf(
                     "The connection to LEFA dropped at {pct}%. {here} is safe on this Mac, and nothing changed on LEFA.",
@@ -451,6 +523,145 @@ impl SyncRun {
             SyncEnd::Ready { .. } | SyncEnd::Conflict(_) => String::new(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// an answer that never came
+// ---------------------------------------------------------------------------
+//
+// A create or an upload whose request went out whole but whose answer was
+// lost (the connection dropped, a timeout, a 5xx) may have been done. Sent
+// again blind, it makes a second project, a second identical revision, or a
+// 409 against our own upload. So LEFA is looked at first, and only what can
+// be told apart for certain is taken as ours; anything less is left to the
+// builder.
+
+/// How many of LEFA's newest revisions an upload looks among for itself.
+const LOOK_BACK: usize = 3;
+
+/// What LEFA has of an upload whose answer was lost.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ours {
+    /// A revision whose file has this very content: the upload arrived (or
+    /// the same model is there already). It is the sync's revision.
+    Same(Box<Revision>),
+    /// A revision with the content of an earlier upload that got no answer:
+    /// that one arrived, and this one goes up on top of it.
+    Earlier(Box<Revision>),
+    /// Nothing of ours.
+    Nothing,
+}
+
+/// Look among the revisions newer than `base` (the newest few, or all of a
+/// project with none) for one whose uploaded file has content `hash`, or
+/// one of `earlier`'s.
+///
+/// A revision is ours when the `.litor` file LEFA stored has the same
+/// content hash as ours: the file as uploaded comes back byte for byte from
+/// `…/source`, and the content hash leaves out the link (whose base moves
+/// between tries). `modelHash` is no help here: it is only set once the
+/// conversion is done, and hashes the bytes, link and all. Labels, times and
+/// part counts are not taken as proof.
+pub fn find_ours(client: &Client, project: &str, base: Option<u32>, hash: &str, earlier: &[String]) -> Result<Ours, LefaError> {
+    let newer: Vec<Revision> = client.revisions(project)?.into_iter().filter(|r| base.is_none_or(|b| r.number > b)).take(LOOK_BACK).collect();
+    for revision in &newer {
+        let (_, bytes) = client.download_source(project, revision.number)?;
+        match ours_by_content(&bytes, hash, earlier) {
+            Some(true) => return Ok(Ours::Same(Box::new(revision.clone()))),
+            Some(false) => return Ok(Ours::Earlier(Box::new(revision.clone()))),
+            None => {}
+        }
+    }
+    Ok(Ours::Nothing)
+}
+
+/// Whether `latest` (a 409's newer revision) is ours. Anything that cannot
+/// be read is not: the conflict then goes to the builder as it would have.
+pub fn recognise(client: &Client, project: &str, latest: &Revision, hash: &str, earlier: &[String]) -> Ours {
+    let Ok((_, bytes)) = client.download_source(project, latest.number) else { return Ours::Nothing };
+    match ours_by_content(&bytes, hash, earlier) {
+        Some(true) => Ours::Same(Box::new(latest.clone())),
+        Some(false) => Ours::Earlier(Box::new(latest.clone())),
+        None => Ours::Nothing,
+    }
+}
+
+/// `Some(true)` for a file with content `hash`, `Some(false)` for one of
+/// `earlier`'s, `None` for anything else (or no project at all).
+fn ours_by_content(bytes: &[u8], hash: &str, earlier: &[String]) -> Option<bool> {
+    let theirs = std::str::from_utf8(bytes).ok().and_then(content_hash)?;
+    if theirs == hash {
+        Some(true)
+    } else if earlier.contains(&theirs) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A listed revision as an upload's answer.
+fn uploaded(revision: &Revision) -> UploadedRevision {
+    UploadedRevision { id: revision.id.clone(), number: revision.number, status: revision.status }
+}
+
+/// A new project asked for: what is needed to know it again if the answer
+/// is lost.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CreateAttempt {
+    pub title: String,
+    /// When the first try went, by this Mac's clock.
+    pub at: u64,
+    /// The account's projects as known then, by id; empty if none were.
+    pub known: Vec<String>,
+}
+
+/// How long either side of the first try a project made by it may say it
+/// was created: room for the two clocks to disagree.
+const MADE_WITHIN: u64 = 10 * 60;
+
+/// What a create came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Created {
+    /// LEFA made it, and said so.
+    Made(Box<Project>),
+    /// An earlier try's answer was lost, and this is the project it made.
+    Found(Box<Project>),
+    /// An earlier try's answer was lost, and LEFA has a project that could
+    /// be the one it made, but not for certain: the builder picks.
+    Unsure,
+}
+
+/// Which of `projects` the lost create `attempt` made: `Found` it, `Unsure`,
+/// or `None` when it made nothing.
+///
+/// The rule, strict on purpose: a project with the same title, not among the
+/// projects known when the first try went, still an empty draft (no
+/// revision, no photos), and created within ten minutes of that try. One such
+/// project is the one; none means nothing was made; more than one, or one
+/// whose creation time is missing or outside the window, is not guessed at.
+pub fn made_by(attempt: &CreateAttempt, projects: &[Project]) -> Option<Created> {
+    let same: Vec<&Project> = projects
+        .iter()
+        .filter(|p| p.title.trim() == attempt.title.trim() && !attempt.known.contains(&p.id))
+        .filter(|p| p.status == ProjectStatus::Draft && p.latest_revision.is_none() && p.photo_count == 0)
+        .collect();
+    let near = |p: &Project| super::remote::iso_seconds(&p.created_at).is_some_and(|c| c.abs_diff(attempt.at) <= MADE_WITHIN);
+    match same.as_slice() {
+        [] => None,
+        [one] if near(one) => Some(Created::Found(Box::new((*one).clone()))),
+        _ => Some(Created::Unsure),
+    }
+}
+
+/// Link's new project: made, or, after a try whose answer was lost
+/// (`lost`), the one that try made if LEFA has it.
+pub fn create_project(client: &Client, title: &str, lost: Option<&CreateAttempt>) -> Result<Created, LefaError> {
+    if let Some(attempt) = lost
+        && let Some(found) = made_by(attempt, &client.projects()?)
+    {
+        return Ok(found);
+    }
+    client.create_project(title).map(|p| Created::Made(Box::new(p)))
 }
 
 /// A server sentence short enough for a checklist's right edge.
@@ -751,6 +962,7 @@ mod tests {
             local: Some(16),
             expect: Some(6),
             auto: false,
+            unsure: Vec::new(),
         }
     }
 
@@ -1070,5 +1282,214 @@ mod tests {
         now.insert(brick(7, 20));
         let c = changes(&then, &now, &|_| "3001".to_owned());
         assert_eq!((c.added, c.removed, c.modified, c.parts_then, c.parts_now), (1, 1, 1, 3, 3));
+    }
+
+    // -- an answer that never came ----------------------------------------------
+
+    /// A stand-in LEFA that keeps what it is sent: the revisions' files, by
+    /// number, and the projects. With `hang_up` it does the next upload or
+    /// create and then drops the connection without answering.
+    #[derive(Default)]
+    struct Kept {
+        revisions: Vec<(u32, Vec<u8>)>,
+        projects: Vec<serde_json::Value>,
+        hang_up: bool,
+    }
+
+    fn keeping(kept: Arc<Mutex<Kept>>) -> Mock {
+        Mock::start(move |r| {
+            let mut s = kept.lock().unwrap();
+            let path = r.target.split('?').next().unwrap_or_default().to_owned();
+            let latest = s.revisions.iter().map(|(n, _)| *n).max().unwrap_or(0);
+            match (r.method.as_str(), path.as_str()) {
+                ("POST", "/api/litor/v1/projects") => {
+                    let n = s.projects.len() + 1;
+                    let project = json!({ "id": format!("p{n}"), "title": r.json()["title"], "status": "draft", "createdAt": iso(now()) });
+                    s.projects.push(project.clone());
+                    if std::mem::take(&mut s.hang_up) {
+                        return Reply::hang_up();
+                    }
+                    Reply::json(201, json!({ "project": project }))
+                }
+                ("GET", "/api/litor/v1/projects") => Reply::json(200, json!({ "projects": s.projects })),
+                ("POST", _) => {
+                    let form = r.form();
+                    let base = field(&form, "base").map(|f| f.text().parse::<u32>().unwrap());
+                    if base.is_some_and(|b| latest > b) && field(&form, "force").is_none() {
+                        return Reply::json(409, json!({ "error": "newer", "conflict": { "latest": revision(latest, "ready") } }));
+                    }
+                    s.revisions.push((latest + 1, field(&form, "file").unwrap().body.clone()));
+                    if std::mem::take(&mut s.hang_up) {
+                        return Reply::hang_up();
+                    }
+                    Reply::json(202, json!({ "revision": { "id": format!("r{}", latest + 1), "number": latest + 1, "status": "uploaded" } }))
+                }
+                ("GET", p) if p.ends_with("/source") => {
+                    let n: u32 = p.rsplit('/').nth(1).unwrap().parse().unwrap();
+                    match s.revisions.iter().find(|(m, _)| *m == n) {
+                        Some((_, file)) => Reply::bytes(200, "application/octet-stream", file.clone())
+                            .with_header("Content-Disposition", "attachment; filename=\"Gao Icarus.litor\""),
+                        None => Reply::error(404, "Version not found."),
+                    }
+                }
+                ("GET", _) => match r.target.split_once("?id=r") {
+                    Some((_, n)) => Reply::json(200, json!({ "revision": revision(n.parse().unwrap(), "ready") })),
+                    None => {
+                        let mut all: Vec<_> = s.revisions.iter().map(|(n, _)| revision(*n, "ready")).collect();
+                        all.reverse();
+                        Reply::json(200, json!({ "revisions": all }))
+                    }
+                },
+                _ => Reply::error(500, "not asked"),
+            }
+        })
+    }
+
+    fn iso(at: u64) -> String {
+        let (y, m, d) = crate::ui::home::civil(at / 86_400);
+        let s = at % 86_400;
+        format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z", s / 3_600, s % 3_600 / 60, s % 60)
+    }
+
+    fn sync_once(plan: SyncPlan, client: &Client) -> (SyncRun, SyncEnd) {
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan, client, &jobs);
+        run.poll_every = Duration::from_millis(5);
+        let end = until(|| run.poll(client, &jobs));
+        (run, end)
+    }
+
+    fn uploads(mock: &Mock) -> usize {
+        mock.requests().iter().filter(|r| r.method == "POST").count()
+    }
+
+    /// LEFA has revisions 1 to `n` of someone else's model.
+    fn with_revisions(n: u32) -> Kept {
+        let theirs = sample_text(None).replace("3001", "3003").into_bytes();
+        Kept { revisions: (1..=n).map(|i| (i, theirs.clone())).collect(), ..Kept::default() }
+    }
+
+    #[test]
+    fn a_first_sync_whose_answer_was_lost_is_found_not_uploaded_twice() {
+        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let text = sample_text(None);
+        let path = doc(dir.path(), &text);
+        let client = mock.client(Some("lefa_t"));
+
+        let (run, end) = sync_once(plan(path.clone(), None, false), &client);
+        assert!(matches!(&end, SyncEnd::Failed(e) if e.outcome_unknown()), "{end:?}");
+        assert_eq!(run.unsure(), content_hash(&text).as_deref(), "what may be on LEFA now");
+        let words = run.failure_words(&end);
+        assert!(words.contains("may have arrived") && !words.contains("nothing changed"), "{words}");
+
+        // Retry: LEFA is looked at first, and v1 is this upload.
+        let retry = SyncPlan { unsure: run.unsure().into_iter().map(str::to_owned).collect(), ..plan(path, None, false) };
+        let (_, end) = sync_once(retry, &client);
+        let SyncEnd::Ready { number, taken, .. } = end else { panic!("{end:?}") };
+        assert_eq!(number, 1);
+        assert_eq!(taken.hash, content_hash(&text));
+        assert_eq!(uploads(&mock), 1, "one upload, not two");
+        assert_eq!(kept.lock().unwrap().revisions.len(), 1, "no second identical revision");
+    }
+
+    #[test]
+    fn a_later_sync_whose_answer_was_lost_is_found_with_no_conflict() {
+        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+
+        let (run, end) = sync_once(plan(path.clone(), Some(5), false), &client);
+        assert!(matches!(&end, SyncEnd::Failed(_)), "{end:?}");
+        let retry = SyncPlan { unsure: run.unsure().into_iter().map(str::to_owned).collect(), ..plan(path, Some(5), false) };
+        let (_, end) = sync_once(retry, &client);
+        assert!(matches!(end, SyncEnd::Ready { number: 6, .. }), "{end:?}");
+        assert_eq!(uploads(&mock), 1);
+        assert_eq!(kept.lock().unwrap().revisions.len(), 6);
+    }
+
+    #[test]
+    fn a_409_against_our_own_lost_upload_is_the_sync_done() {
+        // The answer to v6 was lost, and nothing here remembers it (the app
+        // was closed since): the retry is refused against v6, which is ours.
+        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let _ = sync_once(plan(path.clone(), Some(5), false), &client);
+        let (_, end) = sync_once(plan(path.clone(), Some(5), false), &client);
+        assert!(matches!(end, SyncEnd::Ready { number: 6, .. }), "{end:?}");
+        assert_eq!(kept.lock().unwrap().revisions.len(), 6, "nothing more stored");
+
+        // Someone else's v7 is still a conflict, for the builder.
+        kept.lock().unwrap().revisions.push((7, sample_text(None).replace("3001", "3005").into_bytes()));
+        let (_, end) = sync_once(plan(path, Some(6), false), &client);
+        assert!(matches!(&end, SyncEnd::Conflict(latest) if latest.number == 7), "{end:?}");
+    }
+
+    #[test]
+    fn after_a_lost_upload_and_an_edit_the_next_goes_on_top_of_it() {
+        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..with_revisions(5) }));
+        let mock = keeping(kept.clone());
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let (run, _) = sync_once(plan(path.clone(), Some(5), false), &client);
+        let lost: Vec<String> = run.unsure().into_iter().map(str::to_owned).collect();
+        assert_eq!(lost.len(), 1);
+
+        // Changed and saved since: v6 is the earlier try, not this one.
+        let edited = sample_text(None).replace("3001", "3010");
+        std::fs::write(&path, &edited).unwrap();
+        let (_, end) = sync_once(SyncPlan { unsure: lost, ..plan(path, Some(5), false) }, &client);
+        let SyncEnd::Ready { number, taken, .. } = end else { panic!("{end:?}") };
+        assert_eq!(number, 7);
+        assert_eq!(taken.hash, content_hash(&edited));
+        let posts: Vec<_> = mock.requests().into_iter().filter(|r| r.method == "POST").collect();
+        assert_eq!(posts.len(), 2);
+        assert_eq!(field(&posts[1].form(), "base").unwrap().text(), "6", "on top of the lost v6, so no conflict");
+    }
+
+    #[test]
+    fn a_create_whose_answer_was_lost_is_found_not_made_twice() {
+        let kept = Arc::new(Mutex::new(Kept { hang_up: true, ..Kept::default() }));
+        let mock = keeping(kept.clone());
+        let client = mock.client(Some("lefa_t"));
+        let attempt = CreateAttempt { title: "Gao Icarus".into(), at: now(), known: Vec::new() };
+        let e = create_project(&client, "Gao Icarus", None).unwrap_err();
+        assert!(e.outcome_unknown(), "{e:?}");
+        let again = create_project(&client, "Gao Icarus", Some(&attempt)).unwrap();
+        let Created::Found(project) = again else { panic!("{again:?}") };
+        assert_eq!(project.id, "p1");
+        assert_eq!(uploads(&mock), 1, "one create, not two");
+        assert_eq!(kept.lock().unwrap().projects.len(), 1);
+    }
+
+    #[test]
+    fn a_lost_create_takes_only_a_project_it_can_be_sure_of() {
+        let at = 1_795_000_000;
+        let project = |id: &str, title: &str, created: u64| -> Project {
+            serde_json::from_value(json!({ "id": id, "title": title, "status": "draft", "createdAt": iso(created) })).unwrap()
+        };
+        let attempt = CreateAttempt { title: "Gao Icarus".into(), at, known: vec!["old".into()] };
+        let found = |all: &[Project]| made_by(&attempt, all);
+
+        assert_eq!(found(&[project("p9", "Gao Icarus", at + 2)]), Some(Created::Found(Box::new(project("p9", "Gao Icarus", at + 2)))));
+        assert_eq!(found(&[]), None, "nothing was made: make it");
+        assert_eq!(found(&[project("p9", "Another", at + 2)]), None, "another title is not it");
+        assert_eq!(found(&[project("old", "Gao Icarus", at + 2)]), None, "one known before the try is not it");
+        let mut synced = project("p9", "Gao Icarus", at + 2);
+        synced.latest_revision = Some(serde_json::from_value(json!({ "number": 1 })).unwrap());
+        assert_eq!(found(&[synced]), None, "one with a revision is someone's work");
+        // Not sure: ask, never guess.
+        assert_eq!(found(&[project("p9", "Gao Icarus", at + 2), project("p8", "Gao Icarus", at + 5)]), Some(Created::Unsure));
+        assert_eq!(found(&[project("p9", "Gao Icarus", at + 3_600)]), Some(Created::Unsure), "made an hour off");
+        let mut undated = project("p9", "Gao Icarus", at);
+        undated.created_at.clear();
+        assert_eq!(found(&[undated]), Some(Created::Unsure));
     }
 }

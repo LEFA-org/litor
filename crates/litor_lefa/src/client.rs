@@ -364,23 +364,15 @@ impl Client {
     }
 
     /// `PUT /projects/:id/instructions`: set the project's instructions PDF,
-    /// replacing any earlier one. `revision` is the one it was made from.
-    pub fn put_instructions(&self, project: &str, pdf: &[u8], revision: Option<u32>) -> Result<Instructions, LefaError> {
-        self.put_instructions_tracked(project, pdf, revision, &Progress::new())
+    /// replacing any earlier one. LEFA keeps one per project, not one per
+    /// revision; the PDF itself says which model it was made from.
+    pub fn put_instructions(&self, project: &str, pdf: &[u8]) -> Result<Instructions, LefaError> {
+        self.put_instructions_tracked(project, pdf, &Progress::new())
     }
 
     /// The same, counting bytes sent into `progress`.
-    pub fn put_instructions_tracked(
-        &self,
-        project: &str,
-        pdf: &[u8],
-        revision: Option<u32>,
-        progress: &Progress,
-    ) -> Result<Instructions, LefaError> {
-        let mut form = Multipart::new().file("file", "instructions.pdf", "application/pdf", pdf);
-        if let Some(n) = revision {
-            form = form.text("revision", &n.to_string());
-        }
+    pub fn put_instructions_tracked(&self, project: &str, pdf: &[u8], progress: &Progress) -> Result<Instructions, LefaError> {
+        let form = Multipart::new().file("file", "instructions.pdf", "application/pdf", pdf);
         let path = format!("/projects/{}/instructions", encode(project));
         let answer = self.send(Method::Put, &path, multipart(form, progress), Route::Plain)?;
         field(&answer.bytes, "instructions")

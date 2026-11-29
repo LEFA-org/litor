@@ -618,6 +618,10 @@ pub struct ExportView<'a> {
     pub sections: &'a [(SectionId, String)],
     /// What stops the export, one line each.
     pub blocking: &'a [String],
+    /// The model has moved on since the document last followed it: how
+    /// ("The model is now rev 18 · 3 parts changed"). It does not stop the
+    /// export; it says so before the PDF goes out.
+    pub stale: Option<&'a str>,
     /// "Gao Icarus - Full build.pdf".
     pub file: &'a str,
     /// "64 pages · about 48 MB".
@@ -631,6 +635,8 @@ pub enum ExportAction {
     Cancel,
     /// Go and fix what blocks it.
     OpenInSteps,
+    /// The document is out of date: open Review changes.
+    Review,
     /// Choose where it goes.
     ChoosePath,
 }
@@ -735,6 +741,35 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                                 |ui| {
                                     if ui.add(ultima_egui::Button::new(t("Open in Steps")).secondary().size(sm())).clicked() {
                                         action.set(Some(ExportAction::OpenInSteps));
+                                    }
+                                },
+                            );
+                        });
+                }
+                if let Some(how) = view.stale {
+                    egui::Frame::NONE
+                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .corner_radius(theme::radius::CARD)
+                        .inner_margin(egui::Margin::same(theme::space::LG as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::Sides::new().shrink_left().show(
+                                ui,
+                                |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::space::MD;
+                                        icon(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                                            ui.label(body(t("This document is out of date with the model")));
+                                            ui.add(egui::Label::new(muted(how)).wrap());
+                                            ui.add(egui::Label::new(muted(t("It exports as it is unless you review the changes first."))).wrap());
+                                        });
+                                    });
+                                },
+                                |ui| {
+                                    if ui.add(ultima_egui::Button::new(t("Review changes")).secondary().size(sm())).clicked() {
+                                        action.set(Some(ExportAction::Review));
                                     }
                                 },
                             );

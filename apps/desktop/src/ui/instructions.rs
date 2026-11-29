@@ -21,7 +21,7 @@ use litor_build::instructions::{
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
 
-use crate::i18n::{Lang, plural, t, t_in, tf};
+use crate::i18n::{Lang, plural, t, t_in, tf, tf_in};
 use crate::theme::{self, paper};
 use crate::ui::kit::Tip;
 
@@ -126,6 +126,25 @@ pub fn stale_line(now: u64, from: u64, changed_parts: usize) -> String {
         head
     } else {
         tf("{head} · {parts} changed", &[("head", &head), ("parts", &crate::ui::steps::parts(changed_parts))])
+    }
+}
+
+/// What an exported page says it was made from, in the manual's language:
+/// "Made from model rev 16", "… after rev 16" while edits are not saved, or
+/// an unsaved model's.
+pub fn made_from(lang: Lang, revision: u64, unsaved_edits: bool) -> String {
+    match (revision, unsaved_edits) {
+        (0, _) => t_in(lang, "Made from an unsaved model").to_owned(),
+        (n, false) => tf_in(lang, "Made from model rev {n}", &[("n", &n)]),
+        (n, true) => tf_in(lang, "Made from the model after rev {n}", &[("n", &n)]),
+    }
+}
+
+/// The foot of an exported page: the credit, then what it was made from.
+pub fn footer_line(credit: &str, made_from: &str) -> String {
+    match credit.trim() {
+        "" => made_from.to_owned(),
+        credit => format!("{credit} · {made_from}"),
     }
 }
 
@@ -2431,6 +2450,20 @@ mod tests {
         assert!(relabel_pairs(Lang::En, Lang::En).iter().all(|(a, b)| a == b));
         let back = relabel_pairs(Lang::Ko, Lang::En);
         assert_eq!(back[1], ("\u{bd80}\u{d488}", "Parts"));
+    }
+
+    #[test]
+    fn an_exported_page_says_which_revision_it_was_made_from_in_the_manuals_words() {
+        assert_eq!(made_from(Lang::En, 16, false), "Made from model rev 16");
+        assert_eq!(made_from(Lang::En, 16, true), "Made from the model after rev 16");
+        assert_eq!(made_from(Lang::En, 0, true), "Made from an unsaved model");
+        // A Korean manual prints it in Korean, whatever the interface is.
+        let ko = made_from(Lang::Ko, 16, false);
+        assert_ne!(ko, made_from(Lang::En, 16, false));
+        assert!(ko.contains("16"), "{ko}");
+        assert_ne!(made_from(Lang::Ko, 16, true), ko);
+        assert_eq!(footer_line("Gao Icarus", "Made from model rev 16"), "Gao Icarus · Made from model rev 16");
+        assert_eq!(footer_line("  ", "Made from model rev 16"), "Made from model rev 16", "said even with no credit");
     }
 
     use super::*;

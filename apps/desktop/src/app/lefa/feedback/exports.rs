@@ -50,7 +50,6 @@ pub struct Photos {
 #[derive(Default)]
 pub struct Manual {
     pub project: String,
-    pub for_version: bool,
     job: Option<Job<Instructions>>,
     pub error: Option<String>,
     pub done: Option<Instructions>,
@@ -94,8 +93,7 @@ impl LitorApp {
             return;
         }
         let project = self.feedback_project().or_else(|| self.lefa.projects().and_then(|p| p.first()).map(|p| p.id.clone())).unwrap_or_default();
-        let for_version = self.manual_version().is_some();
-        self.lefa_feedback.exports.manual = Some(Manual { project, for_version, ..Manual::default() });
+        self.lefa_feedback.exports.manual = Some(Manual { project, ..Manual::default() });
     }
 
     /// `LefaAction::GetParts`: a Wanted list from the parts, on LEFA.
@@ -112,7 +110,7 @@ impl LitorApp {
     }
 
     /// The revision the model is, when it is one: synced, nothing changed.
-    fn manual_version(&self) -> Option<u32> {
+    fn synced_version(&self) -> Option<u32> {
         let link = self.lefa_link.as_ref()?;
         (self.lefa_link_state() == litor_lefa::LinkState::Synced).then_some(link.base_revision).flatten()
     }
@@ -324,15 +322,12 @@ impl LitorApp {
             }
         }
         let size = std::fs::metadata(&path).map_or(0, |m| m.len());
-        let version = self.manual_version();
         let shown = view::ManualView {
             under: tf("{name} · exported instructions", &[("name", &self.feedback_name(self.feedback_project().as_deref()))]),
             file: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             pages: plural(pages, "{n} page", "{n} pages"),
             projects: self.export_projects(),
             project: manual.project.clone(),
-            version: version.map(|n| tf("Make it the manual for v{n}", &[("n", &n)])),
-            for_version: manual.for_version,
             footer: tf("PDF · about {size}", &[("size", &crate::ui::instructions_print::bytes(size))]),
             too_big: (size > MANUAL_LIMIT).then(|| t("This PDF is over LEFA's 50 MB limit. Export it at a lower quality, then try again.").to_owned()),
             busy: manual.job.is_some(),
@@ -345,19 +340,14 @@ impl LitorApp {
                 manual.project = id;
                 true
             }
-            Some(ManualAction::ForVersion(on)) => {
-                manual.for_version = on;
-                true
-            }
             Some(ManualAction::Upload) => {
                 if let Some(client) = self.lefa.client()
                     && size <= MANUAL_LIMIT
                 {
                     let project = manual.project.clone();
-                    let revision = if manual.for_version { version } else { None };
                     let jobs = self.lefa.jobs().clone();
                     manual.error = None;
-                    manual.job = Some(upload_manual(&jobs, client, project, path, revision));
+                    manual.job = Some(upload_manual(&jobs, client, project, path));
                     self.set_activity(tf("Uploading the manual to {name}", &[("name", &title)]), Some(0.0));
                 }
                 true
@@ -452,7 +442,7 @@ impl LitorApp {
             Some(PartsAction::Continue) => {
                 match (self.lefa.client(), project, self.wanted_lines(parts.scope)) {
                     (Some(client), Some(project), Some(lines)) => {
-                        let request = WantedRequest { name: None, revision: self.manual_version(), lines };
+                        let request = WantedRequest { name: None, revision: self.synced_version(), lines };
                         let jobs = self.lefa.jobs().clone();
                         parts.error = None;
                         parts.job = Some(jobs.run(move |_| client.create_wanted(&project, &request)));
@@ -514,14 +504,15 @@ pub fn upload_photos(jobs: &Jobs, client: Client, project: String, files: Vec<Me
 }
 
 /// The manual's PDF up to a project, read from where the export wrote it.
-/// One over LEFA's limit is refused here, before a byte is sent.
-pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf, revision: Option<u32>) -> Job<Instructions> {
+/// One over LEFA's limit is refused here, before a byte is sent. It becomes
+/// the project's one instructions PDF, whatever revision it was made from.
+pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf) -> Job<Instructions> {
     jobs.run(move |progress| {
         let pdf = std::fs::read(&path).map_err(|e| LefaError::Invalid { message: e.to_string() })?;
         if pdf.len() as u64 > MANUAL_LIMIT {
             return Err(LefaError::Server { status: 413, message: "over 50 MB".into() });
         }
-        client.put_instructions_tracked(&project, &pdf, revision, progress)
+        client.put_instructions_tracked(&project, &pdf, progress)
     })
 }
 
@@ -567,18 +558,18 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("Gao Icarus - Full build.pdf");
         std::fs::write(&path, b"%PDF-1.7 x").unwrap();
-        let done = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path.clone(), Some(5)).wait().expect("uploaded");
+        let done = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path.clone()).wait().expect("uploaded");
         assert_eq!(done.url, "/files/i1.pdf");
         let r = mock.only();
         assert_eq!((r.method.as_str(), r.target.as_str()), ("PUT", "/api/litor/v1/projects/p1/instructions"));
         let form = r.form();
         assert_eq!(field(&form, "file").unwrap().body, b"%PDF-1.7 x");
         assert_eq!(field(&form, "file").unwrap().content_type.as_deref(), Some("application/pdf"));
-        assert_eq!(field(&form, "revision").unwrap().text(), "5");
+        assert!(field(&form, "revision").is_none(), "LEFA keeps one PDF per project; no revision is claimed for it");
 
         // A file gone since the export is said, and nothing is sent.
         let _ = std::fs::remove_file(&path);
-        let gone = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path, None).wait();
+        let gone = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path).wait();
         assert!(matches!(gone, Err(LefaError::Invalid { .. })), "{gone:?}");
         assert_eq!(mock.requests().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);

@@ -5,8 +5,12 @@ use crate::types::Revision;
 /// An API call that did not do what was asked.
 ///
 /// Every variant that came from the server carries its `error` sentence,
-/// which is written for a person and may be shown as it is. The `Display`
-/// texts here are for logs; a screen says something of its own through `t()`.
+/// which is written for a person (LEFA says it in the account's language)
+/// and may be shown as it is: [`LefaError::said`]. When the answer had no
+/// sentence, the message is this crate's `HTTP <status>`, and everything
+/// else (an unreachable server, an answer out of contract) is this crate's
+/// English too. The `Display` texts here are for logs; a screen says
+/// something of its own through `t()`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LefaError {
     /// 401: no token, or one that was revoked. Sign in again.
@@ -28,6 +32,15 @@ pub enum LefaError {
     /// An answer that is not what the contract says: not JSON, or missing
     /// what it should hold. A server and client out of step.
     Invalid { message: String },
+    /// The server is plain `http` on another machine. Nothing was sent: a
+    /// token (or the code that becomes one) is never sent where anyone on
+    /// the way can read it. Only `https`, or `http` to this computer
+    /// (`localhost`, `127.0.0.1`, `[::1]`), is talked to.
+    Insecure { server: String },
+    /// Something on this machine failed around the call: a file that could
+    /// not be read or written. Made by the app, never by this crate; the
+    /// message is already in the person's language.
+    Local { message: String },
     /// The app asked the call to stop ([`crate::Progress::cancel`]).
     Cancelled,
 }
@@ -42,9 +55,23 @@ impl LefaError {
             | Self::NotReady { message }
             | Self::Offline { message }
             | Self::Server { message, .. }
-            | Self::Invalid { message } => message,
+            | Self::Invalid { message }
+            | Self::Local { message } => message,
+            Self::Insecure { server } => server,
             Self::Cancelled => "cancelled",
         }
+    }
+
+    /// The sentence LEFA itself wrote, when it wrote one: an answer's
+    /// `error`. `None` for everything this crate or the app put into words.
+    pub fn said(&self) -> Option<&str> {
+        let status = self.status()?;
+        let message = self.message();
+        let ours = message
+            .strip_prefix("HTTP ")
+            .and_then(|rest| rest.strip_prefix(&status.to_string()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(": "));
+        (!ours && !message.trim().is_empty()).then_some(message)
     }
 
     /// The HTTP status the server answered with, when it answered.
@@ -54,7 +81,7 @@ impl LefaError {
             Self::NotFound { .. } => Some(404),
             Self::Conflict { .. } | Self::NotReady { .. } => Some(409),
             Self::Server { status, .. } => Some(*status),
-            Self::Offline { .. } | Self::Invalid { .. } | Self::Cancelled => None,
+            Self::Offline { .. } | Self::Invalid { .. } | Self::Insecure { .. } | Self::Local { .. } | Self::Cancelled => None,
         }
     }
 
@@ -93,6 +120,8 @@ impl std::fmt::Display for LefaError {
             Self::Offline { message } => write!(f, "LEFA could not be reached: {message}"),
             Self::Server { status, message } => write!(f, "LEFA answered {status}: {message}"),
             Self::Invalid { message } => write!(f, "unexpected answer from LEFA: {message}"),
+            Self::Insecure { server } => write!(f, "not sent: {server} is plain http on another machine"),
+            Self::Local { message } => f.write_str(message),
             Self::Cancelled => f.write_str("cancelled"),
         }
     }
@@ -110,18 +139,26 @@ pub(crate) enum Route {
     Publish,
 }
 
-/// An unsuccessful answer, read.
+/// An unsuccessful answer, read. With no `error` sentence in it (a proxy's
+/// page, an empty body) the message is `HTTP <status>`, with a short body
+/// after a colon for the log: never mistaken for LEFA's own words
+/// ([`LefaError::said`]).
 pub(crate) fn from_status(status: u16, body: &[u8], route: Route) -> LefaError {
     let json: Option<serde_json::Value> = serde_json::from_slice(body).ok();
     let message = json
         .as_ref()
         .and_then(|v| v.get("error"))
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| {
             let text = String::from_utf8_lossy(body);
             let text = text.trim();
-            if text.is_empty() || text.len() > 300 { format!("HTTP {status}") } else { text.to_owned() }
+            if text.is_empty() || text.len() > 300 || json.is_some() {
+                format!("HTTP {status}")
+            } else {
+                format!("HTTP {status}: {text}")
+            }
         });
     match (status, route) {
         (401, _) => LefaError::Unauthorized { message },
@@ -163,7 +200,25 @@ mod tests {
         let e = from_status(500, b"", Route::Plain);
         assert_eq!(e.message(), "HTTP 500");
         let e = from_status(502, b"Bad Gateway", Route::Plain);
-        assert_eq!(e, LefaError::Server { status: 502, message: "Bad Gateway".into() });
+        assert_eq!(e, LefaError::Server { status: 502, message: "HTTP 502: Bad Gateway".into() });
+    }
+
+    #[test]
+    fn only_lefas_own_sentence_is_said() {
+        let said = |status, body: &[u8]| from_status(status, body, Route::Plain).said().map(str::to_owned);
+        assert_eq!(said(404, br#"{"error":"Project not found."}"#).as_deref(), Some("Project not found."));
+        assert_eq!(said(401, "{\"error\":\"\u{d1a0}\u{d070}\u{c774} \u{c5c6}\u{c5b4}\u{c694}.\"}".as_bytes()).as_deref(), Some("\u{d1a0}\u{d070}\u{c774} \u{c5c6}\u{c5b4}\u{c694}."));
+        // No sentence: these are ours, to be put in the person's words.
+        assert_eq!(said(500, b""), None);
+        assert_eq!(said(502, b"Bad Gateway"), None);
+        assert_eq!(said(429, br#"{"message":"slow down"}"#), None);
+        assert_eq!(said(400, br#"{"error":"  "}"#), None);
+        assert_eq!(LefaError::Offline { message: "Connection refused (os error 61)".into() }.said(), None);
+        assert_eq!(LefaError::Invalid { message: "missing field `id`".into() }.said(), None);
+        assert_eq!(LefaError::Insecure { server: "http://lefa.example".into() }.said(), None);
+        assert_eq!(LefaError::Local { message: "The disk is full.".into() }.said(), None);
+        // A sentence that merely starts like ours is still LEFA's.
+        assert_eq!(said(400, br#"{"error":"HTTP uploads must be multipart."}"#).as_deref(), Some("HTTP uploads must be multipart."));
     }
 
     #[test]

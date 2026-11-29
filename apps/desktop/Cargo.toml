@@ -41,6 +41,10 @@ egui_kittest = "0.37.0"
 # Blocks on the adapter and device in `examples/screens.rs`, as the
 # `litor_render` examples do.
 pollster = "0.4"
+# `tests/lefa_e2e.rs` writes a comment through LEFA's web action, which the
+# Litor API has no route for. Already in the tree through `litor_lefa`, with
+# these features.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 # The traffic lights, moved to the middle of the 56 px top bar (`macos.rs`),
 # and the menu bar at the top of the screen (`macos/menu.rs`). All four are

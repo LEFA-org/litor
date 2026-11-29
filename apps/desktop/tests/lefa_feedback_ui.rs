@@ -61,9 +61,19 @@ fn canned() -> Feedback {
 struct Drawer {
     fb: Feedback,
     lefa: Option<Lefa>,
+    /// The link's account, when it is not the one signed in.
+    other: Option<String>,
+    /// The revision this copy was synced from.
+    base: Option<u32>,
+    /// The last action the drawer asked of the app.
+    asked: Option<DrawerAction>,
 }
 
 fn drawer(fb: Feedback, lefa: Option<Lefa>) -> Harness<'static, Drawer> {
+    drawer_on(fb, lefa, None, None)
+}
+
+fn drawer_on(fb: Feedback, lefa: Option<Lefa>, other: Option<&str>, base: Option<u32>) -> Harness<'static, Drawer> {
     litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
     let mut harness = Harness::<Drawer>::builder()
         .with_size(egui::vec2(400.0, 900.0))
@@ -82,6 +92,8 @@ fn drawer(fb: Feedback, lefa: Option<Lefa>) -> Harness<'static, Drawer> {
                     server: SERVER,
                     project: "p1",
                     handle: "creator",
+                    other_account: s.other.as_deref(),
+                    base: s.base,
                     now: 1_795_000_000,
                     present: &present,
                     part: &part,
@@ -91,6 +103,7 @@ fn drawer(fb: Feedback, lefa: Option<Lefa>) -> Harness<'static, Drawer> {
                 let action = view::drawer(ui, &shown, &mut reply);
                 s.fb.reply = reply;
                 let Some(action) = action else { return };
+                s.asked = Some(action.clone());
                 if s.fb.apply(&action, SERVER) {
                     return;
                 }
@@ -103,10 +116,89 @@ fn drawer(fb: Feedback, lefa: Option<Lefa>) -> Harness<'static, Drawer> {
                     s.fb.set_status(lefa.client().unwrap(), lefa.jobs(), &id, status);
                 }
             },
-            Drawer { fb, lefa },
+            Drawer { fb, lefa, other: other.map(str::to_owned), base, asked: None },
         );
     harness.run();
     harness
+}
+
+/// Over the viewport: how many pins have no part here, and the camera chip
+/// of one that has none.
+#[test]
+fn the_viewport_says_which_pins_have_no_part_here() {
+    #[derive(Default)]
+    struct Chips {
+        show: bool,
+        back: bool,
+    }
+    let mut harness = Harness::<Chips>::builder()
+        .with_size(egui::vec2(900.0, 600.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut Chips| {
+                let ctx = ui.ctx();
+                let viewport = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+                if view::gone_chip(ctx, viewport, 2) {
+                    s.show = true;
+                }
+                let top = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+                if view::camera_chip(ctx, top, Some(4)) {
+                    s.back = true;
+                }
+            },
+            Chips::default(),
+        );
+    harness.run();
+    assert!(has(&harness, "2 pins have no part in this model"));
+    assert!(has(&harness, "Where pin 4 was seen from · its part isn't in this model"));
+    harness.get_by_label("Show").click();
+    harness.run();
+    assert!(harness.state().show, "Show lists them in the drawer");
+    harness.get_by_label("Back to my view").click();
+    harness.run();
+    assert!(harness.state().back);
+}
+
+#[test]
+fn a_thread_written_on_another_revision_says_so() {
+    // Every canned thread is on v4; this copy was synced from v6.
+    let mut harness = drawer_on(canned(), None, None, Some(6));
+    assert!(has(&harness, "Written on v4 · you're on v6"), "in the list");
+    harness.get_by_label("Feedback #1").click();
+    harness.run();
+    assert!(has(&harness, "Written on v4 · you're on v6"), "and in the thread");
+    // The same revision says nothing more than it did.
+    let harness = drawer_on(canned(), None, None, Some(4));
+    assert!(!has(&harness, "Written on v4 · you're on v4"));
+    assert!(harness.query_all_by_label_contains("you're on").next().is_none());
+}
+
+#[test]
+fn a_pin_whose_part_is_gone_offers_where_it_was_seen_from_and_no_other_part() {
+    let mut harness = drawer(canned(), None);
+    harness.get_by_label("Feedback #4").click();
+    harness.run();
+    assert!(has(&harness, "This part isn't in this model. Pick the part it should follow, or leave it."));
+    assert!(has(&harness, "A part no longer in this model"));
+    assert!(!has(&harness, "Show in viewport"), "there is no part to select");
+    harness.get_by_label("Show where it was").click();
+    harness.run();
+    assert_eq!(harness.state().asked, Some(DrawerAction::ShowWhereItWas));
+    // LEFA's own review keeps its part here: nothing to look for.
+    let mut harness = drawer(canned(), None);
+    harness.get_by_label("Feedback #3").click();
+    harness.run();
+    assert!(!has(&harness, "Show where it was"));
+}
+
+#[test]
+fn another_accounts_project_says_whose_and_lists_nothing() {
+    let harness = drawer_on(canned(), None, Some("mira"), Some(4));
+    assert!(has(&harness, "Linked by another account — @mira"));
+    assert!(has(&harness, "Connect as @mira to sync it, or unlink it in Project connection settings to link it to a project of yours."));
+    assert!(!has(&harness, "Feedback #1"), "not this account's to read");
+    assert!(!has(&harness, "Open on LEFA"), "its page is not this account's");
+    assert!(has(&harness, "Connect to LEFA…"), "connecting as that account is what reads it");
 }
 
 #[test]

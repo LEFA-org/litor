@@ -26,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use litor_build::Workspace;
@@ -71,6 +72,10 @@ struct Preview {
     /// that is there.
     target_chosen: bool,
     lines: Vec<ReportLine>,
+    /// The catalog the file was read against, and the larger one its own
+    /// parts make, if they make one; see [`ModelRead::catalog`].
+    base: Arc<Catalog>,
+    catalog: Option<Arc<Catalog>>,
 }
 
 struct Read {
@@ -728,146 +733,188 @@ fn removal_lines(at: u64, rows: &[Row], choices: &[Use]) -> Vec<ReportLine> {
 // the app
 // ---------------------------------------------------------------------------
 
+/// A model file read and placed off the UI thread: everything the preview
+/// needs but its picture, which wants the GPU.
+pub(super) struct ModelRead {
+    path: PathBuf,
+    file: String,
+    kind: String,
+    lines: Vec<ReportLine>,
+    read: Result<Read, Failure>,
+    /// The catalog with the parts the file carries itself added, when it
+    /// carries any the catalog lacks; the scratch workspace's ids are this
+    /// one's. Made here, off the UI thread, and swapped in only when the
+    /// preview is opened in BUILD (`open_import`), so a cancelled import
+    /// leaves the catalog as it was.
+    catalog: Option<Arc<Catalog>>,
+}
+
+/// The worker's half of an import: read the file and place it in a scratch
+/// workspace of its own. `None` once cancelled. See `open_flow.rs`, which
+/// runs it, and [`LitorApp::show_import`], which takes what it read.
+pub(super) fn read_model(catalog: &Catalog, path: &Path, ticket: &crate::jobs::Ticket) -> Option<ModelRead> {
+    let file = file_name(path);
+    let kind = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
+    let at = now();
+    let mut lines = Vec::new();
+    ticket.stage("Reading the file");
+    let mut extended = None;
+    let read = match litor_io::read(path) {
+        Err(e) => Err(failure_of(&e)),
+        Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
+        Ok(imported) => {
+            ticket.check().ok()?;
+            ticket.stage("Placing the parts");
+            extended = part_files(catalog, &imported, at, &mut lines);
+            let placed_in = extended.as_deref().unwrap_or(catalog);
+            Ok(read_import(placed_in, path, &file, &imported, at, &mut lines))
+        }
+    };
+    ticket.check().ok()?;
+    if let Err(failure) = &read {
+        lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
+    }
+    Some(ModelRead { path: path.to_path_buf(), file, kind, lines, read, catalog: extended })
+}
+
+/// The parts a file carries itself — a Studio archive's custom parts, an
+/// MPD's own part files, the files beside a model — as a catalog with them
+/// added, so they arrive as parts and not as markers. Every id already in
+/// the catalog stays what it was. `None` when the file brings nothing the
+/// catalog lacks.
+fn part_files(catalog: &Catalog, imported: &litor_io::Imported, at: u64, lines: &mut Vec<ReportLine>) -> Option<Arc<Catalog>> {
+    let (larger, added) = litor_build::import::catalog_for(catalog, imported)?;
+    const SHOWN: usize = 5;
+    let mut names = added.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if added.len() > SHOWN {
+        names.push_str(", …");
+    }
+    lines.push(line(
+        at,
+        Tone::Info,
+        format!("{} from the file itself · {names}", en_plural(added.len(), "{n} part", "{n} parts")),
+    ));
+    Some(Arc::new(larger))
+}
+
+fn read_import(
+    catalog: &Catalog,
+    path: &Path,
+    file: &str,
+    imported: &litor_io::Imported,
+    at: u64,
+    lines: &mut Vec<ReportLine>,
+) -> Read {
+    let mut workspace = Workspace::new();
+    let report = litor_build::import::into_workspace(&mut workspace, catalog, imported);
+    let renamed = renamed_of(catalog, imported, workspace.model());
+    let rows = rows_of(catalog, workspace.model(), &report.missing_at, &renamed);
+    let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
+    let notes = notes_for(&counts_of(&report, &views));
+
+    // The report: what was read, then each thing that did not come
+    // through as itself.
+    let mut first = format!("Read {file}");
+    if !imported.source.is_empty() {
+        first.push_str(&format!(" · Studio archive · {}", imported.source));
+    }
+    if let Ok(meta) = std::fs::metadata(path) {
+        first.push_str(&format!(" · {:.1} MB", meta.len() as f64 / 1_048_576.0));
+    }
+    lines.push(line(at, Tone::Info, first));
+    lines.push(line(
+        at,
+        Tone::Done,
+        format!(
+            "{}, {}, {}",
+            en_plural(imported.parts.len(), "{n} part", "{n} parts"),
+            en_plural(report.submodels, "{n} submodel", "{n} submodels"),
+            en_plural(report.steps, "{n} step", "{n} steps")
+        ),
+    ));
+    for row in &rows {
+        let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
+        lines.push(line(at, tone, row.log.clone()));
+    }
+    // Litor draws no textures. Said, rather than the texture vanishing
+    // from a file that is opened and exported again.
+    let textured = imported.textured;
+    if textured.parts + textured.lines > 0 {
+        lines.push(line(
+            at,
+            Tone::Warn,
+            format!(
+                "{} under a TEXMAP · drawn plain, the texture is not kept{}",
+                en_plural(textured.parts, "{n} part", "{n} parts"),
+                if textured.lines > 0 {
+                    format!(" · {} only a texturing program reads, left out", en_plural(textured.lines, "{n} line", "{n} lines"))
+                } else {
+                    String::new()
+                }
+            ),
+        ));
+    }
+    for code in &report.unknown_colors {
+        lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
+    }
+    const SHOWN: usize = 20;
+    for skipped in report.skipped.iter().take(SHOWN) {
+        lines.push(line(at, Tone::Warn, format!("Line not read · {skipped}")));
+    }
+    if report.skipped.len() > SHOWN {
+        lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
+    }
+    if report.lifted_ldu > 0.0 {
+        lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift_in(crate::i18n::Lang::En, report.lifted_ldu))));
+    }
+
+    // The picture is drawn on the UI thread when this lands
+    // (`LitorApp::show_import`): it wants the GPU.
+    Read {
+        parts: imported.parts.len(),
+        choices: vec![Use::Keep; rows.len()],
+        workspace,
+        report,
+        renamed,
+        rows,
+        notes,
+        pixels: None,
+        texture: None,
+    }
+}
+
 impl LitorApp {
     /// **The hook `import_file` calls.** Read a model file into a scratch
     /// workspace and show it back; the document is untouched until Open in
-    /// BUILD.
+    /// BUILD. The reading happens off the UI thread (`open_flow.rs`), and
+    /// lands in [`LitorApp::show_import`].
     pub(super) fn preview_import(&mut self, path: &Path) {
-        let file = file_name(path);
-        let kind = path.extension().map_or_else(String::new, |e| e.to_string_lossy().to_lowercase());
-        let at = now();
-        let mut lines = Vec::new();
-        let read = match litor_io::read(path) {
-            Err(e) => Err(failure_of(&e)),
-            Ok(imported) if imported.parts.is_empty() => Err(empty_failure(imported.skipped.len())),
-            Ok(imported) => {
-                self.take_part_files(&imported, at, &mut lines);
-                Ok(self.read_import(path, &file, &imported, at, &mut lines))
-            }
-        };
-        if let Err(failure) = &read {
-            lines.push(line(at, Tone::Bad, format!("Could not read {file} · {}", failure.reason)));
+        self.start_import(path);
+    }
+
+    /// What [`read_model`] read, shown as the preview.
+    pub(super) fn show_import(&mut self, mut model: ModelRead) {
+        if let Ok(read) = &mut model.read {
+            let catalog = model.catalog.clone().unwrap_or_else(|| self.catalog.clone());
+            read.pixels = self.import_thumbnail(&catalog, read.workspace.model());
         }
+        let ModelRead { path, file, kind, lines, read, catalog } = model;
         self.status = match &read {
             Ok(_) => tf("Read {file} — check it, then open it in BUILD.", &[("file", &file)]),
             Err(failure) => tf("Could not read {file} — {reason}", &[("file", &file), ("reason", &failure.reason)]),
         };
-        let target = self.import_target(path);
+        let target = self.import_target(&path);
+        let base = self.catalog.clone();
         self.import_flow.preview =
-            Some(Box::new(Preview { path: path.to_path_buf(), file, kind, read, target, target_chosen: false, lines }));
+            Some(Box::new(Preview { path, file, kind, read, target, target_chosen: false, lines, base, catalog }));
         self.import_flow.resolve = None;
         self.import_flow.report = None;
         self.import_flow.replace = None;
     }
 
-    /// The parts a file carries itself — a Studio archive's custom parts, an
-    /// MPD's own part files, the files beside a model — join the catalog
-    /// before the file is read into it, so they arrive as parts and not as
-    /// markers. Every id already in the catalog stays what it was, which is
-    /// what makes doing it here, under whatever is open, safe.
-    fn take_part_files(&mut self, imported: &litor_io::Imported, at: u64, lines: &mut Vec<ReportLine>) {
-        let Some((catalog, added)) = litor_build::import::catalog_for(&self.catalog, imported) else { return };
-        self.adopt_larger_catalog(catalog);
-        const SHOWN: usize = 5;
-        let mut names = added.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
-        if added.len() > SHOWN {
-            names.push_str(", …");
-        }
-        lines.push(line(
-            at,
-            Tone::Info,
-            format!("{} from the file itself · {names}", en_plural(added.len(), "{n} part", "{n} parts")),
-        ));
-    }
-
-    fn read_import(
-        &self,
-        path: &Path,
-        file: &str,
-        imported: &litor_io::Imported,
-        at: u64,
-        lines: &mut Vec<ReportLine>,
-    ) -> Read {
-        let mut workspace = Workspace::new();
-        let report = litor_build::import::into_workspace(&mut workspace, &self.catalog, imported);
-        let renamed = renamed_of(&self.catalog, imported, workspace.model());
-        let rows = rows_of(&self.catalog, workspace.model(), &report.missing_at, &renamed);
-        let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
-        let notes = notes_for(&counts_of(&report, &views));
-
-        // The report: what was read, then each thing that did not come
-        // through as itself.
-        let mut first = format!("Read {file}");
-        if !imported.source.is_empty() {
-            first.push_str(&format!(" · Studio archive · {}", imported.source));
-        }
-        if let Ok(meta) = std::fs::metadata(path) {
-            first.push_str(&format!(" · {:.1} MB", meta.len() as f64 / 1_048_576.0));
-        }
-        lines.push(line(at, Tone::Info, first));
-        lines.push(line(
-            at,
-            Tone::Done,
-            format!(
-                "{}, {}, {}",
-                en_plural(imported.parts.len(), "{n} part", "{n} parts"),
-                en_plural(report.submodels, "{n} submodel", "{n} submodels"),
-                en_plural(report.steps, "{n} step", "{n} steps")
-            ),
-        ));
-        for row in &rows {
-            let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
-            lines.push(line(at, tone, row.log.clone()));
-        }
-        // Litor draws no textures. Said, rather than the texture vanishing
-        // from a file that is opened and exported again.
-        let textured = imported.textured;
-        if textured.parts + textured.lines > 0 {
-            lines.push(line(
-                at,
-                Tone::Warn,
-                format!(
-                    "{} under a TEXMAP · drawn plain, the texture is not kept{}",
-                    en_plural(textured.parts, "{n} part", "{n} parts"),
-                    if textured.lines > 0 {
-                        format!(" · {} only a texturing program reads, left out", en_plural(textured.lines, "{n} line", "{n} lines"))
-                    } else {
-                        String::new()
-                    }
-                ),
-            ));
-        }
-        for code in &report.unknown_colors {
-            lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
-        }
-        const SHOWN: usize = 20;
-        for skipped in report.skipped.iter().take(SHOWN) {
-            lines.push(line(at, Tone::Warn, format!("Line not read · {skipped}")));
-        }
-        if report.skipped.len() > SHOWN {
-            lines.push(line(at, Tone::Warn, format!("{} more lines not read", report.skipped.len() - SHOWN)));
-        }
-        if report.lifted_ldu > 0.0 {
-            lines.push(line(at, Tone::Info, format!("Model sat {} below the ground · raised", lift_in(crate::i18n::Lang::En, report.lifted_ldu))));
-        }
-
-        let pixels = self.import_thumbnail(workspace.model());
-        Read {
-            parts: imported.parts.len(),
-            choices: vec![Use::Keep; rows.len()],
-            workspace,
-            report,
-            renamed,
-            rows,
-            notes,
-            pixels,
-            texture: None,
-        }
-    }
-
     /// A picture of the model, through PHOTO's offscreen path. Once per
     /// import, so its cost is a moment at the end of reading the file.
-    fn import_thumbnail(&self, model: &Model) -> Option<(Vec<u8>, [usize; 2])> {
+    fn import_thumbnail(&self, catalog: &Catalog, model: &Model) -> Option<(Vec<u8>, [usize; 2])> {
         if model.is_empty() {
             return None;
         }
@@ -875,10 +922,10 @@ impl LitorApp {
         let mut bounds: Option<litor_model::Aabb> = None;
         let mut boxes = Vec::with_capacity(model.len());
         for inst in model.iter() {
-            let b = inst.aabb(self.catalog.size(inst.part).extent());
+            let b = inst.aabb(catalog.size(inst.part).extent());
             bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
             boxes.push((glam::Vec3::from(b.min), glam::Vec3::from(b.max)));
-            let colour = self.catalog.color(inst.color);
+            let colour = catalog.color(inst.color);
             grouped.entry(inst.part).or_default().push(
                 litor_render::Instance::new(inst.transform().to_mat4(), colour.linear(), 0)
                     .with_material(litor_render::material_of(colour.material)),
@@ -893,7 +940,7 @@ impl LitorApp {
         let pixels = crate::ui::photo::render_photo(
             &self.device,
             &self.queue,
-            &self.catalog,
+            catalog,
             &(grouped, Some(b)),
             &scene,
             &camera,
@@ -919,8 +966,19 @@ impl LitorApp {
     /// at `target`.
     fn open_import(&mut self, target: PathBuf) {
         let Some(preview) = self.import_flow.preview.take() else { return };
-        let Preview { path, file, read, mut lines, .. } = *preview;
+        // The preview's ids are the catalog's it was read against. A library
+        // swapped in since would make them other parts: read it again.
+        if !Arc::ptr_eq(&preview.base, &self.catalog) {
+            self.preview_import(&preview.path);
+            return;
+        }
+        let Preview { path, file, read, mut lines, catalog, .. } = *preview;
         let Ok(mut read) = read else { return };
+        // The parts the file brought join the catalog now, and only now:
+        // every id already in it stays what it was.
+        if let Some(catalog) = catalog {
+            self.adopt_larger_catalog(catalog);
+        }
         self.import_flow.resolve = None;
         self.import_flow.report = None;
         self.import_flow.replace = None;
@@ -1530,6 +1588,31 @@ mod tests {
         assert_eq!(f.reason, "The file is password-protected");
         assert!(f.detail.contains(".ldr") && f.detail.contains("no password"), "{}", f.detail);
         assert_ne!(f, failure_of(&litor_io::Error::NoModel));
+    }
+
+    #[test]
+    fn the_parts_a_file_carries_make_a_catalog_on_the_worker_and_leave_this_one_alone() {
+        let catalog: &'static Catalog = Catalog::shared();
+        if !catalog.has_ldraw() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("litor-import-carried-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("carried.mpd");
+        std::fs::write(
+            &path,
+            "0 FILE main.ldr\n1 4 0 -24 0 1 0 0 0 1 0 0 0 1 mine.dat\n0 FILE mine.dat\n0 Brick Mine\n0 !LDRAW_ORG Unofficial_Part\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n",
+        )
+        .unwrap();
+        let from = path.clone();
+        let read = crate::jobs::spawn("import", move |ticket| read_model(catalog, &from, ticket)).wait().expect("read");
+        let larger = read.catalog.as_ref().expect("the file brought a part");
+        assert!(larger.find("mine").is_some());
+        assert!(catalog.find("mine").is_none(), "the catalog in use is not touched until Open");
+        let placed = read.read.as_ref().expect("placed");
+        assert_eq!((placed.report.placed, placed.report.missing()), (1, 0));
+        assert!(read.lines.iter().any(|l| l.text.contains("from the file itself")), "{:?}", read.lines);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

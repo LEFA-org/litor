@@ -122,7 +122,179 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&temp);
         return Err(e);
     }
+    sync_dir(parent);
     Ok(())
+}
+
+/// Make a rename in `dir` durable.
+///
+/// The rename is atomic, but on its own it lives in the directory's cache: a
+/// power cut straight after can come back with the directory still naming
+/// the old file. Syncing the directory is what puts the new name on the
+/// disk. Best effort: a filesystem that cannot sync a directory has already
+/// done what it can.
+///
+/// Windows has no handle on a directory that `File` can sync (it needs
+/// `FILE_FLAG_BACKUP_SEMANTICS`), and NTFS journals a rename itself, so
+/// there is nothing to do there.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(handle) = std::fs::File::open(if dir.as_os_str().is_empty() { Path::new(".") } else { dir }) {
+        let _ = handle.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+}
+
+/// Where the version of a project before the last save is kept: beside it,
+/// hidden, as `.model.litor.bak`.
+///
+/// One generation, beside the file rather than in application support, for
+/// the reason the build log is (see [`log_dir`]): it belongs to that project,
+/// and copying the folder should copy it too. Hidden because it is not
+/// something to open by hand; Open offers it when the project itself will
+/// not read.
+pub fn backup_path(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    Some(path.parent().unwrap_or_else(|| Path::new(".")).join(format!(".{name}.bak")))
+}
+
+/// How old a temporary must be before a save takes it for a crash's.
+///
+/// A write in progress takes moments; anything older was left by a session
+/// that died between writing it and renaming it.
+const STALE_TEMP: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Save a project: keep the version it replaces as its backup, then write it
+/// with [`write_atomic`].
+///
+/// The backup is written atomically too, and before the project is touched,
+/// so a crash at any moment leaves both whole: before the backup's rename,
+/// the old backup and the old project; after it, the old project twice;
+/// after the project's rename, the new project with the old one as its
+/// backup.
+pub fn save_document(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    sweep_temps(path, STALE_TEMP);
+    if let Some(backup) = backup_path(path) {
+        sweep_temps(&backup, STALE_TEMP);
+    }
+    // A backup that cannot be written does not stop the save: the save is
+    // what was asked for, and a disk too full for the one fails the other.
+    let _ = keep_backup(path, bytes);
+    write_atomic(path, bytes)
+}
+
+/// Copy what is at `path` to its backup, when it is worth keeping. Returns
+/// whether it did.
+///
+/// Not worth keeping: nothing there yet, an empty file, the same bytes about
+/// to be written (the backup would become a second copy of the save and the
+/// version before it would be lost), and a file that is not even JSON — a
+/// damaged project must never push a good backup out of the way. That last
+/// rule is what makes "open the backup, then save" safe over a broken file.
+fn keep_backup(path: &Path, next: &[u8]) -> io::Result<bool> {
+    let Ok(old) = std::fs::read(path) else { return Ok(false) };
+    if old.is_empty() || old == next || serde_json::from_slice::<serde::de::IgnoredAny>(&old).is_err() {
+        return Ok(false);
+    }
+    let backup = backup_path(path).ok_or_else(|| io::Error::other("no file name"))?;
+    write_atomic(&backup, &old)?;
+    Ok(true)
+}
+
+/// Remove what a crash left of [`write_atomic`]'s temporaries for `path`:
+/// `.model.litor.tmp-<pid>` older than `older_than`. Returns how many.
+///
+/// Nothing ever reads one — Open goes by the real name — so a leftover is
+/// litter, not a hazard. A young one may be another Litor's write in
+/// progress, and is left alone.
+pub fn sweep_temps(path: &Path, older_than: std::time::Duration) -> usize {
+    let Some(name) = path.file_name() else { return 0 };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let prefix = format!(".{}.tmp-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(parent) else { return 0 };
+    let now = std::time::SystemTime::now();
+    let mut swept = 0;
+    for entry in entries.filter_map(Result::ok) {
+        if !entry.file_name().to_string_lossy().starts_with(&prefix) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age >= older_than);
+        if old && std::fs::remove_file(entry.path()).is_ok() {
+            swept += 1;
+        }
+    }
+    swept
+}
+
+/// Somewhere else a project that will not open can be had from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fallback {
+    /// The version before the last save, from [`backup_path`].
+    Backup { path: PathBuf, at: u64 },
+    /// The recovery copy a session that did not end cleanly left of this
+    /// very project.
+    Autosave { path: PathBuf, at: u64 },
+}
+
+impl Fallback {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Backup { path, .. } | Self::Autosave { path, .. } => path,
+        }
+    }
+
+    /// When the copy was written, in seconds since the epoch.
+    pub fn at(&self) -> u64 {
+        match self {
+            Self::Backup { at, .. } | Self::Autosave { at, .. } => *at,
+        }
+    }
+}
+
+/// What a project that will not read can be recovered from, newest first.
+///
+/// Only copies that are at least JSON are offered; whether one opens as a
+/// project is for the opening to say.
+pub fn fallbacks_for(document: &Path) -> Vec<Fallback> {
+    fallbacks_in(document, recovery_dir().as_deref())
+}
+
+fn fallbacks_in(document: &Path, recovery: Option<&Path>) -> Vec<Fallback> {
+    let readable =
+        |path: &Path| std::fs::read(path).is_ok_and(|b| serde_json::from_slice::<serde::de::IgnoredAny>(&b).is_ok());
+    let written = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs())
+    };
+    let mut out = Vec::new();
+    if let Some(backup) = backup_path(document)
+        && readable(&backup)
+    {
+        out.push(Fallback::Backup { at: written(&backup), path: backup });
+    }
+    if let Some(dir) = recovery {
+        let (snapshot, note) = (dir.join("pending.litor"), dir.join("pending.json"));
+        let about: Option<Recovered> =
+            std::fs::read_to_string(&note).ok().and_then(|text| serde_json::from_str(&text).ok());
+        let key = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        if let Some(about) = about
+            && about.document.as_deref().is_some_and(|named| key(Path::new(named)) == key(document))
+            && readable(&snapshot)
+        {
+            out.push(Fallback::Autosave { at: about.at, path: snapshot });
+        }
+    }
+    out.sort_by_key(|f| std::cmp::Reverse(f.at()));
+    out
 }
 
 /// What a recovery snapshot says about the session that left it.
@@ -579,6 +751,111 @@ mod tests {
         std::fs::create_dir_all(&blocked).expect("makes a directory in the way");
         assert!(write_atomic(&blocked, b"nope").is_err());
         assert_eq!(std::fs::read(&good).expect("reads"), b"precious");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .expect("reads")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Age a file, as a crash an hour ago would have left it.
+    fn age(path: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(path).expect("opens").set_modified(then).expect("ages");
+    }
+
+    #[test]
+    fn a_save_keeps_the_version_it_replaces() {
+        let dir = scratch("backup");
+        let path = dir.join("model.litor");
+        let backup = backup_path(&path).unwrap();
+        assert_eq!(backup, dir.join(".model.litor.bak"));
+        save_document(&path, b"{\"v\":1}").expect("saves");
+        assert!(!backup.exists(), "nothing was there to keep");
+        save_document(&path, b"{\"v\":2}").expect("saves");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{\"v\":1}");
+        // The same bytes again: the backup stays the version before.
+        save_document(&path, b"{\"v\":2}").expect("saves");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{\"v\":1}");
+        // A damaged project never pushes a good backup out of the way.
+        write_atomic(&path, b"{\"v\":2, trunc").expect("damages");
+        save_document(&path, b"{\"v\":3}").expect("saves");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"{\"v\":1}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":3}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_crash_mid_save_leaves_the_last_good_file_and_its_backup() {
+        let dir = scratch("crash-save");
+        let path = dir.join("model.litor");
+        save_document(&path, b"{\"v\":1}").expect("saves");
+        save_document(&path, b"{\"v\":2}").expect("saves");
+
+        // The process dies inside the third save: once while writing the
+        // backup's temporary, once while writing the project's, and neither
+        // rename happens. That is the state a kill -9 or a power cut at the
+        // worst moment leaves.
+        let half = &b"{\"v\":3, \"parts\": [1, 2"[..];
+        let dead = 424_242;
+        let project_temp = dir.join(format!(".model.litor.tmp-{dead}"));
+        let backup_temp = dir.join(format!("..model.litor.bak.tmp-{dead}"));
+        std::fs::write(&project_temp, half).unwrap();
+        std::fs::write(&backup_temp, b"{\"v\"").unwrap();
+
+        // What is on disk under the real names is whole.
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":2}", "the last good save");
+        assert_eq!(std::fs::read(backup_path(&path).unwrap()).unwrap(), b"{\"v\":1}", "and the one before");
+        let offered = fallbacks_in(&path, None);
+        assert_eq!(offered.len(), 1, "{offered:?}");
+        assert!(matches!(&offered[0], Fallback::Backup { path: p, .. } if *p == dir.join(".model.litor.bak")));
+
+        // A young temporary may be another Litor's write: left alone.
+        assert_eq!(sweep_temps(&path, STALE_TEMP), 0);
+        assert!(project_temp.exists());
+        // Old ones are a crash's, and the next save clears them.
+        age(&project_temp);
+        age(&backup_temp);
+        save_document(&path, b"{\"v\":3}").expect("saves");
+        assert_eq!(names(&dir), vec![".model.litor.bak".to_owned(), "model.litor".to_owned()]);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"v\":3}");
+        assert_eq!(std::fs::read(backup_path(&path).unwrap()).unwrap(), b"{\"v\":2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_broken_project_is_offered_its_backup_and_its_own_autosave() {
+        let dir = scratch("fallbacks");
+        let recovery = dir.join("recovery");
+        let path = dir.join("model.litor");
+        save_document(&path, b"{\"v\":1}").expect("saves");
+        save_document(&path, b"{\"v\":2}").expect("saves");
+        write_atomic(&path, b"not json").expect("damages");
+
+        // An autosave of a different project is not offered.
+        let about = |doc: &Path, at| Recovered { document: Some(doc.display().to_string()), name: "m".into(), parts: 1, at };
+        let note = |r: &Recovered| serde_json::to_string(r).unwrap();
+        write_atomic(&recovery.join("pending.litor"), b"{\"v\":9}").unwrap();
+        write_atomic(&recovery.join("pending.json"), note(&about(&dir.join("other.litor"), 5)).as_bytes()).unwrap();
+        assert_eq!(fallbacks_in(&path, Some(&recovery)).len(), 1);
+
+        // This one's is, newest first.
+        let later = u64::MAX / 2;
+        write_atomic(&recovery.join("pending.json"), note(&about(&path, later)).as_bytes()).unwrap();
+        let offered = fallbacks_in(&path, Some(&recovery));
+        assert_eq!(offered.len(), 2, "{offered:?}");
+        assert_eq!(offered[0], Fallback::Autosave { path: recovery.join("pending.litor"), at: later });
+        assert!(matches!(offered[1], Fallback::Backup { .. }));
+
+        // A backup that is not even JSON is not offered.
+        write_atomic(&backup_path(&path).unwrap(), b"{").unwrap();
+        assert_eq!(fallbacks_in(&path, Some(&recovery)).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

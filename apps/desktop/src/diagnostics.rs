@@ -178,7 +178,14 @@ impl Report {
         &mut self.sections.last_mut().expect("just pushed").1
     }
 
+    /// The report as text, redacted as a log line is (`logs::redact`): it is
+    /// made to be pasted somewhere public.
     pub fn to_text(&self) -> String {
+        let home = crate::storage::home_dir().map(|h| h.to_string_lossy().into_owned());
+        self.to_text_with_home(home.as_deref())
+    }
+
+    pub fn to_text_with_home(&self, home: Option<&str>) -> String {
         let width = self.sections.iter().flat_map(|(_, rows)| rows.iter().map(|(k, _)| k.len())).max().unwrap_or(0);
         let mut out = String::new();
         for (title, rows) in &self.sections {
@@ -187,7 +194,7 @@ impl Report {
             }
             out.push_str(&format!("## {title}\n"));
             for (k, v) in rows {
-                out.push_str(&format!("{k:<width$}  {v}\n"));
+                out.push_str(&format!("{k:<width$}  {}\n", crate::logs::redact(v, home)));
             }
         }
         out
@@ -282,5 +289,17 @@ mod tests {
         let text = r.to_text();
         assert!(text.starts_with("## Frame\np95       16.0 ms\n"), "{text}");
         assert!(text.contains("\n## GPU\ngeometry  1.0 MB\n"), "{text}");
+    }
+
+    #[test]
+    fn a_report_says_nothing_about_where_files_are_or_who_is_signed_in() {
+        let mut r = Report::default();
+        let rows = r.section("Files");
+        rows.push(("library".into(), "/Users/someone/ldraw".into()));
+        rows.push(("last error".into(), "Open failed — /Users/someone/Models/Dragon.litor: cut short".into()));
+        rows.push(("lefa".into(), "Bearer lefa_9f8e7d6c5b4a39281706f5e4d3c2b1a0".into()));
+        let text = r.to_text_with_home(Some("/Users/someone"));
+        assert!(!text.contains("someone") && !text.contains("Models") && !text.contains("lefa_9f8e"), "{text}");
+        assert!(text.contains("~/ldraw") && text.contains("~/…/Dragon.litor"), "{text}");
     }
 }

@@ -693,10 +693,12 @@ impl LitorApp {
         // says Connect LEFA, Share to LEFA or Share, and every state opens
         // its menu (`ui/lefa.rs`).
         let name = self.document_name().unwrap_or_else(|| t("Untitled").to_owned());
+        let owner = self.lefa_other_account().unwrap_or_default();
         let view = crate::ui::lefa::ShareView {
             account: crate::ui::lefa::AccountShown::of(self.lefa.account()),
             state: self.lefa_link_state(),
             name: &name,
+            owner: &owner,
         };
         let (share, picked) = crate::ui::lefa::share_button(ui, &view);
         if std::mem::take(&mut self.lefa.show_share_menu) {

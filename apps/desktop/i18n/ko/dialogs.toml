@@ -350,3 +350,37 @@
 "Diagnostics report copied." = "진단 보고서를 복사했어요."
 "Diagnostics report saved to {path}" = "진단 보고서를 {path}에 저장했어요"
 "Diagnostics report not saved — {e}" = "진단 보고서를 저장하지 못했어요 — {e}"
+"Show logs" = "로그 보기"
+"The app log and any crash logs, on this computer only" = "앱 로그와 충돌 로그예요. 이 컴퓨터에만 있어요"
+"Export logs…" = "로그 내보내기…"
+"One text file, with folders and sign-in details taken out" = "폴더 경로와 로그인 정보를 뺀 텍스트 파일 하나예요"
+"Logs exported to {path}" = "로그를 {path}에 내보냈어요"
+"Could not export the logs — {e}" = "로그를 내보내지 못했어요 — {e}"
+"Could not find the logs folder." = "로그 폴더를 찾지 못했어요."
+"Could not open the logs folder — {e}" = "로그 폴더를 열지 못했어요 — {e}"
+"Could not open the crash log — {e}" = "충돌 로그를 열지 못했어요 — {e}"
+
+# --- after a crash (ui/dialogs.rs, app/p1diag.rs) ----------------------------
+"Litor quit unexpectedly last time. A crash log was saved on this computer." = "지난번에 Litor가 예기치 않게 종료됐어요. 충돌 로그를 이 컴퓨터에 저장해 두었어요."
+"Open crash log" = "충돌 로그 열기"
+"Dismiss" = "닫기"
+
+# --- a project that will not open (ui/dialogs.rs, app/open_flow.rs) ---------
+"{name} could not be opened" = "{name} 파일을 열지 못했어요"
+"It did not read as a project: {e}" = "프로젝트로 읽히지 않았어요: {e}"
+"Open the backup" = "백업 열기"
+"Open the autosave" = "자동 저장본 열기"
+"saved {when}" = "{when} 저장됨"
+"The copy opens unsaved. The damaged file stays as it is until you save." = "사본은 저장하지 않은 상태로 열려요. 저장하기 전까지 손상된 파일은 그대로예요."
+"Opened the backup from {when} — not saved yet." = "{when}의 백업을 열었어요 — 아직 저장하지 않았어요."
+"Opened the autosave from {when} — not saved yet." = "{when}의 자동 저장본을 열었어요 — 아직 저장하지 않았어요."
+
+# --- reading a file off the UI thread (ui/dialogs.rs, app/open_flow.rs) ----
+"Opening {file}" = "{file} 여는 중"
+"Reading {file}" = "{file} 읽는 중"
+"What is open now stays as it is until this is done." = "끝날 때까지 지금 열린 모델은 그대로예요."
+"Reading the file" = "파일을 읽는 중"
+"Building the model" = "모델을 만드는 중"
+"Placing the parts" = "부품을 놓는 중"
+"Stopped reading the file. Nothing changed." = "파일 읽기를 멈췄어요. 바뀐 것은 없어요."
+"Could not read {file} — reading it stopped unexpectedly. Nothing changed." = "{file} 파일을 읽지 못했어요 — 읽다가 예기치 않게 멈췄어요. 바뀐 것은 없어요."

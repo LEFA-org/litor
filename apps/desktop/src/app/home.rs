@@ -324,6 +324,7 @@ impl LitorApp {
                 &self.lefa.remote.missing,
                 &self.lefa.index,
                 self.lefa.server_url(),
+                self.lefa.me().map(|m| m.user.id.as_str()),
                 open,
                 now(),
                 &|path| Path::new(path).exists(),
@@ -353,8 +354,7 @@ impl LitorApp {
             self.status = t("The autosave could not be read.").into();
             return;
         };
-        self.load_json(&json, found.document.as_ref().map(PathBuf::from));
-        if self.home_open {
+        if self.load_json(&json, found.document.as_ref().map(PathBuf::from)).is_err() {
             // `load_json` said why in the status line; the offer stays.
             return;
         }

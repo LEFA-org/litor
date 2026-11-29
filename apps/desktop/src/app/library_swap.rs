@@ -85,7 +85,7 @@ impl LitorApp {
 
         let had_parts = !model.is_empty();
         let clean = !self.is_dirty();
-        self.catalog = catalog;
+        self.catalog = std::sync::Arc::new(catalog);
         // Everything keyed by part id belongs to the old catalog.
         self.renderer.forget_geometry();
         self.thumbnails.forget_all();

@@ -94,6 +94,7 @@ impl LitorApp {
     /// file dialog.
     pub fn headless_preview_import(&mut self, path: &Path) {
         self.preview_import(path);
+        self.finish_open_blocking();
     }
 
     /// INSTRUCTIONS: press a button on the documents page.
@@ -214,6 +215,8 @@ impl LitorApp {
                 last_synced_hash: Some("synced".into()),
                 last_synced_at: Some(super::lefa::now().saturating_sub(120)),
                 saved_hash: Some(if *changed { "changed" } else { "synced" }.into()),
+                user_id: None,
+                user_handle: None,
             });
         }
     }

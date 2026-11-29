@@ -540,6 +540,9 @@ pub struct ShareView<'a> {
     pub state: LinkState,
     /// The open document's name.
     pub name: &'a str,
+    /// With [`LinkState::OtherAccount`]: the handle of the account that
+    /// linked it ("mira"; empty when the link did not keep it).
+    pub owner: &'a str,
 }
 
 /// The button's words: Connect LEFA, Share to LEFA, or Share.
@@ -567,6 +570,7 @@ pub fn link_words(state: LinkState) -> &'static str {
         LinkState::LocalChanges => t("Local changes"),
         LinkState::UpdateAvailable => t("Update available"),
         LinkState::Conflict => t("Conflict"),
+        LinkState::OtherAccount => t("Linked by another account"),
     }
 }
 
@@ -628,6 +632,9 @@ pub fn share_menu(ui: &mut Ui, view: &ShareView<'_>, picked: &mut Option<LefaAct
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
                     if view.state == LinkState::NotLinked {
                         ui.label(muted(link_words(view.state)));
+                    } else if view.state == LinkState::OtherAccount {
+                        dot(ui, theme::WARN);
+                        ui.label(muted(&crate::app::lefa::other_account_words(view.owner)));
                     } else {
                         let ink = if view.state == LinkState::Conflict { theme::WARN } else { theme::INK_MUTED };
                         dot(ui, ink);
@@ -643,6 +650,15 @@ pub fn share_menu(ui: &mut Ui, view: &ShareView<'_>, picked: &mut Option<LefaAct
             *picked = Some(LefaAction::Link { project: None });
         }
         caption(ui, t("Creates a private LEFA project for this model. Nothing is public until you publish."));
+        return;
+    }
+    // Another account's project: this one can neither sync nor publish it,
+    // and its pages are that account's. Only the link itself is offered.
+    if view.state == LinkState::OtherAccount {
+        caption(ui, &crate::app::lefa::other_account_hint(view.owner));
+        if ui.add(ultima_egui::MenuItem::new(t("Project connection settings…")).icon(lucide::SETTINGS)).clicked() {
+            *picked = Some(LefaAction::ProjectSettings);
+        }
         return;
     }
     for (label, icon, action) in [
@@ -676,6 +692,7 @@ pub fn indicator_words(indicator: Indicator) -> String {
         Indicator::LocalChanges => t("Local changes").to_owned(),
         Indicator::Offline => t("Offline").to_owned(),
         Indicator::Reconnect => t("Reconnect LEFA").to_owned(),
+        Indicator::OtherAccount => t("Linked by another account").to_owned(),
         Indicator::Synced => t("All changes synced").to_owned(),
         Indicator::NotLinked => t("Not linked to LEFA").to_owned(),
     }
@@ -690,7 +707,7 @@ fn indicator_mark(indicator: Indicator) -> (Option<char>, Color32) {
         Indicator::UpdateAvailable => (Some(lucide::CLOUD_DOWNLOAD), theme::INK_MUTED),
         Indicator::LocalChanges => (None, theme::INK_MUTED),
         Indicator::Offline => (Some(lucide::CLOUD_OFF), theme::INK_MUTED),
-        Indicator::Reconnect => (None, theme::WARN),
+        Indicator::Reconnect | Indicator::OtherAccount => (None, theme::WARN),
         Indicator::Synced => (Some(lucide::CLOUD_CHECK), theme::INK_MUTED),
         Indicator::NotLinked => (Some(lucide::UNLINK), theme::INK_MUTED),
     }
@@ -711,6 +728,10 @@ fn indicator_sentence(indicator: Indicator) -> (&'static str, Option<(&'static s
         ),
         Indicator::Offline => (t("LEFA cannot be reached. Saving works as always; sync waits."), Some((t("Try again"), LefaAction::Retry))),
         Indicator::Reconnect => (t("LEFA refused the saved token. Connect again to keep syncing."), Some((t("Reconnect…"), LefaAction::Connect))),
+        Indicator::OtherAccount => (
+            t("This model is linked to a project of another LEFA account, so nothing is synced from here. Connect as that account, or unlink it."),
+            Some((t("Project connection settings…"), LefaAction::ProjectSettings)),
+        ),
         Indicator::NotLinked => (t("Signed in, but this model has no LEFA project."), Some((t("Link to LEFA…"), LefaAction::Link { project: None }))),
         Indicator::SyncFailed | Indicator::Syncing(_) => ("", None),
     }
@@ -1391,7 +1412,7 @@ mod tests {
 
     #[test]
     fn the_share_button_says_what_a_click_leads_to() {
-        let view = |account, state| ShareView { account, state, name: "Gao Icarus" };
+        let view = |account, state| ShareView { account, state, name: "Gao Icarus", owner: "" };
         assert_eq!(share_label(&view(AccountShown::SignedOut, LinkState::Synced)), "Connect LEFA");
         assert_eq!(share_label(&view(AccountShown::Reconnect, LinkState::NotLinked)), "Connect LEFA");
         assert_eq!(share_label(&view(AccountShown::Connected, LinkState::NotLinked)), "Share to LEFA");

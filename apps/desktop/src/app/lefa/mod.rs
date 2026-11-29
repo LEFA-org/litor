@@ -71,7 +71,7 @@ pub mod sync;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use litor_lefa::{Client, Job, Jobs, LefaError, LinkState, Local, Me, Project, TokenStore};
+use litor_lefa::{Client, Job, Jobs, LefaError, LinkState, Local, Me, Project, StoreKind, TokenStore};
 
 use super::LitorApp;
 use crate::i18n::{t, tf};
@@ -364,6 +364,11 @@ impl Lefa {
         &self.jobs
     }
 
+    /// Where the token is kept, as "token kept in {where}" ends.
+    pub fn token_place(&self) -> &'static str {
+        keychain_name(&self.store.kind())
+    }
+
     /// The account's projects, as last listed; `None` before the first list.
     pub fn projects(&self) -> Option<&[Project]> {
         self.remote.projects.as_deref()
@@ -446,6 +451,14 @@ impl Lefa {
     /// Read the token and ask the server whose it is, on a worker thread.
     fn start_check(&mut self) {
         self.started = true;
+        // Plain http to another machine: the token is not even read, let
+        // alone sent (`LEFA_URL`, or a settings file from elsewhere).
+        if !self.client.is_secure() {
+            self.check = None;
+            self.signed_out();
+            self.note = Some(insecure_words(&self.server));
+            return;
+        }
         if !matches!(self.account, AccountState::Offline | AccountState::Connected(_)) {
             self.account = AccountState::Checking;
         }
@@ -459,7 +472,10 @@ impl Lefa {
                 let me = anonymous.with_token(Some(token.clone())).me();
                 Ok(Check::Answer { token, me })
             }
-            Err(e) => Err(LefaError::Invalid { message: e.0 }),
+            Err(e) => {
+                eprintln!("lefa: {e}");
+                Err(LefaError::Local { message: t("the keychain did not answer").to_owned() })
+            }
         }));
     }
 
@@ -524,7 +540,7 @@ impl Lefa {
             },
             Err(e) => {
                 self.signed_out();
-                self.notice(tf("Could not read the LEFA token — {e}", &[("e", &e.message())]));
+                self.notice(tf("Could not read the LEFA token — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
             }
         }
     }
@@ -587,8 +603,11 @@ impl Lefa {
 
     /// The server written in Preferences, each frame: switched to once it
     /// has sat still a moment, so typing it is not a dozen sign-ins.
+    /// A server that is plain http on another machine is not switched to:
+    /// Preferences says why under the field ([`server_warning`]), and the
+    /// LEFA in use stays.
     pub(crate) fn follow_server(&mut self, wanted: String) {
-        if wanted == self.server {
+        if wanted == self.server || !litor_lefa::is_secure_server(&wanted) {
             self.typed_server = None;
             return;
         }
@@ -657,14 +676,62 @@ pub(crate) fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-/// Where the token is kept on this machine, as a sentence ends it.
-pub fn keychain_name() -> &'static str {
-    if cfg!(target_os = "macos") {
-        t("the macOS Keychain")
-    } else if cfg!(windows) {
-        t("Windows Credential Manager")
+/// "Linked by another account — @mira": a link whose account is not the one
+/// signed in, by that account's handle (empty when the link did not keep it).
+pub fn other_account_words(handle: &str) -> String {
+    if handle.is_empty() {
+        t("Linked by another LEFA account").to_owned()
     } else {
-        t("a private file in Litor's settings folder")
+        tf("Linked by another account — @{handle}", &[("handle", &handle)])
+    }
+}
+
+/// What to do about it, after [`other_account_words`].
+pub fn other_account_hint(handle: &str) -> String {
+    if handle.is_empty() {
+        t("Connect as that account to sync it, or unlink it in Project connection settings to link it to a project of yours.").to_owned()
+    } else {
+        tf(
+            "Connect as @{handle} to sync it, or unlink it in Project connection settings to link it to a project of yours.",
+            &[("handle", &handle)],
+        )
+    }
+}
+
+/// Why Litor does not talk to `server`: plain http to another machine.
+pub(crate) fn insecure_words(server: &str) -> String {
+    tf(
+        "{server} is plain http, so Litor does not sign in there: the token would cross the network unencrypted. Use its https address. Plain http is only for a LEFA on this computer (localhost).",
+        &[("server", &server)],
+    )
+}
+
+/// What Preferences says under the server field about what was typed
+/// there, when Litor will not use it.
+pub fn server_warning(typed: &str) -> Option<String> {
+    let typed = typed.trim().trim_end_matches('/');
+    (!typed.is_empty() && !litor_lefa::is_secure_server(typed)).then(|| {
+        if typed.contains("://") {
+            insecure_words(typed)
+        } else {
+            t("Write the whole address, starting with https://.").to_owned()
+        }
+    })
+}
+
+/// Where a store keeps the token on this machine, as a sentence ends it:
+/// "token kept in {where}". A Linux without a Secret Service says that it
+/// fell back to a file, and why.
+pub fn keychain_name(kind: &StoreKind) -> &'static str {
+    match kind {
+        StoreKind::Keychain if cfg!(target_os = "macos") => t("the macOS Keychain"),
+        StoreKind::Keychain if cfg!(windows) => t("Windows Credential Manager"),
+        StoreKind::Keychain => t("the system keyring (Secret Service)"),
+        StoreKind::File(_) if cfg!(target_os = "linux") => {
+            t("a private file in Litor's settings folder, as no Secret Service keyring answered")
+        }
+        StoreKind::File(_) => t("a private file in Litor's settings folder"),
+        StoreKind::Memory => t("memory only, until Litor quits"),
     }
 }
 
@@ -737,6 +804,17 @@ impl LitorApp {
         let link = self.lefa_link.as_ref();
         let latest = link.and_then(|l| self.lefa.latest_for(&l.project_id));
         LinkState::derive(link, Local { hash: self.lefa.saved_hash(), unsaved: self.is_dirty() }, latest)
+            .for_account(link, self.lefa.me().map(|m| m.user.id.as_str()))
+    }
+
+    /// The open document is linked by another LEFA account than the one
+    /// signed in: that account's handle ("mira"; empty when the link did not
+    /// keep it). Nothing is sent for such a link and Sync is not offered;
+    /// the project is that account's, and this one would get 404.
+    pub fn lefa_other_account(&self) -> Option<String> {
+        let link = self.lefa_link.as_ref()?;
+        let me = self.lefa.me()?;
+        link.is_other_account(&me.user.id).then(|| link.user_handle.clone().unwrap_or_default())
     }
 
     /// True when connected. Otherwise opens the Connect dialog — or, when
@@ -795,7 +873,7 @@ impl LitorApp {
     /// connected, so the status bar can say Update available.
     fn lefa_watch_linked(&mut self) {
         let Some(link) = &self.lefa_link else { return };
-        if !self.lefa.is_connected() || tokens_differ(&link.server, self.lefa.server_url()) {
+        if !self.lefa.is_connected() || tokens_differ(&link.server, self.lefa.server_url()) || self.lefa_other_account().is_some() {
             return;
         }
         let id = link.project_id.clone();
@@ -936,6 +1014,94 @@ mod tests {
         assert!(revoke.target.ends_with("/token"));
         assert_eq!(revoke.bearer(), Some("lefa_good"));
         assert!(lefa.note.is_none());
+    }
+
+    #[test]
+    fn a_plain_http_server_elsewhere_is_never_sent_the_token() {
+        let store = TokenStore::memory();
+        store.save("http://lefa.example", "lefa_kept").unwrap();
+        let mut lefa = Lefa::with_store("http://lefa.example", store.clone());
+        until(&mut lefa, settled);
+        assert_eq!(lefa.account(), &AccountState::SignedOut, "not checked, not sent");
+        assert!(lefa.client().is_none());
+        assert!(lefa.note.as_deref().is_some_and(|n| n.contains("plain http")), "{:?}", lefa.note);
+        assert_eq!(store.load("http://lefa.example").unwrap().as_deref(), Some("lefa_kept"), "nothing is deleted either");
+        // The browser sign-in does not start for it.
+        lefa.open_connect();
+        lefa.start_browser();
+        assert!(lefa.connect_error().is_some_and(|e| e.contains("plain http")));
+        assert!(lefa.connect.as_ref().is_some_and(|f| f.mode != connect::Mode::Waiting), "no page opened, no code asked for");
+    }
+
+    #[test]
+    fn preferences_does_not_switch_to_a_plain_http_server_elsewhere() {
+        let mut lefa = Lefa::with_store("http://localhost:3000", TokenStore::memory());
+        lefa.started = true;
+        lefa.follow_server("http://lefa.example".into());
+        assert!(lefa.typed_server.is_none(), "not even waited on");
+        assert_eq!(lefa.server_url(), "http://localhost:3000");
+        assert!(server_warning("http://lefa.example").is_some_and(|w| w.contains("plain http")));
+        assert!(server_warning("lefa.example").is_some_and(|w| w.contains("https://")));
+        assert_eq!(server_warning("https://lefa.example"), None);
+        assert_eq!(server_warning("http://localhost:3000/"), None);
+        assert_eq!(server_warning(""), None, "empty is the default");
+        // An https one is followed as before.
+        lefa.follow_server("https://lefa.example".into());
+        assert!(lefa.typed_server.is_some());
+    }
+
+    #[test]
+    fn another_accounts_link_is_said_by_whose_it_is() {
+        assert_eq!(other_account_words("mira"), "Linked by another account — @mira");
+        assert_eq!(other_account_words(""), "Linked by another LEFA account");
+        assert!(other_account_hint("mira").starts_with("Connect as @mira"));
+        for english in [
+            "Linked by another account — @{handle}",
+            "Linked by another LEFA account",
+            "Linked by another account",
+            "linked by another account",
+            "Connect as @{handle} to sync it, or unlink it in Project connection settings to link it to a project of yours.",
+            "Connect as that account to sync it, or unlink it in Project connection settings to link it to a project of yours.",
+            "This model is linked to a project of another LEFA account, so nothing is synced from here. Connect as that account, or unlink it.",
+            "Where pin {n} was seen from · its part isn't in this model",
+            "{n} pin has no part in this model",
+            "{n} pins have no part in this model",
+            "Show where it was",
+            "Look through the comment's camera. No pin is drawn: LEFA keeps no position for a part this model doesn't have.",
+            "Written on v{n} · you're on v{base}",
+        ] {
+            assert!(crate::i18n::has(crate::i18n::Lang::Ko, english), "no Korean for {english:?}");
+        }
+    }
+
+    #[test]
+    fn account_and_lefa_says_which_store_holds_the_token() {
+        let lefa = Lefa::with_store("http://x", TokenStore::memory());
+        assert_eq!(lefa.token_place(), "memory only, until Litor quits");
+        let file = Lefa::with_store("http://x", TokenStore::file(std::env::temp_dir().join("litor-unused-tokens.json")));
+        assert!(file.token_place().starts_with("a private file in Litor's settings folder"), "{}", file.token_place());
+        if cfg!(target_os = "linux") {
+            assert!(file.token_place().contains("no Secret Service"), "a fallback says why");
+        }
+        let keychain = keychain_name(&StoreKind::Keychain);
+        let expected = if cfg!(target_os = "macos") {
+            "the macOS Keychain"
+        } else if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "the system keyring (Secret Service)"
+        };
+        assert_eq!(keychain, expected);
+        for english in [
+            "the macOS Keychain",
+            "Windows Credential Manager",
+            "the system keyring (Secret Service)",
+            "a private file in Litor's settings folder, as no Secret Service keyring answered",
+            "a private file in Litor's settings folder",
+            "memory only, until Litor quits",
+        ] {
+            assert!(crate::i18n::has(crate::i18n::Lang::Ko, english), "no Korean for {english:?}");
+        }
     }
 
     #[test]

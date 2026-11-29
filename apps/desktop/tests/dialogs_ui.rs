@@ -341,3 +341,26 @@ fn escape_cancels_rather_than_answers() {
     harness.run();
     assert_eq!(*harness.state(), Some(SaveChoice::Cancel));
 }
+
+#[test]
+fn a_damaged_project_offers_its_copies_newest_first() {
+    use dialogs::{RescueChoice, RescueView};
+    let mut harness = harness(None, |ui, state: &mut Option<RescueChoice>| {
+        let copies = [
+            ("Open the autosave".to_owned(), "saved 5 min ago".to_owned()),
+            ("Open the backup".to_owned(), "saved 2h ago".to_owned()),
+        ];
+        let view = RescueView { name: "Gao Icarus.litor", reason: "It did not read as a project: cut short", copies: &copies };
+        if let Some(choice) = dialogs::rescue_open(ui.ctx(), &view) {
+            *state = Some(choice);
+        }
+    });
+    assert!(has(&harness, "Gao Icarus.litor could not be opened"));
+    assert!(has(&harness, "Open the backup · saved 2h ago"));
+    harness.get_by_label("Open the backup").click();
+    harness.run();
+    assert_eq!(*harness.state(), Some(RescueChoice::Open(1)));
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(*harness.state(), Some(RescueChoice::Cancel));
+}

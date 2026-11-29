@@ -15,7 +15,10 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 /// Version 13 stores the document's link to its project on LEFA: which
 /// server and project, and the revision and content last synced. Absent when
 /// the document is not linked, so an unlinked project writes what 12 wrote
-/// (under the new number), and an older file loads unlinked.
+/// (under the new number), and an older file loads unlinked. The link's
+/// account (`user_id`, `user_handle`) came later inside the same record,
+/// optional and with no new number: a link without it loads as nobody's,
+/// and an older build reading one with it ignores the two fields.
 /// Version 12 stores the weights a builder set for part definitions, in grams
 /// by designation. Absent when there are none, so a model without any writes
 /// what 11 wrote, and an older file loads with every part at its catalog
@@ -1684,6 +1687,52 @@ mod tests {
         assert_eq!(back.next_instance_id(), next, "and so did the allocator");
     }
 
+    /// Ids at the top of the range: past 2^53, where a JSON number read as
+    /// a double stops being exact, and at `u64::MAX` itself.
+    const HIGH_IDS: [u64; 5] = [(1 << 53) + 1, (1 << 63) + 7, u64::MAX - 2, u64::MAX - 1, u64::MAX];
+
+    #[test]
+    fn ids_near_the_top_of_the_range_survive_a_round_trip() {
+        let mut m = Model::new();
+        for (x, id) in HIGH_IDS.into_iter().enumerate() {
+            m.insert(PartInstance::on_grid(
+                litor_model::PartInstanceId(id),
+                PartId(0),
+                4,
+                Pos::from_cells(x as i32 * 4, 0, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        let json = to_json(&m, "high", |_| "3001".into());
+        // Written as integers, digit for digit — not `1.8446744073709552e19`.
+        for id in HIGH_IDS {
+            assert!(json.contains(&format!("\"id\": {id}")), "{id} as written:\n{json}");
+        }
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        let mut back: Vec<u64> = loaded.model.iter().map(|i| i.id.0).collect();
+        back.sort_unstable();
+        assert_eq!(back, HIGH_IDS, "every id came back exact");
+        assert!(loaded.notes.is_empty(), "{:?}", loaded.notes);
+        // A second save writes the same file again.
+        let mut model = loaded.model;
+        assert_eq!(to_json(&model, "high", |_| "3001".into()), json);
+        // And a part added after it still gets an id of its own.
+        for _ in 0..3 {
+            let fresh = model.allocate_id();
+            assert!(model.get(fresh).is_none(), "{fresh:?} is already a part");
+            model.insert(PartInstance::on_grid(
+                fresh,
+                PartId(0),
+                4,
+                Pos::from_cells(0, 3, 0),
+                Orientation::IDENTITY,
+                litor_model::StepId::FIRST,
+            ));
+        }
+        assert_eq!(model.len(), HIGH_IDS.len() + 3);
+    }
+
     #[test]
     fn a_deleted_id_is_not_reissued_after_a_reload() {
         // The reason `next_part_id` is in the file at all: the counter only
@@ -1877,6 +1926,24 @@ mod tests {
         assert_eq!(back.lefa, Some(link.clone()));
         // And it writes the same bytes again.
         assert_eq!(linked(&back.model, back.lefa.as_ref()), json);
+    }
+
+    #[test]
+    fn a_link_records_its_account_and_one_from_before_loads_without() {
+        // Version 13 as first written: a link with no account in it.
+        let old = LefaLink { base_revision: Some(3), ..LefaLink::new("http://localhost:3000", "p") };
+        let json = linked(&model(), Some(&old));
+        assert!(!json.contains("user_id"), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa.as_ref().and_then(|l| l.user_id.clone()), None);
+        // Linked now: the account goes with it, in the same version — an
+        // older Litor reading it ignores the two fields, and loses nothing
+        // it knew how to use.
+        let now = old.owned_by("u-17", "mira");
+        let json = linked(&model(), Some(&now));
+        assert!(json.contains("\"schema_version\": 13") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa, Some(now));
     }
 
     #[test]

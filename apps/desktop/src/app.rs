@@ -53,6 +53,7 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod open_flow;
 mod file_notes;
 mod reasons;
 pub mod lefa;
@@ -474,6 +475,9 @@ pub struct LitorApp {
     /// An import being previewed, its dialogs, and the open project's
     /// import record. See `import_flow.rs`.
     import_flow: import_flow::ImportFlow,
+    /// A project that would not open and the copies on offer. See
+    /// `open_flow.rs`.
+    open_flow: open_flow::OpenFlow,
     /// What the open project's file held that the model could not, carried
     /// to every save, and what was off about it. See `file_notes.rs`.
     opened: file_notes::Opened,
@@ -781,6 +785,7 @@ impl LitorApp {
             rig_edits: litor_build::rig::RigEdits::default(),
             missing_parts: Vec::new(),
             import_flow: import_flow::ImportFlow::default(),
+            open_flow: open_flow::OpenFlow::default(),
             opened: file_notes::Opened::default(),
             posed: std::collections::HashMap::new(),
             document: None,
@@ -3800,8 +3805,9 @@ impl LitorApp {
         let json = self.document_json_named(&name);
         // Never `fs::write` over somebody's project: it truncates first, and a
         // crash inside that window takes the model with it. See
-        // [`crate::storage::write_atomic`].
-        self.status = match crate::storage::write_atomic(path, json.as_bytes()) {
+        // [`crate::storage::write_atomic`]; and keep the version it replaces,
+        // [`crate::storage::save_document`].
+        self.status = match crate::storage::save_document(path, json.as_bytes()) {
             Ok(()) => {
                 self.document = Some(path.to_path_buf());
                 self.saved_revision = self.workspace.revision() + self.side_revision;
@@ -3845,17 +3851,26 @@ impl LitorApp {
 
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
+            // Not text at all: as damaged as a file gets, and worth the
+            // same offer of a copy.
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                self.open_failed(path, reasons::io(&e));
+                return;
+            }
             Err(e) => {
                 self.status = tf("Open failed — {e}", &[("e", &reasons::io(&e))]);
                 return;
             }
         };
-        self.load_json(&text, Some(path.to_path_buf()));
+        if let Err(e) = self.load_json(&text, Some(path.to_path_buf())) {
+            self.open_failed(path, reasons::load(&e));
+        }
     }
 
     /// Open a project from its JSON, however it was obtained — a file, or the
-    /// recovery snapshot.
-    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) {
+    /// recovery snapshot. On `Err` the status line has said why and nothing
+    /// open has changed.
+    fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) -> Result<(), project::LoadError> {
         match project::from_json_full(
             text,
             |d| self.catalog.find(d),
@@ -3929,8 +3944,12 @@ impl LitorApp {
                 };
                 let opened = self.document.clone();
                 self.loaded(opened.as_deref(), crate::storage::Touch::Opened);
+                Ok(())
             }
-            Err(e) => self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]),
+            Err(e) => {
+                self.status = tf("Open failed — {e}", &[("e", &reasons::load(&e))]);
+                Err(e)
+            }
         }
     }
 }
@@ -4133,6 +4152,7 @@ impl LitorApp {
         }
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
+        self.open_dialogs(ui.ctx());
         self.export_dialog(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.
@@ -4749,6 +4769,7 @@ mod tests {
         ("app/onboarding.rs", include_str!("app/onboarding.rs")),
         ("ui/onboarding.rs", include_str!("ui/onboarding.rs")),
         ("app/import_flow.rs", include_str!("app/import_flow.rs")),
+        ("app/open_flow.rs", include_str!("app/open_flow.rs")),
         ("ui/dialogs.rs", include_str!("ui/dialogs.rs")),
         ("ui/history.rs", include_str!("ui/history.rs")),
         ("ui/export.rs", include_str!("ui/export.rs")),

@@ -344,3 +344,13 @@
 "Diagnostics report copied." = "진단 보고서를 복사했어요."
 "Diagnostics report saved to {path}" = "진단 보고서를 {path}에 저장했어요"
 "Diagnostics report not saved — {e}" = "진단 보고서를 저장하지 못했어요 — {e}"
+
+# --- a project that will not open (ui/dialogs.rs, app/open_flow.rs) ---------
+"{name} could not be opened" = "{name} 파일을 열지 못했어요"
+"It did not read as a project: {e}" = "프로젝트로 읽히지 않았어요: {e}"
+"Open the backup" = "백업 열기"
+"Open the autosave" = "자동 저장본 열기"
+"saved {when}" = "{when} 저장됨"
+"The copy opens unsaved. The damaged file stays as it is until you save." = "사본은 저장하지 않은 상태로 열려요. 저장하기 전까지 손상된 파일은 그대로예요."
+"Opened the backup from {when} — not saved yet." = "{when}의 백업을 열었어요 — 아직 저장하지 않았어요."
+"Opened the autosave from {when} — not saved yet." = "{when}의 자동 저장본을 열었어요 — 아직 저장하지 않았어요."

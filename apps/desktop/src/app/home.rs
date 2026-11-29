@@ -353,8 +353,7 @@ impl LitorApp {
             self.status = t("The autosave could not be read.").into();
             return;
         };
-        self.load_json(&json, found.document.as_ref().map(PathBuf::from));
-        if self.home_open {
+        if self.load_json(&json, found.document.as_ref().map(PathBuf::from)).is_err() {
             // `load_json` said why in the status line; the offer stays.
             return;
         }

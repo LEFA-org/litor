@@ -1067,6 +1067,73 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
     choice
 }
 
+/// A project that would not open, and the copies it can be had from.
+pub struct RescueView<'a> {
+    /// `Gao Icarus.litor`
+    pub name: &'a str,
+    /// Why it would not open, in a builder's words.
+    pub reason: &'a str,
+    /// One button per copy, newest first: "Open the backup", and when it was
+    /// written, "saved 2h ago".
+    pub copies: &'a [(String, String)],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RescueChoice {
+    /// The copy at this index in [`RescueView::copies`].
+    Open(usize),
+    Cancel,
+}
+
+/// A project file that is damaged: open a copy instead, or leave it. Nothing
+/// is written until the builder saves, and then the damaged file is the one
+/// replaced — never the backup.
+pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueChoice> {
+    let mut choice = None;
+    let title = tf("{name} could not be opened", &[("name", &view.name)]);
+    let shown = modal(
+        ctx,
+        Frame {
+            id: "litor.rescue",
+            width: 420.0,
+            icon: Some((lucide::TRIANGLE_ALERT, Tint::Warn)),
+            title: &title,
+            under: Some(view.reason),
+            note: None,
+            close: false,
+        },
+        |ui| {
+            section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::SM;
+                for (label, when) in view.copies {
+                    small_note(ui, lucide::FILE, theme::INK_MUTED, &format!("{label} · {when}"));
+                }
+                small_note(
+                    ui,
+                    lucide::INFO,
+                    theme::INK_MUTED,
+                    t("The copy opens unsaved. The damaged file stays as it is until you save."),
+                );
+            });
+        },
+        |ui| {
+            for (index, (label, _)) in view.copies.iter().enumerate() {
+                let pressed = if index == 0 { primary(ui, label) } else { secondary(ui, label) };
+                if pressed.clicked() {
+                    choice = Some(RescueChoice::Open(index));
+                }
+            }
+            if ghost(ui, t("Cancel")).clicked() {
+                choice = Some(RescueChoice::Cancel);
+            }
+        },
+    );
+    if shown.dismissed && choice.is_none() {
+        choice = Some(RescueChoice::Cancel);
+    }
+    choice
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -773,7 +773,7 @@ fn a_blocking_issue_disables_export_and_points_to_steps() {
 #[test]
 fn done_and_failed_say_what_happened() {
     let mut done = harness(egui::vec2(800.0, 500.0), None, |ui, out: &mut Option<print::DoneAction>| {
-        if let Some(a) = print::export_done(ui.ctx(), "Gao Icarus - Full build.pdf", "64 pages · 47.6 MB · ~/Documents") {
+        if let Some(a) = print::export_done(ui.ctx(), "Gao Icarus - Full build.pdf", "64 pages · 47.6 MB · ~/Documents", true) {
             *out = Some(a);
         }
     });

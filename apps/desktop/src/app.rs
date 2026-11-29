@@ -619,6 +619,9 @@ pub struct LitorApp {
     /// The LEFA account, the calls running in the background, and the
     /// queue every LEFA button goes through. See `app/lefa/mod.rs`.
     lefa: lefa::Lefa,
+    /// LEFA's comments on the open project, the Feedback drawer and the
+    /// exports to LEFA. See `app/lefa/feedback.rs`.
+    lefa_feedback: lefa::feedback::Feedback,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -839,6 +842,7 @@ impl LitorApp {
             manual: instructions::ManualView::default(),
             lefa_link: None,
             lefa,
+            lefa_feedback: lefa::feedback::Feedback::new(),
         };
         app
     }
@@ -2135,6 +2139,7 @@ impl LitorApp {
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
         self.connector_overlay(ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
+        self.feedback_overlay(ui, frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
         // The box being dragged around parts. Painted over the viewport
         // rather than pushed through the renderer: it is a screen rectangle,
@@ -2502,12 +2507,15 @@ impl LitorApp {
         // POSE clicks too: picking a brick there picks its joint, and the
         // rig panel's "hold this part" and "mark" act on the selection. A
         // reference image being measured takes the click first.
-        if matches!(self.tab, Tab::Build | Tab::Pose)
+        if (matches!(self.tab, Tab::Build | Tab::Pose) || self.feedback_picking())
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
         {
             let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
-            if !connector_click && !self.reference_click(&ray) {
+            // Picking the part a LEFA comment should follow takes the click
+            // first, in any workspace.
+            if self.feedback_pick_click(&ray) {
+            } else if !connector_click && !self.reference_click(&ray) {
                 self.act_at(pos, rect, aspect, mode);
             }
         }
@@ -4006,6 +4014,9 @@ impl LitorApp {
         if action.pick_folder {
             self.pick_photo_folder();
         }
+        if action.add_to_lefa {
+            self.lefa.request(lefa::LefaAction::ExportPhotos);
+        }
         if let Some((from, to)) = action.reorder {
             self.move_shot(from, to);
         }
@@ -4243,7 +4254,17 @@ impl LitorApp {
         // INSTRUCTIONS' documents page is the whole centre: no docks, no
         // bottom panel, until a document is open.
         let docked = !(self.tab == Tab::Instructions && !self.manual_is_open());
-        if !playing && docked && self.settings.viewport.show_context && (self.tab != Tab::Instructions || self.manual_wants_left()) {
+        // The Feedback drawer takes the left dock's place in every
+        // workspace, and switches none of them. See `app/lefa/feedback.rs`.
+        if !playing && self.lefa_feedback.open {
+            let shown = egui::Panel::left("litor.feedback")
+                .resizable(true)
+                .size_range(320.0..=480.0)
+                .default_size(392.0)
+                .frame(theme::bare_frame(theme::PANEL))
+                .show(ui, |ui| ui::dock_body(ui, |ui| self.feedback_drawer(ui)));
+            self.onboarding.anchors.left_dock = Some(shown.response.rect);
+        } else if !playing && docked && self.settings.viewport.show_context && (self.tab != Tab::Instructions || self.manual_wants_left()) {
             let shown = egui::Panel::left("litor.left")
                 .resizable(true)
                 // **Clamped, not merely defaulted.** A resizable panel takes
@@ -4680,6 +4701,9 @@ mod tests {
         ("app/lefa/remote.rs", include_str!("app/lefa/remote.rs")),
         ("app/lefa/indicator.rs", include_str!("app/lefa/indicator.rs")),
         ("ui/lefa.rs", include_str!("ui/lefa.rs")),
+        ("app/lefa/feedback.rs", include_str!("app/lefa/feedback.rs")),
+        ("app/lefa/feedback/exports.rs", include_str!("app/lefa/feedback/exports.rs")),
+        ("ui/lefa_feedback.rs", include_str!("ui/lefa_feedback.rs")),
         ("ui/mod.rs", include_str!("ui/mod.rs")),
         ("ui/build.rs", include_str!("ui/build.rs")),
         ("ui/parts.rs", include_str!("ui/parts.rs")),

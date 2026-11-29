@@ -835,11 +835,13 @@ pub enum DoneAction {
     ShowInFinder,
     Open,
     Close,
+    /// Add the PDF to the LEFA project (`app/lefa/feedback`).
+    AddToLefa,
 }
 
 /// The export is written: its name, its size and where, Show in Finder and
 /// Open.
-pub fn export_done(ctx: &egui::Context, file: &str, line: &str) -> Option<DoneAction> {
+pub fn export_done(ctx: &egui::Context, file: &str, line: &str, offer_lefa: bool) -> Option<DoneAction> {
     let mut action = None;
     let shown = dialogs::modal(
         ctx,
@@ -859,6 +861,9 @@ pub fn export_done(ctx: &egui::Context, file: &str, line: &str) -> Option<DoneAc
             }
             if ui.add(ultima_egui::Button::new(t("Show in Finder")).ghost()).clicked() {
                 action = Some(DoneAction::ShowInFinder);
+            }
+            if offer_lefa && ui.add(ultima_egui::Button::new(t("Add to LEFA…")).ghost().leading_icon(lucide::CLOUD_UPLOAD)).clicked() {
+                action = Some(DoneAction::AddToLefa);
             }
         },
     );

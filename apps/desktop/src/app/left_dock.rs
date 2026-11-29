@@ -463,6 +463,14 @@ impl LitorApp {
             manage.from_file = true;
             ui.close();
         }
+        ultima_egui::menu_separator(ui);
+        if item(ui, t("Get parts on LEFA…"))
+            .tip(t("The model's parts as a list on LEFA: check what you own, get a quote and order"))
+            .clicked()
+        {
+            self.lefa.request(super::lefa::LefaAction::GetParts);
+            ui.close();
+        }
     }
 
     // -- colour --------------------------------------------------------------

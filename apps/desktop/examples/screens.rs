@@ -321,7 +321,97 @@ const SCENARIOS: &[Scenario] = &[
             app.headless_share_menu();
         },
     },
+    // LEFA feedback and the exports, from canned answers.
+    Scenario {
+        file: "feedback-drawer.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_feedback();
+        },
+    },
+    Scenario {
+        file: "feedback-pose.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_command(Command::AutoRig);
+            app.headless_command(Command::Mode(Tab::Pose));
+            app.headless_feedback();
+        },
+    },
+    Scenario {
+        file: "feedback-detail.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_feedback();
+            app.headless_feedback_select(12);
+            app.headless_build_docks(LeftTab::Parts, DockTab::Selection);
+            app.headless_feedback_show();
+        },
+    },
+    Scenario {
+        file: "needs-review.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_feedback();
+            app.headless_feedback_select(9);
+        },
+    },
+    Scenario {
+        file: "feedback-toast.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_feedback();
+            app.headless_feedback_toast();
+        },
+    },
+    Scenario {
+        file: "feedback-not-linked.png",
+        setup: |app| {
+            sample(app);
+            signed_in(app);
+            app.headless_feedback_open();
+        },
+    },
+    Scenario {
+        file: "export-photos.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_lefa_published("gao");
+            app.headless_export_photos(&["Hero", "Front", "Wing detail", "Dark showcase", "Desk", "Lineup"], 3);
+        },
+    },
+    Scenario {
+        file: "export-manual.png",
+        setup: |app| {
+            objects(app);
+            signed_in(app);
+            app.headless_lefa_link("gao", 5);
+            app.headless_manual_bar(BarAction::Mode(Mode::Preview));
+            app.headless_manual_pick(OBJECTS_PAGE, None);
+            let pdf = out_dir().join("exports").join("Gao Icarus - Full build.pdf");
+            app.headless_manual_export(&pdf, ExportFormat::Pdf, Quality::Print, None);
+            if let Err(e) = app.headless_manual_export_run() {
+                eprintln!("PDF export failed: {e}");
+            }
+            app.headless_export_manual();
+        },
+    },
+    Scenario {
+        file: "get-parts.png",
+        setup: |app| {
+            linked_sample(app);
+            app.headless_select_part(SELECTED_PART);
+            app.headless_get_parts();
+        },
+    },
 ];
+
+/// The sample, signed in and linked to the Gao Icarus project.
+fn linked_sample(app: &mut LitorApp) {
+    sample(app);
+    signed_in(app);
+    app.headless_lefa_link("gao", 5);
+}
 
 /// Signed out of LEFA, whatever this machine's keychain holds.
 fn signed_out(app: &mut LitorApp) {

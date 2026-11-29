@@ -97,6 +97,8 @@ impl View {
                 for inst in full.parts_through(index) {
                     subset.insert(inst.clone());
                 }
+                // The parts weigh what they weigh in the whole model.
+                subset.set_weight_overrides(full.weight_overrides().clone());
                 subset
             }
             None => full.clone(),

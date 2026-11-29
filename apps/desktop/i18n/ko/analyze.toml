@@ -78,6 +78,8 @@
 "{n} parts weighed by estimate from size" = "크기로 무게를 추정한 부품 {n}개"
 "{n} parts with no weight data ({kinds} kinds) · left out" = "무게 데이터가 없는 부품 {n}개 ({kinds}종) · 제외"
 "{n} parts with no weight data · left out" = "무게 데이터가 없는 부품 {n}개 · 제외"
+"{n} part weight set by you" = "직접 설정한 부품 무게 {n}개"
+"{n} part weights set by you" = "직접 설정한 부품 무게 {n}개"
 "Too much of the weight is unknown to place the centre of mass honestly." = "모르는 무게가 너무 많아서 무게중심을 제대로 정할 수 없어요."
 "Needs at least {need}% of parts weighed · now {now}%" = "부품의 {need}% 이상에 무게가 있어야 해요 · 지금 {now}%"
 "Nothing built yet. Add parts in Build and every result here fills in." = "아직 만든 것이 없어요. 빌드에서 부품을 추가하면 여기 결과가 모두 채워져요."

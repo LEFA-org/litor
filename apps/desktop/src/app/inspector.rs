@@ -572,6 +572,15 @@ impl LitorApp {
             if let Some(by) = grow {
                 self.grow_selection(by);
             }
+            // What one of it weighs: one part number, so one figure to type.
+            ui.add_space(theme::space::SM);
+            let row = self.weight_row(part);
+            if let Some(action) = dock::weight_row(ui, &mut self.inspector.state.weight, part, &row) {
+                self.weight_action(part, action);
+            }
+        } else {
+            // Mixed parts have no one weight to type; Details has the total.
+            self.inspector.state.weight.cancel();
         }
         if n > 1 {
             dock::group_label(ui, t("Together"));
@@ -864,7 +873,6 @@ impl LitorApp {
                 super::kv(ui, t("Rotation"), t("free"));
             }
         }
-        super::kv(ui, t("Weight"), &format!("{:.2} g · {}", def.weight_g, t(def.weight_grade.label())));
         super::kv_explained(ui, t("Top studs"), &def.top_stud_count().to_string(), t("Studs on top, for other parts to press onto"));
         super::kv(ui, t("Category"), self.catalog.category_of(inst.part));
         if self.catalog.has_availability() {
@@ -882,7 +890,8 @@ impl LitorApp {
 
     fn many_details(&self, ui: &mut egui::Ui, insts: &[PartInstance]) {
         let model = self.workspace.model();
-        let weight: f32 = insts.iter().map(|i| self.catalog.part(i.part).weight_g).sum();
+        let weight: f32 =
+            insts.iter().map(|i| litor_build::analyze::effective_weight_g(model, &self.catalog, i.part)).sum();
         super::kv(ui, t("Weight"), &super::format_weight(weight));
         let bounds = insts
             .iter()
@@ -907,6 +916,41 @@ impl LitorApp {
         if let (Some(a), Some(b)) = (steps.iter().min(), steps.iter().max()) {
             let value = if a == b { format!("{}", a + 1) } else { tf("{a} to {b}", &[("a", &(a + 1)), ("b", &(b + 1))]) };
             super::kv(ui, t("Steps"), &value);
+        }
+    }
+
+    /// One part definition's weight, as the Weight row shows it.
+    fn weight_row(&self, part: litor_model::PartId) -> dock::WeightRow {
+        let def = self.catalog.part(part);
+        let set = self.workspace.model().weight_override(part);
+        dock::WeightRow {
+            grams: set.unwrap_or(def.weight_g),
+            catalog_g: def.weight_g,
+            grade: t(def.weight_grade.label()).to_owned(),
+            set: set.is_some(),
+            unit: self.settings.analyze.weight,
+        }
+    }
+
+    /// Set a part definition's weight, or put the catalog's back. One undo.
+    pub(super) fn weight_action(&mut self, part: litor_model::PartId, action: dock::WeightAction) {
+        let grams = match action {
+            dock::WeightAction::Set(g) => Some(g),
+            dock::WeightAction::Reset => None,
+        };
+        let designation = self.catalog.designation(part).to_owned();
+        match self.workspace.set_part_weight(part, grams) {
+            Ok(true) => {
+                self.status = match grams {
+                    Some(g) => tf(
+                        "{part} now weighs {weight} in this model.",
+                        &[("part", &designation), ("weight", &dock::weight_text(g, self.settings.analyze.weight))],
+                    ),
+                    None => tf("{part} weighs what the catalog says again.", &[("part", &designation)]),
+                };
+            }
+            Ok(false) => {}
+            Err(_) => self.status = dock::WeightProblem::NotPositive.note().to_owned(),
         }
     }
 

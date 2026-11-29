@@ -61,6 +61,15 @@ impl LitorApp {
         self.shell.show(self.tab, which);
     }
 
+    /// Set what the selected part weighs, as typing it into the inspector's
+    /// Weight row and pressing Enter does.
+    pub fn headless_set_selected_weight(&mut self, grams: f32) {
+        let part = self.selection.primary().and_then(|id| self.workspace.model().get(id)).map(|i| i.part);
+        if let Some(part) = part {
+            self.weight_action(part, crate::ui::inspector::WeightAction::Set(grams));
+        }
+    }
+
     /// Put BUILD's left and right docks on these tabs.
     pub fn headless_build_docks(&mut self, left: LeftTab, right: DockTab) {
         self.build_draft.left_tab = left;

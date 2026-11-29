@@ -54,13 +54,17 @@ pub struct Weights {
     /// Parts the file names and the library here does not have, left out of
     /// the model altogether.
     pub absent: usize,
+    /// Weighed at a figure the builder set, whatever the catalog says.
+    pub set: usize,
+    /// How many different parts those are: how many weights were set.
+    pub set_kinds: usize,
 }
 
 impl Weights {
     /// The share of parts with a weight, of every part the file names.
     pub fn known_share(&self) -> f32 {
         let all = self.parts + self.absent;
-        if all == 0 { 1.0 } else { (self.measured + self.estimated) as f32 / all as f32 }
+        if all == 0 { 1.0 } else { (self.measured + self.estimated + self.set) as f32 / all as f32 }
     }
 
     /// Left out of weight and centre of mass, for whichever reason.
@@ -83,6 +87,9 @@ impl Weights {
     /// The Based on lines for a result that rests on the weights.
     pub fn basis(&self) -> Vec<Basis> {
         let mut out = Vec::new();
+        if let Some(line) = self.set_line() {
+            out.push(Basis::new(BasisKind::Measured, line));
+        }
         if self.measured > 0 {
             out.push(Basis::new(
                 BasisKind::Measured,
@@ -99,6 +106,12 @@ impl Weights {
             out.push(Basis::new(BasisKind::Missing, self.missing_line()));
         }
         out
+    }
+
+    /// "3 part weights set by you", when the builder set any.
+    pub fn set_line(&self) -> Option<String> {
+        (self.set_kinds > 0)
+            .then(|| plural(self.set_kinds, "{n} part weight set by you", "{n} part weights set by you"))
     }
 
     fn missing_line(&self) -> String {
@@ -272,10 +285,15 @@ impl LitorApp {
         }
         let mut weights = Weights { absent: self.missing_parts.len(), ..Weights::default() };
         let mut kinds = HashSet::new();
-        for inst in self.workspace.model().iter() {
+        let mut set_kinds = HashSet::new();
+        let model = self.workspace.model();
+        for inst in model.iter() {
             weights.parts += 1;
             let def = self.catalog.part(inst.part);
-            if def.weight_g <= 0.0 {
+            if model.weight_override(inst.part).is_some() {
+                weights.set += 1;
+                set_kinds.insert(inst.part);
+            } else if def.weight_g <= 0.0 {
                 weights.missing += 1;
                 kinds.insert(def.designation.clone());
             } else if def.weight_grade == DataGrade::Curated {
@@ -288,6 +306,7 @@ impl LitorApp {
             kinds.insert(missing.designation.clone());
         }
         weights.missing_kinds = kinds.len();
+        weights.set_kinds = set_kinds.len();
         self.analyze.weights = Some((key, weights));
         weights
     }
@@ -367,6 +386,8 @@ impl LitorApp {
         }
 
         let rows = self.analyze_rows();
+        // Said once, quietly, under the results it changes.
+        let set = self.analyze_weights().set_line();
         let footer = 76.0;
         let height = (ui.available_height() - footer).max(0.0);
         let mut picked = None;
@@ -378,7 +399,15 @@ impl LitorApp {
             .show(ui, |ui| {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin { left: theme::space::MD as i8, right: theme::space::MD as i8, top: 0, bottom: pad })
-                    .show(ui, |ui| picked = view::navigator(ui, &rows, self.analyze.selected));
+                    .show(ui, |ui| {
+                        picked = view::navigator(ui, &rows, self.analyze.selected);
+                        if let Some(line) = &set {
+                            ui.add_space(theme::space::MD);
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, 0))
+                                .show(ui, |ui| view::quiet(ui, line));
+                        }
+                    });
             });
         if let Some(kind) = picked {
             self.analyze.selected = kind;
@@ -537,8 +566,9 @@ impl LitorApp {
                     ),
                 ),
             ],
-            // Neither typing weights in nor estimating a missing part from
-            // its size exists yet, so neither is offered.
+            // A weight is typed in BUILD's inspector, one part at a time, and
+            // estimating a missing part from its size does not exist yet, so
+            // neither is offered here.
             offers: Vec::new(),
         };
         let reports = match self.reports_now() {
@@ -1189,11 +1219,24 @@ mod tests {
 
     #[test]
     fn missing_weights_are_amber_and_say_they_are_left_out() {
-        let w = Weights { parts: 50, measured: 10, estimated: 30, missing: 10, missing_kinds: 3, absent: 2 };
+        let w = Weights { parts: 50, measured: 10, estimated: 30, missing: 10, missing_kinds: 3, absent: 2, ..Weights::default() };
         let basis = w.basis();
         assert_eq!(basis.len(), 3);
         assert_eq!(basis[2].kind, BasisKind::Missing);
         assert_eq!(basis[2].text, "12 parts with no weight data (3 kinds) · left out");
+    }
+
+    #[test]
+    fn weights_the_builder_set_count_as_known_and_say_so_once() {
+        let w = Weights { parts: 10, estimated: 4, missing: 2, set: 4, set_kinds: 1, ..Weights::default() };
+        assert!((w.known_share() - 0.8).abs() < 1e-6, "a set weight is a known one: {}", w.known_share());
+        assert_eq!(w.set_line().as_deref(), Some("1 part weight set by you"));
+        let basis = w.basis();
+        assert_eq!(basis[0].kind, BasisKind::Measured);
+        assert_eq!(basis[0].text, "1 part weight set by you");
+        let w = Weights { set_kinds: 3, set: 7, parts: 7, ..Weights::default() };
+        assert_eq!(w.set_line().as_deref(), Some("3 part weights set by you"));
+        assert_eq!(Weights::default().set_line(), None, "nothing said when nothing was set");
     }
 
     #[test]

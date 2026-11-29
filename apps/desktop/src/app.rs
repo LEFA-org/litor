@@ -611,6 +611,10 @@ pub struct LitorApp {
     /// INSTRUCTIONS' own state: which document, which mode, the selection on
     /// the page, the pictures. See `app/instructions.rs`.
     manual: instructions::ManualView,
+    /// The open document's link to its project on LEFA, saved with it
+    /// (version 13). Read on open, written on every save, cleared by New.
+    /// Not part of undo: it records what the server knows, not an edit.
+    lefa_link: Option<litor_build::project::LefaLink>,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -828,6 +832,7 @@ impl LitorApp {
             focus_parts_search: false,
             manuals: Vec::new(),
             manual: instructions::ManualView::default(),
+            lefa_link: None,
         };
         app
     }
@@ -866,6 +871,7 @@ impl LitorApp {
         self.selection.clear();
         self.hover = None;
         self.uploaded = None;
+        self.lefa_link = None;
         // Open on the finished model, as the import path does — a sample that
         // greets you with step 1 of 19 looks like it failed to load.
         self.current_step = self.workspace.model().last_step();
@@ -1146,7 +1152,7 @@ impl LitorApp {
     /// The same, under a name. Save, autosave and checkpoints all write this
     /// one thing, so none of them can leave a part of the document out.
     fn document_json_named(&self, name: &str) -> String {
-        project::to_json_document(
+        project::to_json_linked(
             self.workspace.model(),
             name,
             |p| self.catalog.designation(p).to_string(),
@@ -1173,6 +1179,7 @@ impl LitorApp {
             }),
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
             &self.manuals,
+            self.lefa_link.as_ref(),
         )
     }
 
@@ -1281,6 +1288,7 @@ impl LitorApp {
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.manuals.clear();
         self.manual = instructions::ManualView::default();
+        self.lefa_link = None;
         self.active_submodel = None;
         self.document = None;
         self.missing_parts.clear();
@@ -3839,8 +3847,9 @@ impl LitorApp {
             |p| self.catalog.size(p).extent(),
         ) {
             Ok(loaded) => {
-                let project::Loaded { model, name, poses, edits, scene, shots, instructions } = loaded;
+                let project::Loaded { model, name, poses, edits, scene, shots, instructions, lefa } = loaded;
                 self.manuals = instructions;
+                self.lefa_link = lefa;
                 self.manual = instructions::ManualView::default();
                 self.workspace.load_model(&self.catalog, model);
                 self.undo_log.clear(&self.workspace);

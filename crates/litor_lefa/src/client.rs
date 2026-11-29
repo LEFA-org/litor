@@ -1,0 +1,577 @@
+//! One method per route of LEFA's Litor API v1.
+//!
+//! Every method blocks until the server answers; run them through
+//! [`crate::Jobs`] from UI code.
+
+use std::io::Read;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+
+use crate::error::{Route, from_status, from_transport};
+use crate::jobs::Progress;
+use crate::multipart::Multipart;
+use crate::types::*;
+use crate::util::encode;
+use crate::LefaError;
+
+/// Where every route lives, under the server's base URL.
+pub const API_PREFIX: &str = "/api/litor/v1";
+
+/// The most a response may hold: the largest upload the API takes (64 MB) is
+/// also the largest source file it hands back, with room to spare.
+const MAX_ANSWER: u64 = 96 * 1024 * 1024;
+
+/// Talks to one LEFA, as one account (or none, for the sign-in exchange).
+///
+/// Cheap to clone: clones share one connection pool. Its `Debug` leaves the
+/// token out.
+#[derive(Clone)]
+pub struct Client {
+    base_url: String,
+    token: Option<String>,
+    agent: ureq::Agent,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// What a request is sent with.
+enum Body<'a> {
+    Empty,
+    Json(Vec<u8>),
+    Form { content_type: String, bytes: Vec<u8>, progress: &'a Progress },
+}
+
+#[derive(Clone, Copy)]
+enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+/// A 2xx answer, read whole.
+struct Answer {
+    disposition: Option<String>,
+    bytes: Vec<u8>,
+}
+
+impl Client {
+    /// A client for the LEFA at `base_url` (`http://localhost:3000`; a
+    /// trailing slash is fine), signed in with `token` if there is one.
+    pub fn new(base_url: impl Into<String>, token: Option<String>) -> Self {
+        let config = ureq::Agent::config_builder()
+            // Statuses are read here, with the server's sentence; not turned
+            // into ureq's bare `StatusCode`.
+            .http_status_as_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .timeout_recv_body(Some(Duration::from_secs(300)))
+            .user_agent(format!("Litor/{}", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self {
+            base_url: base_url.into().trim().trim_end_matches('/').to_owned(),
+            token: token.filter(|t| !t.is_empty()),
+            agent: ureq::Agent::new_with_config(config),
+        }
+    }
+
+    /// The same server, another account.
+    pub fn with_token(&self, token: Option<String>) -> Self {
+        Self { token: token.filter(|t| !t.is_empty()), ..self.clone() }
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
+    /// A URL the server wrote, made whole: it writes pages and status URLs as
+    /// paths (`/projects/<id>`). One already absolute is returned as it is.
+    pub fn absolute(&self, url: &str) -> String {
+        if url.starts_with("http://") || url.starts_with("https://") {
+            url.to_owned()
+        } else if url.starts_with('/') {
+            format!("{}{url}", self.base_url)
+        } else {
+            format!("{}/{url}", self.base_url)
+        }
+    }
+
+    /// The browser page that asks to connect this device:
+    /// `<LEFA>/connect/litor?redirect_uri=…&state=…&device=…`. See
+    /// [`crate::SignIn`], which builds it with its own `redirect_uri`.
+    pub fn connect_url(&self, redirect_uri: &str, state: &str, device: &str) -> String {
+        format!(
+            "{}/connect/litor?redirect_uri={}&state={}&device={}",
+            self.base_url,
+            encode(redirect_uri),
+            encode(state),
+            encode(device)
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Account
+    // -----------------------------------------------------------------------
+
+    /// `GET /me`: whose token this is.
+    pub fn me(&self) -> Result<Me, LefaError> {
+        self.get_json("/me")
+    }
+
+    /// `DELETE /token`: revoke the token this client holds. "Disconnect
+    /// account"; forget it in the [`crate::TokenStore`] too.
+    pub fn revoke_token(&self) -> Result<(), LefaError> {
+        self.send(Method::Delete, "/token", Body::Empty, Route::Plain).map(drop)
+    }
+
+    /// `POST /connect/exchange`: trade the browser's one-time code for a
+    /// token. Sent without a Bearer, whatever this client holds. A wrong,
+    /// used or expired code is a [`LefaError::Server`] with status 400.
+    pub fn exchange(&self, code: &str) -> Result<String, LefaError> {
+        let body = serde_json::json!({ "code": code });
+        let answer = self.anonymous().send(Method::Post, "/connect/exchange", json(&body), Route::Plain)?;
+        field(&answer.bytes, "token")
+    }
+
+    // -----------------------------------------------------------------------
+    // Projects
+    // -----------------------------------------------------------------------
+
+    /// `GET /projects`: this account's projects, newest first.
+    pub fn projects(&self) -> Result<Vec<Project>, LefaError> {
+        let answer = self.send(Method::Get, "/projects", Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "projects")
+    }
+
+    /// `POST /projects`: a new private draft.
+    pub fn create_project(&self, title: &str) -> Result<Project, LefaError> {
+        let body = serde_json::json!({ "title": title });
+        let answer = self.send(Method::Post, "/projects", json(&body), Route::Plain)?;
+        field(&answer.bytes, "project")
+    }
+
+    /// `GET /projects/:id`.
+    pub fn project(&self, project: &str) -> Result<Project, LefaError> {
+        let answer = self.send(Method::Get, &format!("/projects/{}", encode(project)), Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "project")
+    }
+
+    /// `PATCH /projects/:id`: rename, publish, or both. A publish of a
+    /// revision that is not `ready` is [`LefaError::NotReady`].
+    pub fn update_project(&self, project: &str, patch: &ProjectPatch) -> Result<Project, LefaError> {
+        let route = if patch.publish.is_some() { Route::Publish } else { Route::Plain };
+        let path = format!("/projects/{}", encode(project));
+        let answer = self.send(Method::Patch, &path, json(patch), route)?;
+        field(&answer.bytes, "project")
+    }
+
+    /// Rename a project.
+    pub fn rename_project(&self, project: &str, title: &str) -> Result<Project, LefaError> {
+        self.update_project(project, &ProjectPatch { title: Some(title.to_owned()), publish: None })
+    }
+
+    /// Make `revision` the one others see, publicly or privately. The only
+    /// act that changes what others see.
+    pub fn publish(&self, project: &str, publish: Publish) -> Result<Project, LefaError> {
+        self.update_project(project, &ProjectPatch { title: None, publish: Some(publish) })
+    }
+
+    // -----------------------------------------------------------------------
+    // Revisions
+    // -----------------------------------------------------------------------
+
+    /// `GET /projects/:id/revisions`: newest first.
+    pub fn revisions(&self, project: &str) -> Result<Vec<Revision>, LefaError> {
+        let path = format!("/projects/{}/revisions", encode(project));
+        let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "revisions")
+    }
+
+    /// `GET /projects/:id/revisions?id=<id>`: one revision by **id**, for
+    /// polling a conversion.
+    pub fn revision(&self, project: &str, revision_id: &str) -> Result<Revision, LefaError> {
+        let path = format!("/projects/{}/revisions?id={}", encode(project), encode(revision_id));
+        let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
+        let value: serde_json::Value = parse(&answer.bytes)?;
+        // Today's server answers an unknown id with 200 and an `error`.
+        if let Some(message) = value.get("error").and_then(|e| e.as_str()) {
+            return Err(LefaError::NotFound { message: message.to_owned() });
+        }
+        let value = match value.get("revision") {
+            Some(inner) if inner.is_object() => inner.clone(),
+            _ => value,
+        };
+        serde_json::from_value(value).map_err(|e| LefaError::invalid(e.to_string()))
+    }
+
+    /// `POST /projects/:id/revisions`: upload a model as a new revision.
+    ///
+    /// `current: false` is Sync (others see no change); `true` makes it
+    /// current once converted. With `base`, a newer revision on the server
+    /// is [`LefaError::Conflict`] and nothing is stored, unless `force`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_revision(
+        &self,
+        project: &str,
+        file_bytes: &[u8],
+        file_name: &str,
+        label: Option<&str>,
+        current: bool,
+        base: Option<u32>,
+        force: bool,
+    ) -> Result<Uploaded, LefaError> {
+        let upload = RevisionUpload { file: file_bytes, file_name, label, current, base, force };
+        self.upload_revision_tracked(project, &upload, &Progress::new())
+    }
+
+    /// The same, counting bytes sent into `progress`, and stopping if it is
+    /// cancelled.
+    pub fn upload_revision_tracked(
+        &self,
+        project: &str,
+        upload: &RevisionUpload<'_>,
+        progress: &Progress,
+    ) -> Result<Uploaded, LefaError> {
+        let mut form = Multipart::new().file("file", upload.file_name, model_type(upload.file_name), upload.file);
+        if let Some(label) = upload.label {
+            form = form.text("label", label);
+        }
+        form = form.text("current", if upload.current { "true" } else { "false" });
+        if let Some(base) = upload.base {
+            form = form.text("base", &base.to_string());
+        }
+        if upload.force {
+            form = form.text("force", "true");
+        }
+        let path = format!("/projects/{}/revisions", encode(project));
+        let answer = self.send(Method::Post, &path, multipart(form, progress), Route::Upload)?;
+        parse(&answer.bytes)
+    }
+
+    /// `GET /projects/:id/revisions/:number/source`: the file as uploaded,
+    /// and its name. What "Download & open" reads; the converted package
+    /// cannot rebuild a Litor project.
+    pub fn download_source(&self, project: &str, number: u32) -> Result<(String, Vec<u8>), LefaError> {
+        let path = format!("/projects/{}/revisions/{number}/source", encode(project));
+        let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
+        let name = answer
+            .disposition
+            .as_deref()
+            .and_then(attachment_name)
+            .unwrap_or_else(|| format!("revision-{number}.litor"));
+        Ok((name, answer.bytes))
+    }
+
+    // -----------------------------------------------------------------------
+    // Feedback
+    // -----------------------------------------------------------------------
+
+    /// `GET /projects/:id/feedback[?revision=N]`: part-pinned comments,
+    /// newest revision first.
+    pub fn feedback(&self, project: &str, revision: Option<u32>) -> Result<Vec<Feedback>, LefaError> {
+        let mut path = format!("/projects/{}/feedback", encode(project));
+        if let Some(n) = revision {
+            path.push_str(&format!("?revision={n}"));
+        }
+        let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "feedback")
+    }
+
+    /// `POST /projects/:id/feedback/:commentId/replies`: reply as this
+    /// account.
+    pub fn reply(&self, project: &str, comment_id: &str, body: &str) -> Result<Reply, LefaError> {
+        let path = format!("/projects/{}/feedback/{}/replies", encode(project), encode(comment_id));
+        let answer = self.send(Method::Post, &path, json(&serde_json::json!({ "body": body })), Route::Plain)?;
+        field(&answer.bytes, "reply")
+    }
+
+    /// `PATCH /projects/:id/feedback/:commentId`: resolve, reopen or
+    /// re-attach a pin. Returns the row as [`Client::feedback`] lists it.
+    pub fn update_feedback(&self, project: &str, comment_id: &str, patch: &FeedbackPatch) -> Result<Feedback, LefaError> {
+        let path = format!("/projects/{}/feedback/{}", encode(project), encode(comment_id));
+        let answer = self.send(Method::Patch, &path, json(patch), Route::Plain)?;
+        let value: serde_json::Value = parse(&answer.bytes)?;
+        let value = match value.get("feedback") {
+            Some(inner) if inner.is_object() => inner.clone(),
+            _ => value,
+        };
+        serde_json::from_value(value).map_err(|e| LefaError::invalid(e.to_string()))
+    }
+
+    /// Resolve (`Resolved`) or reopen (`Open`) a pin.
+    pub fn set_feedback_status(&self, project: &str, comment_id: &str, status: FeedbackStatus) -> Result<Feedback, LefaError> {
+        self.update_feedback(project, comment_id, &FeedbackPatch { status: Some(status), part_id: None })
+    }
+
+    /// Re-attach a `needs_review` pin to `part` on the pin's revision.
+    pub fn reattach_feedback(&self, project: &str, comment_id: &str, part: u64) -> Result<Feedback, LefaError> {
+        self.update_feedback(project, comment_id, &FeedbackPatch { status: None, part_id: Some(part) })
+    }
+
+    // -----------------------------------------------------------------------
+    // Media, instructions, parts
+    // -----------------------------------------------------------------------
+
+    /// `POST /projects/:id/media`: 1 to 12 photos, to the gallery, as the
+    /// cover, or as a draft post.
+    pub fn upload_media(&self, project: &str, files: &[MediaFile], to: MediaTarget) -> Result<MediaUploaded, LefaError> {
+        self.upload_media_tracked(project, files, to, &Progress::new())
+    }
+
+    /// The same, counting bytes sent into `progress`.
+    pub fn upload_media_tracked(
+        &self,
+        project: &str,
+        files: &[MediaFile],
+        to: MediaTarget,
+        progress: &Progress,
+    ) -> Result<MediaUploaded, LefaError> {
+        let mut form = Multipart::new();
+        for f in files {
+            form = form.file("files", &f.file_name, f.content_type(), &f.bytes);
+        }
+        form = form.text("to", to.as_str());
+        let path = format!("/projects/{}/media", encode(project));
+        let answer = self.send(Method::Post, &path, multipart(form, progress), Route::Plain)?;
+        parse(&answer.bytes)
+    }
+
+    /// `PUT /projects/:id/instructions`: set the project's instructions PDF,
+    /// replacing any earlier one. `revision` is the one it was made from.
+    pub fn put_instructions(&self, project: &str, pdf: &[u8], revision: Option<u32>) -> Result<Instructions, LefaError> {
+        self.put_instructions_tracked(project, pdf, revision, &Progress::new())
+    }
+
+    /// The same, counting bytes sent into `progress`.
+    pub fn put_instructions_tracked(
+        &self,
+        project: &str,
+        pdf: &[u8],
+        revision: Option<u32>,
+        progress: &Progress,
+    ) -> Result<Instructions, LefaError> {
+        let mut form = Multipart::new().file("file", "instructions.pdf", "application/pdf", pdf);
+        if let Some(n) = revision {
+            form = form.text("revision", &n.to_string());
+        }
+        let path = format!("/projects/{}/instructions", encode(project));
+        let answer = self.send(Method::Put, &path, multipart(form, progress), Route::Plain)?;
+        field(&answer.bytes, "instructions")
+    }
+
+    /// `POST /projects/:id/wanted`: a Wanted list from the parts list. Open
+    /// the answer's `url` in the browser.
+    pub fn create_wanted(&self, project: &str, request: &WantedRequest) -> Result<Wanted, LefaError> {
+        let path = format!("/projects/{}/wanted", encode(project));
+        let answer = self.send(Method::Post, &path, json(request), Route::Plain)?;
+        field(&answer.bytes, "wanted")
+    }
+
+    // -----------------------------------------------------------------------
+    // The wire
+    // -----------------------------------------------------------------------
+
+    fn anonymous(&self) -> Self {
+        Self { token: None, ..self.clone() }
+    }
+
+    fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, LefaError> {
+        let answer = self.send(Method::Get, path, Body::Empty, Route::Plain)?;
+        parse(&answer.bytes)
+    }
+
+    fn send(&self, method: Method, path: &str, body: Body<'_>, route: Route) -> Result<Answer, LefaError> {
+        let url = format!("{}{API_PREFIX}{path}", self.base_url);
+        let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        macro_rules! authed {
+            ($rb:expr) => {{
+                let rb = $rb.header("Accept", "application/json");
+                match &bearer {
+                    Some(b) => rb.header("Authorization", b.as_str()),
+                    None => rb,
+                }
+            }};
+        }
+        let mut cancelled_by: Option<Progress> = None;
+        let result = match method {
+            Method::Get => authed!(self.agent.get(&url)).call(),
+            Method::Delete => authed!(self.agent.delete(&url)).call(),
+            Method::Post | Method::Put | Method::Patch => {
+                let rb = match method {
+                    Method::Post => self.agent.post(&url),
+                    Method::Put => self.agent.put(&url),
+                    _ => self.agent.patch(&url),
+                };
+                let rb = authed!(rb);
+                match body {
+                    Body::Empty => rb.send_empty(),
+                    Body::Json(bytes) => rb.header("Content-Type", "application/json").send(&bytes[..]),
+                    Body::Form { content_type, bytes, progress } => {
+                        if progress.is_cancelled() {
+                            return Err(LefaError::Cancelled);
+                        }
+                        let len = bytes.len() as u64;
+                        progress.start(len);
+                        cancelled_by = Some(progress.clone());
+                        let reader = Counting { bytes: std::io::Cursor::new(bytes), progress: progress.clone() };
+                        rb.header("Content-Type", content_type.as_str())
+                            .header("Content-Length", len.to_string())
+                            .send(ureq::SendBody::from_owned_reader(reader))
+                    }
+                }
+            }
+        };
+        let mut response = match result {
+            Ok(r) => r,
+            Err(_) if cancelled_by.as_ref().is_some_and(Progress::is_cancelled) => return Err(LefaError::Cancelled),
+            Err(e) => return Err(from_transport(e)),
+        };
+        let status = response.status().as_u16();
+        let disposition = response
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let bytes = if status == 204 {
+            Vec::new()
+        } else {
+            response.body_mut().with_config().limit(MAX_ANSWER).read_to_vec().map_err(from_transport)?
+        };
+        if !(200..300).contains(&status) {
+            return Err(from_status(status, &bytes, route));
+        }
+        Ok(Answer { disposition, bytes })
+    }
+}
+
+/// The request body as it is read off to the socket, counted.
+struct Counting {
+    bytes: std::io::Cursor<Vec<u8>>,
+    progress: Progress,
+}
+
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.progress.is_cancelled() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        let n = self.bytes.read(buf)?;
+        self.progress.add(n as u64);
+        Ok(n)
+    }
+}
+
+fn json<T: serde::Serialize + ?Sized>(value: &T) -> Body<'static> {
+    Body::Json(serde_json::to_vec(value).expect("a request serialises"))
+}
+
+fn multipart(form: Multipart, progress: &Progress) -> Body<'_> {
+    let (content_type, bytes) = form.finish();
+    Body::Form { content_type, bytes, progress }
+}
+
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, LefaError> {
+    serde_json::from_slice(bytes).map_err(|e| LefaError::invalid(e.to_string()))
+}
+
+/// The answer's `key`, read as a `T`.
+fn field<T: DeserializeOwned>(bytes: &[u8], key: &str) -> Result<T, LefaError> {
+    let mut value: serde_json::Value = parse(bytes)?;
+    let inner = value
+        .get_mut(key)
+        .map(serde_json::Value::take)
+        .ok_or_else(|| LefaError::invalid(format!("no `{key}` in the answer")))?;
+    serde_json::from_value(inner).map_err(|e| LefaError::invalid(format!("`{key}`: {e}")))
+}
+
+/// What a model file is sent as. The server goes by the extension; this is
+/// for anything in between.
+fn model_type(file_name: &str) -> &'static str {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.ends_with(".litor") {
+        "application/json"
+    } else if lower.ends_with(".io") {
+        "application/zip"
+    } else {
+        "text/plain"
+    }
+}
+
+/// The file name in `Content-Disposition: attachment; filename=…`, plain,
+/// quoted, or as RFC 5987's `filename*=UTF-8''…` (which wins when both are
+/// there). Only the last path component is kept.
+pub(crate) fn attachment_name(header: &str) -> Option<String> {
+    let mut plain = None;
+    let mut extended = None;
+    for param in header.split(';').map(str::trim) {
+        let Some((key, value)) = param.split_once('=') else { continue };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "filename*" => {
+                let value = value.trim().trim_matches('"');
+                let encoded = value.split_once("''").map_or(value, |(_, v)| v);
+                extended = Some(crate::util::decode(&encoded.replace('+', "%2B")));
+            }
+            "filename" => {
+                let value = value.trim();
+                let value = value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value);
+                plain = Some(value.replace("\\\"", "\""));
+            }
+            _ => {}
+        }
+    }
+    let name = extended.or(plain)?;
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_attachment_name_reads_every_way_it_is_written() {
+        assert_eq!(attachment_name("attachment; filename=car.litor").as_deref(), Some("car.litor"));
+        assert_eq!(attachment_name("attachment; filename=\"my car.litor\"").as_deref(), Some("my car.litor"));
+        assert_eq!(
+            attachment_name("attachment; filename=\"x.litor\"; filename*=UTF-8''%EC%B0%A8+1.litor").as_deref(),
+            Some("\u{cc28}+1.litor")
+        );
+        assert_eq!(attachment_name("attachment; filename=\"../../etc/passwd\"").as_deref(), Some("passwd"));
+        assert_eq!(attachment_name("attachment"), None);
+        assert_eq!(attachment_name("attachment; filename=\"\""), None);
+    }
+
+    #[test]
+    fn urls_are_made_whole() {
+        let c = Client::new("http://localhost:3000/", None);
+        assert_eq!(c.base_url(), "http://localhost:3000");
+        assert_eq!(c.absolute("/projects/p1"), "http://localhost:3000/projects/p1");
+        assert_eq!(c.absolute("projects/p1"), "http://localhost:3000/projects/p1");
+        assert_eq!(c.absolute("https://cdn.example/x.png"), "https://cdn.example/x.png");
+        assert_eq!(
+            c.connect_url("http://127.0.0.1:5123/callback", "abc", "Ana's Mac"),
+            "http://localhost:3000/connect/litor?redirect_uri=http%3A%2F%2F127.0.0.1%3A5123%2Fcallback&state=abc&device=Ana%27s%20Mac"
+        );
+    }
+
+    #[test]
+    fn the_token_stays_out_of_debug() {
+        let c = Client::new("http://x", Some("lefa_secret".into()));
+        assert!(!format!("{c:?}").contains("secret"));
+        assert!(c.has_token() && !c.with_token(None).has_token());
+        assert!(!Client::new("http://x", Some(String::new())).has_token(), "empty is none");
+    }
+}

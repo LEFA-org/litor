@@ -82,6 +82,7 @@ impl LitorApp {
         self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.document = None;
+        self.lefa_link = None;
         self.build_log.clear();
         self.doc_revision_saved = 0;
         self.last_written = None;

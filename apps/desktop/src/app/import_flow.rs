@@ -845,6 +845,7 @@ impl LitorApp {
         self.step_view = super::StepView::Whole;
         self.active_submodel = None;
         self.document = None;
+        self.lefa_link = None;
         self.stage = litor_photo::stage::Stage::default();
         self.references = crate::reference::References::default();
         self.reload_references();

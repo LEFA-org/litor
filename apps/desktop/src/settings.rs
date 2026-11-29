@@ -396,6 +396,60 @@ pub struct Pose {
     pub show_links: bool,
 }
 
+/// Talking to LEFA. The account's token is **not** here: it lives in the OS
+/// keychain (`litor_lefa::TokenStore`), keyed by [`Lefa::resolved_server`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lefa {
+    /// The LEFA to sign in to, as a base URL. There is no production domain
+    /// yet, so this is the local development server.
+    pub server: String,
+    /// Upload a linked document after every save (as a revision that does
+    /// not change what others see). A document's own link can say so too.
+    pub sync_after_save: bool,
+    /// Look for new feedback on linked projects.
+    pub check_feedback: bool,
+}
+
+impl Lefa {
+    pub const DEFAULT_SERVER: &'static str = "http://localhost:3000";
+
+    /// The server to use: `LEFA_URL` when the environment names one, else
+    /// the chosen one, else the default. Without a trailing slash.
+    pub fn resolved_server(&self) -> String {
+        Self::resolve(std::env::var("LEFA_URL").ok(), &self.server)
+    }
+
+    fn resolve(env: Option<String>, chosen: &str) -> String {
+        let pick = env
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| chosen.to_owned());
+        let pick = pick.trim().trim_end_matches('/');
+        if pick.is_empty() { Self::DEFAULT_SERVER.to_owned() } else { pick.to_owned() }
+    }
+
+    /// Where tokens are kept: the OS keychain on macOS and Windows, a `0600`
+    /// file in the settings directory elsewhere. Never the settings file.
+    pub fn token_store() -> litor_lefa::TokenStore {
+        litor_lefa::TokenStore::platform(crate::storage::support_dir().as_deref())
+    }
+
+    /// A client for [`Lefa::resolved_server`], signed in with the token kept
+    /// for it, if there is one. Reads the keychain: call it when the account
+    /// is needed, not every frame.
+    pub fn client(&self) -> litor_lefa::Client {
+        let server = self.resolved_server();
+        let token = Self::token_store().load(&server).ok().flatten();
+        litor_lefa::Client::new(server, token)
+    }
+}
+
+impl Default for Lefa {
+    fn default() -> Self {
+        Self { server: Self::DEFAULT_SERVER.to_owned(), sync_after_save: false, check_feedback: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Settings {
@@ -416,6 +470,8 @@ pub struct Settings {
     /// defaults is here; a file from before the setting has none, and an id
     /// or a value this build does not know is ignored. See `app/keymap.rs`.
     pub shortcuts: crate::app::keymap::Overrides,
+    /// LEFA: which server, and what happens without being asked.
+    pub lefa: Lefa,
 }
 
 /// The language the interface is drawn in.
@@ -667,6 +723,34 @@ mod tests {
         use crate::app::keymap::keys;
         assert_eq!(keys(&odd.shortcuts, Command::Undo), vec![Shortcut::cmd(egui::Key::Z)]);
         assert_eq!(keys(&odd.shortcuts, Command::Redo), vec![Shortcut::cmd(egui::Key::Y)]);
+    }
+
+    #[test]
+    fn lefa_settings_default_to_the_local_server_and_an_old_file_has_them() {
+        let old: Settings = serde_json::from_str(r#"{"general":{"seen_welcome":true}}"#).unwrap();
+        assert_eq!(old.lefa, Lefa::default());
+        assert_eq!(old.lefa.server, "http://localhost:3000");
+        assert!(!old.lefa.sync_after_save, "sync is asked for, not assumed");
+        assert!(old.lefa.check_feedback);
+
+        let mut s = Settings::default();
+        s.lefa.server = "https://lefa.example/".into();
+        s.lefa.sync_after_save = true;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("token"), "no secret goes in the settings file: {json}");
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().lefa, s.lefa);
+        // Half a section is the rest at its defaults.
+        let half: Settings = serde_json::from_str(r#"{"lefa":{"sync_after_save":true}}"#).unwrap();
+        assert_eq!(half.lefa.server, Lefa::DEFAULT_SERVER);
+        assert!(half.lefa.sync_after_save && half.lefa.check_feedback);
+    }
+
+    #[test]
+    fn lefa_url_in_the_environment_wins_over_the_setting() {
+        assert_eq!(Lefa::resolve(None, "https://lefa.example/"), "https://lefa.example");
+        assert_eq!(Lefa::resolve(Some("http://127.0.0.1:4000/".into()), "https://lefa.example"), "http://127.0.0.1:4000");
+        assert_eq!(Lefa::resolve(Some("  ".into()), "https://lefa.example"), "https://lefa.example", "empty is unset");
+        assert_eq!(Lefa::resolve(None, ""), Lefa::DEFAULT_SERVER);
     }
 
     #[test]

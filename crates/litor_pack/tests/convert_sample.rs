@@ -197,3 +197,52 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
     assert_eq!(shots.shots[0].pose.as_deref(), Some("wave"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What Sync uploads: the `.litor` file as saved, link and all. LEFA's worker
+/// runs this converter on it, so a version 13 file has to convert, and the
+/// link (which server, which project) has no business in a package others see.
+#[test]
+fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
+    let Some(root) = library() else {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    };
+    let catalog = litor_parts::Catalog::with_ldraw(&root);
+    let sample =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/samples/gao-icarus.io");
+    let mut ws = litor_build::Workspace::new();
+    litor_build::import::into_workspace(&mut ws, &catalog, &litor_io::read(&sample).unwrap());
+    let link = litor_build::project::LefaLink {
+        base_revision: Some(3),
+        last_synced_hash: Some("fnv1a64:0123456789abcdef".into()),
+        ..litor_build::project::LefaLink::new("http://localhost:3000", "8a3c7d2e-feed-4000-8000-000000000001")
+    };
+    let text = litor_build::project::to_json_linked(
+        ws.model(),
+        "Icarus",
+        |p| catalog.designation(p).to_owned(),
+        &Default::default(),
+        &Default::default(),
+        None,
+        &[],
+        &[],
+        Some(&link),
+    );
+    assert!(text.contains("\"schema_version\": 13") && text.contains("\"lefa\""));
+    let dir = std::env::temp_dir().join(format!("litor-pack-linked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("icarus.litor");
+    std::fs::write(&file, &text).unwrap();
+
+    let out = dir.join("pkg");
+    let manifest = convert(&file, &out, &catalog, &Options::default()).expect("a version 13 file converts");
+    assert!(matches!(manifest.id_source, IdSource::Litor));
+    assert_eq!(manifest.counts.instances as usize, ws.model().len());
+    for entry in std::fs::read_dir(&out).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(!body.contains("8a3c7d2e-feed"), "the link stays out of the package");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

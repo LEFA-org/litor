@@ -1,0 +1,511 @@
+//! Every route of the Litor API, against a stand-in server that checks what
+//! is sent and answers as the contract says.
+
+mod common;
+
+use common::{Mock, Reply, field};
+use litor_lefa::*;
+use serde_json::json;
+
+const P: &str = "8a3c7d2e-1111-4000-8000-000000000001";
+const TOKEN: &str = "lefa_abc123";
+
+fn project_json(title: &str) -> serde_json::Value {
+    json!({
+        "id": P, "title": title, "slug": "my-car", "url": format!("/projects/{P}"),
+        "status": "draft", "kind": "buildable", "coverUrl": null, "hasModel": true, "photoCount": 2,
+        "currentRevision": null,
+        "latestRevision": { "number": 4, "status": "ready", "partCount": 120, "createdAt": "2026-11-29T03:00:00.000Z", "label": "Wheels" },
+        "updatedAt": "2026-11-29T03:00:00.000Z", "createdAt": "2026-11-01T03:00:00.000Z"
+    })
+}
+
+fn revision_json(number: u32, status: &str) -> serde_json::Value {
+    json!({
+        "id": format!("r{number}"), "number": number, "label": "", "status": status, "failure": null,
+        "progress": null, "partCount": 120, "modelHash": "sha256:00", "isCurrent": false,
+        "createdAt": "2026-11-29T03:00:00.000Z"
+    })
+}
+
+fn feedback_row(part: serde_json::Value, status: &str) -> serde_json::Value {
+    json!({
+        "number": 1, "status": status, "part": part, "other_part": null, "anchor_kind": "part",
+        "local_point": [10, 24, -10], "local_normal": [0, 1, 0],
+        "camera": { "position": [0, 0, 100], "target": [0, 0, 0], "fov": 40 },
+        "pose": { "poseId": "walk" }, "rebase": null, "revision": 2, "model_hash": "sha256:00",
+        "comment_id": "c1", "body": "This axle is loose", "created_at": "2026-11-29T03:00:00.000Z",
+        "author": "Ana", "target_kind": "project", "target_id": P,
+        "replies": [{ "author": "Ben", "body": "Agreed", "created_at": "2026-11-29T04:00:00+00:00" }]
+    })
+}
+
+fn assert_authed(r: &common::Request, method: &str, target: &str) {
+    assert_eq!(r.method, method, "{r:?}");
+    assert_eq!(r.target, target);
+    assert_eq!(r.bearer(), Some(TOKEN), "every route but the exchange carries the Bearer");
+}
+
+// ---------------------------------------------------------------------------
+// Account
+// ---------------------------------------------------------------------------
+
+#[test]
+fn me_says_whose_token_it_is() {
+    let mock = Mock::start(|_| {
+        Reply::json(200, json!({
+            "user": { "id": "u1", "handle": "ana", "displayName": "Ana", "avatarUrl": null },
+            "token": { "name": "Litor on Ana's Mac", "prefix": "lefa_abc", "createdAt": "2026-11-29T03:00:00.000Z", "lastUsedAt": null }
+        }))
+    });
+    let me = mock.client(Some(TOKEN)).me().unwrap();
+    assert_eq!(me.user.handle, "ana");
+    assert_eq!(me.user.display_name, "Ana");
+    assert_eq!(me.token.name, "Litor on Ana's Mac");
+    assert_eq!(me.token.last_used_at, None);
+    assert_authed(&mock.only(), "GET", "/api/litor/v1/me");
+}
+
+#[test]
+fn revoking_the_token_is_a_delete_with_no_answer() {
+    let mock = Mock::start(|_| Reply::empty(204));
+    mock.client(Some(TOKEN)).revoke_token().unwrap();
+    assert_authed(&mock.only(), "DELETE", "/api/litor/v1/token");
+}
+
+#[test]
+fn the_exchange_sends_the_code_and_no_bearer() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "token": "lefa_new" })));
+    // Even a client holding a token leaves it off this one.
+    let token = mock.client(Some(TOKEN)).exchange("one-time-code").unwrap();
+    assert_eq!(token, "lefa_new");
+    let r = mock.only();
+    assert_eq!((r.method.as_str(), r.target.as_str()), ("POST", "/api/litor/v1/connect/exchange"));
+    assert_eq!(r.header("authorization"), None);
+    assert_eq!(r.header("content-type"), Some("application/json"));
+    assert_eq!(r.json(), json!({ "code": "one-time-code" }));
+}
+
+#[test]
+fn a_used_code_is_a_400_with_the_servers_sentence() {
+    let mock = Mock::start(|_| Reply::error(400, "That code has expired."));
+    let e = mock.client(None).exchange("old").unwrap_err();
+    assert_eq!(e, LefaError::Server { status: 400, message: "That code has expired.".into() });
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+#[test]
+fn projects_are_listed_whole() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "projects": [project_json("My car")] })));
+    let list = mock.client(Some(TOKEN)).projects().unwrap();
+    assert_eq!(list.len(), 1);
+    let p = &list[0];
+    assert_eq!(p.id, P);
+    assert_eq!(p.kind, ProjectKind::Buildable);
+    assert_eq!(p.status, ProjectStatus::Draft);
+    assert_eq!(p.photo_count, 2);
+    assert_eq!(p.latest_revision.as_ref().unwrap().number, 4);
+    assert_eq!(p.latest_revision.as_ref().unwrap().status, RevisionStatus::Ready);
+    assert_authed(&mock.only(), "GET", "/api/litor/v1/projects");
+}
+
+#[test]
+fn projects_from_todays_server_still_read() {
+    // What the deployed route sends before the contract's fields land.
+    let mock = Mock::start(|_| {
+        Reply::json(200, json!({ "projects": [{ "id": P, "title": "Old", "status": "published", "currentRevisionId": "r1",
+            "updatedAt": "2026-11-29T03:00:00.000Z", "url": format!("/projects/{P}") }] }))
+    });
+    let list = mock.client(Some(TOKEN)).projects().unwrap();
+    assert_eq!(list[0].status, ProjectStatus::Published);
+    assert!(list[0].has_model, "assumed until the server says");
+    assert_eq!(list[0].latest_revision, None);
+}
+
+#[test]
+fn creating_a_project_sends_its_title() {
+    let mock = Mock::start(|_| Reply::json(201, json!({ "project": project_json("New") })));
+    let p = mock.client(Some(TOKEN)).create_project("New").unwrap();
+    assert_eq!(p.title, "New");
+    let r = mock.only();
+    assert_authed(&r, "POST", "/api/litor/v1/projects");
+    assert_eq!(r.json(), json!({ "title": "New" }));
+}
+
+#[test]
+fn one_project_by_id() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "project": project_json("Mine") })));
+    let p = mock.client(Some(TOKEN)).project(P).unwrap();
+    assert_eq!(p.slug, "my-car");
+    assert_authed(&mock.only(), "GET", &format!("/api/litor/v1/projects/{P}"));
+}
+
+#[test]
+fn renaming_patches_only_the_title() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "project": project_json("Renamed") })));
+    let p = mock.client(Some(TOKEN)).rename_project(P, "Renamed").unwrap();
+    assert_eq!(p.title, "Renamed");
+    let r = mock.only();
+    assert_authed(&r, "PATCH", &format!("/api/litor/v1/projects/{P}"));
+    assert_eq!(r.json(), json!({ "title": "Renamed" }));
+}
+
+#[test]
+fn publishing_names_the_revision_and_who_sees_it() {
+    let mock = Mock::start(|_| {
+        let mut p = project_json("Mine");
+        p["status"] = json!("published");
+        p["currentRevision"] = json!(4);
+        Reply::json(200, json!({ "project": p }))
+    });
+    let publish = Publish { revision: 4, visibility: Visibility::Public, note: Some("First drive".into()) };
+    let p = mock.client(Some(TOKEN)).publish(P, publish).unwrap();
+    assert_eq!(p.status, ProjectStatus::Published);
+    assert_eq!(p.current_revision, Some(4));
+    let r = mock.only();
+    assert_authed(&r, "PATCH", &format!("/api/litor/v1/projects/{P}"));
+    assert_eq!(r.json(), json!({ "publish": { "revision": 4, "visibility": "public", "note": "First drive" } }));
+}
+
+#[test]
+fn publishing_a_revision_still_converting_is_not_ready() {
+    let mock = Mock::start(|_| Reply::error(409, "Revision 4 is still converting."));
+    let e = mock
+        .client(Some(TOKEN))
+        .publish(P, Publish { revision: 4, visibility: Visibility::Private, note: None })
+        .unwrap_err();
+    assert_eq!(e, LefaError::NotReady { message: "Revision 4 is still converting.".into() });
+    assert_eq!(mock.only().json(), json!({ "publish": { "revision": 4, "visibility": "private" } }));
+}
+
+// ---------------------------------------------------------------------------
+// Revisions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn revisions_are_listed() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "revisions": [revision_json(2, "ready"), revision_json(1, "failed")] })));
+    let list = mock.client(Some(TOKEN)).revisions(P).unwrap();
+    assert_eq!(list.iter().map(|r| r.number).collect::<Vec<_>>(), vec![2, 1]);
+    assert_eq!(list[1].status, RevisionStatus::Failed);
+    assert_authed(&mock.only(), "GET", &format!("/api/litor/v1/projects/{P}/revisions"));
+}
+
+#[test]
+fn one_revision_by_id_for_polling() {
+    let mock = Mock::start(|r| {
+        if r.target.ends_with("id=r2") {
+            let mut rev = revision_json(2, "converting");
+            rev["progress"] = json!({ "stage": "convert", "pct": 60, "at": "2026-11-29T03:00:01.000Z" });
+            Reply::json(200, rev)
+        } else {
+            // Today's server: an unknown id is a 200 with an error in it.
+            Reply::json(200, json!({ "error": "Not found" }))
+        }
+    });
+    let client = mock.client(Some(TOKEN));
+    let r = client.revision(P, "r2").unwrap();
+    assert_eq!(r.status, RevisionStatus::Converting);
+    assert!(r.status.is_pending());
+    assert_eq!(r.progress.unwrap().pct, 60.0);
+    assert_eq!(client.revision(P, "nope").unwrap_err(), LefaError::NotFound { message: "Not found".into() });
+    assert_authed(&mock.requests()[0], "GET", &format!("/api/litor/v1/projects/{P}/revisions?id=r2"));
+}
+
+#[test]
+fn a_sync_uploads_the_file_with_its_base_and_does_not_make_it_current() {
+    let mock = Mock::start(|_| {
+        Reply::json(202, json!({ "revision": { "id": "r5", "number": 5, "status": "uploaded" },
+            "status_url": format!("/api/litor/v1/projects/{P}/revisions?id=r5"), "page": format!("/projects/{P}?tab=3d&v=5") }))
+    });
+    let file = br#"{"schema_version":13,"name":"car","parts":[]}"#;
+    let up = mock.client(Some(TOKEN)).upload_revision(P, file, "car.litor", Some("Wheels on"), false, Some(4), false).unwrap();
+    assert_eq!(up.revision.number, 5);
+    assert_eq!(up.revision.status, RevisionStatus::Uploaded);
+    assert!(up.page.ends_with("v=5"));
+
+    let r = mock.only();
+    assert_authed(&r, "POST", &format!("/api/litor/v1/projects/{P}/revisions"));
+    assert_eq!(r.header("content-length").unwrap().parse::<usize>().unwrap(), r.body.len(), "sent with a length, not chunked");
+    let form = r.form();
+    let f = field(&form, "file").expect("the model goes in `file`");
+    assert_eq!(f.file_name.as_deref(), Some("car.litor"));
+    assert_eq!(f.body, file);
+    assert_eq!(field(&form, "label").unwrap().text(), "Wheels on");
+    assert_eq!(field(&form, "current").unwrap().text(), "false", "Sync does not change what others see");
+    assert_eq!(field(&form, "base").unwrap().text(), "4");
+    assert!(field(&form, "force").is_none());
+}
+
+#[test]
+fn an_upload_over_a_newer_revision_is_a_conflict_naming_it() {
+    let mock = Mock::start(|_| {
+        Reply::json(409, json!({ "error": "Revision 6 was uploaded since you last synced.", "conflict": { "latest": revision_json(6, "ready") } }))
+    });
+    let e = mock.client(Some(TOKEN)).upload_revision(P, b"{}", "car.litor", None, false, Some(4), false).unwrap_err();
+    match e {
+        LefaError::Conflict { latest, message } => {
+            assert_eq!(latest.number, 6);
+            assert_eq!(latest.status, RevisionStatus::Ready);
+            assert_eq!(message, "Revision 6 was uploaded since you last synced.");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_forced_upload_says_so_and_a_published_one_is_current() {
+    let mock = Mock::start(|_| Reply::json(202, json!({ "revision": { "id": "r7", "number": 7, "status": "uploaded" }, "status_url": "", "page": "" })));
+    mock.client(Some(TOKEN)).upload_revision(P, b"0 FILE x.ldr", "x.ldr", None, true, Some(4), true).unwrap();
+    let form = mock.only().form();
+    assert_eq!(field(&form, "force").unwrap().text(), "true");
+    assert_eq!(field(&form, "current").unwrap().text(), "true");
+    assert!(field(&form, "label").is_none());
+}
+
+#[test]
+fn upload_progress_counts_every_byte_of_the_body() {
+    let mock = Mock::start(|_| Reply::json(202, json!({ "revision": { "id": "r1", "number": 1, "status": "uploaded" } })));
+    let big = vec![7u8; 3 * 1024 * 1024];
+    let progress = Progress::new();
+    let upload = RevisionUpload { file: &big, file_name: "big.litor", label: None, current: false, base: None, force: false };
+    mock.client(Some(TOKEN)).upload_revision_tracked(P, &upload, &progress).unwrap();
+    let r = mock.only();
+    assert_eq!(progress.total(), r.body.len() as u64);
+    assert_eq!(progress.sent(), progress.total());
+    assert_eq!(progress.fraction(), Some(1.0));
+    assert_eq!(field(&r.form(), "file").unwrap().body, big);
+}
+
+#[test]
+fn a_cancelled_upload_sends_nothing() {
+    let mock = Mock::start(|_| Reply::json(202, json!({})));
+    let progress = Progress::new();
+    progress.cancel();
+    let upload = RevisionUpload { file: b"{}", file_name: "a.litor", label: None, current: false, base: None, force: false };
+    let e = mock.client(Some(TOKEN)).upload_revision_tracked(P, &upload, &progress).unwrap_err();
+    assert_eq!(e, LefaError::Cancelled);
+    assert!(mock.requests().is_empty());
+}
+
+#[test]
+fn an_upload_runs_as_a_job_with_progress() {
+    let mock = Mock::start(|_| Reply::json(202, json!({ "revision": { "id": "r1", "number": 1, "status": "uploaded" } })));
+    let client = mock.client(Some(TOKEN));
+    let job = Jobs::new().run(move |progress| {
+        let upload = RevisionUpload { file: &[1, 2, 3], file_name: "a.litor", label: None, current: false, base: None, force: false };
+        client.upload_revision_tracked(P, &upload, progress)
+    });
+    let progress = job.progress().clone();
+    let up = job.wait().unwrap();
+    assert_eq!(up.revision.number, 1);
+    assert_eq!(progress.fraction(), Some(1.0));
+}
+
+#[test]
+fn the_source_comes_back_with_its_name() {
+    let bytes: Vec<u8> = (0..=255u8).collect();
+    let body = bytes.clone();
+    let mock = Mock::start(move |_| {
+        Reply::bytes(200, "application/octet-stream", body.clone()).with_header("Content-Disposition", "attachment; filename=my_car.litor")
+    });
+    let (name, got) = mock.client(Some(TOKEN)).download_source(P, 3).unwrap();
+    assert_eq!(name, "my_car.litor");
+    assert_eq!(got, bytes, "binary, byte for byte");
+    assert_authed(&mock.only(), "GET", &format!("/api/litor/v1/projects/{P}/revisions/3/source"));
+}
+
+// ---------------------------------------------------------------------------
+// Feedback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn feedback_reads_the_bigint_part_as_a_number() {
+    let mock = Mock::start(|_| {
+        Reply::json(200, json!({ "project": P, "feedback": [
+            feedback_row(json!("9007199254740993"), "open"),
+            feedback_row(json!(null), "needs_review"),
+        ] }))
+    });
+    let rows = mock.client(Some(TOKEN)).feedback(P, Some(2)).unwrap();
+    // 2^53 + 1: a JSON number would have rounded it.
+    assert_eq!(rows[0].part, Some(9_007_199_254_740_993));
+    assert_eq!(rows[0].local_point, [10.0, 24.0, -10.0]);
+    assert_eq!(rows[0].local_normal, Some([0.0, 1.0, 0.0]));
+    assert_eq!(rows[0].pose.as_ref().unwrap().pose_id.as_deref(), Some("walk"));
+    assert_eq!(rows[0].comment_id, "c1");
+    assert_eq!(rows[0].replies[0].body, "Agreed");
+    assert_eq!(rows[1].part, None);
+    assert_eq!(rows[1].status, FeedbackStatus::NeedsReview);
+    assert_authed(&mock.only(), "GET", &format!("/api/litor/v1/projects/{P}/feedback?revision=2"));
+}
+
+#[test]
+fn all_feedback_without_a_revision() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "project": P, "feedback": [] })));
+    assert!(mock.client(Some(TOKEN)).feedback(P, None).unwrap().is_empty());
+    assert_authed(&mock.only(), "GET", &format!("/api/litor/v1/projects/{P}/feedback"));
+}
+
+#[test]
+fn a_reply_is_posted_to_its_comment() {
+    let mock = Mock::start(|_| {
+        Reply::json(201, json!({ "reply": { "id": "c9", "author": "Ana", "body": "Fixed in 5", "created_at": "2026-11-29T05:00:00.000Z" } }))
+    });
+    let reply = mock.client(Some(TOKEN)).reply(P, "c1", "Fixed in 5").unwrap();
+    assert_eq!(reply.id, "c9");
+    assert_eq!(reply.author, "Ana");
+    let r = mock.only();
+    assert_authed(&r, "POST", &format!("/api/litor/v1/projects/{P}/feedback/c1/replies"));
+    assert_eq!(r.json(), json!({ "body": "Fixed in 5" }));
+}
+
+#[test]
+fn resolving_and_reattaching_patch_the_comment() {
+    let mock = Mock::start(|r| {
+        let body = r.json();
+        if body.get("status").is_some() {
+            Reply::json(200, json!({ "feedback": feedback_row(json!("7"), "resolved") }))
+        } else {
+            // The contract says "the row"; a bare one reads the same.
+            Reply::json(200, feedback_row(body["partId"].clone(), "open"))
+        }
+    });
+    let client = mock.client(Some(TOKEN));
+    let f = client.set_feedback_status(P, "c1", FeedbackStatus::Resolved).unwrap();
+    assert_eq!(f.status, FeedbackStatus::Resolved);
+    let f = client.reattach_feedback(P, "c1", 18_446_744_073_709_551_000).unwrap();
+    assert_eq!(f.part, Some(18_446_744_073_709_551_000));
+    assert_eq!(f.status, FeedbackStatus::Open);
+
+    let all = mock.requests();
+    assert_authed(&all[0], "PATCH", &format!("/api/litor/v1/projects/{P}/feedback/c1"));
+    assert_eq!(all[0].json(), json!({ "status": "resolved" }));
+    assert_eq!(all[1].json(), json!({ "partId": "18446744073709551000" }), "a part id goes as text");
+}
+
+// ---------------------------------------------------------------------------
+// Media, instructions, parts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn photos_go_up_as_files_with_where_they_go() {
+    let mock = Mock::start(|_| {
+        Reply::json(201, json!({ "media": [{ "id": "m1", "url": "/files/m1.png" }, { "id": "m2", "url": "/files/m2.jpg" }],
+            "post": { "id": "post1", "url": "/posts/post1" } }))
+    });
+    let files = [MediaFile::new("front.png", vec![0x89, b'P', b'N', b'G']), MediaFile::new("side.JPG", vec![0xff, 0xd8])];
+    let up = mock.client(Some(TOKEN)).upload_media(P, &files, MediaTarget::PostDraft).unwrap();
+    assert_eq!(up.media.len(), 2);
+    assert_eq!(up.post.unwrap().id, "post1");
+
+    let r = mock.only();
+    assert_authed(&r, "POST", &format!("/api/litor/v1/projects/{P}/media"));
+    let form = r.form();
+    let photos: Vec<_> = form.iter().filter(|p| p.name == "files").collect();
+    assert_eq!(photos.len(), 2);
+    assert_eq!(photos[0].file_name.as_deref(), Some("front.png"));
+    assert_eq!(photos[0].content_type.as_deref(), Some("image/png"));
+    assert_eq!(photos[0].body, files[0].bytes);
+    assert_eq!(photos[1].content_type.as_deref(), Some("image/jpeg"));
+    assert_eq!(field(&form, "to").unwrap().text(), "post_draft");
+}
+
+#[test]
+fn the_instructions_pdf_is_put() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "instructions": { "id": "d1", "url": "/files/d1.pdf", "bytes": 9 } })));
+    let pdf = b"%PDF-1.7\n";
+    let doc = mock.client(Some(TOKEN)).put_instructions(P, pdf, Some(4)).unwrap();
+    assert_eq!(doc, Instructions { id: "d1".into(), url: "/files/d1.pdf".into(), bytes: 9 });
+    let r = mock.only();
+    assert_authed(&r, "PUT", &format!("/api/litor/v1/projects/{P}/instructions"));
+    let form = r.form();
+    let f = field(&form, "file").unwrap();
+    assert_eq!(f.content_type.as_deref(), Some("application/pdf"));
+    assert_eq!(f.body, pdf);
+    assert_eq!(field(&form, "revision").unwrap().text(), "4");
+}
+
+#[test]
+fn a_wanted_list_is_made_from_parts_lines() {
+    let mock = Mock::start(|_| Reply::json(201, json!({ "wanted": { "id": "w1", "url": "/wanted/w1" } })));
+    let request = WantedRequest {
+        name: Some("Car parts".into()),
+        revision: Some(4),
+        lines: vec![WantedLine { part: "3001".into(), color: 4, qty: 12 }, WantedLine { part: "3020".into(), color: 0, qty: 2 }],
+    };
+    let client = mock.client(Some(TOKEN));
+    let w = client.create_wanted(P, &request).unwrap();
+    assert_eq!(client.absolute(&w.url), format!("{}/wanted/w1", mock.base));
+    let r = mock.only();
+    assert_authed(&r, "POST", &format!("/api/litor/v1/projects/{P}/wanted"));
+    assert_eq!(
+        r.json(),
+        json!({ "name": "Car parts", "revision": 4, "lines": [{ "part": "3001", "color": 4, "qty": 12 }, { "part": "3020", "color": 0, "qty": 2 }] })
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_missing_token_is_unauthorized_with_the_servers_sentence() {
+    let mock = Mock::start(|_| Reply::error(401, "Missing or invalid token. Create one in Lefa → Settings → Connections."));
+    let e = mock.client(None).projects().unwrap_err();
+    assert!(e.is_unauthorized());
+    assert_eq!(e.message(), "Missing or invalid token. Create one in Lefa → Settings → Connections.");
+    assert_eq!(mock.only().header("authorization"), None);
+}
+
+#[test]
+fn someone_elses_project_is_not_found() {
+    let mock = Mock::start(|_| Reply::error(404, "Project not found."));
+    assert_eq!(mock.client(Some(TOKEN)).project(P).unwrap_err(), LefaError::NotFound { message: "Project not found.".into() });
+}
+
+#[test]
+fn other_failures_carry_their_status() {
+    let mock = Mock::start(|_| Reply::error(413, "Model files can be up to 64 MB."));
+    let e = mock.client(Some(TOKEN)).upload_revision(P, b"{}", "a.litor", None, false, None, false).unwrap_err();
+    assert_eq!(e, LefaError::Server { status: 413, message: "Model files can be up to 64 MB.".into() });
+    let mock = Mock::start(|_| Reply::bytes(500, "text/html", b"<h1>Internal Server Error</h1>".to_vec()));
+    let e = mock.client(Some(TOKEN)).me().unwrap_err();
+    assert_eq!(e.status(), Some(500));
+}
+
+#[test]
+fn an_answer_that_is_not_the_contract_is_invalid() {
+    let mock = Mock::start(|_| Reply::bytes(200, "text/html", b"<html>login</html>".to_vec()));
+    assert!(matches!(mock.client(Some(TOKEN)).me().unwrap_err(), LefaError::Invalid { .. }));
+    let mock = Mock::start(|_| Reply::json(200, json!({ "nothing": [] })));
+    assert!(matches!(mock.client(Some(TOKEN)).projects().unwrap_err(), LefaError::Invalid { .. }));
+}
+
+#[test]
+fn a_server_that_is_not_there_is_offline() {
+    let port = common::closed_port();
+    let e = litor_lefa::Client::new(format!("http://127.0.0.1:{port}"), None).me().unwrap_err();
+    assert!(e.is_offline(), "{e:?}");
+    let e = litor_lefa::Client::new("http://no-such-host.invalid", None).me().unwrap_err();
+    assert!(e.is_offline(), "{e:?}");
+}
+
+#[test]
+fn a_job_carries_an_error_to_the_ui() {
+    let mock = Mock::start(|_| Reply::error(401, "Missing or invalid token."));
+    let client = mock.client(None);
+    let mut job = Jobs::new().run(move |_| client.me());
+    let start = std::time::Instant::now();
+    let result = loop {
+        if let Some(r) = job.poll() {
+            break r;
+        }
+        assert!(start.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(result.unwrap_err().is_unauthorized());
+}

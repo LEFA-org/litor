@@ -1,0 +1,25 @@
+[package]
+name = "litor_lefa"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The client for LEFA's Litor API (`docs/litor-api.md` in the LEFA repo). No
+# UI: the desktop app builds its screens on this.
+#
+# Blocking HTTP on worker threads (see `jobs`), not an async runtime: egui
+# polls each frame anyway, and ureq with rustls is a small tree next to
+# tokio and reqwest.
+[dependencies]
+litor_model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The sign-in `state`: unguessable, from the OS. Already in the tree.
+getrandom = "0.3"
+
+# The OS keychain where there is one worth trusting with no extra service:
+# Keychain on the Mac, Credential Manager on Windows. Elsewhere tokens go to a
+# 0600 file (see `token.rs`), rather than pull in D-Bus for Secret Service.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }

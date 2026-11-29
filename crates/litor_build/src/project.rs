@@ -10,6 +10,12 @@ use litor_model::{
 use litor_parts::joints::Port;
 use serde::{Deserialize, Serialize};
 
+pub use litor_model::lefa::{LefaLink, SyncPolicy};
+
+/// Version 13 stores the document's link to its project on LEFA: which
+/// server and project, and the revision and content last synced. Absent when
+/// the document is not linked, so an unlinked project writes what 12 wrote
+/// (under the new number), and an older file loads unlinked.
 /// Version 12 stores the weights a builder set for part definitions, in grams
 /// by designation. Absent when there are none, so a model without any writes
 /// what 11 wrote, and an older file loads with every part at its catalog
@@ -34,7 +40,7 @@ use serde::{Deserialize, Serialize};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -101,6 +107,10 @@ pub struct ProjectFile {
     /// absent before, and then every part weighs what the catalog says.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub weights: std::collections::BTreeMap<String, f32>,
+    /// The project on LEFA this document is linked to. Version 13 on; absent
+    /// before, and then the document is not linked. Never holds the token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lefa: Option<LefaLink>,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -363,7 +373,7 @@ pub fn to_json_full(
 }
 
 /// The whole document: model, poses, rig, scene, shots and instruction
-/// documents.
+/// documents. Unlinked; see [`to_json_linked`].
 #[allow(clippy::too_many_arguments)]
 pub fn to_json_document(
     model: &Model,
@@ -374,6 +384,23 @@ pub fn to_json_document(
     scene: Option<serde_json::Value>,
     shots: &[serde_json::Value],
     instructions: &[crate::instructions::InstructionDocument],
+) -> String {
+    to_json_linked(model, name, designation, poses, edits, scene, shots, instructions, None)
+}
+
+/// The whole document and its link to LEFA, if it has one. With `None` this
+/// writes exactly what [`to_json_document`] does.
+#[allow(clippy::too_many_arguments)]
+pub fn to_json_linked(
+    model: &Model,
+    name: &str,
+    designation: impl Fn(litor_model::PartId) -> String,
+    poses: &crate::rig::PoseLibrary,
+    edits: &crate::rig::RigEdits,
+    scene: Option<serde_json::Value>,
+    shots: &[serde_json::Value],
+    instructions: &[crate::instructions::InstructionDocument],
+    lefa: Option<&LefaLink>,
 ) -> String {
     // No index map any more: a part's id *is* its name in the file, so a
     // joint cannot be silently dropped because its part moved in the vector.
@@ -512,6 +539,7 @@ pub fn to_json_document(
         // A map keyed by designation is sorted already, so the same weights
         // write the same bytes.
         weights: model.weight_overrides().iter().map(|(part, g)| (designation(*part), *g)).collect(),
+        lefa: lefa.cloned(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
         revision: None,
@@ -771,6 +799,9 @@ pub struct Loaded {
     pub shots: Vec<serde_json::Value>,
     /// Instruction documents, as saved. Version 11 on.
     pub instructions: Vec<crate::instructions::InstructionDocument>,
+    /// The document's link to LEFA. Version 13 on; `None` for an older file
+    /// or an unlinked one.
+    pub lefa: Option<LefaLink>,
 }
 
 /// Read a project, scene and shots included.
@@ -873,7 +904,33 @@ pub fn from_json_full(
         scene: file.scene,
         shots: file.shots,
         instructions: file.instructions,
+        lefa: file.lefa,
     })
+}
+
+/// A hash of what a `.litor` file *says*, leaving out its LEFA link.
+///
+/// What "local changes" is measured with: the link records the hash at the
+/// last sync, and recording it changes the link, so a hash over the whole
+/// file could never match itself. The JSON is parsed and written back
+/// compactly first, so indentation does not count either; the parser keeps
+/// keys sorted, so the order is stable. `None` for text that is not JSON.
+///
+/// FNV-1a, 64 bits, written `fnv1a64:<16 hex digits>`. Not cryptographic and
+/// not meant to be: it tells a document from its own earlier self, and the
+/// prefix leaves room to change the function without misreading old links.
+pub fn content_hash(text: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(object) = value.as_object_mut() {
+        object.remove("lefa");
+    }
+    let bytes = serde_json::to_vec(&value).ok()?;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    Some(format!("fnv1a64:{h:016x}"))
 }
 
 #[cfg(test)]
@@ -922,7 +979,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 12"), "{json}");
+        assert!(json.contains("\"schema_version\": 13"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -936,7 +993,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -1292,7 +1349,7 @@ mod tests {
             &[],
             std::slice::from_ref(&doc),
         );
-        assert!(json.contains("\"schema_version\": 12"), "{json}");
+        assert!(json.contains("\"schema_version\": 13"), "{json}");
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.instructions, vec![doc.clone()]);
         // The steps it points at are the model's, by id, after the load too.
@@ -1305,7 +1362,7 @@ mod tests {
     #[test]
     fn a_version_10_file_loads_with_no_instructions() {
         // What version 10 wrote: no `instructions` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 10");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 10");
         assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
         assert!(loaded.instructions.is_empty());
@@ -1320,7 +1377,7 @@ mod tests {
         assert!(m.set_weight_override(PartId(1), Some(3.25)));
         let name = |p: PartId| if p.0 == 0 { "3001".to_owned() } else { "3003".to_owned() };
         let json = to_json(&m, "weighed", name);
-        assert!(json.contains("\"schema_version\": 12"), "{json}");
+        assert!(json.contains("\"schema_version\": 13"), "{json}");
         assert!(json.contains("\"weights\"") && json.contains("\"3003\": 3.25"), "by designation: {json}");
 
         // Loaded into a library that numbers its parts differently.
@@ -1341,11 +1398,81 @@ mod tests {
     #[test]
     fn a_version_11_file_loads_with_every_part_at_its_catalog_weight() {
         // What version 11 wrote: no `weights` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 11");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 11");
         assert!(json.contains("\"schema_version\": 11") && !json.contains("weights"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 11 loads");
         assert!(loaded.model.weight_overrides().is_empty());
         assert_eq!(loaded.model.len(), 2);
+    }
+
+    fn linked(m: &Model, link: Option<&LefaLink>) -> String {
+        to_json_linked(
+            m,
+            "linked",
+            |_| "3001".into(),
+            &PoseLibrary::default(),
+            &RigEdits::default(),
+            None,
+            &[],
+            &[],
+            link,
+        )
+    }
+
+    #[test]
+    fn an_unlinked_project_writes_what_version_12_wrote() {
+        let m = model();
+        let json = linked(&m, None);
+        assert!(!json.contains("lefa"), "{json}");
+        assert_eq!(json, to_json(&m, "linked", |_| "3001".into()));
+        // Byte for byte what 12 wrote, but for the number.
+        let v12 = json.replace("\"schema_version\": 13", "\"schema_version\": 12");
+        let back = from_json_full(&v12, |_| Some(PartId(0)), extent_of).expect("version 12 loads");
+        assert_eq!(back.lefa, None, "an older file is not linked");
+        assert_eq!(back.model.len(), 2);
+    }
+
+    #[test]
+    fn a_link_survives_a_round_trip() {
+        let link = LefaLink {
+            base_revision: Some(3),
+            published_revision: Some(2),
+            last_synced_at: Some(1_790_000_000),
+            last_synced_hash: Some("fnv1a64:00000000000000ff".into()),
+            sync_policy: SyncPolicy::AfterSave,
+            ..LefaLink::new("http://localhost:3000", "8a3c7d2e-0000-4000-8000-000000000001")
+        };
+        let json = linked(&model(), Some(&link));
+        assert!(json.contains("\"schema_version\": 13"), "{json}");
+        assert!(json.contains("\"lefa\": {"), "{json}");
+        let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(back.lefa, Some(link.clone()));
+        // And it writes the same bytes again.
+        assert_eq!(linked(&back.model, back.lefa.as_ref()), json);
+    }
+
+    #[test]
+    fn the_content_hash_ignores_the_link_and_the_layout() {
+        let m = model();
+        let plain = linked(&m, None);
+        let mut link = LefaLink::new("http://localhost:3000", "p");
+        let with = linked(&m, Some(&link));
+        let hash = content_hash(&plain).expect("a project is JSON");
+        assert!(hash.starts_with("fnv1a64:") && hash.len() == 8 + 16, "{hash}");
+        assert_eq!(content_hash(&with), Some(hash.clone()), "the link is not content");
+        // Recording the hash in the link does not change the hash.
+        link.last_synced_hash = Some(hash.clone());
+        link.base_revision = Some(9);
+        assert_eq!(content_hash(&linked(&m, Some(&link))), Some(hash.clone()));
+        // Nor does indentation.
+        let compact = serde_json::to_string(&serde_json::from_str::<serde_json::Value>(&plain).unwrap()).unwrap();
+        assert_eq!(content_hash(&compact), Some(hash.clone()));
+        // A change to the model does.
+        let mut moved = m.clone();
+        let id = moved.iter().next().unwrap().id;
+        moved.remove(id);
+        assert_ne!(content_hash(&linked(&moved, Some(&link))), Some(hash));
+        assert_eq!(content_hash("not json"), None);
     }
 
     #[test]

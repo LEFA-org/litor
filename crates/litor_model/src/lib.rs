@@ -6,6 +6,7 @@
 //! `Vec` index or ECS entity, so that undo can resurrect a part without
 //! breaking connections.
 
+pub mod lefa;
 pub mod orientation;
 pub use orientation::Orientation;
 

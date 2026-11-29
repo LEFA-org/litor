@@ -11,9 +11,10 @@
 //!   and Z and drops its underside to Y = 0. The difference has to be put back
 //!   or every part lands a little off.
 //!
-//! Submodels are flattened. The model graph has no hierarchy yet, and an
-//! imported model with its parts in the wrong *place* would be worse than one
-//! with its parts in the wrong *group*.
+//! Submodels are flattened into parts placed in world space, each part
+//! remembering which assembly it came from, and a submodel's own steps
+//! become steps of the build just before the step that places it; see
+//! [`ldr::from_ldr`].
 
 pub mod ldr;
 pub mod write;

@@ -1415,7 +1415,7 @@ mod tests {
     }
 
     /// A main model that opens and ends on bare `0 STEP` lines, has two in
-    /// a row in the middle, and places a two-brick wing in one step.
+    /// a row in the middle, and places a wing built in two steps of its own.
     const STEPS_AND_A_WING: &str = "\
 0 FILE main.ldr
 0 STEP
@@ -1439,19 +1439,21 @@ mod tests {
         crate::import::into_workspace(&mut w, &catalog, &litor_io::ldr::from_ldr(STEPS_AND_A_WING));
         let m = w.model();
         let steps: Vec<StepId> = m.steps().iter().map(|s| s.id).collect();
-        assert_eq!(steps.len(), 5, "every STEP line is a step of the model");
-        assert_eq!(empty_steps(&m), vec![steps[0], steps[2], steps[4]]);
+        // Every STEP line of the model is a step, and the wing's first step
+        // comes in just before the one that places it.
+        assert_eq!(steps.len(), 6);
+        assert_eq!(empty_steps(&m), vec![steps[0], steps[2], steps[5]]);
 
         let doc = create_from_steps(m, Template::OnePerPage);
         let shown: Vec<StepId> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
-        assert_eq!(shown, vec![steps[1], steps[3]], "only the steps that add parts get pages");
+        assert_eq!(shown, vec![steps[1], steps[3], steps[4]], "only the steps that add parts get pages");
         assert!(!doc.blocks_export(m), "{:?}", doc.checks(m, true));
-        // The step that places the wing adds the wing's parts.
-        let wing: usize = parts_list(m, Some(steps[3])).iter().map(|l| l.count).sum();
-        assert_eq!(wing, 2);
-        // Printed 1 and 2, not 2 and 4.
+        // The step that places the wing adds the wing's last step.
+        let count = |s: StepId| parts_list(m, Some(s)).iter().map(|l| l.count).sum::<usize>();
+        assert_eq!((count(steps[3]), count(steps[4])), (1, 1));
+        // Printed 1 to 3, not 2, 4 and 5.
         let numbers = printed_numbers(m);
-        assert_eq!((numbers[&steps[1]], numbers[&steps[3]]), (1, 2));
+        assert_eq!((numbers[&steps[1]], numbers[&steps[3]], numbers[&steps[4]]), (1, 2, 3));
         // The wing starts a section of its own; nothing starts at an empty step.
         let names: Vec<&str> = doc.sections.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["Main build", "wing"]);

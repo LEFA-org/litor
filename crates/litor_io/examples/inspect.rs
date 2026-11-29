@@ -12,6 +12,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}  ({})", model.name, if model.source.is_empty() { "ldr" } else { &model.source });
     println!("  parts      {}", model.parts.len());
     println!("  steps      {}", model.steps);
+    let mut per_step = vec![0usize; model.steps];
+    for part in &model.parts {
+        if let Some(n) = per_step.get_mut(part.step) {
+            *n += 1;
+        }
+    }
+    println!("  parts per step {per_step:?}");
     println!("  submodels  {} (flattened)", model.submodels.len());
     println!("  skipped    {}", model.skipped.len());
     if !model.unknown_colors.is_empty() {

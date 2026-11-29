@@ -19,7 +19,7 @@ use crate::Workspace;
 
 /// Where the shipped sample lives, relative to the workspace root.
 pub const SAMPLE_DIR: &str = "assets/samples";
-/// The build the app opens with: a Studio `.io`, 2,671 parts in 19 steps.
+/// The build the app opens with: a Studio `.io`, 2,671 parts in 40 steps.
 pub const SAMPLE_FILE: &str = "gao-icarus.io";
 
 /// A loaded sample, and what to say about it.
@@ -251,8 +251,29 @@ mod sample_tests {
             UNCERTIFIED.iter().filter(|(part, _)| catalog.find_redirecting(part).is_none()).map(|(_, n)| n).sum();
         let expected = 2_671 - lacking;
         assert_eq!(s.workspace.model().len(), expected, "{}", s.status);
-        assert_eq!(s.workspace.model().steps().len(), 19);
+        // Nineteen of the main model's, and twenty-one its submodels build
+        // in before the step that places each.
+        assert_eq!(s.workspace.model().steps().len(), 40);
         assert!(s.status.contains("gao-icarus.io"), "{}", s.status);
+    }
+
+    #[test]
+    fn the_samples_submodels_keep_the_steps_they_are_built_in() {
+        // Thirty-one `0 STEP` lines are inside submodels. When only the main
+        // model's counted, every submodel arrived whole in the step placing
+        // it, and the biggest steps held up to 730 parts. With them the
+        // biggest is the 588 the file itself leaves in one step, and five
+        // are over two hundred — the author's steps, not the importer's.
+        let Some(path) = sample_path() else { return };
+        let imported = litor_io::read(&path).expect("reads");
+        assert_eq!(imported.steps, 40);
+        let mut per_step = vec![0usize; imported.steps];
+        for part in &imported.parts {
+            per_step[part.step] += 1;
+        }
+        assert_eq!(per_step.iter().sum::<usize>(), 2_671, "every part in a step");
+        assert_eq!(per_step.iter().max(), Some(&588));
+        assert_eq!(per_step.iter().filter(|n| **n > 200).count(), 5, "{per_step:?}");
     }
 
     #[test]
@@ -310,24 +331,26 @@ mod sample_tests {
         // The file's main model has eleven `0 STEP` lines with nothing
         // between them: seven before the first part, three in a row in the
         // middle, one at the end. Each is a step of the model, and none of
-        // them is a page of the manual.
+        // them is a page of the manual. (The three in the middle are 24 to
+        // 26 because the submodels placed before them bring steps of their
+        // own.)
         let empty = crate::instructions::empty_steps(model);
         let at: Vec<usize> = empty.iter().filter_map(|s| model.step_index(*s).map(|i| i + 1)).collect();
-        assert_eq!(at, vec![1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 19]);
+        assert_eq!(at, vec![1, 2, 3, 4, 5, 6, 7, 24, 25, 26, 40]);
         let doc = crate::instructions::create_from_steps(model, crate::instructions::Template::TwoPerPage);
         let found = doc.checks(model, true);
         let blocking: Vec<_> = found.iter().filter(|f| f.severity == crate::instructions::Severity::Blocking).collect();
         assert!(blocking.is_empty(), "{blocking:?}");
         assert!(!doc.blocks_export(model));
-        // Every step that adds parts is on a page, numbered 1 to 8.
+        // Every step that adds parts is on a page, numbered 1 to 29.
         let shown: Vec<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
-        assert_eq!(shown.len(), 8);
+        assert_eq!(shown.len(), 29);
         let numbers = crate::instructions::printed_numbers(model);
         let printed: Vec<usize> = shown.iter().map(|s| numbers[s]).collect();
-        assert_eq!(printed, (1..=8).collect::<Vec<_>>());
+        assert_eq!(printed, (1..=29).collect::<Vec<_>>());
         // A note names the step as Steps does, and says what the page prints.
-        let big = found.iter().find(|f| f.title.starts_with("Step 8 adds ")).expect("a big step");
-        assert_eq!(big.detail, "Printed as step 1 · Consider splitting it");
+        let big = found.iter().find(|f| f.title.starts_with("Step 9 adds ")).expect("a big step");
+        assert_eq!(big.detail, "Printed as step 2 · Consider splitting it");
     }
 
     #[test]

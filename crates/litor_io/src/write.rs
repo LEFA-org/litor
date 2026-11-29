@@ -12,9 +12,13 @@
 //!   any LDraw tool opens.
 //! * **MPD.** One `0 FILE` per assembly, each placed by its parent with an
 //!   identity reference, so a part's line carries its world placement and
-//!   nothing has to be multiplied back out. An assembly joins the build at
-//!   the step its earliest part is in: LDraw places a submodel whole, in one
-//!   step, and only the main file's `STEP` lines count when it is read.
+//!   nothing has to be multiplied back out. Each assembly keeps its own
+//!   steps and is placed in the step its latest part is in, which is how the
+//!   reader takes a submodel's steps apart again (see
+//!   [`crate::ldr::from_ldr`]). That gives back the same steps whenever each
+//!   assembly is built in a run of steps of its own ending where it is
+//!   placed. One built in between its parent's steps comes back with the same
+//!   steps in another order: every part still in a step, every step there.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -96,23 +100,20 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
     let count = model.submodels.len().max(1);
     let parent = |index: usize| model.submodels.get(index).and_then(|s| s.parent).filter(|p| *p < count && *p != index);
 
-    // The earliest step anything in each assembly's subtree is in.
-    let mut earliest = vec![usize::MAX; count];
+    // The latest step anything in each assembly's subtree is in. That is
+    // the step that places it: the reader builds a submodel's earlier steps
+    // just before the step that places it, and its last step joins that one.
+    let mut latest = vec![0usize; count];
     for part in &model.parts {
         let step = if options.steps { part.step } else { 0 };
         let mut at = part.submodel.min(count - 1);
         // Bounded walk: a malformed parent chain cannot loop forever.
         for _ in 0..count {
-            earliest[at] = earliest[at].min(step);
+            latest[at] = latest[at].max(step);
             match parent(at) {
                 Some(p) => at = p,
                 None => break,
             }
-        }
-    }
-    for e in &mut earliest {
-        if *e == usize::MAX {
-            *e = 0;
         }
     }
 
@@ -125,8 +126,16 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
     for child in 1..count {
         // An assembly with no parent is placed by the model itself.
         let p = parent(child).unwrap_or(0);
-        sections[p].entry(earliest[child]).or_default().push(Entry::Child(child));
+        sections[p].entry(latest[child]).or_default().push(Entry::Child(child));
     }
+    // The steps a submodel's own earlier steps will bring back on reading.
+    // The main file writes no step line for one of those it has nothing in,
+    // or the step would come back twice.
+    let covered: HashSet<usize> = sections[1..]
+        .iter()
+        .flat_map(|entries| entries.keys().rev().skip(1).copied())
+        .filter(|step| !sections[0].contains_key(step))
+        .collect();
 
     // File names, unique as the reader compares them: case-insensitively,
     // and never the name of a part some line refers to.
@@ -153,9 +162,11 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
         header(&mut out, &title, &files[index]);
         if index == 0 {
             // The main file's steps are the build's: every one is written,
-            // empty or not, so the count survives.
-            for step in 0..steps {
-                if step > 0 {
+            // empty or not, so the count survives — but for those a
+            // submodel's own steps stand for.
+            let mut first = true;
+            for step in (0..steps).filter(|s| !covered.contains(s)) {
+                if !std::mem::take(&mut first) {
                     out.push_str("0 STEP\n");
                 }
                 for entry in entries.get(&step).into_iter().flatten() {
@@ -169,8 +180,8 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
                 }
             }
         } else {
-            // A submodel's own steps are for other tools: the reader ignores
-            // them, so only the ones with something in them are written.
+            // A submodel's own steps, only the ones with something in them:
+            // the reader skips an empty one.
             for (n, (_, group)) in entries.iter().enumerate() {
                 if n > 0 && options.steps {
                     out.push_str("0 STEP\n");
@@ -400,6 +411,32 @@ mod tests {
         for d in ["3023", "3024", "99999"] {
             assert_eq!(step_of(&model.parts, d), step_of(&back.parts, d), "{d}");
         }
+    }
+
+    #[test]
+    fn an_mpd_keeps_an_assembly_built_over_several_steps() {
+        // The wing takes steps 1 and 2 to itself and the model goes on in 3.
+        // Written as the wing's own two steps, placed in the second, it reads
+        // back as the same four steps with every part in its own.
+        let mut model = sample();
+        model.parts = vec![
+            part("3001", 4, [0.0, 0.0, 0.0], 0, 0),
+            part("3023", 2, [20.0, -8.0, 0.0], 1, 1),
+            part("3023", 2, [40.0, -8.0, 0.0], 2, 1),
+            part("3024", 2, [60.0, -8.0, 0.0], 2, 2),
+            part("3001", 15, [0.0, -24.0, 0.0], 3, 0),
+        ];
+        model.steps = 4;
+        let options = WriteOptions { name: "Test".into(), assemblies: Assemblies::Keep, steps: true };
+        let text = to_ldr(&model, &options);
+        let back = from_ldr(&text);
+        assert_eq!(back.steps, 4, "{text}");
+        let key = |p: &ImportedPart| (p.designation.clone(), p.transform[3][0] as i32, p.step, p.submodel);
+        let mut want: Vec<_> = model.parts.iter().map(key).collect();
+        let mut got: Vec<_> = back.parts.iter().map(key).collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{text}");
     }
 
     #[test]

@@ -23,10 +23,9 @@ installer. Build from source:
 - Rust 1.85 or later (<https://rustup.rs>), git, and the platform's C
   toolchain (Xcode Command Line Tools on macOS, Visual Studio Build Tools
   with C++ on Windows).
-- Read access to the private design-system repository
-  (`officeshinyujun/ultima-rust`), with git signed in to GitHub as an
-  account that has it. Without it the first build cannot fetch
-  `ultima-egui`.
+- An internet connection for the first build: it fetches the dependencies
+  and the design system (`ultima-egui`, from the public GitHub repository
+  `officeshinyujun/ultima-rust`). No sign-in is needed.
 
 ```sh
 git clone https://github.com/LEFA-org/litor.git
@@ -140,8 +139,8 @@ connect.
 
 ## Troubleshooting
 
-- *Build cannot fetch ultima-rust*: git needs access to the private
-  repository (see Install).
+- *Build cannot fetch ultima-rust*: the repository is public; check the
+  internet connection and that git can reach GitHub (see Install).
 - *Only a few parts / the sample is a tower*: no LDraw library found; check
   Preferences › Files.
 - *Some parts are placeholders*: the library lacks them; see Project ›

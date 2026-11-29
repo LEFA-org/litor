@@ -4,9 +4,9 @@
 
 ## 빌드가 안 돼요
 
-- **ultima-rust 저장소를 가져오지 못했다는 오류**: 디자인 시스템이 비공개
-  저장소에 있습니다. 그 저장소를 읽을 수 있는 계정으로 git이 GitHub에 로그인되어
-  있어야 합니다([설치하기](install.md)).
+- **ultima-rust 저장소를 가져오지 못했다는 오류**: 디자인 시스템은 공개 GitHub
+  저장소에 있으니, 인터넷 연결과 `git`이 GitHub에 닿는지 확인합니다
+  ([설치하기](install.md)).
 - **링커를 찾지 못했다는 오류**: macOS는 `xcode-select --install`, Windows는
   Visual Studio Build Tools의 C++ 도구를 설치합니다.
 - **Rust 버전이 낮다는 오류**: `rustup update`.

@@ -12,10 +12,9 @@
 - **git**
 - macOS: Xcode Command Line Tools (`xcode-select --install`)
 - Windows: Visual Studio Build Tools의 "C++를 사용한 데스크톱 개발" (MSVC 링커)
-- **디자인 시스템 저장소 접근 권한** — Litor의 화면 부품(`ultima-egui`)은 비공개
-  GitHub 저장소(`officeshinyujun/ultima-rust`)에 있습니다. 그 저장소를 읽을 수 있는
-  GitHub 계정으로 git이 로그인되어 있어야 빌드가 됩니다. 권한이 없으면 첫 빌드에서
-  저장소를 가져오지 못했다는 오류가 납니다.
+- **인터넷 연결** — 첫 빌드에서 의존성과 디자인 시스템(`ultima-egui`, 공개
+  GitHub 저장소 `officeshinyujun/ultima-rust`)을 내려받습니다. 따로 로그인이나
+  권한은 필요 없습니다.
 - 디스크 여유 공간: 빌드에 몇 GB, LDraw 라이브러리에 약 600 MB
 
 ## 빌드하고 실행하기

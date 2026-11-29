@@ -9,12 +9,10 @@
 # failure (`litor_ldraw::skip`), so a broken download cannot pass as green.
 # Whatever skips anyway is listed in the job summary from `LITOR_SKIP_LOG`.
 #
-# The design system, `ultima-egui`, is a git dependency on a private
-# repository (github.com/officeshinyujun/ultima-rust). The workflow's own
-# GITHUB_TOKEN cannot read a repository of another owner, so CI needs a
-# repository secret named ULTIMA_RUST_TOKEN: a fine-grained personal access
-# token with read-only "Contents" access to that one repository. Without it
-# the fetch fails at the first cargo step.
+# The design system, `ultima-egui`, is a git dependency on a public
+# repository (github.com/officeshinyujun/ultima-rust), so no token is needed.
+# The optional ULTIMA_RUST_TOKEN secret is only used if that repository is
+# ever made private again.
 
 name: CI
 

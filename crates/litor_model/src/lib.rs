@@ -146,7 +146,7 @@ pub struct Step {
 
 /// Index into the part catalog. The on-disk project format stores the part
 /// *designation* instead, so a catalog reorder cannot corrupt a saved model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PartId(pub u16);
 
 // ---------------------------------------------------------------------------
@@ -786,6 +786,10 @@ pub struct Model {
     groups: Vec<Group>,
     #[serde(default)]
     next_group: u32,
+    /// Weights the builder set, in grams, by part definition. A part not
+    /// here weighs what the catalog says. See [`Model::weight_override`].
+    #[serde(default)]
+    weights: std::collections::BTreeMap<PartId, f32>,
 }
 
 impl Default for Model {
@@ -810,6 +814,7 @@ impl Model {
             next_submodel: 1,
             groups: Vec::new(),
             next_group: 0,
+            weights: std::collections::BTreeMap::new(),
         }
     }
 
@@ -1463,6 +1468,43 @@ impl Model {
         Some(self.instances.remove(idx))
     }
 
+    // -- weights -------------------------------------------------------------
+
+    /// The weight the builder set for a part definition, in grams, when they
+    /// set one. Every instance of the part weighs this instead of the
+    /// catalog's figure.
+    pub fn weight_override(&self, part: PartId) -> Option<f32> {
+        self.weights.get(&part).copied()
+    }
+
+    /// Every weight the builder set, by part definition.
+    pub fn weight_overrides(&self) -> &std::collections::BTreeMap<PartId, f32> {
+        &self.weights
+    }
+
+    /// Set a part definition's weight, or with `None` go back to the
+    /// catalog's. A weight that is not a positive, finite number of grams is
+    /// not a weight, and is refused: the return says whether it was kept.
+    pub fn set_weight_override(&mut self, part: PartId, grams: Option<f32>) -> bool {
+        match grams {
+            Some(g) if is_weight(g) => {
+                self.weights.insert(part, g);
+                true
+            }
+            Some(_) => false,
+            None => {
+                self.weights.remove(&part);
+                true
+            }
+        }
+    }
+
+    /// Replace every weight the builder set at once, dropping any that is not
+    /// a weight. For a load, and for a model cut down from another.
+    pub fn set_weight_overrides(&mut self, weights: std::collections::BTreeMap<PartId, f32>) {
+        self.weights = weights.into_iter().filter(|(_, g)| is_weight(*g)).collect();
+    }
+
     /// Empty the model, keeping one step to build into.
     /// Empty, as a new model is: no parts, one step, no assemblies but the
     /// model itself. Part ids keep counting, so nothing that remembered an
@@ -1472,6 +1514,11 @@ impl Model {
         *self = Self::new();
         self.next_id = next_id;
     }
+}
+
+/// Whether a number of grams can be a part's weight: positive and finite.
+pub fn is_weight(grams: f32) -> bool {
+    grams.is_finite() && grams > 0.0
 }
 
 /// Drop every group with no parts in it or in any group inside it. A group
@@ -1912,5 +1959,21 @@ mod placement_tests {
         let x = glam::Vec3::from(turned.cols[0]);
         assert!((x - glam::Vec3::new(0.0, 0.0, -1.0)).length() < 1e-6, "got {x}");
         assert_eq!(turned.translation(), t.translation(), "turning is about its own origin");
+    }
+
+    #[test]
+    fn a_weight_must_be_positive_and_finite() {
+        let mut m = Model::new();
+        let part = PartId(3);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY, -0.0] {
+            assert!(!m.set_weight_override(part, Some(bad)), "{bad} is not a weight");
+        }
+        assert_eq!(m.weight_override(part), None);
+        assert!(m.set_weight_override(part, Some(2.5)));
+        assert_eq!(m.weight_override(part), Some(2.5));
+        assert!(!m.set_weight_override(part, Some(0.0)), "a bad weight leaves the good one");
+        assert_eq!(m.weight_override(part), Some(2.5));
+        assert!(m.set_weight_override(part, None));
+        assert_eq!(m.weight_override(part), None);
     }
 }

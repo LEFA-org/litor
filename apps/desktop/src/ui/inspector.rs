@@ -19,6 +19,7 @@ use litor_model::{PartId, PartInstanceId, StepId};
 use ultima_egui::icons as lucide;
 
 use crate::i18n::{t, tf};
+use crate::settings::Weight;
 use crate::theme;
 use crate::ui::kit::{self, Tip};
 
@@ -113,6 +114,8 @@ pub struct State {
     pub open: std::collections::HashMap<StepId, bool>,
     /// Steps showing every part rather than the first few.
     pub full: std::collections::HashSet<StepId>,
+    /// A part weight being typed.
+    pub weight: WeightDraft,
 }
 
 impl State {
@@ -819,6 +822,250 @@ pub fn labelled<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
     .inner
 }
 
+// ---------------------------------------------------------------------------
+// weight
+// ---------------------------------------------------------------------------
+
+/// A part definition's weight, as the Selection tab shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeightRow {
+    /// What one of the part weighs in this model, in grams.
+    pub grams: f32,
+    /// The catalog's figure, in grams; zero when it has none.
+    pub catalog_g: f32,
+    /// How the catalog came by its figure, in words: Curated, Estimated.
+    pub grade: String,
+    /// The builder set the weight, and the catalog's is only a hint.
+    pub set: bool,
+    /// Grams or kilograms, as the builder chose in Preferences.
+    pub unit: Weight,
+}
+
+/// Why a typed weight was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeightProblem {
+    /// Not a number at all.
+    NotANumber,
+    /// Zero, below zero, or too large to be a number.
+    NotPositive,
+}
+
+impl WeightProblem {
+    pub fn note(self) -> &'static str {
+        match self {
+            Self::NotANumber => t("Type a number, like 2.5"),
+            Self::NotPositive => t("A weight must be more than zero"),
+        }
+    }
+}
+
+/// What the weight row asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WeightAction {
+    /// This many grams for every one of the part.
+    Set(f32),
+    /// Back to the catalog's figure.
+    Reset,
+}
+
+/// A weight being typed, kept between frames.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeightDraft {
+    /// The part it is for, and the text so far. A draft for another part is
+    /// dropped when that part is no longer the one shown.
+    pub editing: Option<(PartId, String)>,
+    /// Why the last attempt was refused, shown under the field.
+    pub problem: Option<WeightProblem>,
+    /// Put the cursor in the field on the next frame.
+    focus: bool,
+}
+
+impl WeightDraft {
+    /// Start typing a weight for `part`, from what it weighs now.
+    pub fn begin(&mut self, part: PartId, grams: f32, unit: Weight) {
+        self.editing = Some((part, number_in(grams, unit)));
+        self.problem = None;
+        self.focus = true;
+    }
+
+    pub fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether a weight is being typed for `part`.
+    pub fn is_editing(&self, part: PartId) -> bool {
+        self.editing.as_ref().is_some_and(|(p, _)| *p == part)
+    }
+}
+
+/// A weight in the unit chosen, with its unit: "2.30 g", "0.0023 kg".
+pub fn weight_text(grams: f32, unit: Weight) -> String {
+    match unit {
+        Weight::Gram => format!("{grams:.2} g"),
+        Weight::Kilogram => format!("{:.4} kg", grams / 1000.0),
+    }
+}
+
+/// A weight in the unit chosen as a field holds it: the number alone, no
+/// trailing zeros.
+fn number_in(grams: f32, unit: Weight) -> String {
+    match unit {
+        Weight::Gram => trim(grams, 2),
+        Weight::Kilogram => trim(grams / 1000.0, 5),
+    }
+}
+
+/// The unit's own short name.
+fn unit_suffix(unit: Weight) -> &'static str {
+    match unit {
+        Weight::Gram => "g",
+        Weight::Kilogram => "kg",
+    }
+}
+
+/// Read a typed weight, in `unit`, as grams.
+///
+/// A comma reads as a decimal point, and the unit may be typed after the
+/// number — "2,5", "2.5 g" and "0.0025 kg" (in kilograms) are all the same
+/// part. Zero, a negative number and one too large to hold are refused.
+pub fn parse_weight(text: &str, unit: Weight) -> Result<f32, WeightProblem> {
+    let text = text.trim().to_ascii_lowercase();
+    let (number, unit) = if let Some(n) = text.strip_suffix("kg") {
+        (n, Weight::Kilogram)
+    } else if let Some(n) = text.strip_suffix('g') {
+        (n, Weight::Gram)
+    } else {
+        (text.as_str(), unit)
+    };
+    let number = number.trim().replace(',', ".");
+    let value: f32 = number.parse().map_err(|_| WeightProblem::NotANumber)?;
+    if value.is_nan() {
+        return Err(WeightProblem::NotANumber);
+    }
+    let grams = match unit {
+        Weight::Gram => value,
+        Weight::Kilogram => value * 1000.0,
+    };
+    if litor_model::is_weight(grams) { Ok(grams) } else { Err(WeightProblem::NotPositive) }
+}
+
+/// The Weight row for one part definition: what one weighs, and how the
+/// figure was come by, with a pencil to type another. A weight the builder
+/// set says so, keeps the catalog's beside it as a hint, and offers the way
+/// back to it.
+pub fn weight_row(ui: &mut Ui, draft: &mut WeightDraft, part: PartId, row: &WeightRow) -> Option<WeightAction> {
+    if draft.editing.as_ref().is_some_and(|(p, _)| *p != part) {
+        draft.cancel();
+    }
+    let mut action = None;
+    if draft.is_editing(part) {
+        action = weight_field(ui, draft, row.unit);
+    } else {
+        let source = if row.set { t("Set by you") } else { row.grade.as_str() };
+        let value = format!("{} · {source}", weight_text(row.grams, row.unit));
+        let mut begin = false;
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(t("Weight")).color(theme::INK_MUTED).size(theme::text::BODY));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                begin |= ui
+                    .add(ultima_egui::IconButton::new(lucide::PENCIL, t("Edit weight")).size(ultima_egui::Size::Sm))
+                    .tip(t("Type what this part weighs; every one in the model takes it"))
+                    .clicked();
+                let shown = ui.add(
+                    egui::Label::new(egui::RichText::new(&value).monospace().size(theme::text::BODY).color(theme::INK))
+                        .sense(Sense::click()),
+                );
+                crate::ui::name(&shown, &value);
+                begin |= shown.on_hover_cursor(egui::CursorIcon::Text).clicked();
+            });
+        });
+        if begin {
+            draft.begin(part, row.grams, row.unit);
+        }
+    }
+    if row.set {
+        ui.horizontal(|ui| {
+            let catalog = if row.catalog_g > 0.0 {
+                tf("Catalog {weight} · {grade}", &[("weight", &weight_text(row.catalog_g, row.unit)), ("grade", &row.grade)])
+            } else {
+                t("Catalog has no weight").to_owned()
+            };
+            ui.label(egui::RichText::new(catalog).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(ultima_egui::Button::new(t("Reset to catalog")).ghost().size(ultima_egui::Size::Sm))
+                    .tip(t("Weigh this part as the catalog does again"))
+                    .clicked()
+                {
+                    draft.cancel();
+                    action = Some(WeightAction::Reset);
+                }
+            });
+        });
+    }
+    action
+}
+
+/// The field a weight is typed into. Enter, or leaving the field, sets it;
+/// Esc puts the old one back. A number that is not a weight keeps the field
+/// open with a note under it.
+fn weight_field(ui: &mut Ui, draft: &mut WeightDraft, unit: Weight) -> Option<WeightAction> {
+    let mut action = None;
+    let focus = std::mem::take(&mut draft.focus);
+    let Some((_, text)) = draft.editing.as_mut() else { return None };
+    let mut field = None;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(t("Weight")).color(theme::INK_MUTED).size(theme::text::BODY));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(unit_suffix(unit)).monospace().size(theme::text::BODY).color(theme::INK_MUTED));
+            let edit = ui.add(
+                ultima_egui::TextInput::new(text)
+                    .size(ultima_egui::Size::Sm)
+                    .width(96.0)
+                    .hint(t("Weight"))
+                    .id_salt("litor.inspector.weight"),
+            );
+            crate::ui::name(&edit, t("Part weight"));
+            if focus {
+                edit.request_focus();
+            }
+            field = Some(edit);
+        });
+    });
+    let edit = field?;
+    let (escape, enter) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+    if escape && (edit.lost_focus() || edit.has_focus()) {
+        draft.cancel();
+        return None;
+    }
+    if edit.lost_focus() {
+        match parse_weight(text, unit) {
+            Ok(grams) => {
+                action = Some(WeightAction::Set(grams));
+                draft.cancel();
+            }
+            Err(problem) => {
+                draft.problem = Some(problem);
+                // Enter on a number that is not a weight keeps the cursor in
+                // the field, to put it right; clicking away leaves the field
+                // open with the note and does not pull focus back.
+                if enter {
+                    draft.focus = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+    } else if edit.changed() {
+        draft.problem = None;
+    }
+    if let Some(problem) = draft.problem {
+        ui.add(
+            egui::Label::new(egui::RichText::new(problem.note()).size(theme::text::LABEL).color(theme::WARN)).wrap(),
+        );
+    }
+    action
+}
+
 /// The footer: Duplicate, and Delete at the far side.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FooterAction {
@@ -1122,6 +1369,7 @@ mod tests {
         let mut glyphs: Vec<char> = Relation::ALL.iter().map(|r| r.glyph()).collect();
         glyphs.extend([
             lucide::TRIANGLE_ALERT,
+            lucide::PENCIL,
             lucide::CHEVRON_DOWN,
             lucide::CHEVRON_RIGHT,
             lucide::EYE_OFF,

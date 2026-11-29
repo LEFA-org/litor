@@ -195,7 +195,7 @@ pub struct PartDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub category: String,
-    /// Grams, when the catalog knows it.
+    /// Grams, when the catalog knows it or the builder set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight_g: Option<f32>,
 }

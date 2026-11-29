@@ -67,6 +67,15 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        file: "build_weight.png",
+        setup: |app| {
+            sample(app);
+            app.headless_select_part(SELECTED_PART);
+            app.headless_build_docks(LeftTab::Parts, DockTab::Selection);
+            app.headless_set_selected_weight(3.5);
+        },
+    },
+    Scenario {
         file: "build_steps.png",
         setup: |app| {
             sample(app);

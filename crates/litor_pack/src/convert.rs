@@ -266,12 +266,14 @@ pub fn convert(
 
     for (index, inst) in instances.iter().enumerate() {
         let p = *part_index.entry(inst.part).or_insert_with(|| {
-            let def = catalog.part(inst.part);
+            // What the part weighs in this model: the builder's figure when
+            // they set one, so analysis.json and parts.json agree.
+            let weight = litor_build::analyze::effective_weight_g(model, catalog, inst.part);
             parts.push(PartDef {
                 designation: catalog.designation(inst.part).to_owned(),
                 name: catalog.description(inst.part).to_owned(),
                 category: catalog.category_of(inst.part).to_owned(),
-                weight_g: (def.weight_g > 0.0).then_some(def.weight_g),
+                weight_g: (weight > 0.0).then_some(weight),
             });
             let mesh = catalog.mesh(inst.part);
             let count = (mesh.indices_for(EXPORT_LOD) as usize).min(mesh.indices.len());

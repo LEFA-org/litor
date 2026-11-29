@@ -30,7 +30,7 @@ pub fn bodies(model: &Model, rig: &Rig, parts: &impl PartMetrics) -> Vec<BodyMas
     use std::collections::HashMap;
     let mut sums: HashMap<Option<SegmentId>, (usize, f32, [f32; 3])> = HashMap::new();
     for inst in model.iter() {
-        let w = parts.weight_g(inst.part);
+        let w = crate::analyze::effective_weight_g(model, parts, inst.part);
         let c = inst.aabb(parts.extent(inst.part)).center();
         let entry = sums.entry(rig.segment_of(inst.id)).or_insert((0, 0.0, [0.0; 3]));
         entry.0 += 1;
@@ -143,5 +143,18 @@ mod tests {
         assert_eq!(b[0].name, "Not rigged");
         assert!((b[0].mass_g - 4.0).abs() < 1e-5);
         assert!((b[0].centre[0] - 75.0).abs() < 1e-3, "pulled toward the heavy part: {:?}", b[0].centre);
+    }
+
+    #[test]
+    fn a_body_weighs_what_the_builder_set() {
+        let mut m = Model::new();
+        for (part, x) in [(0u16, 0), (1, 100)] {
+            let id = m.allocate_id();
+            m.insert(PartInstance::on_grid(id, PartId(part), 4, Pos::new(x, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        }
+        m.set_weight_override(PartId(0), Some(3.0));
+        let b = bodies(&m, &Rig::default(), &Parts);
+        assert!((b[0].mass_g - 6.0).abs() < 1e-5);
+        assert!((b[0].centre[0] - 50.0).abs() < 1e-3, "now evenly weighted: {:?}", b[0].centre);
     }
 }

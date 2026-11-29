@@ -2208,7 +2208,7 @@ impl LitorApp {
             let mut weight = 0.0;
             for inst in self.workspace.model().parts_through(index) {
                 parts += 1;
-                weight += self.catalog.part(inst.part).weight_g;
+                weight += litor_build::analyze::effective_weight_g(self.workspace.model(), &self.catalog, inst.part);
             }
             self.step_totals = Some((key, (parts, weight)));
         }

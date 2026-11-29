@@ -136,8 +136,21 @@ impl Analysis {
 pub trait PartMetrics {
     /// The part's box in LDU, in part space.
     fn extent(&self, part: PartId) -> Extent;
+    /// The part library's weight. What a part in a model weighs is
+    /// [`effective_weight_g`], which a builder's own figure overrides.
     fn weight_g(&self, part: PartId) -> f32;
     fn has_top_studs(&self, part: PartId) -> bool;
+}
+
+/// What one of a part weighs **in this model**, in grams: the weight the
+/// builder set for it, or the library's when they set none.
+///
+/// The one answer every measurement of a model uses — total, centre of mass,
+/// balance, each body's share — so a corrected weight cannot be right in one
+/// place and stale in another. [`PartMetrics::weight_g`] alone is the
+/// catalog's figure, for where "catalog" is what is meant.
+pub fn effective_weight_g(model: &Model, parts: &impl PartMetrics, part: PartId) -> f32 {
+    model.weight_override(part).unwrap_or_else(|| parts.weight_g(part))
 }
 
 /// Whether a part rests on the build plate.
@@ -348,7 +361,7 @@ pub fn analyze_with(
 
     for inst in model.iter() {
         let extent = parts.extent(inst.part);
-        let w = parts.weight_g(inst.part);
+        let w = effective_weight_g(model, parts, inst.part);
         let c = inst.aabb(extent).center();
         total_weight += w;
         for i in 0..3 {
@@ -595,6 +608,29 @@ mod tests {
         let a = analyze(&m, &o, &Metrics);
         assert!((a.total_weight_g - 4.6).abs() < 1e-4);
         assert_eq!(a.part_count, 2);
+    }
+
+    #[test]
+    fn a_weight_the_builder_set_moves_the_total_and_the_centre_of_mass() {
+        // Two bricks side by side; the right one is another part, later
+        // weighed by hand at ten grams.
+        let (mut m, o) = scene(&[(0, 0, 0), (4, 0, 0)]);
+        m.get_mut(PartInstanceId(1)).unwrap().part = PartId(1);
+        let before = analyze(&m, &o, &Metrics);
+        assert!((before.total_weight_g - 4.6).abs() < 1e-4);
+        let middle = before.centre_of_mass[0];
+
+        assert!(m.set_weight_override(PartId(1), Some(10.0)));
+        assert!((effective_weight_g(&m, &Metrics, PartId(1)) - 10.0).abs() < 1e-6);
+        assert!((effective_weight_g(&m, &Metrics, PartId(0)) - 2.3).abs() < 1e-6, "the other part keeps the catalog's");
+        let after = analyze(&m, &o, &Metrics);
+        assert!((after.total_weight_g - 12.3).abs() < 1e-4, "got {}", after.total_weight_g);
+        assert!(after.centre_of_mass[0] > middle + 1.0, "the heavier side pulls the centre: {} vs {middle}", after.centre_of_mass[0]);
+
+        m.set_weight_override(PartId(1), None);
+        let back = analyze(&m, &o, &Metrics);
+        assert_eq!(back.total_weight_g, before.total_weight_g);
+        assert_eq!(back.centre_of_mass, before.centre_of_mass);
     }
 
     #[test]

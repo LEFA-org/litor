@@ -10,6 +10,10 @@ use litor_model::{
 use litor_parts::joints::Port;
 use serde::{Deserialize, Serialize};
 
+/// Version 12 stores the weights a builder set for part definitions, in grams
+/// by designation. Absent when there are none, so a model without any writes
+/// what 11 wrote, and an older file loads with every part at its catalog
+/// weight.
 /// Version 11 stores instruction documents: manuals laid out from the build's
 /// steps (see [`crate::instructions`]). Absent when there are none, so a
 /// project without a manual writes what 10 wrote, and a version 10 file loads
@@ -30,7 +34,7 @@ use serde::{Deserialize, Serialize};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -92,6 +96,11 @@ pub struct ProjectFile {
     /// are none. Steps are named by their stable ids, which the file keeps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub instructions: Vec<crate::instructions::InstructionDocument>,
+    /// The weights the builder set, in grams, by part **designation** — the
+    /// catalog's index is not a name that survives a reorder. Version 12 on;
+    /// absent before, and then every part weighs what the catalog says.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub weights: std::collections::BTreeMap<String, f32>,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -500,6 +509,9 @@ pub fn to_json_document(
         scene,
         shots: shots.to_vec(),
         instructions: instructions.to_vec(),
+        // A map keyed by designation is sorted already, so the same weights
+        // write the same bytes.
+        weights: model.weight_overrides().iter().map(|(part, g)| (designation(*part), *g)).collect(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
         revision: None,
@@ -650,6 +662,14 @@ pub fn from_json(
             slot: saved.slot,
             ..PartInstance::on_grid(id, part, saved.color, pos, orient, step)
         });
+    }
+    // A weight for a part this library does not have is dropped rather than
+    // refused, and so is one that is not a weight: losing a correction is a
+    // small thing beside losing the model.
+    if !file.weights.is_empty() {
+        model.set_weight_overrides(
+            file.weights.iter().filter_map(|(designation, g)| Some((lookup(designation)?, *g))).collect(),
+        );
     }
     if !file.groups.is_empty() {
         model.set_groups(groups_from(&file.groups, &model, &known));
@@ -902,7 +922,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 11"), "{json}");
+        assert!(json.contains("\"schema_version\": 12"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -916,7 +936,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 11", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -1272,7 +1292,7 @@ mod tests {
             &[],
             std::slice::from_ref(&doc),
         );
-        assert!(json.contains("\"schema_version\": 11"), "{json}");
+        assert!(json.contains("\"schema_version\": 12"), "{json}");
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.instructions, vec![doc.clone()]);
         // The steps it points at are the model's, by id, after the load too.
@@ -1285,11 +1305,71 @@ mod tests {
     #[test]
     fn a_version_10_file_loads_with_no_instructions() {
         // What version 10 wrote: no `instructions` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 11", "\"schema_version\": 10");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 10");
         assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
         assert!(loaded.instructions.is_empty());
         assert_eq!(loaded.model.len(), 2);
+    }
+
+    #[test]
+    fn part_weights_survive_a_round_trip_by_designation() {
+        let mut m = model();
+        // Two kinds of part, one weighed by hand.
+        m.get_mut(litor_model::PartInstanceId(1)).unwrap().part = PartId(1);
+        assert!(m.set_weight_override(PartId(1), Some(3.25)));
+        let name = |p: PartId| if p.0 == 0 { "3001".to_owned() } else { "3003".to_owned() };
+        let json = to_json(&m, "weighed", name);
+        assert!(json.contains("\"schema_version\": 12"), "{json}");
+        assert!(json.contains("\"weights\"") && json.contains("\"3003\": 3.25"), "by designation: {json}");
+
+        // Loaded into a library that numbers its parts differently.
+        let lookup = |d: &str| match d {
+            "3001" => Some(PartId(7)),
+            "3003" => Some(PartId(9)),
+            _ => None,
+        };
+        let back = from_json_full(&json, lookup, extent_of).expect("loads").model;
+        assert_eq!(back.weight_override(PartId(9)), Some(3.25));
+        assert_eq!(back.weight_override(PartId(7)), None);
+        assert_eq!(back.weight_overrides().len(), 1);
+        // And it writes the same bytes again.
+        let again = to_json(&back, "weighed", |p: PartId| if p.0 == 7 { "3001".into() } else { "3003".into() });
+        assert_eq!(again, json);
+    }
+
+    #[test]
+    fn a_version_11_file_loads_with_every_part_at_its_catalog_weight() {
+        // What version 11 wrote: no `weights` key at all.
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 12", "\"schema_version\": 11");
+        assert!(json.contains("\"schema_version\": 11") && !json.contains("weights"));
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 11 loads");
+        assert!(loaded.model.weight_overrides().is_empty());
+        assert_eq!(loaded.model.len(), 2);
+    }
+
+    #[test]
+    fn a_model_without_set_weights_writes_nothing_about_them() {
+        let json = to_json(&model(), "plain", |_| "3001".into());
+        assert!(!json.contains("weights"), "{json}");
+    }
+
+    #[test]
+    fn a_saved_weight_that_is_not_a_weight_or_names_no_part_is_dropped() {
+        let json = to_json(&model(), "hand-edited", |_| "3001".into()).replacen(
+            "\"parts\": [",
+            "\"weights\": {\"3001\": -4.0, \"3003\": 2.0, \"nonesuch\": 1.0},\n  \"parts\": [",
+            1,
+        );
+        let lookup = |d: &str| match d {
+            "3001" => Some(PartId(0)),
+            "3003" => Some(PartId(1)),
+            _ => None,
+        };
+        let back = from_json_full(&json, lookup, extent_of).expect("still loads").model;
+        assert_eq!(back.weight_override(PartId(0)), None, "a negative weight is not one");
+        assert_eq!(back.weight_override(PartId(1)), Some(2.0));
+        assert_eq!(back.weight_overrides().len(), 1);
     }
 
     #[test]

@@ -87,6 +87,18 @@ impl std::fmt::Display for BuildError {
 
 impl std::error::Error for BuildError {}
 
+/// A weight that cannot be a part's: zero, negative, or not a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidWeight;
+
+impl std::fmt::Display for InvalidWeight {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a weight is a number of grams above zero")
+    }
+}
+
+impl std::error::Error for InvalidWeight {}
+
 /// Two parts in each other's space, and by how much.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collision {
@@ -782,6 +794,25 @@ impl Workspace {
         true
     }
 
+    /// Set what a part definition weighs in this model, in grams, or with
+    /// `None` go back to the catalog's figure. Every instance of the part
+    /// weighs it, and the change is one undo.
+    ///
+    /// `Ok(false)` when the weight is already that; an error, and nothing
+    /// recorded, when the number is not a weight — zero, negative or not
+    /// finite.
+    pub fn set_part_weight(&mut self, part: PartId, grams: Option<f32>) -> Result<bool, InvalidWeight> {
+        if grams.is_some_and(|g| !litor_model::is_weight(g)) {
+            return Err(InvalidWeight);
+        }
+        let from = self.model.weight_override(part);
+        if from == grams {
+            return Ok(false);
+        }
+        self.record_structural(Edit::SetWeight { part, from, to: grams });
+        Ok(true)
+    }
+
     /// Move a part into another step.
     pub fn set_part_step(&mut self, id: PartInstanceId, step: StepId) -> bool {
         let Some(inst) = self.model.get(id) else { return false };
@@ -881,6 +912,9 @@ impl Workspace {
             Edit::SetGroups { to, .. } => {
                 self.model.set_groups(to);
             }
+            Edit::SetWeight { part, to, .. } => {
+                self.model.set_weight_override(part, to);
+            }
             Edit::Batch(edits) => {
                 for e in edits {
                     self.apply_structural(e);
@@ -908,6 +942,7 @@ impl Workspace {
             occ.insert(inst, catalog.size(inst.part).extent());
             subset.insert(inst.clone());
         }
+        subset.set_weight_overrides(self.model.weight_overrides().clone());
         analyze::analyze(&subset, &occ, catalog)
     }
 
@@ -1296,6 +1331,7 @@ impl Workspace {
                 | Edit::RemoveSubmodel(_)
                 | Edit::SetLink { .. }
                 | Edit::SetGroups { .. }
+                | Edit::SetWeight { .. }
         ) {
             self.note(&edit);
         }
@@ -1341,7 +1377,8 @@ impl Workspace {
             | Edit::AddSubmodel(_)
             | Edit::RemoveSubmodel(_)
             | Edit::SetLink { .. }
-            | Edit::SetGroups { .. }) => {
+            | Edit::SetGroups { .. }
+            | Edit::SetWeight { .. }) => {
                 self.apply_structural(e);
                 // `apply_structural` already counted it.
                 self.revision -= 1;
@@ -1707,6 +1744,55 @@ mod tests {
         let restored = w.model().get(id).expect("same id comes back");
         assert_eq!(restored.grid().map(|(pos, _)| pos), Some(Pos::from_cells(0, 0, 0)));
         assert_eq!(w.occupancy().occupied_cells(), 4 * 3 * 2);
+    }
+
+    #[test]
+    fn a_part_weight_is_one_undo_and_redo_puts_it_back() {
+        let (mut w, c, brick) = setup();
+        w.add_part(&c, brick, 4, Pos::from_cells(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        w.add_part(&c, brick, 4, Pos::from_cells(0, 3, 0), Orientation::IDENTITY, first()).unwrap();
+        let catalog_total = w.analyze(&c).total_weight_g;
+
+        assert_eq!(w.set_part_weight(brick, Some(5.0)), Ok(true));
+        assert_eq!(w.history().undo_label(), Some("Set part weight"));
+        assert!((w.analyze(&c).total_weight_g - 10.0).abs() < 1e-4, "both bricks weigh what was set");
+        assert_eq!(w.set_part_weight(brick, Some(5.0)), Ok(false), "the same weight is not an edit");
+
+        assert_eq!(w.set_part_weight(brick, Some(6.0)), Ok(true));
+        assert!(w.undo(&c));
+        assert_eq!(w.model().weight_override(brick), Some(5.0), "undo restores the old weight");
+        assert!(w.undo(&c));
+        assert_eq!(w.model().weight_override(brick), None);
+        assert_eq!(w.analyze(&c).total_weight_g, catalog_total);
+        assert!(w.redo(&c));
+        assert_eq!(w.model().weight_override(brick), Some(5.0));
+
+        // Back to the catalog's is an edit too.
+        assert_eq!(w.set_part_weight(brick, None), Ok(true));
+        assert_eq!(w.model().weight_override(brick), None);
+        assert!(w.undo(&c));
+        assert_eq!(w.model().weight_override(brick), Some(5.0));
+    }
+
+    #[test]
+    fn a_weight_that_is_not_a_weight_is_refused_and_not_recorded() {
+        let (mut w, _, brick) = setup();
+        let (depth, revision) = (w.history().depth(), w.revision());
+        for bad in [0.0, -2.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(w.set_part_weight(brick, Some(bad)), Err(InvalidWeight), "{bad}");
+        }
+        assert_eq!((w.history().depth(), w.revision()), (depth, revision));
+        assert_eq!(w.model().weight_override(brick), None);
+    }
+
+    #[test]
+    fn a_step_and_a_pose_weigh_what_the_builder_set() {
+        let (mut w, c, brick) = setup();
+        w.add_part(&c, brick, 4, Pos::from_cells(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        w.set_part_weight(brick, Some(7.0)).unwrap();
+        assert!((w.analyze_through(&c, first()).total_weight_g - 7.0).abs() < 1e-4);
+        let view = posed::View::of(&c, w.model(), &Default::default(), Some(first()));
+        assert!((w.analyze_posed(&c, &view).total_weight_g - 7.0).abs() < 1e-4);
     }
 
     #[test]

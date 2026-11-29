@@ -228,6 +228,9 @@ pub fn to_delta(edit: &Edit, designation: &impl Fn(PartId) -> String) -> Vec<Del
         // Groups have no op of their own; the marker makes the next revision
         // a checkpoint, which carries them.
         Edit::SetGroups { .. } => vec![DeltaOp::SubmodelChange { what: "grouped".into() }],
+        // Nor do weights, for the same reason: the checkpoint the marker
+        // asks for carries them.
+        Edit::SetWeight { .. } => vec![DeltaOp::SubmodelChange { what: "weight set".into() }],
         _ => Vec::new(),
     }
 }

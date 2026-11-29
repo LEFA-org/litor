@@ -121,6 +121,10 @@ struct Entry {
     /// aliases that point at it, already in [`normalise`]d form.
     keywords: Vec<String>,
     aliases: Vec<String>,
+    /// The BrickLink numbers its `!KEYWORDS` give, as written: LDraw notes
+    /// `Bricklink 3070` on `3070b` because the two catalogues number that
+    /// part differently. See [`Catalog::bricklink_numbers`].
+    bricklink: Vec<String>,
     /// A part a model may use and the browser does not offer: an obsolete
     /// `~` number, a flexible hose's segment, a pre-coloured shortcut. See
     /// `litor_ldraw::ScannedPart::is_listable`.
@@ -153,6 +157,24 @@ pub struct Catalog {
     colors: Option<litor_ldraw::ColorTable>,
     /// The picker's colours, in `LDConfig.ldr` order.
     palette: Vec<PaletteColor>,
+}
+
+/// The BrickLink numbers in a part's `!KEYWORDS`: `Bricklink 3070`, however
+/// it is capitalised, in the order the file gives them.
+///
+/// LDraw writes one where BrickLink numbers the part differently — the mould
+/// variant `3070b` is BrickLink's `3070`, a printed `3001pr0001` is a `pb`
+/// number there — and a sticker sheet used by two sets has one per set.
+fn bricklink_keywords(keywords: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for keyword in keywords {
+        let mut words = keyword.split_whitespace();
+        let (Some(tag), Some(number), None) = (words.next(), words.next(), words.next()) else { continue };
+        if tag.eq_ignore_ascii_case("bricklink") && !out.iter().any(|n| n == number) {
+            out.push(number.to_owned());
+        }
+    }
+    out
 }
 
 /// Intern a list of category names, returning the table and each part's index.
@@ -223,6 +245,7 @@ impl Catalog {
                     builtin: Some(def),
                     keywords: Vec::new(),
                     aliases: Vec::new(),
+                    bricklink: Vec::new(),
                     hidden: false,
                 }
             })
@@ -310,6 +333,7 @@ impl Catalog {
                 description: part.description,
                 builtin: None,
                 keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                bricklink: bricklink_keywords(&part.keywords),
                 aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
                 hidden: false,
             })
@@ -330,6 +354,7 @@ impl Catalog {
                 hidden: true,
                 // Not searched, but kept the same way as a listed part's.
                 keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                bricklink: bricklink_keywords(&part.keywords),
                 aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
                 description: part.description,
             });
@@ -422,6 +447,7 @@ impl Catalog {
                 builtin: None,
                 hidden,
                 keywords: part.keywords.iter().map(|k| normalise(k)).collect(),
+                bricklink: bricklink_keywords(&part.keywords),
                 aliases: part.aliases.iter().map(|a| a.to_lowercase()).collect(),
                 description: part.description,
             });
@@ -684,6 +710,21 @@ impl Catalog {
     pub fn is_unofficial(&self, id: PartId) -> bool {
         let Some(library) = &self.library else { return false };
         library.is_unofficial(&format!("{}.dat", self.designation(id)))
+    }
+
+    /// Whether this part is one the open model carries itself — a Studio
+    /// archive's `CustomParts`, an MPD's own part sections — rather than one
+    /// any library here has. See [`Catalog::with_parts`].
+    pub fn is_carried(&self, id: PartId) -> bool {
+        let Some(library) = &self.library else { return false };
+        library.is_carried(&format!("{}.dat", self.designation(id)))
+    }
+
+    /// The BrickLink numbers the library's `!KEYWORDS` give for this part,
+    /// first as written; empty when it names none, which for a plain number
+    /// usually means BrickLink uses the same one.
+    pub fn bricklink_numbers(&self, id: PartId) -> &[String] {
+        &self.entries[id.0 as usize].bricklink
     }
 
     /// How many catalog parts came from an extra library.

@@ -377,11 +377,27 @@ impl LitorApp {
 
     /// The submodel Current submodel means: the one being built into, else
     /// the selected part's.
-    fn parts_submodel(&self) -> Option<litor_model::SubmodelId> {
+    pub(crate) fn parts_submodel(&self) -> Option<litor_model::SubmodelId> {
         let model = self.workspace.model();
         self.active_submodel
             .or_else(|| self.selection.primary().and_then(|id| model.get(id)).map(|p| p.submodel))
             .filter(|s| *s != litor_model::SubmodelId::ROOT)
+    }
+
+    /// What each scope would take, as words after its radio — "2,317 parts",
+    /// "1 part · Brick 2 x 4", "Chest" — or `None` when it takes nothing:
+    /// All, Selected, Submodel. Get parts and Export's parts lists both ask.
+    pub(crate) fn parts_scope_words(&self) -> [Option<String>; 3] {
+        let model = self.workspace.model();
+        let all = model.len();
+        let selected: Vec<PartInstanceId> = self.selection.iter().filter(|id| model.get(*id).is_some()).collect();
+        let selected_words = match selected.as_slice() {
+            [] => None,
+            [one] => model.get(*one).map(|p| format!("{} · {}", plural(1, "{n} part", "{n} parts"), self.catalog.description(p.part))),
+            many => Some(plural(many.len(), "{n} part", "{n} parts")),
+        };
+        let submodel = self.parts_submodel().and_then(|s| model.submodel(s)).map(|s| s.name.clone());
+        [(all > 0).then(|| plural(all, "{n} part", "{n} parts")), selected_words, submodel]
     }
 
     /// The Wanted list's lines for a scope.
@@ -408,15 +424,7 @@ impl LitorApp {
                 }
             }
         }
-        let model = self.workspace.model();
-        let all = model.len();
-        let selected: Vec<PartInstanceId> = self.selection.iter().filter(|id| model.get(*id).is_some()).collect();
-        let selected_words = match selected.as_slice() {
-            [] => None,
-            [one] => model.get(*one).map(|p| format!("{} · {}", plural(1, "{n} part", "{n} parts"), self.catalog.description(p.part))),
-            many => Some(plural(many.len(), "{n} part", "{n} parts")),
-        };
-        let submodel = self.parts_submodel().and_then(|s| model.submodel(s)).map(|s| s.name.clone());
+        let [all, selected_words, submodel] = self.parts_scope_words();
         // A scope that can no longer take anything falls back to all.
         if (parts.scope == Scope::Selected && selected_words.is_none()) || (parts.scope == Scope::Submodel && submodel.is_none()) {
             parts.scope = Scope::All;
@@ -427,7 +435,7 @@ impl LitorApp {
             under: tf("{name} · this Mac", &[("name", &self.feedback_name(project.as_deref()))]),
             tally,
             scope: parts.scope,
-            all: (all > 0).then(|| plural(all, "{n} part", "{n} parts")),
+            all,
             selected: selected_words,
             submodel,
             linked: project.is_some(),

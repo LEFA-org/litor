@@ -3,7 +3,8 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use litor_desktop::ui::export::{self, ExportAction, ExportForm, ExportView, Kind, Progress};
+use litor_build::bom::Scope;
+use litor_desktop::ui::export::{self, ExportAction, ExportForm, ExportView, Kind, ListSummary, Progress};
 use litor_desktop::ui::history::{
     self, CompareView, Detail, DiffSummary, HistoryAction, HistoryView, RevisionRow, WorkingCopy,
 };
@@ -188,12 +189,26 @@ struct Export {
     form: ExportForm,
     shots: usize,
     placeholders: usize,
+    scopes: [Option<String>; 3],
+    list: Option<ListSummary>,
     action: Option<ExportAction>,
 }
 
+/// The sample's list as the app works it out: 473 lines, 10 of them custom
+/// parts the file carries, and no colour table on this Mac.
+fn voltron_list() -> ListSummary {
+    ListSummary { parts: 2_317, lines: 473, custom: 10, missing: 0, items: 473, to_check: 473, color_table: false }
+}
+
 fn export(shots: usize, placeholders: usize) -> Harness<'static, Export> {
-    let form = ExportForm { path: "~/Models/Export/Voltron.ldr".into(), ..ExportForm::default() };
-    harness(Export { form, shots, placeholders, action: None }, |ui, state: &mut Export| {
+    export_with(shots, placeholders, Kind::Ldr, Some(voltron_list()))
+}
+
+fn export_with(shots: usize, placeholders: usize, kind: Kind, list: Option<ListSummary>) -> Harness<'static, Export> {
+    let ext = kind.extension().unwrap_or("ldr");
+    let form = ExportForm { kind, path: format!("~/Models/Export/Voltron.{ext}"), ..ExportForm::default() };
+    let scopes = [Some("2,317 parts".to_owned()), None, Some("Chest".to_owned())];
+    harness(Export { form, shots, placeholders, scopes, list, action: None }, |ui, state: &mut Export| {
         let progress = Progress::NotStarted;
         let view = ExportView {
             under: "Voltron · rev 16",
@@ -201,6 +216,8 @@ fn export(shots: usize, placeholders: usize) -> Harness<'static, Export> {
             result_name: "Voltron.ldr",
             result_detail: "about 210 KB · 2,317 parts · 761 steps",
             shots: state.shots,
+            scopes: state.scopes.clone(),
+            list: state.list.clone(),
             has_model: true,
             progress: &progress,
         };
@@ -223,8 +240,8 @@ fn the_export_center_lists_every_kind_and_the_ldr_options() {
         "Media",
         "Shots · PNG / WebP",
         "Lists",
-        "Parts list CSV · later",
-        "BrickLink XML · later",
+        "Parts list CSV",
+        "BrickLink XML",
         "For the web",
         "Viewer package · later",
         "LDraw model (.ldr)",
@@ -252,13 +269,74 @@ fn the_export_center_lists_every_kind_and_the_ldr_options() {
 }
 
 #[test]
-fn the_later_kinds_cannot_be_chosen() {
+fn only_the_viewer_package_is_still_to_come() {
     let harness = export(3, 0);
-    for label in ["Parts list CSV · later", "BrickLink XML · later", "Viewer package · later"] {
-        let node = harness.get_by_label(label);
-        assert!(node.accesskit_node().is_disabled(), "{label} should be greyed out");
+    assert!(harness.get_by_label("Viewer package · later").accesskit_node().is_disabled(), "greyed out");
+    for label in ["Parts list CSV", "BrickLink XML"] {
+        assert!(!harness.get_by_label(label).accesskit_node().is_disabled(), "{label} can be chosen");
     }
     assert!(!has(&harness, "Leave out"), "no placeholders, no note about them");
+}
+
+#[test]
+fn the_parts_list_asks_which_parts_and_says_what_is_marked() {
+    let mut harness = export(0, 0);
+    harness.get_by_label("Parts list CSV").click();
+    harness.run();
+    assert_eq!(harness.state().form.kind, Kind::PartsCsv);
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.csv", "the name keeps, the extension follows");
+    harness.run();
+    for label in [
+        "Save to",
+        "~/Models/Export/Voltron.csv",
+        "Parts",
+        "All parts in model",
+        "2,317 parts",
+        "Selected parts only",
+        "nothing selected",
+        "Current submodel",
+        "Chest",
+        "10 lines are marked in Description",
+        "You will get",
+    ] {
+        assert!(has(&harness, label), "{label} is missing");
+    }
+    assert!(!has(&harness, "Submodels"), "no LDraw options for a list");
+    assert!(harness.get_by_label("Selected parts only").accesskit_node().is_disabled(), "nothing is selected");
+    assert!(!harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").accesskit_node().is_disabled());
+
+    harness.get_by_label("Current submodel").click();
+    harness.run();
+    assert_eq!(harness.state().form.scope, Scope::Submodel);
+    assert_eq!(harness.state().action, Some(ExportAction::Changed));
+}
+
+#[test]
+fn the_bricklink_list_says_how_many_lines_want_checking() {
+    let harness = export_with(0, 0, Kind::BrickLinkXml, Some(voltron_list()));
+    assert!(has(&harness, "473 of 473 lines may need checking on BrickLink"));
+    assert!(has(
+        &harness,
+        "No BrickLink colour table on this Mac (Studio installs one), so colours are left for you to set: a remark on each line names the LDraw colour. Part numbers Litor cannot confirm stay as LDraw's."
+    ));
+
+    let studio = ListSummary { to_check: 10, color_table: true, ..voltron_list() };
+    let harness = export_with(0, 0, Kind::BrickLinkXml, Some(studio));
+    assert!(has(&harness, "10 of 473 lines may need checking on BrickLink"));
+    assert!(has(
+        &harness,
+        "Their part number or colour has no confirmed BrickLink match, so the LDraw number is kept and a remark on each line says what to check."
+    ));
+
+    let clean = ListSummary { to_check: 0, custom: 0, color_table: true, ..voltron_list() };
+    let harness = export_with(0, 0, Kind::BrickLinkXml, Some(clean));
+    assert!(has(&harness, "Every line has a BrickLink part number and colour"));
+}
+
+#[test]
+fn a_list_with_nothing_in_it_cannot_be_exported() {
+    let harness = export_with(0, 0, Kind::PartsCsv, None);
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").accesskit_node().is_disabled());
 }
 
 #[test]

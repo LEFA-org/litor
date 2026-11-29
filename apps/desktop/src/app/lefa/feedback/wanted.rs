@@ -1,61 +1,19 @@
 //! Get parts (LF-18): the model's parts as a Wanted list's lines.
 //!
 //! Litor sends only the list: the LDraw part number without `.dat`, the
-//! LDraw colour code and how many, one line per part and colour. What the
+//! LDraw colour code and how many, one line per part and colour — the sum
+//! Export's parts list makes too (`litor_build::bom`). What the
 //! builder owns, a quote and the order are all on LEFA.
 
-use std::collections::BTreeMap;
-
 use litor_lefa::WantedLine;
-use litor_model::{Model, PartInstance, PartInstanceId, SubmodelId};
 
-/// Which parts go.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Scope {
-    #[default]
-    All,
-    Selected,
-    Submodel,
-}
-
-/// A part number as LEFA takes it: no `.dat`, no folder, lower case.
-pub fn part_number(designation: &str) -> String {
-    let name = designation.trim().rsplit(['/', '\\']).next().unwrap_or("");
-    let lower = name.to_ascii_lowercase();
-    lower.strip_suffix(".dat").unwrap_or(&lower).to_owned()
-}
+/// Which parts go, and which of the model's they are: the same scopes, and
+/// the same sum, as the parts list Export writes (`litor_build::bom`).
+pub use litor_build::bom::{Scope, part_number, scoped};
 
 /// One line per part and colour, summed, in part-number order.
 pub fn lines<'a>(parts: impl IntoIterator<Item = (&'a str, u16)>) -> Vec<WantedLine> {
-    let mut tally: BTreeMap<(String, u16), u32> = BTreeMap::new();
-    for (designation, color) in parts {
-        let part = part_number(designation);
-        if part.is_empty() {
-            continue;
-        }
-        *tally.entry((part, color)).or_default() += 1;
-    }
-    tally.into_iter().map(|((part, color), qty)| WantedLine { part, color, qty }).collect()
-}
-
-/// The parts of `model` a scope takes: all of them, the selection, or the
-/// parts in `submodel` and the assemblies inside it. `None` when the scope
-/// has nothing to take (no selection, no submodel).
-pub fn scoped<'m>(
-    model: &'m Model,
-    scope: Scope,
-    selection: &[PartInstanceId],
-    submodel: Option<SubmodelId>,
-) -> Option<Vec<&'m PartInstance>> {
-    let parts: Vec<&PartInstance> = match scope {
-        Scope::All => model.iter().collect(),
-        Scope::Selected => selection.iter().filter_map(|id| model.get(*id)).collect(),
-        Scope::Submodel => {
-            let sub = submodel?;
-            model.iter().filter(|p| model.submodel_contains(sub, p.submodel)).collect()
-        }
-    };
-    (!parts.is_empty()).then_some(parts)
+    litor_build::bom::tally(parts).into_iter().map(|(part, color, qty)| WantedLine { part, color, qty }).collect()
 }
 
 /// The two big numbers: parts, and unique part × colour.
@@ -94,7 +52,7 @@ mod tests {
 
     #[test]
     fn each_scope_takes_its_parts() {
-        use litor_model::{Orientation, PartId, Pos, StepId};
+        use litor_model::{Model, Orientation, PartId, PartInstance, PartInstanceId, Pos, StepId, SubmodelId};
         let mut model = Model::default();
         let wing = model.add_submodel("Wing", None);
         let tip = model.add_submodel("Tip", Some(wing));

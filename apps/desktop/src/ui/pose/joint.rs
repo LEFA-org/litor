@@ -362,7 +362,7 @@ pub fn tabs(ui: &mut Ui, current: &mut JointTab, review: usize) -> bool {
             Some(n) => format!("{} {n}", tab.label()),
             None => tab.label().to_owned(),
         };
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &label));
+        crate::ui::tab(&response, &label, on);
         if response.hovered() && !on {
             ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::HOVER);
         }

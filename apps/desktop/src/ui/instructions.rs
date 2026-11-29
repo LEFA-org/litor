@@ -190,6 +190,10 @@ fn sm() -> ultima_egui::Size {
 
 /// Name a drawn control for a screen reader and a test.
 fn name(response: &Response, role: egui::Role, label: &str, on: bool) {
+    if role == egui::Role::Tab {
+        crate::ui::tab(response, label, on);
+        return;
+    }
     let label = label.to_owned();
     response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), on, label.clone()));
 }

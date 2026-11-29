@@ -258,6 +258,13 @@ pub mod metric {
     /// The right dock, which holds the inspector's three tabs: the design's
     /// width.
     pub const RIGHT_DOCK: f32 = 300.0;
+    /// The width the viewport keeps beside two docks while the left dock
+    /// can give way to it (`app::dock_widths`). At 900 wide, the smallest
+    /// window, the left dock is at [`NARROW_DOCK`] and the viewport 324.
+    pub const MIN_VIEWPORT: f32 = 360.0;
+    /// The narrowest the left dock gives way to: two part cards across, and
+    /// the rows of its lists still fit.
+    pub const NARROW_DOCK: f32 = 220.0;
     /// The title bar: the 36 px logo tile with 10 above and below.
     pub const TOP_BAR: f32 = 56.0;
     /// The heading strip at the top of a dock.

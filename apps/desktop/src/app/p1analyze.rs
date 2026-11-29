@@ -381,7 +381,11 @@ impl LitorApp {
         let rows = self.analyze_rows();
         // Said once, quietly, under the results it changes.
         let set = self.analyze_weights().set_line();
-        let footer = 76.0;
+        // The caveat under the list, as tall as it was last frame: it wraps
+        // to more lines in a narrower dock, and a guess left it running
+        // under the status bar.
+        let footer_id = ui.scope_id().with("litor.analyze.caveat");
+        let footer = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(76.0);
         let height = (ui.available_height() - footer).max(0.0);
         let mut picked = None;
         egui::ScrollArea::vertical()
@@ -405,10 +409,16 @@ impl LitorApp {
         if let Some(kind) = picked {
             self.analyze.selected = kind;
         }
+        let top = ui.cursor().top();
         theme::hairline(ui);
-        egui::Frame::NONE
+        let caveat = egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(pad, theme::space::XL as i8))
             .show(ui, view::caveat);
+        let used = caveat.response.rect.bottom() - top;
+        if (used - footer).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(footer_id, used));
+            ui.ctx().request_repaint();
+        }
     }
 
     fn analyze_context(&self) -> Context {

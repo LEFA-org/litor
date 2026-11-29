@@ -235,6 +235,8 @@ fn search_row(ui: &mut Ui, state: &mut State) {
                     .lock_focus(true)
                     .return_key(None),
             );
+            // The hint goes when something is typed; the name stays.
+            crate::ui::name(&edit, t("Search actions, parts and places"));
             if state.fresh || !edit.has_focus() {
                 edit.request_focus();
                 state.fresh = false;

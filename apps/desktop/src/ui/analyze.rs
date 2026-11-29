@@ -360,6 +360,10 @@ pub fn navigator(ui: &mut Ui, rows: &[NavRow], selected: Kind) -> Option<Kind> {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::CARD), Sense::click());
         let name = row.kind.label();
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
+        // The result under the name, which the dot beside it only colours:
+        // a screen reader hears "3 overlaps", not just "Collision".
+        let value = row.value.clone();
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_description(value));
         let fill = match (on, response.hovered()) {
             (true, true) => Some(theme::PRESSED),
             (true, false) => Some(theme::SELECTED),
@@ -818,7 +822,15 @@ pub fn result_dock(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate:
         });
     theme::hairline(ui);
 
-    let footer = if matches!(body, Body::Ready(_)) { theme::metric::FIELD + theme::space::MD * 2.0 } else { 0.0 };
+    // The footer as tall as it was drawn last frame: the estimate left out
+    // its hairline and the spacing around it, and the buttons ran under the
+    // status bar.
+    let footer_id = ui.scope_id().with("litor.analyze.result.footer");
+    let footer = if matches!(body, Body::Ready(_)) {
+        ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(theme::metric::FIELD + theme::space::MD * 2.0)
+    } else {
+        0.0
+    };
     let height = (ui.available_height() - footer).max(0.0);
     egui::ScrollArea::vertical()
         .id_salt("litor.analyze.result")
@@ -846,14 +858,20 @@ pub fn result_dock(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate:
         });
 
     if let Body::Ready(ready) = body {
+        let top = ui.cursor().top();
         theme::hairline(ui);
-        egui::Frame::NONE
+        let drawn = egui::Frame::NONE
             .inner_margin(egui::Margin::symmetric(pad, theme::space::MD as i8))
             .show(ui, |ui| {
                 if let Some(a) = result_footer(ui, ready.shown) {
                     action = Some(a);
                 }
             });
+        let used = drawn.response.rect.bottom() - top;
+        if (used - footer).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(footer_id, used));
+            ui.ctx().request_repaint();
+        }
     }
     action
 }

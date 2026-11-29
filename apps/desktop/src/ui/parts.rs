@@ -63,6 +63,8 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, keys: &str) -> e
             .leading_icon(lucide::SEARCH)
             .hint(hint),
     );
+    // The hint goes when something is typed; the name stays.
+    crate::ui::name(&response, hint);
     if text.is_empty() && !keys.is_empty() {
         // The keycap sits inside the field's right edge. The field's own
         // response is the text inside it, which ends 11 short of the edge.

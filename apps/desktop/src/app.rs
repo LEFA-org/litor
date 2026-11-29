@@ -60,6 +60,8 @@ mod inspector;
 mod onboarding;
 mod pose_docks;
 mod headless;
+#[doc(hidden)]
+pub use headless::Layout as HeadlessLayout;
 mod instructions;
 
 // The palette lives in `theme.rs`, which is read off the exported design.
@@ -2058,6 +2060,8 @@ impl LitorApp {
         }
         let (rect, response) =
             ui.allocate_exact_size(size, egui::Sense::click_and_drag());
+        // A Tab stop, so the arrow keys can reach the model: say what it is.
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, t("Viewport")));
 
         // In PHOTO the render target is the *photograph*, not the window: the
         // frame is whatever shape the chosen aspect ratio asks for, centred,
@@ -4273,23 +4277,27 @@ impl LitorApp {
         let docked = !(self.tab == Tab::Instructions && !self.manual_is_open());
         // The Feedback drawer takes the left dock's place in every
         // workspace, and switches none of them. See `app/lefa/feedback.rs`.
-        if !playing && self.lefa_feedback.open {
-            let shown = egui::Panel::left("litor.feedback")
-                .resizable(true)
-                .size_range(320.0..=480.0)
-                .default_size(392.0)
+        let feedback = !playing && self.lefa_feedback.open;
+        let left = !feedback
+            && !playing
+            && docked
+            && self.settings.viewport.show_context
+            && (self.tab != Tab::Instructions || self.manual_wants_left());
+        let right = !playing && docked && self.settings.viewport.show_inspector;
+        let left_wants = if feedback { FEEDBACK_DOCK } else if left { theme::metric::DOCK } else { 0.0 };
+        let right_wants = if right { theme::metric::RIGHT_DOCK } else { 0.0 };
+        let left_room = dock_widths(ui.available_width(), left_wants, right_wants);
+        if feedback {
+            let shown = dock(true, "litor.feedback", left_room, 320.0..=480.0, FEEDBACK_DOCK)
                 .frame(theme::bare_frame(theme::PANEL))
                 .show(ui, |ui| ui::dock_body(ui, |ui| self.feedback_drawer(ui)));
             self.onboarding.anchors.left_dock = Some(shown.response.rect);
-        } else if !playing && docked && self.settings.viewport.show_context && (self.tab != Tab::Instructions || self.manual_wants_left()) {
-            let shown = egui::Panel::left("litor.left")
-                .resizable(true)
-                // **Clamped, not merely defaulted.** A resizable panel takes
-                // the width its widest row demands, and one `horizontal` with
-                // a sentence in it dragged the dock out to twice the design's
-                // 200 — silently, and only on the tab that had the sentence.
-                .size_range(theme::metric::DOCK..=360.0)
-                .default_size(theme::metric::DOCK)
+        } else if left {
+            // **Clamped, not merely defaulted.** A resizable panel takes the
+            // width its widest row demands, and one `horizontal` with a
+            // sentence in it dragged the dock out to twice the design's 200
+            // — silently, and only on the tab that had the sentence.
+            let shown = dock(true, "litor.left", left_room, theme::metric::DOCK..=360.0, theme::metric::DOCK)
                 .frame(theme::bare_frame(theme::PANEL))
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Left),
@@ -4301,19 +4309,22 @@ impl LitorApp {
             self.onboarding.anchors.left_dock = Some(shown.response.rect);
         }
 
-        if !playing && docked && self.settings.viewport.show_inspector {
-            let shown = egui::Panel::right("litor.right")
-                .resizable(true)
-                .size_range(theme::metric::RIGHT_DOCK..=360.0)
-                .default_size(theme::metric::RIGHT_DOCK)
-                .frame(theme::bare_frame(theme::PANEL))
-                .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
-                    Tab::Build => self.right_dock(ui),
-                    Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
-                    Tab::Analyze => self.analyze_dock(ui),
-                    Tab::Photo => self.photo_dock(ui),
-                    Tab::Instructions => self.manual_right(ui),
-                }));
+        if right {
+            let shown = dock(
+                false,
+                "litor.right",
+                None,
+                theme::metric::RIGHT_DOCK..=360.0,
+                theme::metric::RIGHT_DOCK,
+            )
+            .frame(theme::bare_frame(theme::PANEL))
+            .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
+                Tab::Build => self.right_dock(ui),
+                Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
+                Tab::Analyze => self.analyze_dock(ui),
+                Tab::Photo => self.photo_dock(ui),
+                Tab::Instructions => self.manual_right(ui),
+            }));
             self.onboarding.anchors.right_dock = Some(shown.response.rect);
         }
 
@@ -4344,6 +4355,72 @@ impl LitorApp {
 // ---------------------------------------------------------------------------
 // small helpers
 // ---------------------------------------------------------------------------
+
+/// The Feedback drawer's width, where there is room for it.
+const FEEDBACK_DOCK: f32 = 392.0;
+
+/// How wide the left dock may be in `room` (the window less the rail),
+/// given the width it wants and the right dock's (0 for one not shown):
+/// `None` while it keeps its own range, `Some(width)` when it gives way.
+///
+/// At the smallest window, 900 wide, the docks at their design widths left
+/// the viewport 256 wide — narrower than either dock — and its tool strip
+/// ran into the selection scope. So when the docks and
+/// [`theme::metric::MIN_VIEWPORT`] do not fit, the left dock gives way,
+/// down to [`theme::metric::NARROW_DOCK`]. Only the left: its contents are
+/// lists and a grid that take any width, while the right dock's rows (the
+/// inspector's three tabs, PHOTO's camera fields) are laid out for its 300
+/// and run off the window below it.
+pub(crate) fn dock_widths(room: f32, left: f32, right: f32) -> Option<f32> {
+    let spare = room - theme::metric::MIN_VIEWPORT - right;
+    (left > 0.0 && left > spare).then(|| spare.max(theme::metric::NARROW_DOCK).min(left))
+}
+
+#[cfg(test)]
+mod dock_width_tests {
+    use super::dock_widths;
+    use crate::theme::metric::{DOCK, NARROW_DOCK, RAIL, RIGHT_DOCK};
+
+    #[test]
+    fn the_left_dock_gives_way_only_in_a_small_window() {
+        // The design's window: both docks as drawn.
+        assert_eq!(dock_widths(1440.0 - RAIL, DOCK, RIGHT_DOCK), None);
+        // The smallest: the left dock as narrow as it goes, the right as it is.
+        assert_eq!(dock_widths(900.0 - RAIL, DOCK, RIGHT_DOCK), Some(NARROW_DOCK));
+        // In between, just enough to leave the viewport its width.
+        let room = 1000.0 - RAIL;
+        let left = dock_widths(room, DOCK, RIGHT_DOCK).expect("1000 is too narrow for both");
+        assert!((room - left - RIGHT_DOCK - crate::theme::metric::MIN_VIEWPORT).abs() < 0.01);
+        // With the right dock folded away there is room again.
+        assert_eq!(dock_widths(900.0 - RAIL, DOCK, 0.0), None);
+        // No left dock, nothing to narrow.
+        assert_eq!(dock_widths(900.0 - RAIL, 0.0, RIGHT_DOCK), None);
+    }
+}
+
+/// A resizable dock: its own `range` and `default`, or, when the window is
+/// too small for it ([`dock_widths`]), `narrow` points wide at most.
+///
+/// The narrowed dock is kept under an id of its own, so the width someone
+/// dragged the dock to is still there when the window grows again: egui
+/// keeps a panel's last width, and a dock squeezed under its own id would
+/// stay squeezed.
+fn dock(
+    on_left: bool,
+    id: &'static str,
+    narrow: Option<f32>,
+    range: std::ops::RangeInclusive<f32>,
+    default: f32,
+) -> egui::Panel {
+    let panel = |salt: (&'static str, bool)| if on_left { egui::Panel::left(salt) } else { egui::Panel::right(salt) };
+    match narrow {
+        None => panel((id, false)).resizable(true).size_range(range).default_size(default),
+        Some(width) => {
+            let floor = theme::metric::NARROW_DOCK.min(width);
+            panel((id, true)).resizable(true).size_range(floor..=width).default_size(width)
+        }
+    }
+}
 
 /// One colour swatch.
 ///

@@ -1394,7 +1394,7 @@ fn tab_row(ui: &mut Ui, current: &mut DockTab) {
         x = rect.right() + theme::space::XXS;
         let response = ui.interact(rect, ui.scope_id().with(("litor.photo.tab", tab as u8)), Sense::click());
         let on = *current == tab;
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, tab.label()));
+        crate::ui::tab(&response, tab.label(), on);
         if response.hovered() && !on {
             ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::HOVER);
         }

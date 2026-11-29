@@ -610,6 +610,46 @@ fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The room along the top of the viewport between the tool strip on the
+/// left and the view controls on the right, where the option bar goes.
+///
+/// The bar used to be centred on the viewport whatever was beside it, and in
+/// the smallest window the scope and the guides ran under Reset view.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TopLane {
+    viewport: Rect,
+    left: f32,
+    right: f32,
+    /// Under the view controls, right-aligned with them: where a bar that
+    /// fits nowhere beside them goes instead.
+    below: egui::Pos2,
+}
+
+impl TopLane {
+    pub(super) fn between(viewport: Rect, strip: Rect, view: Rect) -> Self {
+        let gap = theme::space::MD;
+        Self { viewport, left: strip.right() + gap, right: view.left() - gap, below: view.right_bottom() + vec2(0.0, gap) }
+    }
+
+    /// The pivot and position for the area `id` (`top` below the viewport's
+    /// edge): centred on the viewport where its width from the last frame
+    /// fits there, moved over to stay in the lane where it fits only off
+    /// centre, and under the view controls where it fits nowhere.
+    pub(super) fn place(self, ctx: &egui::Context, id: egui::Id, top: f32) -> (egui::Align2, egui::Pos2) {
+        let y = self.viewport.top() + top;
+        let centre = self.viewport.center().x;
+        let Some(width) = ctx.memory(|m| m.area_rect(id)).map(|r| r.width()) else {
+            return (egui::Align2::CENTER_TOP, egui::pos2(centre, y));
+        };
+        if width <= self.right - self.left {
+            let x = centre.clamp(self.left + width / 2.0, self.right - width / 2.0);
+            (egui::Align2::CENTER_TOP, egui::pos2(x, y))
+        } else {
+            (egui::Align2::RIGHT_TOP, self.below)
+        }
+    }
+}
+
 /// What the view controls were asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewAction {
@@ -936,6 +976,16 @@ impl LitorApp {
         }
         let inset = theme::space::XL;
         self.onboarding.anchors.viewport = Some(viewport);
+        // The view controls first: the bar across the top keeps clear of
+        // them, and of the tool strip, in a narrow viewport.
+        let locked = self.camera_locked();
+        let mut action = None;
+        let view = egui::Area::new(egui::Id::unique("litor.viewport.view"))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(viewport.right_top() + vec2(-inset, inset))
+            .show(ctx, |ui| action = view_controls(ui, locked))
+            .response
+            .rect;
         if self.tab == Tab::Build {
             let lit = if self.tool == Tool::Place { Tool::Select } else { self.tool };
             let mut picked = None;
@@ -949,37 +999,32 @@ impl LitorApp {
             }
             // A preview waiting for Apply sits where the bar would.
             if self.preview.is_none() {
-                self.build_option_bar(ctx, viewport);
+                let lane = TopLane::between(viewport, strip.response.rect, view);
+                self.build_option_bar(ctx, lane);
             }
             self.step_chip(ctx, viewport);
         }
         if self.tab.is_photo() {
             let mut lock_changed = false;
-            egui::Area::new(egui::Id::unique("litor.viewport.photo.tools"))
+            let strip = egui::Area::new(egui::Id::unique("litor.viewport.photo.tools"))
                 .fixed_pos(viewport.left_top() + vec2(inset, inset))
                 .show(ctx, |ui| lock_changed = photo_strip(ui, &mut self.stage.camera_locked));
-            egui::Area::new(egui::Id::unique("litor.viewport.photo"))
-                .pivot(egui::Align2::CENTER_TOP)
-                .fixed_pos(viewport.center_top() + vec2(0.0, inset))
-                .show(ctx, |ui| {
-                    photo_bar(ui, &mut self.scene.guides);
-                });
+            let lane = TopLane::between(viewport, strip.response.rect, view);
+            let id = egui::Id::unique("litor.viewport.photo");
+            let (pivot, at) = lane.place(ctx, id, inset);
+            egui::Area::new(id).pivot(pivot).fixed_pos(at).show(ctx, |ui| {
+                photo_bar(ui, &mut self.scene.guides);
+            });
             if lock_changed {
                 self.stage_changed();
             }
         }
-        let locked = self.camera_locked();
-        let mut action = None;
-        egui::Area::new(egui::Id::unique("litor.viewport.view"))
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(viewport.right_top() + vec2(-inset, inset))
-            .show(ctx, |ui| action = view_controls(ui, locked));
         if let Some(action) = action {
             self.view_action(action);
         }
     }
 
-    fn build_option_bar(&mut self, ctx: &egui::Context, viewport: Rect) {
+    fn build_option_bar(&mut self, ctx: &egui::Context, lane: TopLane) {
         let placing_name;
         let colour_name;
         let bar = match self.tool {
@@ -1000,10 +1045,9 @@ impl LitorApp {
         };
         let opts = &mut self.tool_options;
         let build = &mut self.settings.build;
-        egui::Area::new(egui::Id::unique("litor.viewport.options"))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(viewport.center_top() + vec2(0.0, theme::space::XL))
-            .show(ctx, |ui| option_bar(ui, &bar, opts, build));
+        let id = egui::Id::unique("litor.viewport.options");
+        let (pivot, at) = lane.place(ctx, id, theme::space::XL);
+        egui::Area::new(id).pivot(pivot).fixed_pos(at).show(ctx, |ui| option_bar(ui, &bar, opts, build));
     }
 
     /// Pick up a tool from the strip or its key.

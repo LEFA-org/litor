@@ -264,4 +264,50 @@ impl LitorApp {
     pub fn headless_share_menu(&mut self) {
         self.lefa.show_share_menu = true;
     }
+
+    // -- the shell's layout, for the small-window tests -------------------------
+
+    /// Where the last frame drew the shell's panels. `None` for a panel that
+    /// was not drawn.
+    pub fn headless_layout(&self) -> Layout {
+        let a = &self.onboarding.anchors;
+        Layout {
+            left_dock: a.left_dock,
+            right_dock: a.right_dock,
+            viewport: a.viewport,
+            tools: a.tools,
+            status_bar: a.status_bar,
+            bottom: a.bottom,
+        }
+    }
+
+    /// Open Home, as the top bar's Home does.
+    pub fn headless_open_home(&mut self) {
+        self.open_home();
+    }
+
+    /// Put `text` on the status line, as any of its writers does.
+    pub fn headless_say(&mut self, text: &str) {
+        self.status = text.to_owned();
+    }
+
+    /// The workspace showing.
+    pub fn headless_tab(&self) -> super::Tab {
+        self.tab
+    }
+}
+
+/// The panels of one frame, in points. See [`LitorApp::headless_layout`].
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    pub left_dock: Option<egui::Rect>,
+    pub right_dock: Option<egui::Rect>,
+    /// The 3D viewport (not the manual's pages).
+    pub viewport: Option<egui::Rect>,
+    /// The viewport's tool strip.
+    pub tools: Option<egui::Rect>,
+    pub status_bar: Option<egui::Rect>,
+    /// The bottom panel, open or closed.
+    pub bottom: Option<egui::Rect>,
 }

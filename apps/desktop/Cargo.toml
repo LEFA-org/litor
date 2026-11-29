@@ -37,7 +37,8 @@ rfd = "0.16"
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "hdr"] }
 
 [dev-dependencies]
-egui_kittest = "0.37.0"
+# `eframe`: the small-window tests host the whole app, as eframe would.
+egui_kittest = { version = "0.37.0", features = ["eframe"] }
 # Blocks on the adapter and device in `examples/screens.rs`, as the
 # `litor_render` examples do.
 pollster = "0.4"

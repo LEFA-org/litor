@@ -283,7 +283,7 @@ fn sections(ui: &mut Ui, current: &mut Section, height: f32) {
             for section in Section::ALL {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                 let on = *current == section;
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, section.label()));
+                crate::ui::tab(&response, section.label(), on);
                 let fill = if on {
                     Some(theme::SELECTED)
                 } else if response.hovered() {

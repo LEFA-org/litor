@@ -208,7 +208,9 @@ pub fn press_lands_on_control(ctx: &Context, bar: Id) -> bool {
 /// decided when the press lands ([`press_lands_on_control`]) and read when
 /// the drag starts, a few frames later.
 pub fn title_bar(ui: &mut egui::Ui, bar: Rect, pressed_on_control: &mut bool) -> Option<ViewportCommand> {
-    let drag = ui.interact(bar, ui.scope_id().with("litor.titlebar"), Sense::click_and_drag());
+    // Not focusable: the bar is a handle for the pointer, and as a Tab stop
+    // it was the first one in the window, with nothing to say or do.
+    let drag = ui.interact(bar, ui.scope_id().with("litor.titlebar"), Sense::CLICK | Sense::DRAG);
     if drag.contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
         *pressed_on_control = press_lands_on_control(ui.ctx(), drag.id);
     }
@@ -297,7 +299,8 @@ pub fn window_edges(ctx: &Context, chrome: WindowChrome) {
             .fixed_pos(rect.min)
             .constrain(false)
             .movable(false)
-            .sense(Sense::drag())
+            // A pointer's handle, not a Tab stop (see `title_bar`).
+            .sense(Sense::DRAG)
             .show(ctx, |ui| {
                 ui.set_min_size(rect.size());
                 ui.set_max_size(rect.size());

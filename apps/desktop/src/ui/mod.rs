@@ -185,6 +185,18 @@ pub fn name(response: &egui::Response, name: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
+/// Name a drawn tab for a screen reader: `label`, and whether it is the
+/// current one.
+///
+/// egui reports a selected widget as *toggled*, which is right for a switch
+/// and wrong for a tab: a screen reader tells the current tab from
+/// `selected`. So both are set.
+pub fn tab(response: &egui::Response, label: &str, on: bool) {
+    let label = label.to_owned();
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, response.enabled(), on, label.clone()));
+    response.ctx.accesskit_node_builder(response.id, |node| node.set_selected(on));
+}
+
 /// A note in the margin: what a panel would say if it could speak.
 pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(MUTED).size(theme::text::LABEL));

@@ -319,7 +319,11 @@ fn paint_dot(ui: &egui::Ui, centre: egui::Pos2, colour: Color32) {
 /// Give a drawn control the name a screen reader says and a test finds.
 fn name(response: &egui::Response, role: egui::Role, label: &str, on: bool) {
     let label = label.to_owned();
-    response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), on, label.clone()));
+    if role == egui::Role::Tab {
+        crate::ui::tab(response, &label, on);
+    } else {
+        response.widget_info(|| egui::WidgetInfo::selected(role, response.enabled(), on, label.clone()));
+    }
 }
 
 /// The product's mark in a raised tile. Clicking it goes Home, as a
@@ -815,7 +819,7 @@ impl LitorApp {
         let unread = self.feedback_unread();
         let mut feedback_pressed = false;
         let current = self.tab;
-        ultima_egui::Rail::new()
+        let rail = ultima_egui::Rail::new()
             // Feedback and Settings sit at the bottom, away from the
             // workspaces: neither is a place to work.
             .footer(|ui| {
@@ -846,6 +850,9 @@ impl LitorApp {
                     }
                 }
             });
+        // Ultima names the rail for a screen reader in Korean, whatever the
+        // interface is in; say what it is in the interface's language.
+        rail.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Navigation, true, t("Workspaces")));
         self.settings_window.open = settings_open;
         if feedback_pressed {
             self.feedback_rail_click();

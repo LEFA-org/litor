@@ -6,8 +6,11 @@
 //!
 //! No window is opened. A wgpu device is made without a surface, `LitorApp`
 //! is built over it with [`LitorApp::with_render_state`], and each scenario
-//! runs real egui frames at 1440 × 900 points. The last frame is tessellated,
-//! drawn by `egui_wgpu` into an offscreen texture and written as a PNG.
+//! runs real egui frames at 1440 × 900 points — or at
+//! `LITOR_SCREENS_SIZE=900x600`, the smallest window, which
+//! `tests/small_window.rs` also checks by machine. The last frame is
+//! tessellated, drawn by `egui_wgpu` into an offscreen texture and written as
+//! a PNG.
 //! `scale` is pixels per point: 1 (the default) matches a Figma export at
 //! scale 1, 2 a Retina screen. `LITOR_SCREENS_ONLY=photo,pose` draws only
 //! the scenarios named.
@@ -37,8 +40,23 @@ use litor_desktop::ui::instructions::{BarAction, DocsAction, Mode, PageTool};
 use litor_desktop::ui::instructions_print::{ExportFormat, Quality};
 use litor_build::instructions::{DocumentId, Template};
 
-/// The window, in points.
-const SIZE: egui::Vec2 = egui::vec2(1440.0, 900.0);
+/// The window, in points: the design's 1440 × 900, or what
+/// `LITOR_SCREENS_SIZE` asks for (`900x600` is the smallest window
+/// `main.rs` allows).
+fn size() -> egui::Vec2 {
+    static SIZE: std::sync::OnceLock<egui::Vec2> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        let asked = std::env::var("LITOR_SCREENS_SIZE").ok();
+        let parsed = asked.as_deref().and_then(|s| {
+            let (w, h) = s.split_once(['x', 'X', '*'])?;
+            Some(egui::vec2(w.trim().parse().ok()?, h.trim().parse().ok()?))
+        });
+        if asked.is_some() && parsed.is_none() {
+            eprintln!("LITOR_SCREENS_SIZE is not WIDTHxHEIGHT; using 1440x900");
+        }
+        parsed.unwrap_or(egui::vec2(1440.0, 900.0))
+    })
+}
 /// The offscreen target. Linear-light storage, as an sRGB swapchain is, so
 /// `egui_wgpu` writes exactly what it would to the window.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -777,7 +795,7 @@ impl Screen {
     /// Run one frame of the app and draw it; with `read`, return its pixels
     /// as tightly packed RGBA8.
     fn frame(&mut self, gpu: &Gpu, read: bool) -> Option<Vec<u8>> {
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size());
         let mut raw = egui::RawInput {
             screen_rect: Some(rect),
             time: Some(self.start.elapsed().as_secs_f64()),
@@ -850,7 +868,8 @@ impl Screen {
 }
 
 fn physical(scale: f32) -> (u32, u32) {
-    ((SIZE.x * scale).round() as u32, (SIZE.y * scale).round() as u32)
+    let size = size();
+    ((size.x * scale).round() as u32, (size.y * scale).round() as u32)
 }
 
 /// Copy the texture out, dropping the 256-byte row padding.

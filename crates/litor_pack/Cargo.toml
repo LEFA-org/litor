@@ -21,3 +21,6 @@ sha2 = "0.10"
 
 [dev-dependencies]
 gltf = "1"
+# Only for the id contract test: a part id has to mean the same brick in the
+# .litor file, in the package, and in what LEFA sends back about it.
+litor_lefa.workspace = true

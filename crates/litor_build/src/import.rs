@@ -43,9 +43,17 @@ pub struct MissingPart {
     pub designation: String,
     /// Where it sits, in the same world the placed parts are in.
     pub at: glam::Vec3,
+    /// Which way it was turned: the x, y and z axes of its placement, in
+    /// Litor space. A marker that kept only its place lost the one thing that
+    /// says how the part it stands for went on, and an export that writes the
+    /// part back unturned puts it on wrong.
+    pub rotation: [[f32; 3]; 3],
     pub color: u16,
     pub submodel: SubmodelId,
 }
+
+/// No turn at all.
+pub const UNTURNED: [[f32; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
 impl Report {
     /// How many part references were not placed.
@@ -163,6 +171,7 @@ pub fn into_workspace(
             report.missing_at.push(MissingPart {
                 designation: part.designation.clone(),
                 at: glam::Vec3::from(at.cols[3]),
+                rotation: [at.cols[0], at.cols[1], at.cols[2]],
                 color: part.color,
                 submodel: SubmodelId(part.submodel as u32),
             });

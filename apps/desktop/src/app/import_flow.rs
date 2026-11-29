@@ -173,13 +173,31 @@ struct Stored {
 struct Marker {
     part: String,
     at: [f32; 3],
+    /// Absent in a project saved before markers kept their turn, and then
+    /// the marker is unturned, as it was drawn then.
+    #[serde(default = "unturned", skip_serializing_if = "is_unturned")]
+    rotation: [[f32; 3]; 3],
     color: u16,
     submodel: u32,
 }
 
+fn unturned() -> [[f32; 3]; 3] {
+    litor_build::import::UNTURNED
+}
+
+fn is_unturned(r: &[[f32; 3]; 3]) -> bool {
+    *r == litor_build::import::UNTURNED
+}
+
 impl From<&MissingPart> for Marker {
     fn from(m: &MissingPart) -> Self {
-        Self { part: m.designation.clone(), at: m.at.to_array(), color: m.color, submodel: m.submodel.0 }
+        Self {
+            part: m.designation.clone(),
+            at: m.at.to_array(),
+            rotation: m.rotation,
+            color: m.color,
+            submodel: m.submodel.0,
+        }
     }
 }
 
@@ -188,6 +206,7 @@ impl From<&Marker> for MissingPart {
         Self {
             designation: m.part.clone(),
             at: glam::Vec3::from(m.at),
+            rotation: m.rotation,
             color: m.color,
             submodel: SubmodelId(m.submodel),
         }
@@ -776,6 +795,24 @@ impl LitorApp {
         for row in &rows {
             let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
             lines.push(line(at, tone, row.log.clone()));
+        }
+        // Litor draws no textures. Said, rather than the texture vanishing
+        // from a file that is opened and exported again.
+        let textured = imported.textured;
+        if textured.parts + textured.lines > 0 {
+            lines.push(line(
+                at,
+                Tone::Warn,
+                format!(
+                    "{} under a TEXMAP · drawn plain, the texture is not kept{}",
+                    en_plural(textured.parts, "{n} part", "{n} parts"),
+                    if textured.lines > 0 {
+                        format!(" · {} only a texturing program reads, left out", en_plural(textured.lines, "{n} line", "{n} lines"))
+                    } else {
+                        String::new()
+                    }
+                ),
+            ));
         }
         for code in &report.unknown_colors {
             lines.push(line(at, Tone::Warn, format!("Colour 0x{code:X} · not an LDraw code · took the colour around it")));
@@ -1432,9 +1469,11 @@ mod tests {
 
     #[test]
     fn a_marker_survives_the_project_file() {
+        // Turned a quarter about Y, which is what it has to come back as.
         let m = MissingPart {
             designation: "99999".into(),
             at: glam::Vec3::new(1.0, 2.0, 3.0),
+            rotation: [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
             color: 4,
             submodel: SubmodelId(2),
         };
@@ -1442,6 +1481,16 @@ mod tests {
         let json = serde_json::to_value(&stored).unwrap();
         let back: Stored = serde_json::from_value(json).unwrap();
         assert_eq!(MissingPart::from(&back.missing[0]), m);
+    }
+
+    #[test]
+    fn a_marker_saved_before_it_had_a_turn_loads_unturned() {
+        let old = serde_json::json!({ "missing": [{ "part": "99999", "at": [1.0, 2.0, 3.0], "color": 4, "submodel": 0 }] });
+        let back: Stored = serde_json::from_value(old).unwrap();
+        assert_eq!(MissingPart::from(&back.missing[0]).rotation, litor_build::import::UNTURNED);
+        // And an unturned one writes nothing about it.
+        let written = serde_json::to_string(&back.missing[0]).unwrap();
+        assert!(!written.contains("rotation"), "{written}");
     }
 
     #[test]
@@ -1471,6 +1520,7 @@ mod tests {
         let marker = |part: &str, x: f32| MissingPart {
             designation: part.into(),
             at: glam::Vec3::new(x, 0.0, 0.0),
+            rotation: litor_build::import::UNTURNED,
             color: 4,
             submodel: SubmodelId::ROOT,
         };

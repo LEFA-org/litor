@@ -389,6 +389,14 @@ impl Carried {
                     // Version 1's corner, in cells: close enough to mark.
                     (None, None) => Pos::from_cells(p.x, p.y, p.z).to_vec3(),
                 },
+                rotation: match (p.transform, p.orient) {
+                    (Some(t), _) => [[t[0], t[1], t[2]], [t[3], t[4], t[5]], [t[6], t[7], t[8]]],
+                    (None, Some(index)) => {
+                        let m = litor_model::Orientation::from_index(index).unwrap_or_default().to_mat4();
+                        [m.x_axis.truncate().to_array(), m.y_axis.truncate().to_array(), m.z_axis.truncate().to_array()]
+                    }
+                    (None, None) => crate::import::UNTURNED,
+                },
                 color: p.color,
                 submodel: p.submodel.map_or(SubmodelId::ROOT, SubmodelId),
             })

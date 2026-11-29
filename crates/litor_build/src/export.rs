@@ -64,10 +64,13 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
     let mut parts: Vec<ImportedPart> = placed.into_iter().map(|(_, _, p)| p).collect();
 
     for marker in placeholders {
+        // Turned the way the file placed it. No origin offset: there is no
+        // geometry, so the marker stands at the part's own origin, which is
+        // exactly what the file gave.
         let mut place = Transform::translation_of(marker.at);
-        place.cols[0] = [1.0, 0.0, 0.0];
-        place.cols[1] = [0.0, 1.0, 0.0];
-        place.cols[2] = [0.0, 0.0, 1.0];
+        place.cols[0] = marker.rotation[0];
+        place.cols[1] = marker.rotation[1];
+        place.cols[2] = marker.rotation[2];
         parts.push(ImportedPart {
             designation: marker.designation.clone(),
             color: marker.color,
@@ -86,6 +89,7 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
         skipped: Vec::new(),
         unknown_colors: Vec::new(),
         part_files: Vec::new(),
+        textured: Default::default(),
     }
 }
 
@@ -209,5 +213,26 @@ mod tests {
         // And left out, it is gone.
         let left = to_ldr(&to_exchange(first.model(), catalog, &[], "m"), &WriteOptions::default());
         assert!(!left.contains("99999zz"));
+    }
+
+    #[test]
+    fn a_placeholder_keeps_its_turn_through_an_export() {
+        // Tilted about X and turned about Y: a marker that kept only its
+        // place wrote the part back upright, which is the part on wrong.
+        let Some(catalog) = catalog() else { return };
+        let text = "1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat\n1 7 100 -24 0 0 0.92388 0.38268 0 0.38268 -0.92388 1 0 0 99999zz.dat";
+        let (first, report) = import(text, catalog);
+        let turned = report.missing_at[0].rotation;
+        assert_ne!(turned, crate::import::UNTURNED);
+
+        let out = to_ldr(&to_exchange(first.model(), catalog, &report.missing_at, "m"), &WriteOptions::default());
+        let line = out.lines().find(|l| l.ends_with("99999zz.dat")).expect("written");
+        let numbers: Vec<f32> = line.split_whitespace().skip(5).take(9).map(|n| n.parse().unwrap()).collect();
+        let want = [0.0, 0.92388, 0.38268, 0.0, 0.38268, -0.92388, 1.0, 0.0, 0.0];
+        for (got, want) in numbers.iter().zip(want) {
+            assert!((got - want).abs() < 1e-4, "{line}");
+        }
+        let (_, again) = import(&out, catalog);
+        assert_eq!(again.missing_at[0].rotation, turned);
     }
 }

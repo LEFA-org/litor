@@ -345,6 +345,7 @@ mod tests {
             skipped: Vec::new(),
             unknown_colors: Vec::new(),
             part_files: Vec::new(),
+            textured: Default::default(),
         }
     }
 

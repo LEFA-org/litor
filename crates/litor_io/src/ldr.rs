@@ -51,6 +51,19 @@ pub struct Imported {
     /// folder lays it out (`parts/x.dat`, `parts/s/x.dat`, `p/x.dat`) and
     /// its text; see `litor_parts::Catalog::with_parts`.
     pub part_files: Vec<(String, String)>,
+    /// Parts placed under a `!TEXMAP` — an image projected onto them — and
+    /// lines only a program that draws textures reads (`0 !:`). Litor draws
+    /// no textures and keeps no projection, so the parts come in plain and
+    /// those lines not at all; counted so the import can say so rather than
+    /// lose them quietly.
+    pub textured: Textured,
+}
+
+/// What a file's textures came to. See [`Imported::textured`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Textured {
+    pub parts: usize,
+    pub lines: usize,
 }
 
 /// One assembly, as the file nests them.
@@ -277,11 +290,29 @@ impl Walker<'_> {
         let mut items: Vec<Item> = Vec::new();
         // The files this step places, each with every placement of it.
         let mut built: Vec<(String, Vec<Placement>)> = Vec::new();
+        // `START` … `FALLBACK` … `END`, or `NEXT` for one line. The parts
+        // after `FALLBACK` are the plain stand-ins for programs that cannot
+        // draw a texture — this one — and are what comes in.
+        let (mut block, mut fallback, mut next) = (false, false, false);
 
         for line in lines {
             let tokens: Vec<&str> = line.split_whitespace().collect();
+            match (tokens.first().copied(), tokens.get(1).copied()) {
+                (Some("0"), Some("!TEXMAP")) => match tokens.get(2).map(|t| t.to_ascii_uppercase()).as_deref() {
+                    Some("START") => (block, fallback) = (true, false),
+                    Some("NEXT") => next = true,
+                    Some("FALLBACK") => fallback = true,
+                    Some("END") => (block, fallback) = (false, false),
+                    _ => {}
+                },
+                (Some("0"), Some("!:")) => self.out.textured.lines += placements.len(),
+                _ => {}
+            }
             if tokens.first() != Some(&"1") {
                 continue;
+            }
+            if (block && !fallback) || std::mem::take(&mut next) {
+                self.out.textured.parts += placements.len();
             }
             // A short line is malformed too, and saying so beats dropping
             // it: a file that half-loads with no complaint is worse than one
@@ -639,6 +670,23 @@ mod tests {
         assert_eq!(m.submodels.len(), 2);
         assert_eq!(m.parts[0].designation, "3023");
         assert!(m.part_files.is_empty());
+    }
+
+    #[test]
+    fn a_texture_is_counted_and_its_fallback_comes_in() {
+        let text = "\
+0 !TEXMAP NEXT PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP START PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+0 !: 1 4 40 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP FALLBACK
+1 4 40 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP END
+1 4 80 0 0 1 0 0 0 1 0 0 0 1 3068b.dat";
+        let m = from_ldr(text);
+        assert_eq!(m.parts.len(), 3, "the plain stand-in comes in; the texture-only line does not");
+        assert_eq!(m.textured, Textured { parts: 1, lines: 1 });
+        assert_eq!(from_ldr(SIMPLE).textured, Textured::default());
     }
 
     #[test]

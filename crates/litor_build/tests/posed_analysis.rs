@@ -23,7 +23,7 @@ fn close(a: f32, b: f32, tolerance: f32) -> bool {
 fn analysis_of_a_posed_model_equals_analysis_after_baking_it() {
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let mut workspace = litor_build::demo::sample(&catalog).workspace;
@@ -83,7 +83,7 @@ fn a_pose_moves_the_centre_of_mass() {
     // would pass on a pose that does nothing.
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(&catalog).workspace;
@@ -112,7 +112,7 @@ fn a_pose_moves_the_centre_of_mass() {
 fn an_empty_pose_analyses_exactly_as_the_model_does() {
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(&catalog).workspace;
@@ -155,7 +155,7 @@ fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
     // this is what handing that to the connection graph is worth.
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(&catalog).workspace;

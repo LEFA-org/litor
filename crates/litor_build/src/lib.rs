@@ -1914,7 +1914,11 @@ mod snap_tests {
 
     fn library_catalog() -> Option<&'static Catalog> {
         let c = Catalog::shared();
-        c.has_ldraw().then_some(c)
+        if !c.has_ldraw() {
+            litor_parts::skip::no_library();
+            return None;
+        }
+        Some(c)
     }
 
     #[test]

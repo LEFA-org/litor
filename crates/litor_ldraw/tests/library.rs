@@ -8,9 +8,12 @@
 use glam::Vec3;
 use litor_ldraw::{ConnectorKind, Library, connectors, normals};
 
+/// `LITOR_LDRAW_PATH`, as the app reads it, else `assets/ldraw`.
 fn library() -> Option<Library> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets/ldraw")
+    let root = std::env::var_os("LITOR_LDRAW_PATH")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ldraw"))
         .canonicalize()
         .ok()?;
     match Library::open(&root) {
@@ -27,7 +30,7 @@ macro_rules! lib_or_skip {
         match library() {
             Some(l) => l,
             None => {
-                eprintln!("LDraw library not found at assets/ldraw — skipping");
+                litor_ldraw::skip::no_library();
                 return;
             }
         }

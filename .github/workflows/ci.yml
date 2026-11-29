@@ -1,9 +1,12 @@
 # Build and test on the two desktops Litor ships for.
 #
-# There is no LDraw library on the runners, on purpose: the tests that need
-# one skip themselves (they ask `Catalog::has_ldraw()` / `default_ldraw_path()`),
-# so this is the suite a fresh checkout gets. The library-backed tests run on
-# a developer's machine with `LITOR_LDRAW_PATH=$HOME/ldraw cargo tw`.
+# The tests run against the real LDraw library. It is not in the repository
+# (it is ~600 MB, and licensed on its own terms: CC BY 2.0 / CC BY 4.0, see
+# CAreadme.txt inside it), so each runner downloads the official complete.zip
+# from library.ldraw.org and caches it for a month. `LITOR_REQUIRE_LDRAW`
+# then turns every test that would skip for want of the library into a
+# failure (`litor_ldraw::skip`), so a broken download cannot pass as green.
+# Whatever skips anyway is listed in the job summary from `LITOR_SKIP_LOG`.
 #
 # The design system, `ultima-egui`, is a git dependency on a private
 # repository (github.com/officeshinyujun/ultima-rust). The workflow's own
@@ -27,6 +30,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  LDRAW_URL: https://library.ldraw.org/library/updates/complete.zip
 
 jobs:
   test:
@@ -55,8 +59,61 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # A new library is published every month or so; the cache key rolls
+      # over monthly, so a run tests against a library at most that old.
+      - name: Pick the LDraw cache key
+        id: ldraw-key
+        shell: bash
+        run: echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the LDraw library
+        id: ldraw-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ldraw
+          key: ldraw-complete-${{ runner.os }}-${{ steps.ldraw-key.outputs.month }}
+
+      - name: Download the LDraw library
+        if: steps.ldraw-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          # RUNNER_TEMP is a Windows path on Windows; the shell wants its own.
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          curl -fsSL --retry 3 --retry-delay 10 -o "$tmp/complete.zip" "$LDRAW_URL"
+          # The archive holds one folder, ldraw/.
+          if command -v unzip >/dev/null; then
+            unzip -q "$tmp/complete.zip" -d "$tmp"
+          else
+            7z x -y -bd -o"$RUNNER_TEMP" "$RUNNER_TEMP/complete.zip" >/dev/null
+          fi
+          rm "$tmp/complete.zip"
+          test -d "$tmp/ldraw/parts"
+
+      - name: Point the tests at it
+        shell: bash
+        run: |
+          echo "LITOR_LDRAW_PATH=$RUNNER_TEMP/ldraw" >> "$GITHUB_ENV"
+          echo "LITOR_REQUIRE_LDRAW=1" >> "$GITHUB_ENV"
+          echo "LITOR_SKIP_LOG=$RUNNER_TEMP/skipped.txt" >> "$GITHUB_ENV"
+          # Which library this run tests against.
+          tmp=$(cygpath -u "$RUNNER_TEMP" 2>/dev/null || echo "$RUNNER_TEMP")
+          head -n 3 "$tmp/ldraw/LDConfig.ldr" || true
+
       - name: Check every target
         run: cargo check --workspace --all-targets
 
       - name: Test
         run: cargo test --workspace --lib --tests --no-fail-fast
+
+      - name: Count the skipped tests
+        if: always()
+        shell: bash
+        run: |
+          log=$(cygpath -u "$LITOR_SKIP_LOG" 2>/dev/null || echo "$LITOR_SKIP_LOG")
+          n=0
+          if [ -f "$log" ]; then n=$(sort -u "$log" | wc -l | tr -d ' '); fi
+          echo "Tests skipped for want of the LDraw library: $n"
+          {
+            echo "### LDraw-dependent tests skipped: $n"
+            if [ "$n" -gt 0 ]; then echo; echo '```'; sort -u "$log"; echo '```'; fi
+          } >> "$GITHUB_STEP_SUMMARY"

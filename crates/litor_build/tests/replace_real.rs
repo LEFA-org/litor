@@ -7,8 +7,12 @@ use litor_build::replace;
 #[test]
 fn a_plate_is_offered_plates_of_its_size_first() {
     let catalog = litor_parts::Catalog::shared();
+    if !catalog.has_ldraw() {
+        litor_parts::skip::no_library();
+        return;
+    }
     let Some(from) = catalog.find("78329") else {
-        eprintln!("no LDraw library here — skipping");
+        eprintln!("no 78329 in this library — skipping");
         return;
     };
     let (pool, _) = catalog.search("", Some(catalog.category(from)), 150);

@@ -13,7 +13,11 @@ use litor_snap::{Freedom, Index, Socket, solve};
 
 fn catalog() -> Option<&'static Catalog> {
     let catalog = Catalog::shared();
-    catalog.has_ldraw().then_some(catalog)
+    if !catalog.has_ldraw() {
+        litor_parts::skip::no_library();
+        return None;
+    }
+    Some(catalog)
 }
 
 macro_rules! catalog_or_skip {

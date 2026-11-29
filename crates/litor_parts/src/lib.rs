@@ -29,6 +29,9 @@ pub mod joints;
 pub mod ldraw_source;
 pub mod palette;
 
+/// For tests that need the LDraw library; see [`litor_ldraw::skip`].
+pub use litor_ldraw::skip;
+
 pub use geometry::Mesh;
 pub use ldraw_source::Source;
 pub use palette::{Color, ColorGroup, Material, PaletteColor};
@@ -1159,7 +1162,11 @@ mod tests {
         // is found here is the one the catalog holds; otherwise every test
         // below would run against the built-in fallback and fail rather than
         // skip.
-        default_ldraw_path().is_some().then(Catalog::shared)
+        if default_ldraw_path().is_none() {
+            skip::no_library();
+            return None;
+        }
+        Some(Catalog::shared())
     }
 
     /// A catalog of this library that nothing else has touched.
@@ -1169,7 +1176,11 @@ mod tests {
     /// already pulled a brick out of would tell them nothing. Everything else
     /// wants [`ldraw_catalog`], which is shared and therefore free.
     fn fresh_ldraw_catalog() -> Option<Catalog> {
-        default_ldraw_path().is_some().then(Catalog::with_default_ldraw)
+        if default_ldraw_path().is_none() {
+            skip::no_library();
+            return None;
+        }
+        Some(Catalog::with_default_ldraw())
     }
 
     #[test]
@@ -1621,7 +1632,13 @@ mod availability_tests {
 
     fn catalog() -> Option<Catalog> {
         let c = Catalog::with_default_ldraw();
-        (c.has_ldraw() && c.has_availability()).then_some(c)
+        if !c.has_ldraw() {
+            skip::no_library();
+            return None;
+        }
+        // The Rebrickable dump is a download of its own, not part of the
+        // LDraw library, and its absence is no reason to fail a run.
+        c.has_availability().then_some(c)
     }
 
     #[test]

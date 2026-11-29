@@ -196,7 +196,11 @@ mod sample_tests {
     /// the tests that need them say so rather than failing on a bare checkout.
     fn ldraw() -> Option<&'static Catalog> {
         let c = Catalog::shared();
-        (c.has_ldraw() && sample_path().is_some()).then_some(c)
+        if !c.has_ldraw() {
+            litor_parts::skip::no_library();
+            return None;
+        }
+        sample_path().is_some().then_some(c)
     }
 
     #[test]

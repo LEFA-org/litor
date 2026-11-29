@@ -29,6 +29,7 @@ pub mod normals;
 pub mod receptacles;
 pub mod parse;
 mod scan_cache;
+pub mod skip;
 
 pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
 pub use connectors::{Connector, ConnectorKind};
@@ -724,9 +725,17 @@ mod tests {
         dir
     }
 
+    /// `LITOR_LDRAW_PATH`, as the app reads it, else `assets/ldraw`.
     fn official() -> Option<PathBuf> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ldraw");
-        root.join("parts").is_dir().then_some(root)
+        let root = std::env::var_os("LITOR_LDRAW_PATH")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/ldraw"));
+        if !root.join("parts").is_dir() {
+            crate::skip::no_library();
+            return None;
+        }
+        Some(root)
     }
 
     #[test]

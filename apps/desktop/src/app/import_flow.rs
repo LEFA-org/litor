@@ -1464,7 +1464,11 @@ mod tests {
 
     fn catalog() -> Option<&'static Catalog> {
         let c = Catalog::shared();
-        c.has_ldraw().then_some(c)
+        if !c.has_ldraw() {
+            litor_parts::skip::no_library();
+            return None;
+        }
+        Some(c)
     }
 
     fn read(text: &str) -> (Workspace, Report, Vec<Renamed>, Vec<Row>) {

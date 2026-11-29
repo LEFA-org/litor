@@ -26,7 +26,7 @@ fn read<T: serde::de::DeserializeOwned>(dir: &std::path::Path, name: &str) -> T 
 #[test]
 fn the_sample_converts_into_a_package_a_viewer_can_trust() {
     let Some(root) = library() else {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     };
     let sample =
@@ -130,7 +130,7 @@ fn the_sample_converts_into_a_package_a_viewer_can_trust() {
 #[test]
 fn a_litor_file_brings_its_ids_poses_and_shots() {
     let Some(root) = library() else {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     };
     let catalog = litor_parts::Catalog::with_ldraw(&root);
@@ -204,7 +204,7 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
 #[test]
 fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     let Some(root) = library() else {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     };
     let catalog = litor_parts::Catalog::with_ldraw(&root);

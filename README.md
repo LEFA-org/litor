@@ -31,6 +31,14 @@ part files takes about four seconds. That scan is cached under
 first run after the library changes pays for it. Delete the directory to force
 a rescan, or set `LITOR_NO_SCAN_CACHE=1` to bypass the cache entirely.
 
+Without a library, the ninety-odd tests that need one skip themselves — and
+say so: each prints `SKIPPED (no LDraw library): <test>` (seen with
+`--nocapture`) and appends that line to the file `LITOR_SKIP_LOG` names, if
+it is set. `LITOR_REQUIRE_LDRAW=1` makes such a skip a failure instead. CI
+sets both, after downloading the official library (see
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml)), so a run that lost
+the library cannot pass.
+
 ```sh
 cargo run -p litor_render --example offscreen -- out.png 1600 1000 showcase
 cargo run --release -p litor_ldraw --example survey    # pipeline report
@@ -180,8 +188,11 @@ Still not done: occlusion culling, `.ldr`/`.mpd` export.
 
 Optional. Without one the app runs on procedural geometry; with one it uses real
 parts. Download `complete.zip` from library.ldraw.org and unpack it to
-`assets/ldraw/` (or point `LITOR_LDRAW_PATH` at it). It is ~615 MB, separately
-licensed under CCAL 2.0, and deliberately not committed.
+`assets/ldraw/` (or point `LITOR_LDRAW_PATH` at it, or choose it in
+Preferences › Files). It is ~615 MB and deliberately not committed. It is
+licensed separately, by LDraw.org: parts last edited before 2023-03-05 under
+CC BY 2.0 (and CC BY 4.0 where every author agreed), later ones under
+CC BY 4.0 — `CAreadme.txt` in the library says which line marks which.
 
 ## What this is not
 

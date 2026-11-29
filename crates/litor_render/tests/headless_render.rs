@@ -418,7 +418,7 @@ fn a_transparent_brick_resting_on_another_does_not_shimmer() {
         return;
     };
     let Some(frame) = render_stacked_trans(&device, &queue) else {
-        eprintln!("no LDraw library — skipping");
+        litor_parts::skip::no_library();
         return;
     };
     // Most of the frame is the transparent brick over the studs beneath it.

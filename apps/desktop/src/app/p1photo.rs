@@ -1022,7 +1022,11 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        app.catalog.has_ldraw().then_some(app)
+        if !app.catalog.has_ldraw() {
+            litor_parts::skip::no_library();
+            return None;
+        }
+        Some(app)
     }
 
     fn parts(subject: &Subject) -> usize {

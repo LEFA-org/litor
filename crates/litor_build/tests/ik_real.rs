@@ -7,7 +7,7 @@ use litor_build::{ik, rig::Pose};
 fn a_sample_limb_reaches_where_it_was_posed() {
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(catalog).workspace;
@@ -42,7 +42,7 @@ fn a_sample_limb_reaches_where_it_was_posed() {
 fn a_pinned_limb_stays_put_while_another_pulls_the_body() {
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(catalog).workspace;
@@ -105,7 +105,7 @@ fn a_pinned_limb_stays_put_while_another_pulls_the_body() {
 fn planting_puts_a_lifted_limb_back_on_the_ground() {
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     }
     let workspace = litor_build::demo::sample(catalog).workspace;

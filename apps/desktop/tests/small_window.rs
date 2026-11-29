@@ -178,3 +178,57 @@ fn the_feedback_drawer_gives_way_too() {
     shell(harness.state(), &all, "Feedback");
     docks(harness.state(), "Feedback");
 }
+
+#[test]
+fn a_selected_part_keeps_its_lock_and_turn_controls_in_the_dock() {
+    // The right dock's Selection tab with a part in it: the lock, and the
+    // Turn about row of axis and space, all inside the dock.
+    use litor_desktop::ui::build::LeftTab;
+    use litor_desktop::ui::inspector::Tab as DockTab;
+    let Some(mut harness) = support::app(SMALLEST) else { return };
+    harness.state_mut().headless_load_sample();
+    harness.state_mut().headless_select_part(0);
+    harness.state_mut().headless_build_docks(LeftTab::Parts, DockTab::Selection);
+    support::settle(&mut harness);
+    let all = widgets(&harness);
+    nothing_off_the_sides(&all, "Selection");
+    let dock = harness.state().headless_layout().right_dock.expect("the right dock");
+    let lock = all
+        .iter()
+        .find(|w| w.label == "Lock" || w.label == "Unlock")
+        .unwrap_or_else(|| panic!("no Lock in the Selection tab"));
+    assert!(inside(lock.rect, dock), "Lock is at {:?}, outside the dock {dock:?}", lock.rect);
+    for label in ["X", "Y", "Z", "World", "Local"] {
+        let w = all
+            .iter()
+            .find(|w| w.label == label && w.rect.center().x > dock.left())
+            .unwrap_or_else(|| panic!("the Turn about row has no {label:?}"));
+        assert!(
+            w.rect.left() >= dock.left() - 0.5 && w.rect.right() <= dock.right() + 0.5,
+            "the Turn about row's {label:?} is at {:?}, past the dock's sides {dock:?}",
+            w.rect
+        );
+    }
+}
+
+#[test]
+fn the_crash_notice_fits_the_smallest_window() {
+    // One line of words and two buttons in the bottom-right corner, over
+    // Home and over a workspace.
+    let Some(mut harness) = support::app(SMALLEST) else { return };
+    let log = std::env::temp_dir().join(format!("litor-small-window-crash-{}.log", std::process::id()));
+    harness.state_mut().headless_crash_log(&log);
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, SMALLEST);
+    for place in ["Home", "Build"] {
+        if place == "Build" {
+            harness.state_mut().headless_load_sample();
+        }
+        support::settle(&mut harness);
+        let all = widgets(&harness);
+        nothing_off_the_sides(&all, place);
+        for label in ["Open crash log", "Dismiss"] {
+            let w = find(&all, label, place);
+            assert!(inside(w.rect, window), "{place}: {label:?} is at {:?}", w.rect);
+        }
+    }
+}

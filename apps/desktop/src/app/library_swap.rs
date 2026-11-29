@@ -145,6 +145,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if !app.catalog.has_ldraw() {
+            litor_parts::skip::no_library();
             return None;
         }
         app.load_demo();

@@ -255,7 +255,7 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
 #[test]
 fn a_part_id_near_u64_max_means_the_same_part_from_litor_to_package_to_lefa() {
     let Some(root) = library() else {
-        eprintln!("no LDraw library here — skipping");
+        litor_parts::skip::no_library();
         return;
     };
     let catalog = litor_parts::Catalog::with_ldraw(&root);

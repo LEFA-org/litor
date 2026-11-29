@@ -817,11 +817,17 @@ pub fn turn_about(ui: &mut Ui, about: &mut TurnAbout) -> bool {
             theme::INK_MUTED,
         );
         let rest = ui.available_width();
+        // Each in an id of its own: two segmented controls in one row named
+        // their segments alike, and egui flagged the clash in red.
         ui.allocate_ui(vec2(rest * 0.5, theme::metric::ROW + 6.0), |ui| {
-            changed |= theme::segmented(ui, &mut about.axis, &[0, 1, 2], |a| ["X", "Y", "Z"][a]);
+            ui.push_id("litor.turn.axis", |ui| {
+                changed |= theme::segmented(ui, &mut about.axis, &[0, 1, 2], |a| ["X", "Y", "Z"][a]);
+            });
         });
         ui.allocate_ui(vec2(ui.available_width(), theme::metric::ROW + 6.0), |ui| {
-            changed |= theme::segmented(ui, &mut about.space, &[Space::World, Space::Local], space_label);
+            ui.push_id("litor.turn.space", |ui| {
+                changed |= theme::segmented(ui, &mut about.space, &[Space::World, Space::Local], space_label);
+            });
         });
     });
     changed

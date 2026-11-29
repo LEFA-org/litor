@@ -1594,6 +1594,7 @@ mod tests {
     fn the_parts_a_file_carries_make_a_catalog_on_the_worker_and_leave_this_one_alone() {
         let catalog: &'static Catalog = Catalog::shared();
         if !catalog.has_ldraw() {
+            litor_parts::skip::no_library();
             return;
         }
         let dir = std::env::temp_dir().join(format!("litor-import-carried-{}", std::process::id()));

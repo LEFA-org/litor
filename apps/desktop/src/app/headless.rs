@@ -323,6 +323,12 @@ impl LitorApp {
     pub fn headless_tab(&self) -> super::Tab {
         self.tab
     }
+
+    /// As if the last session crashed and left the log at `path`: the
+    /// notice in the corner shows.
+    pub fn headless_crash_log(&mut self, path: &Path) {
+        self.crash_log = Some(path.to_path_buf());
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

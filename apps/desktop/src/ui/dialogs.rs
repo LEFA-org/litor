@@ -1134,6 +1134,50 @@ pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueC
     choice
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrashAction {
+    Open,
+    Dismiss,
+}
+
+/// After a session that crashed: one quiet line at the bottom right of the
+/// window, and the way to the log. Not a dialog — nothing is wrong now, and
+/// the recovery card on Home already has the work.
+pub fn crash_notice(ctx: &egui::Context) -> Option<CrashAction> {
+    let mut action = None;
+    let corner = ctx.content_rect().right_bottom() - vec2(16.0, 40.0);
+    egui::Area::new(egui::Id::unique("litor.crash.notice"))
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(corner)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(theme::RAISED)
+                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .corner_radius(theme::radius::BAR)
+                .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700))
+                .inner_margin(Margin { left: 14, right: 8, top: 8, bottom: 8 })
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::LG;
+                        ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
+                        ui.label(
+                            RichText::new(t("Litor quit unexpectedly last time. A crash log was saved on this computer."))
+                                .size(theme::text::BODY)
+                                .color(theme::INK),
+                        );
+                        if secondary(ui, t("Open crash log")).clicked() {
+                            action = Some(CrashAction::Open);
+                        }
+                        if ghost(ui, t("Dismiss")).clicked() {
+                            action = Some(CrashAction::Dismiss);
+                        }
+                    });
+                });
+        });
+    action
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

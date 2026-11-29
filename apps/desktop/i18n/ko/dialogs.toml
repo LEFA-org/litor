@@ -344,6 +344,20 @@
 "Diagnostics report copied." = "진단 보고서를 복사했어요."
 "Diagnostics report saved to {path}" = "진단 보고서를 {path}에 저장했어요"
 "Diagnostics report not saved — {e}" = "진단 보고서를 저장하지 못했어요 — {e}"
+"Show logs" = "로그 보기"
+"The app log and any crash logs, on this computer only" = "앱 로그와 충돌 로그예요. 이 컴퓨터에만 있어요"
+"Export logs…" = "로그 내보내기…"
+"One text file, with folders and sign-in details taken out" = "폴더 경로와 로그인 정보를 뺀 텍스트 파일 하나예요"
+"Logs exported to {path}" = "로그를 {path}에 내보냈어요"
+"Could not export the logs — {e}" = "로그를 내보내지 못했어요 — {e}"
+"Could not find the logs folder." = "로그 폴더를 찾지 못했어요."
+"Could not open the logs folder — {e}" = "로그 폴더를 열지 못했어요 — {e}"
+"Could not open the crash log — {e}" = "충돌 로그를 열지 못했어요 — {e}"
+
+# --- after a crash (ui/dialogs.rs, app/p1diag.rs) ----------------------------
+"Litor quit unexpectedly last time. A crash log was saved on this computer." = "지난번에 Litor가 예기치 않게 종료됐어요. 충돌 로그를 이 컴퓨터에 저장해 두었어요."
+"Open crash log" = "충돌 로그 열기"
+"Dismiss" = "닫기"
 
 # --- a project that will not open (ui/dialogs.rs, app/open_flow.rs) ---------
 "{name} could not be opened" = "{name} 파일을 열지 못했어요"

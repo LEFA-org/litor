@@ -478,6 +478,9 @@ pub struct LitorApp {
     /// A project that would not open and the copies on offer. See
     /// `open_flow.rs`.
     open_flow: open_flow::OpenFlow,
+    /// The crash log the last session left, until the builder has seen the
+    /// notice about it. See `p1diag.rs`.
+    crash_log: Option<std::path::PathBuf>,
     /// What the open project's file held that the model could not, carried
     /// to every save, and what was off about it. See `file_notes.rs`.
     opened: file_notes::Opened,
@@ -786,6 +789,7 @@ impl LitorApp {
             missing_parts: Vec::new(),
             import_flow: import_flow::ImportFlow::default(),
             open_flow: open_flow::OpenFlow::default(),
+            crash_log: crate::logs::unseen_crash(),
             opened: file_notes::Opened::default(),
             posed: std::collections::HashMap::new(),
             document: None,
@@ -4153,6 +4157,7 @@ impl LitorApp {
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
         self.open_dialogs(ui.ctx());
+        self.crash_notice(ui.ctx());
         self.export_dialog(ui.ctx());
 
         // The recovery copy, written while nothing else is happening.

@@ -32,6 +32,9 @@ pub struct Exports {
     pub parts: Option<Parts>,
     /// The instructions PDF last written here, and its page count.
     pub manual_pdf: Option<(PathBuf, usize)>,
+    /// This LEFA makes no Wanted list without a project: Get parts needs a
+    /// linked model, as it always did.
+    pub no_unlinked_wanted: bool,
 }
 
 /// Add to LEFA, photos.
@@ -60,6 +63,8 @@ pub struct Manual {
 pub struct Parts {
     pub scope: Scope,
     job: Option<Job<Wanted>>,
+    /// The list on its way is one with no project.
+    unlinked: bool,
     pub error: Option<String>,
 }
 
@@ -417,6 +422,11 @@ impl LitorApp {
                     self.status = t("The parts list is open on LEFA.").into();
                     return;
                 }
+                // This LEFA has no list without a project: offer Link, as before.
+                Some(Err(e)) if parts.unlinked && e.is_unsupported() => {
+                    parts.job = None;
+                    self.lefa_feedback.exports.no_unlinked_wanted = true;
+                }
                 Some(Err(e)) => {
                     parts.job = None;
                     self.lefa.note_error(&e);
@@ -439,6 +449,7 @@ impl LitorApp {
             selected: selected_words,
             submodel,
             linked: project.is_some(),
+            unlinked_ok: !self.lefa_feedback.exports.no_unlinked_wanted,
             busy: parts.job.is_some(),
             error: parts.error.clone(),
         };
@@ -453,7 +464,17 @@ impl LitorApp {
                         let request = WantedRequest { name: None, revision: self.synced_version(), lines };
                         let jobs = self.lefa.jobs().clone();
                         parts.error = None;
+                        parts.unlinked = false;
                         parts.job = Some(jobs.run(move |_| client.create_wanted(&project, &request)));
+                    }
+                    // Not on LEFA: a list of the account's own, on no project.
+                    (Some(client), None, Some(lines)) if !self.lefa_feedback.exports.no_unlinked_wanted => {
+                        let name = self.document_name().map(|n| format!("{n} — parts"));
+                        let request = WantedRequest { name, revision: None, lines };
+                        let jobs = self.lefa.jobs().clone();
+                        parts.error = None;
+                        parts.unlinked = true;
+                        parts.job = Some(jobs.run(move |_| client.create_wanted_unlinked(&request)));
                     }
                     (None, ..) => {
                         self.lefa_require_connection();

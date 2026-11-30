@@ -871,6 +871,21 @@ pub struct PublishView<'a> {
     /// LEFA is still converting the revision.
     pub converting: bool,
     pub error: Option<&'a str>,
+    /// What publishing does to the feedback pins, when LEFA can say.
+    pub pins: Option<&'a PinsShown>,
+}
+
+/// The Publish dialog's feedback pin summary.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PinsShown {
+    /// "Feedback pins on v4: 2 carry over, 1 loses its part."
+    pub summary: String,
+    /// One per pin that needs a look: "#3 Loose axle — the part is gone".
+    pub lines: Vec<String>,
+    /// Still asking LEFA.
+    pub busy: bool,
+    /// Some pin loses its part.
+    pub warn: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -988,6 +1003,9 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
                                 .width(ui.available_width()),
                         );
                         crate::ui::name(&area, t("Version note"));
+                        if let Some(pins) = view.pins {
+                            pins_summary(ui, pins);
+                        }
                         if let Some(p) = view.public {
                             note(ui, lucide::HISTORY, &tf("v{n} stays in the history and can be made public again later.", &[("n", &p)]));
                         }
@@ -1093,6 +1111,31 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
         action.set(Some(PublishAction::Cancel));
     }
     action.get()
+}
+
+/// What Publish does to the feedback pins: a line, and the pins that need
+/// a look under it.
+fn pins_summary(ui: &mut Ui, pins: &PinsShown) {
+    if pins.busy {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::MD;
+            ui.add(ultima_egui::Spinner::new());
+            ui.label(muted(t("Checking what happens to feedback pins…")));
+        });
+        return;
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::MD;
+        let ink = if pins.warn { theme::WARN } else { theme::INK_MUTED };
+        glyph(ui, lucide::MESSAGE_SQUARE, theme::metric::ICON_SM, ink);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+            ui.add(egui::Label::new(muted(&pins.summary)).wrap());
+            for line in &pins.lines {
+                ui.add(egui::Label::new(muted(line)).wrap());
+            }
+        });
+    });
 }
 
 /// What the published dialog shows (LF-10).

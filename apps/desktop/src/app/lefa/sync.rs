@@ -6,7 +6,10 @@
 //! - [`SyncRun`]: read the saved file, upload it as a private revision
 //!   (`current=false`, `base`), then ask after its conversion every 1.5 s
 //!   until it is ready or failed. Its [`SyncRun::steps`] are the checklist
-//!   the status bar's popover shows.
+//!   the status bar's popover shows. While LEFA converts, the conversion can
+//!   be cancelled ([`SyncRun::cancel_conversion`]); a failed one is
+//!   converted again from the same upload ([`SyncRun::reconvert`]) instead
+//!   of uploading it twice, where LEFA has the routes for it.
 //! - [`PublishRun`]: rename if asked, then make a revision current; while the
 //!   revision is still converting the server says NotReady, and it asks
 //!   again.
@@ -182,8 +185,12 @@ pub struct Taken {
 
 enum Phase {
     Upload(Job<(UploadedRevision, Taken)>),
+    /// Asking LEFA to convert the uploaded revision again.
+    Retry(Job<Revision>),
     Wait(Instant),
     Poll(Job<Revision>),
+    /// Asking LEFA to stop the conversion.
+    Cancel(Job<Revision>),
     Over,
 }
 
@@ -196,6 +203,9 @@ pub enum SyncEnd {
     ConvertFailed { number: u32, message: String },
     /// A newer revision is on LEFA; nothing was stored.
     Conflict(Box<Revision>),
+    /// The builder stopped the conversion: revision `number` stays on LEFA,
+    /// failed as cancelled, and others see no change.
+    Cancelled { number: u32 },
     /// The upload, or asking after it, failed.
     Failed(LefaError),
 }
@@ -219,6 +229,12 @@ pub struct SyncRun {
     /// It failed after the whole file went out, with no answer to say what
     /// became of it: the hash of what may now be on LEFA.
     unsure: Option<String>,
+    /// This LEFA has no route to cancel a conversion: Cancel is not offered.
+    pub cancel_unsupported: bool,
+    /// Why the last cancel did not go through, for the popover.
+    cancel_note: Option<String>,
+    /// Started by [`SyncRun::reconvert`]: nothing was uploaded this time.
+    reconverting: bool,
 }
 
 impl SyncRun {
@@ -296,7 +312,67 @@ impl SyncRun {
             failed_step: None,
             read_hash,
             unsure: None,
+            cancel_unsupported: false,
+            cancel_note: None,
+            reconverting: false,
         }
+    }
+
+    /// Convert again, on LEFA, a revision this Mac uploaded whose conversion
+    /// failed or was cancelled: nothing is uploaded, the revision keeps its
+    /// number, and the conversion is followed as after an upload. A LEFA
+    /// without the route ends in [`SyncEnd::Failed`] with an error that
+    /// [`LefaError::is_unsupported`]: upload again instead.
+    pub fn reconvert(plan: SyncPlan, revision: UploadedRevision, taken: Taken, client: &Client, jobs: &Jobs) -> Self {
+        let job = {
+            let (client, project, number) = (client.clone(), plan.project_id.clone(), revision.number);
+            jobs.run(move |_| client.retry_conversion(&project, number))
+        };
+        Self {
+            plan,
+            phase: Phase::Retry(job),
+            read_hash: Arc::new(Mutex::new(taken.hash.clone())),
+            taken: Some(taken),
+            uploaded: Some(revision),
+            converting: None,
+            sent: Some(1.0),
+            poll_errors: 0,
+            poll_every: POLL_EVERY,
+            failed_step: None,
+            unsure: None,
+            cancel_unsupported: false,
+            cancel_note: None,
+            reconverting: true,
+        }
+    }
+
+    /// Started by [`SyncRun::reconvert`].
+    pub fn reconverting(&self) -> bool {
+        self.reconverting
+    }
+
+    /// What was uploaded, once LEFA took it: the revision and the bytes. A
+    /// failed conversion keeps them for [`SyncRun::reconvert`].
+    pub fn uploaded(&self) -> Option<(UploadedRevision, Taken)> {
+        Some((self.uploaded.clone()?, self.taken.clone()?))
+    }
+
+    /// LEFA is converting what was uploaded, and could be asked to stop.
+    pub fn can_cancel(&self) -> bool {
+        !self.cancel_unsupported && self.uploaded.is_some() && matches!(self.phase, Phase::Wait(_) | Phase::Poll(_))
+    }
+
+    /// Ask LEFA to stop converting the revision. The answer comes through
+    /// [`SyncRun::poll`]: [`SyncEnd::Cancelled`], or the conversion going on
+    /// when it was too late or this LEFA cannot.
+    pub fn cancel_conversion(&mut self, client: &Client, jobs: &Jobs) {
+        if !self.can_cancel() {
+            return;
+        }
+        let Some(number) = self.number() else { return };
+        let (client, project) = (client.clone(), self.plan.project_id.clone());
+        self.cancel_note = None;
+        self.phase = Phase::Cancel(jobs.run(move |_| client.cancel_conversion(&project, number)));
     }
 
     /// The content hash of an upload that went out whole and got no
@@ -345,6 +421,46 @@ impl SyncRun {
                         self.failed_step = Some((1, note));
                         self.phase = Phase::Over;
                         Some(SyncEnd::Failed(e))
+                    }
+                }
+            }
+            Phase::Retry(job) => {
+                let result = job.poll()?;
+                match result {
+                    Ok(revision) => {
+                        let message = revision.failure.as_ref().map(|f| f.message.clone());
+                        let pct = revision.progress.as_ref().map(|p| p.pct);
+                        self.after_status(revision.number, revision.status, message, pct)
+                    }
+                    Err(e) => {
+                        self.failed_step = Some((2, short(&crate::app::reasons::lefa(&e))));
+                        self.phase = Phase::Over;
+                        Some(SyncEnd::Failed(e))
+                    }
+                }
+            }
+            Phase::Cancel(job) => {
+                let result = job.poll()?;
+                match result {
+                    Ok(revision) if revision.is_cancelled() => {
+                        self.phase = Phase::Over;
+                        Some(SyncEnd::Cancelled { number: revision.number })
+                    }
+                    // Too late: it finished (or failed) first.
+                    Ok(revision) => {
+                        let message = revision.failure.as_ref().map(|f| f.message.clone());
+                        self.after_status(revision.number, revision.status, message, self.converting)
+                    }
+                    Err(e) => {
+                        if e.is_unsupported() {
+                            self.cancel_unsupported = true;
+                            self.cancel_note = Some(t("This LEFA cannot stop a conversion, so it goes on.").to_owned());
+                        } else if e.status() != Some(409) {
+                            self.cancel_note = Some(tf("Not cancelled — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
+                        }
+                        // 409: it finished first; the next poll says so.
+                        self.phase = Phase::Wait(Instant::now());
+                        None
                     }
                 }
             }
@@ -410,7 +526,7 @@ impl SyncRun {
         match &self.phase {
             Phase::Upload(_) => Some(Duration::from_millis(120)),
             Phase::Wait(since) => Some(self.poll_every.saturating_sub(since.elapsed())),
-            Phase::Poll(_) | Phase::Over => None,
+            Phase::Poll(_) | Phase::Retry(_) | Phase::Cancel(_) | Phase::Over => None,
         }
     }
 
@@ -428,7 +544,7 @@ impl SyncRun {
         let at = match &self.phase {
             Phase::Upload(job) if job.progress().total() == 0 => 0,
             Phase::Upload(_) => 1,
-            Phase::Wait(_) | Phase::Poll(_) => 2,
+            Phase::Retry(_) | Phase::Wait(_) | Phase::Poll(_) | Phase::Cancel(_) => 2,
             Phase::Over => self.failed_step.as_ref().map_or(4, |(i, _)| *i),
         };
         let pct = |f: Option<f32>| f.map(|f| format!("{:.0}%", (f * 100.0).clamp(0.0, 100.0))).unwrap_or_default();
@@ -455,8 +571,17 @@ impl SyncRun {
             .collect()
     }
 
-    /// `Revision 16 goes up as v6 · private`
+    /// `Revision 16 goes up as v6 · private`, and why a cancel did not go
+    /// through, when it did not.
     pub fn detail(&self) -> String {
+        let line = self.detail_line();
+        match &self.cancel_note {
+            Some(note) => format!("{line}. {note}"),
+            None => line,
+        }
+    }
+
+    fn detail_line(&self) -> String {
         let here = match self.plan.local {
             Some(n) => tf("Revision {n}", &[("n", &n)]),
             None => t("This Mac").to_owned(),
@@ -480,19 +605,28 @@ impl SyncRun {
             steps: self.steps(),
             error: None,
             retry: None,
+            cancel: self.can_cancel().then_some(LefaAction::CancelConversion),
         }
     }
 
     /// The status bar's account of it after it failed: the checklist where
-    /// it stopped, what happened, and Retry.
+    /// it stopped, what happened, and Retry. Retry uploads again, except
+    /// after a failed conversion with `reconvert`: then it asks LEFA to
+    /// convert the same upload again.
     pub fn failed_activity(&self, error: &str) -> Activity {
+        self.failed_activity_with(error, false)
+    }
+
+    pub fn failed_activity_with(&self, error: &str, reconvert: bool) -> Activity {
+        let retry = if reconvert && self.uploaded().is_some() { LefaAction::RetryConversion } else { LefaAction::Sync };
         Activity {
             label: t("Sync failed").to_owned(),
             detail: self.detail(),
             progress: None,
             steps: self.steps(),
             error: Some(error.to_owned()),
-            retry: Some(LefaAction::Sync),
+            retry: Some(retry),
+            cancel: None,
         }
     }
 
@@ -520,7 +654,7 @@ impl SyncRun {
                 "LEFA could not convert v{n} — {why}. {here} is safe on this Mac; what others see did not change.",
                 &[("n", number), ("why", message), ("here", &here)],
             ),
-            SyncEnd::Ready { .. } | SyncEnd::Conflict(_) => String::new(),
+            SyncEnd::Ready { .. } | SyncEnd::Conflict(_) | SyncEnd::Cancelled { .. } => String::new(),
         }
     }
 }
@@ -1018,6 +1152,110 @@ mod tests {
         assert_eq!(field(&form, "label").unwrap().text(), "Wings");
         assert!(requests[1..].iter().all(|r| r.method == "GET" && r.target.contains("revisions?id=r6")), "polled by id");
         assert!(requests.len() >= 3, "polled until ready");
+    }
+
+    /// LEFA converting r6 until it is asked to stop (`cancel`: what the
+    /// cancel route answers), then ready if the cancel did not take.
+    fn converting_until(cancel: Reply) -> (Mock, Arc<AtomicU32>) {
+        let cancels = Arc::new(AtomicU32::new(0));
+        let asked = cancels.clone();
+        let mock = Mock::start(move |r| {
+            if r.method == "POST" && r.target.ends_with("/revisions") {
+                Reply::json(202, json!({ "revision": { "id": "r6", "number": 6, "status": "uploaded" } }))
+            } else if r.target.ends_with("/revisions/6/cancel") {
+                asked.fetch_add(1, Ordering::SeqCst);
+                cancel.clone()
+            } else if asked.load(Ordering::SeqCst) == 0 {
+                Reply::json(200, json!({ "revision": { "id": "r6", "number": 6, "status": "converting", "progress": { "stage": "convert", "pct": 40 } } }))
+            } else {
+                Reply::json(200, json!({ "revision": revision(6, "ready") }))
+            }
+        });
+        (mock, cancels)
+    }
+
+    #[test]
+    fn a_conversion_is_cancelled_from_the_status_bar_and_stays_as_cancelled() {
+        let mut cancelled = revision(6, "failed");
+        cancelled["failure"] = json!({ "step": "cancelled", "message": "The conversion was cancelled." });
+        let (mock, cancels) = converting_until(Reply::json(200, json!({ "revision": cancelled })));
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        run.poll_every = Duration::from_millis(10);
+        assert_eq!(run.activity().cancel, None, "nothing to cancel while the file goes up");
+        until(|| run.poll(&client, &jobs).map(|_| ()).or(run.can_cancel().then_some(())));
+        assert_eq!(run.activity().cancel, Some(LefaAction::CancelConversion));
+        run.cancel_conversion(&client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        assert_eq!(end, SyncEnd::Cancelled { number: 6 });
+        assert_eq!(cancels.load(Ordering::SeqCst), 1);
+        let cancel = mock.requests().into_iter().find(|r| r.target.ends_with("/cancel")).unwrap();
+        assert_eq!((cancel.method.as_str(), cancel.target.as_str()), ("POST", "/api/litor/v1/projects/p/revisions/6/cancel"));
+    }
+
+    #[test]
+    fn a_lefa_that_cannot_cancel_hides_cancel_and_the_conversion_goes_on() {
+        let (mock, _) = converting_until(Reply::bytes(404, "text/plain", b"404 Not Found".to_vec()));
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let mut run = SyncRun::start(plan(path, Some(5), false), &client, &jobs);
+        run.poll_every = Duration::from_millis(10);
+        until(|| run.poll(&client, &jobs).map(|_| ()).or(run.can_cancel().then_some(())));
+        run.cancel_conversion(&client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        assert!(matches!(end, SyncEnd::Ready { number: 6, .. }), "{end:?}");
+        assert!(run.cancel_unsupported && !run.can_cancel());
+        assert_eq!(run.activity().cancel, None);
+    }
+
+    #[test]
+    fn a_failed_conversion_is_converted_again_without_uploading_twice() {
+        let mock = Mock::start(|r| {
+            if r.target.ends_with("/revisions/6/retry") {
+                Reply::json(202, json!({ "revision": revision(6, "uploaded") }))
+            } else if r.method == "GET" {
+                Reply::json(200, json!({ "revision": revision(6, "ready") }))
+            } else {
+                Reply::error(500, "no upload expected")
+            }
+        });
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let taken = Taken { bytes: 120, hash: Some("h6".into()), at: 1_700_000_000 };
+        let uploaded = UploadedRevision { id: "r6".into(), number: 6, status: RevisionStatus::Failed };
+        let mut run = SyncRun::reconvert(plan(path, Some(5), false), uploaded, taken.clone(), &client, &jobs);
+        run.poll_every = Duration::from_millis(10);
+        assert!(run.reconverting());
+        assert_eq!(run.steps()[2].state, StepState::Current, "Convert on LEFA, straight away");
+        let end = until(|| run.poll(&client, &jobs));
+        assert_eq!(end, SyncEnd::Ready { number: 6, taken, parts: Some(2333) });
+        let requests = mock.requests();
+        assert_eq!(requests[0].target, "/api/litor/v1/projects/p/revisions/6/retry");
+        assert!(requests.iter().all(|r| !r.target.ends_with("/revisions")), "nothing uploaded");
+    }
+
+    #[test]
+    fn a_lefa_that_cannot_convert_again_says_so_and_retry_uploads_as_before() {
+        let mock = Mock::start(|_| Reply::bytes(404, "text/plain", b"404 Not Found".to_vec()));
+        let dir = TempDir::new();
+        let path = doc(dir.path(), &sample_text(None));
+        let client = mock.client(Some("lefa_t"));
+        let jobs = Jobs::new();
+        let uploaded = UploadedRevision { id: "r6".into(), number: 6, status: RevisionStatus::Failed };
+        let mut run = SyncRun::reconvert(plan(path, Some(5), false), uploaded, Taken { bytes: 1, hash: None, at: 0 }, &client, &jobs);
+        let end = until(|| run.poll(&client, &jobs));
+        assert!(matches!(&end, SyncEnd::Failed(e) if e.is_unsupported()), "{end:?}");
+        // What a failed conversion offers: converting again, or (without the
+        // upload to do it from) uploading again.
+        assert_eq!(run.failed_activity_with("x", true).retry, Some(LefaAction::RetryConversion));
+        assert_eq!(run.failed_activity_with("x", false).retry, Some(LefaAction::Sync));
     }
 
     #[test]

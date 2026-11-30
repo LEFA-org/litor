@@ -317,6 +317,7 @@ fn get_parts_shows_the_parts_and_the_variants() {
         selected: Some("1 part · Brick 2 x 4".into()),
         submodel: None,
         linked: true,
+        unlinked_ok: true,
         busy: false,
         error: None,
     };
@@ -350,6 +351,55 @@ fn get_parts_shows_the_parts_and_the_variants() {
     harness.get_by_label("Continue on LEFA").click();
     harness.run();
     assert_eq!(harness.state().picked, Some(PartsAction::Continue));
+}
+
+/// The dialog for a model that is not linked: Continue when LEFA takes a
+/// list with no project, Link when it does not (an older LEFA).
+fn unlinked_parts(unlinked_ok: bool) -> Harness<'static, Parts> {
+    let view = PartsView {
+        under: "Moon base · this Mac".into(),
+        tally: Tally { parts: 12, variants: 3 },
+        scope: Scope::All,
+        all: Some("12 parts".into()),
+        selected: None,
+        submodel: None,
+        linked: false,
+        unlinked_ok,
+        busy: false,
+        error: None,
+    };
+    let mut harness = Harness::<Parts>::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut Parts| {
+                let ctx = &ui.ctx().clone();
+                if let Some(a) = view::parts_dialog(ctx, &s.view) {
+                    s.picked = Some(a);
+                }
+            },
+            Parts { view, picked: None },
+        );
+    harness.run();
+    harness
+}
+
+#[test]
+fn get_parts_goes_on_without_a_project_where_lefa_takes_one() {
+    let mut harness = unlinked_parts(true);
+    assert!(has(&harness, "This model is not on LEFA. The list goes to your account, on no project."));
+    assert!(!has(&harness, "Link to LEFA…"));
+    harness.get_by_label("Continue on LEFA").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(PartsAction::Continue));
+
+    // An older LEFA: as before, the model has to be linked first.
+    let mut harness = unlinked_parts(false);
+    assert!(has(&harness, "Get parts needs this model linked to a LEFA project."));
+    assert!(!has(&harness, "Continue on LEFA"));
+    harness.get_by_label("Link to LEFA…").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(PartsAction::Link));
 }
 
 // ---------------------------------------------------------------------------

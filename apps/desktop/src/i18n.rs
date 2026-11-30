@@ -856,7 +856,7 @@ mod tests {
     /// Templates with no words in them: values, revision numbers and
     /// separators, which Korean writes the same. They have no catalog entry
     /// and are not missing one.
-    const SAME_IN_EVERY_LANGUAGE: &[&str] = &["v{n}", "v{n} · {label}", "{name} (LEFA v{n})", "{name} · {summary}"];
+    const SAME_IN_EVERY_LANGUAGE: &[&str] = &["v{n}", "v{n} · {label}", "{name} (LEFA v{n})", "{name} · {summary}", "#{n} {body} — {why}"];
 
     /// Every string wrapped in t()/tf()/plural()/lower() outside i18n.rs,
     /// with the file it is in, sorted.

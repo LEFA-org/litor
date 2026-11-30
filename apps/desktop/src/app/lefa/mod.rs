@@ -143,6 +143,11 @@ pub enum LefaAction {
     Link { project: Option<Project> },
     /// Upload the document as a private revision.
     Sync,
+    /// Stop LEFA converting the revision just synced.
+    CancelConversion,
+    /// Convert again, on LEFA, the revision whose conversion failed, from
+    /// the same upload (or upload again, where LEFA cannot).
+    RetryConversion,
     /// Make a revision the one others see.
     Publish,
     /// The linked project's page in the browser.
@@ -210,6 +215,9 @@ pub struct Activity {
     pub error: Option<String>,
     /// What Retry asks for when it failed.
     pub retry: Option<LefaAction>,
+    /// While it runs: what Cancel asks for, when it can be stopped (a
+    /// conversion on LEFA).
+    pub cancel: Option<LefaAction>,
 }
 
 // ---------------------------------------------------------------------------
@@ -790,6 +798,8 @@ impl LitorApp {
             LefaAction::OpenWeb(path) => self.lefa_open_web(&path),
             LefaAction::Link { project } => self.lefa_link(project),
             LefaAction::Sync => self.lefa_sync(),
+            LefaAction::CancelConversion => self.lefa_cancel_conversion(),
+            LefaAction::RetryConversion => self.lefa_retry_conversion(),
             LefaAction::Publish => self.lefa_publish(),
             LefaAction::ViewOnLefa => self.lefa_view_on_lefa(),
             LefaAction::CopyLink => self.lefa_copy_link(),

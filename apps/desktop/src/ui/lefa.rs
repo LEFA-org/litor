@@ -864,8 +864,15 @@ fn activity_popover(ui: &mut Ui, activity: &Activity, picked: &mut Option<Indica
                     *picked = Some(IndicatorAction::Logs);
                     ui.close();
                 }
-            } else if ghost(ui, t("Hide")).clicked() {
-                ui.close();
+            } else {
+                if ghost(ui, t("Hide")).clicked() {
+                    ui.close();
+                }
+                if let Some(cancel) = &activity.cancel
+                    && ghost(ui, t("Cancel conversion")).clicked()
+                {
+                    *picked = Some(IndicatorAction::Lefa(cancel.clone()));
+                }
             }
         });
     });

@@ -502,6 +502,38 @@ mod tests {
         assert!(words, "the text is drawn");
     }
 
+    /// A sub-build prints as a tinted frame with its steps inside and "×2"
+    /// in its bottom right corner.
+    #[test]
+    fn a_sub_build_is_a_tinted_frame_with_how_many_in_its_corner() {
+        use crate::ui::instructions::{BlockView, BlockWhat, Picture, SheetView, SubStep, paint_sheet};
+        use litor_build::instructions::{BlockId, RectMm, layout};
+        let rect = RectMm::new(12.0, 12.0, 132.5, 178.0);
+        let steps = (1..=3).map(|number| SubStep { number, parts: vec![(None, 2)], picture: Picture::Pending }).collect();
+        let mut sheet = SheetView::blank((297.0, 210.0), 4);
+        sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::SubBuild { times: 2, steps } });
+        let dpi = 150.0;
+        let mut painter = PagePainter::new();
+        let raster = painter.draw(page_px(sheet.size_mm, dpi), |p, r| paint_sheet(p, r, &sheet, true));
+        let rgba = raster.rgba();
+        let mm = dpi / 25.4;
+        let px = |x: f32, y: f32| {
+            let at = (((y * mm) as u32 * raster.w + (x * mm) as u32) * 4) as usize;
+            [rgba[at], rgba[at + 1], rgba[at + 2]]
+        };
+        let tint = crate::theme::paper::SUB_BUILD;
+        let frame = layout::sub_build_layout(rect, 3);
+        // Between two panels, the frame's own colour.
+        let gap = (frame.panels[0].x + frame.panels[0].w + frame.panels[1].x) / 2.0;
+        assert_eq!(px(gap, frame.panels[0].y + 30.0), [tint.r(), tint.g(), tint.b()]);
+        // The corner holds ink: "×2".
+        let t = frame.times;
+        let ink = (0..(t.w * mm) as u32).any(|x| px(t.x + x as f32 / mm, t.y + t.h * 0.6)[0] < 100);
+        assert!(ink, "the times are printed");
+        // Outside the frame, paper.
+        assert_eq!(px(rect.x + rect.w + 4.0, 100.0), [255, 255, 255]);
+    }
+
     #[test]
     fn triangles_fill_and_blend() {
         let mut painter = PagePainter::new();

@@ -422,34 +422,106 @@ mod sample_tests {
 
     #[test]
     fn the_samples_manual_has_nothing_blocking_its_export() {
+        use crate::instructions::{self as ins, PageLayout, Severity, Template};
         let Some(catalog) = ldraw() else { return };
         let w = sample(&catalog).workspace;
         let model = w.model();
         // Every step adds parts, so every step is on a page.
-        assert!(crate::instructions::empty_steps(model).is_empty());
-        let doc = crate::instructions::create_from_steps(model, crate::instructions::Template::TwoPerPage);
+        assert!(ins::empty_steps(model).is_empty());
+        let doc = ins::create_from_steps(model, Template::TwoPerPage);
         let found = doc.checks(model, true);
-        let blocking: Vec<_> = found.iter().filter(|f| f.severity == crate::instructions::Severity::Blocking).collect();
+        let blocking: Vec<_> = found.iter().filter(|f| f.severity == Severity::Blocking).collect();
         assert!(blocking.is_empty(), "{blocking:?}");
         assert!(!doc.blocks_export(model));
-        // A cover, the parts list, and two steps a page, a new page at each
-        // section: 384 pages, the steps numbered 1 to 761.
-        assert_eq!(doc.pages.len(), 384);
-        let shown: Vec<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
-        assert_eq!(shown.len(), 761);
-        let numbers = crate::instructions::printed_numbers(model);
-        let printed: Vec<usize> = shown.iter().map(|s| numbers[s]).collect();
-        assert_eq!(printed, (1..=761).collect::<Vec<_>>());
+        // A cover, five pages of parts (473 lines, 105 to a page), and two
+        // cells a page, a new page at each section: 382 pages. Of the 761
+        // steps, 48 are built in sub-build frames; 17 of those are also the
+        // steps placing them, so 730 steps are printed on their own,
+        // numbered 1 to 730.
+        assert_eq!(doc.pages.len(), 382);
+        assert_eq!(doc.pages.iter().filter(|p| p.layout == PageLayout::PartsList).count(), 5);
+        let shown: Vec<_> = doc.pages.iter().flat_map(|p| p.main_steps().collect::<Vec<_>>()).collect();
+        assert_eq!(shown.len(), 730);
+        let numbers = doc.numbers(model);
+        let printed: Vec<usize> = shown.iter().map(|s| numbers.main[s]).collect();
+        assert_eq!(printed, (1..=730).collect::<Vec<_>>());
+        let framed: std::collections::HashSet<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+        assert_eq!(framed.len(), 761, "every step is on a page, in a frame or on its own");
         // Two sections end on an odd step, and each says so; nothing else
         // wants a look.
         let notes: Vec<(&str, &str)> = found.iter().map(|f| (f.title.as_str(), f.detail.as_str())).collect();
         assert_eq!(
             notes,
             [
-                ("Page 217 holds one small step", "Two steps would fit"),
+                ("Page 219 holds one small step", "Two steps would fit"),
                 ("Page 296 holds one small step", "Two steps would fit"),
             ]
         );
+    }
+
+    #[test]
+    fn the_samples_sub_builds_are_framed_once_with_how_many() {
+        use crate::instructions::{self as ins, BlockKind, Template};
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let model = w.model();
+        // Seventeen assemblies built once and placed more than once in one
+        // step: the lions' feet, the Red Lion's legs, and the like. One of
+        // them goes on four times, the rest twice.
+        let subs = ins::subbuild::sub_builds(model);
+        assert_eq!(subs.len(), 17);
+        assert_eq!(subs.iter().filter(|s| s.times() == 4).map(|s| s.name.as_str()).collect::<Vec<_>>(), ["21311 - Yellow Lion - Step 49"]);
+        assert!(subs.iter().all(|s| s.times() == 2 || s.times() == 4));
+        assert_eq!(subs.iter().map(|s| s.steps.len()).sum::<usize>(), 48);
+        let foot = subs.iter().find(|s| s.name == "21311 - Multi Lion - Foot").expect("the foot");
+        let steps: Vec<usize> = foot.steps.iter().map(|s| model.step_index(*s).unwrap() + 1).collect();
+        assert_eq!(steps, [422, 423, 424, 425]);
+
+        // Two cells to an A4 landscape sheet hold four of a sub-build's
+        // steps to a frame, so the two seven-step legs take two frames each.
+        let frames = |doc: &ins::InstructionDocument| {
+            doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| matches!(b.kind, BlockKind::SubBuild { .. })).count()
+        };
+        let doc = ins::create_from_steps(model, Template::TwoPerPage);
+        assert_eq!(frames(&doc), 19);
+        // Each placing step holds the finished copy, ×N, and nothing the
+        // frame built.
+        for sub in &subs {
+            let tiles = doc.step_tiles(model, sub.placed);
+            assert_eq!(tiles.assembly.map(|a| (a.copy, a.times)), Some((sub.copies[0], sub.times())), "{}", sub.name);
+            assert!(doc.page_of_step(sub.placed).is_some());
+        }
+        // Without frames the same manual is six pages longer: every copy's
+        // steps on pages of their own.
+        let mut plain = doc.clone();
+        plain.sub_builds = false;
+        plain.relayout(model, Template::TwoPerPage);
+        assert_eq!((frames(&plain), plain.pages.len()), (0, 388));
+        // Laid out again, the same pages: nothing depends on order of
+        // discovery or a hash.
+        assert_eq!(ins::create_from_steps(model, Template::TwoPerPage).pages, doc.pages);
+        for (template, pages, framed) in [(Template::OnePerPage, 753, 17), (Template::ThreePerPage, 260, 30)] {
+            let d = ins::create_from_steps(model, template);
+            assert_eq!((d.pages.len(), frames(&d)), (pages, framed), "{template:?}");
+        }
+    }
+
+    #[test]
+    fn the_samples_manual_passes_the_layout_lint_on_every_sheet() {
+        use crate::instructions::{self as ins, Template};
+        let Some(catalog) = ldraw() else { return };
+        let w = sample(&catalog).workspace;
+        let model = w.model();
+        // Every paper, every template: nothing overlaps, no text runs out
+        // of its box or is set below 7 pt, every parts box holds all its
+        // parts and the parts pages every line.
+        for preset in ins::PagePreset::choices() {
+            for template in Template::ALL {
+                let doc = ins::create_from_steps_on(model, template, preset);
+                let found = doc.layout_lint(model, &ins::lint::Approx);
+                assert!(found.is_empty(), "{} {template:?}: {found:?}", preset.label());
+            }
+        }
     }
 
     #[test]

@@ -1,0 +1,270 @@
+//! Where the pieces of a block go on paper, in millimetres.
+//!
+//! One answer for everyone who asks: the document cutting its pages, the
+//! app painting them (screen, thumbnail and print alike) and the checks
+//! that look for what does not fit. A step block is its number, its parts
+//! box and its picture; a sub-build block is a frame of small steps with a
+//! "×N" in its corner; a parts list is a grid of tiles.
+//!
+//! **Sizes for print.** Nothing a page prints by itself is smaller than
+//! [`MIN_TEXT_PT`]: the counts under the part tiles are about 9 pt, the
+//! page number the same, the credit line about 7.4 pt. Text a builder sets
+//! smaller is a finding, not refused.
+
+use super::{BlockStyle, CalloutAt, RectMm};
+
+/// A point, in millimetres.
+pub const PT_MM: f32 = 25.4 / 72.0;
+
+/// The smallest text a page should carry, in points.
+///
+/// Seven points is about the smallest that reads comfortably on a printed
+/// sheet held at arm's length on a table — the size of a caption or a
+/// box's fine print. Six is legible to most adults and no more; a manual is
+/// read by children too, while their hands are full.
+pub const MIN_TEXT_PT: f32 = 7.0;
+
+/// The step number's height on paper.
+pub const NUMBER_MM: f32 = 13.0;
+/// A step number inside a sub-build: smaller, as its steps are.
+pub const SUB_NUMBER_MM: f32 = 8.0;
+/// A part's tile in a parts box, and the count under it.
+pub const PART_MM: f32 = 12.0;
+pub const COUNT_MM: f32 = 4.0;
+pub const PAD_MM: f32 = 2.5;
+/// The words inside a callout sit this far in.
+pub const NOTE_PAD_MM: f32 = 2.0;
+/// The "×2" of a sub-build: its height.
+pub const TIMES_MM: f32 = 10.0;
+/// Between the pieces of a block.
+const GAP_MM: f32 = 3.0;
+/// The share of a step block its parts box may take before its tiles run
+/// out of room: the rest is the picture's.
+const PARTS_SHARE: f32 = 0.55;
+/// The smallest a step inside a sub-build is drawn.
+const PANEL_MIN_MM: (f32, f32) = (55.0, 55.0);
+
+/// The size a count under a tile is printed at, in millimetres: "3x".
+pub const fn count_text_mm() -> f32 {
+    COUNT_MM * 0.8
+}
+
+/// The size a step number is printed at, for a number box this high.
+pub fn number_text_mm(box_h: f32) -> f32 {
+    box_h * 1.15
+}
+
+/// How wide a step number's box is for this many digits.
+pub fn number_width(number: usize, box_h: f32) -> f32 {
+    box_h * 0.62 * number.to_string().len() as f32 + 1.0
+}
+
+/// Where a step block's pieces go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepLayout {
+    pub number: Option<RectMm>,
+    pub callout: Option<RectMm>,
+    /// Parts per row in the box.
+    pub columns: usize,
+    /// How many of the tiles the box has room for.
+    pub shown: usize,
+    pub picture: RectMm,
+}
+
+/// Lay out a step block: the number at the top left, the parts box beside
+/// it, above or down the side as `style` says, and the picture in the rest.
+pub fn step_layout(rect: RectMm, style: &BlockStyle, number: usize, tiles: usize) -> StepLayout {
+    step_layout_sized(rect, style, number, tiles, NUMBER_MM)
+}
+
+/// The same, with the number this high.
+pub fn step_layout_sized(rect: RectMm, style: &BlockStyle, number: usize, tiles: usize, number_mm: f32) -> StepLayout {
+    let number_w = if style.show_number { number_width(number, number_mm) } else { 0.0 };
+    let number_rect = style.show_number.then(|| RectMm::new(rect.x, rect.y, number_w, number_mm));
+    let parts = if style.show_parts { tiles } else { 0 };
+    let cell = PART_MM + PAD_MM;
+    let row_h = PART_MM + COUNT_MM + PAD_MM;
+    // As many rows as the parts need, until the box would take more than
+    // its share of the block; a step with more than fits says so in the
+    // checks rather than losing parts quietly.
+    let callout_box = |max_w: f32, max_h: f32| -> (RectMm, usize, usize) {
+        let columns = (((max_w - PAD_MM) / cell).floor() as usize).clamp(1, parts.max(1));
+        let room = (((max_h - PAD_MM) / row_h).floor() as usize).max(1);
+        let rows = parts.div_ceil(columns).min(room);
+        let w = columns as f32 * cell + PAD_MM;
+        let h = rows as f32 * row_h + PAD_MM;
+        (RectMm::new(0.0, 0.0, w, h), columns, (columns * rows).min(parts))
+    };
+    let (callout, columns, shown) = if parts == 0 {
+        (None, 0, 0)
+    } else {
+        let below = if style.show_number { number_mm + GAP_MM } else { 0.0 };
+        match style.parts_at {
+            CalloutAt::TopLeft => {
+                // Beside the number while the parts fit there; a narrow
+                // block with many parts takes its whole width under it.
+                let x = rect.x + if style.show_number { number_w + GAP_MM } else { 0.0 };
+                let (b, c, n) = callout_box(rect.x + rect.w - x, rect.h * PARTS_SHARE);
+                let (wide, wc, wn) = callout_box(rect.w, rect.h * PARTS_SHARE);
+                if n < parts && wn > n {
+                    (Some(RectMm { x: rect.x, y: rect.y + below, ..wide }), wc, wn)
+                } else {
+                    (Some(RectMm { x, y: rect.y, ..b }), c, n)
+                }
+            }
+            CalloutAt::Top => {
+                let (b, c, n) = callout_box(rect.w, rect.h * PARTS_SHARE - below);
+                (Some(RectMm { x: rect.x + (rect.w - b.w) / 2.0, y: rect.y + below, ..b }), c, n)
+            }
+            CalloutAt::Left => {
+                let (b, c, n) = callout_box((rect.w * 0.3).max(cell + PAD_MM), rect.h - below);
+                (Some(RectMm { x: rect.x, y: rect.y + below, ..b }), c, n)
+            }
+        }
+    };
+    let top = [number_rect, callout.filter(|_| style.parts_at != CalloutAt::Left)]
+        .iter()
+        .flatten()
+        .map(|r| r.y + r.h)
+        .fold(rect.y, f32::max);
+    let picture = match (style.parts_at, callout) {
+        (CalloutAt::Left, Some(c)) => {
+            let x = c.x + c.w + GAP_MM;
+            RectMm::new(x, rect.y, rect.x + rect.w - x, rect.h)
+        }
+        _ => {
+            let y = if top > rect.y { top + GAP_MM } else { rect.y };
+            RectMm::new(rect.x, y, rect.w, rect.y + rect.h - y)
+        }
+    };
+    StepLayout {
+        number: number_rect,
+        callout,
+        columns,
+        shown,
+        picture: RectMm { w: picture.w.max(1.0), h: picture.h.max(1.0), ..picture },
+    }
+}
+
+/// A parts list block's grid: tiles per row, and rows.
+pub fn parts_grid(rect: RectMm) -> (usize, usize) {
+    let columns = ((rect.w - PAD_MM) / (PART_MM + PAD_MM * 2.0)).floor().max(1.0) as usize;
+    let rows = ((rect.h - PAD_MM) / (PART_MM + COUNT_MM + PAD_MM * 2.0)).floor().max(1.0) as usize;
+    (columns, rows)
+}
+
+/// How many lines a parts list block has room for.
+pub fn parts_capacity(rect: RectMm) -> usize {
+    let (c, r) = parts_grid(rect);
+    c * r
+}
+
+/// Where a sub-build block's pieces go: the frame, the "×N" in its bottom
+/// right corner, and a panel for each step, left to right and down.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubBuildLayout {
+    pub frame: RectMm,
+    pub times: RectMm,
+    pub panels: Vec<RectMm>,
+}
+
+/// The grid of panels a sub-build block holds: columns and rows.
+fn panel_grid(rect: RectMm) -> (usize, usize) {
+    let inner_w = rect.w - 2.0 * GAP_MM;
+    let inner_h = rect.h - 2.0 * GAP_MM - TIMES_MM;
+    let columns = ((inner_w + GAP_MM) / (PANEL_MIN_MM.0 + GAP_MM)).floor().max(1.0) as usize;
+    let rows = ((inner_h + GAP_MM) / (PANEL_MIN_MM.1 + GAP_MM)).floor().max(1.0) as usize;
+    (columns, rows)
+}
+
+/// How many steps a sub-build block this size holds. Never less than one.
+pub fn sub_build_capacity(rect: RectMm) -> usize {
+    let (c, r) = panel_grid(rect);
+    (c * r).max(1)
+}
+
+/// Lay out a sub-build block holding `steps` steps. The panels share the
+/// frame as evenly as the steps allow: two steps in a frame with room for
+/// four take half each, not a quarter and a gap.
+pub fn sub_build_layout(rect: RectMm, steps: usize) -> SubBuildLayout {
+    let (most_c, most_r) = panel_grid(rect);
+    let steps = steps.max(1);
+    // Fill rows first, then as few columns as the steps need.
+    let rows = steps.div_ceil(most_c).clamp(1, most_r);
+    let columns = steps.div_ceil(rows).clamp(1, most_c);
+    let inner = RectMm::new(rect.x + GAP_MM, rect.y + GAP_MM, rect.w - 2.0 * GAP_MM, rect.h - 2.0 * GAP_MM - TIMES_MM);
+    let w = (inner.w - GAP_MM * (columns as f32 - 1.0)) / columns as f32;
+    let h = (inner.h - GAP_MM * (rows as f32 - 1.0)) / rows as f32;
+    let panels = (0..steps.min(columns * rows))
+        .map(|i| {
+            let (c, r) = (i % columns, i / columns);
+            RectMm::new(inner.x + (w + GAP_MM) * c as f32, inner.y + (h + GAP_MM) * r as f32, w, h)
+        })
+        .collect();
+    let times_w = TIMES_MM * 2.4;
+    let times = RectMm::new(rect.x + rect.w - GAP_MM - times_w, rect.y + rect.h - GAP_MM - TIMES_MM, times_w, TIMES_MM);
+    SubBuildLayout { frame: rect, times, panels }
+}
+
+/// "×2": what a sub-build's corner says.
+pub fn times_label(times: usize) -> String {
+    format!("\u{d7}{times}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_a_page_prints_by_itself_is_below_the_minimum() {
+        assert!(count_text_mm() / PT_MM >= MIN_TEXT_PT, "counts at {} pt", count_text_mm() / PT_MM);
+        assert!(number_text_mm(SUB_NUMBER_MM) / PT_MM >= MIN_TEXT_PT);
+        assert!((count_text_mm() / PT_MM - 9.07).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_parts_box_grows_to_hold_its_parts_until_its_share_runs_out() {
+        let rect = RectMm::new(0.0, 0.0, 130.0, 178.0);
+        let style = BlockStyle::default();
+        let few = step_layout(rect, &style, 12, 3);
+        assert_eq!(few.shown, 3);
+        let many = step_layout(rect, &style, 12, 30);
+        assert_eq!(many.shown, 30, "{many:?}");
+        assert!(many.callout.unwrap().h <= rect.h * PARTS_SHARE + 1e-3);
+        let too_many = step_layout(rect, &style, 12, 200);
+        assert!(too_many.shown < 200);
+        assert!(too_many.picture.h >= rect.h * (1.0 - PARTS_SHARE) - NUMBER_MM - 2.0 * GAP_MM - 1e-3);
+    }
+
+    #[test]
+    fn a_narrow_block_with_many_parts_puts_them_under_its_number() {
+        // A third of an A4 landscape sheet, as three steps a page cut it,
+        // and a step of 22 kinds of part: three to a row beside "167" is
+        // fifteen; the block's whole width holds them all.
+        let rect = RectMm::new(12.0, 12.0, 85.7, 178.0);
+        let fit = step_layout(rect, &BlockStyle::default(), 167, 22);
+        assert_eq!(fit.shown, 22, "{fit:?}");
+        let (n, c) = (fit.number.unwrap(), fit.callout.unwrap());
+        assert!(c.y >= n.y + n.h, "under the number");
+        assert!(fit.picture.y >= c.y + c.h);
+        // A few parts still sit beside it.
+        let few = step_layout(rect, &BlockStyle::default(), 167, 4);
+        assert_eq!(few.callout.unwrap().y, rect.y);
+    }
+
+    #[test]
+    fn sub_build_panels_fill_the_frame_and_leave_the_corner() {
+        let rect = RectMm::new(12.0, 12.0, 132.5, 178.0);
+        assert_eq!(sub_build_capacity(rect), 4);
+        let one = sub_build_layout(rect, 1);
+        assert_eq!(one.panels.len(), 1);
+        assert!(one.panels[0].w > 120.0);
+        let three = sub_build_layout(rect, 3);
+        assert_eq!(three.panels.len(), 3);
+        for p in &three.panels {
+            assert!(p.x >= rect.x && p.x + p.w <= rect.x + rect.w + 1e-3);
+            assert!(p.y + p.h <= three.times.y + 1e-3, "{p:?} runs into the corner");
+        }
+        assert_eq!(times_label(2), "\u{d7}2");
+    }
+}

@@ -32,7 +32,7 @@ use litor_build::instructions::{
     self as ins, BlockId, BlockKind, Change, DocumentId, Finding, InstructionDocument, PageId, PageLayout, PartsLine,
     RectMm, SectionId, Target,
 };
-use litor_model::{Model, PartId, StepId};
+use litor_model::{Model, PartId, StepId, SubmodelId};
 
 use super::shell::BottomTab;
 use super::steps_panel::StepAction;
@@ -79,6 +79,8 @@ struct PictureKey {
     camera: Option<[u32; 6]>,
     size: (u32, u32),
     source: u64,
+    /// Only this assembly and what is inside it: one copy of a sub-build.
+    only: Option<u32>,
 }
 
 /// A picture made, and the model revision it was made at.
@@ -115,6 +117,8 @@ struct ExportJob {
     started: Instant,
     /// "Made from model rev 16", printed after the credit on every page.
     made_from: String,
+    /// The model it is of, for Add to LEFA to compare with the project's.
+    made: super::lefa::feedback::MadeFrom,
 }
 
 /// Where Export is.
@@ -198,7 +202,20 @@ fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {
 /// What a block resolves to before its pictures are asked for: everything
 /// read from the model, nothing yet drawn.
 enum Want {
-    Step { number: usize, style: ins::BlockStyle, parts: Vec<PartsLine>, picture: RectMm, camera: Option<[f32; 6]>, step: StepId },
+    Step {
+        number: usize,
+        style: ins::BlockStyle,
+        parts: Vec<PartsLine>,
+        /// The finished copy a placing step holds, and the square it is
+        /// drawn in.
+        assembly: Option<(ins::Assembly, RectMm)>,
+        picture: RectMm,
+        camera: Option<[f32; 6]>,
+        step: StepId,
+    },
+    /// A sub-build's frame: one copy's steps, each with its number, its
+    /// parts and the rectangle of its picture.
+    Sub { times: usize, copy: SubmodelId, steps: Vec<(usize, StepId, Vec<PartsLine>, RectMm)> },
     Image { step: Option<StepId>, camera: Option<[f32; 6]>, rect: RectMm },
     PartsList(Vec<PartsLine>),
     Ready(BlockWhat),
@@ -283,10 +300,13 @@ impl LitorApp {
     }
 
     /// The number the pages print for each step: the build's own, less the
-    /// steps that add nothing and so have no page. See
-    /// [`ins::printed_numbers`].
+    /// steps that add nothing and so have no page, and less those built only
+    /// inside a sub-build's frame. See [`InstructionDocument::numbers`].
     fn printed_numbers(&self) -> HashMap<StepId, usize> {
-        ins::printed_numbers(self.workspace.model())
+        match self.manual_doc() {
+            Some(doc) => doc.numbers(self.workspace.model()).main,
+            None => ins::printed_numbers(self.workspace.model()),
+        }
     }
 
     /// Open a step in Steps: the current step, seen from its saved view, or
@@ -455,8 +475,17 @@ impl LitorApp {
     /// A picture of the model through `step` (finished, with `None`), from
     /// a view or framed to fit. Asked for this frame; one that is out of date
     /// is shown until its new one is made.
-    fn manual_picture(&mut self, step: Option<StepId>, camera: Option<[f32; 6]>, size: (u32, u32), source: u64, first: bool) -> Picture {
-        let key = PictureKey { step, camera: camera_bits(camera), size, source };
+    #[allow(clippy::too_many_arguments)]
+    fn manual_picture(
+        &mut self,
+        step: Option<StepId>,
+        camera: Option<[f32; 6]>,
+        size: (u32, u32),
+        source: u64,
+        only: Option<SubmodelId>,
+        first: bool,
+    ) -> Picture {
+        let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0) };
         let revision = if source != 0 { FROZEN } else { self.workspace.revision() };
         let made = self.manual.pictures.get(&key);
         let fresh = made.is_some_and(|m| m.revision == revision);
@@ -483,7 +512,10 @@ impl LitorApp {
         let camera = key.camera.map_or(0, |c| {
             c.iter().fold(0xcbf2_9ce4_u32, |h, v| (h ^ v).wrapping_mul(0x0100_0193))
         });
-        let step = key.step.map_or_else(|| "model".to_owned(), |s| format!("step{}", s.0));
+        let mut step = key.step.map_or_else(|| "model".to_owned(), |s| format!("step{}", s.0));
+        if let Some(only) = key.only {
+            step.push_str(&format!("-sub{only}"));
+        }
         Some(dir.join("instructions").join(format!("{:016x}", key.source)).join(format!(
             "{step}-{}x{}-{camera:08x}.png",
             key.size.0, key.size.1
@@ -546,8 +578,8 @@ impl LitorApp {
     }
 
     /// The parts built through a step (or all of them), grouped for the
-    /// renderer, and their bounds.
-    fn picture_subject(&self, model: &Model, step: Option<StepId>) -> Option<crate::ui::photo::Subject> {
+    /// renderer, and their bounds; with `only`, just those in that assembly.
+    fn picture_subject(&self, model: &Model, step: Option<StepId>, only: Option<SubmodelId>) -> Option<crate::ui::photo::Subject> {
         let last = match step {
             Some(step) => Some(model.step_index(step)?),
             None => None,
@@ -558,6 +590,9 @@ impl LitorApp {
             if let Some(last) = last
                 && model.part_step_index(inst).is_some_and(|i| i > last)
             {
+                continue;
+            }
+            if only.is_some_and(|o| !model.submodel_contains(o, inst.submodel)) {
                 continue;
             }
             let extent = self.catalog.size(inst.part).extent();
@@ -596,7 +631,7 @@ impl LitorApp {
             return None;
         }
         let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
-        let subject = self.picture_subject(model, key.step)?;
+        let subject = self.picture_subject(model, key.step, key.only.map(SubmodelId))?;
         let bounds = subject.1?;
         let mut scene = litor_photo::Scene::default();
         // Cut out, so the picture is printed on the page's own white.
@@ -652,19 +687,37 @@ impl LitorApp {
     fn plan_sheet(&self, doc: &InstructionDocument, index: usize, model: &Model) -> Vec<(BlockId, RectMm, Want)> {
         let page = &doc.pages[index];
         let editing = self.manual.editing.as_ref().map(|(id, _)| *id);
-        let numbers = ins::printed_numbers(model);
+        let numbers = doc.numbers(model);
         page.blocks
             .iter()
             .map(|block| {
                 let want = match &block.kind {
-                    BlockKind::Step { step } => match numbers.get(step).copied() {
+                    BlockKind::Step { step } => match numbers.main.get(step).copied() {
                         None => Want::Ready(BlockWhat::Missing),
                         Some(number) => {
-                            let parts = ins::parts_list(model, Some(*step));
-                            let layout = view::step_layout(block.rect, &block.style, number, parts.len());
+                            let tiles = doc.step_tiles(model, *step);
+                            let layout = view::step_layout(block.rect, &block.style, number, tiles.len());
                             let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
-                            Want::Step { number, style: block.style, parts, picture: layout.picture, camera, step: *step }
+                            let assembly = tiles.assembly.map(|a| (a, RectMm::new(0.0, 0.0, ins::layout::PART_MM, ins::layout::PART_MM)));
+                            Want::Step { number, style: block.style, parts: tiles.lines, assembly, picture: layout.picture, camera, step: *step }
                         }
+                    },
+                    BlockKind::SubBuild { steps, copies, .. } => match copies.first().map(|c| SubmodelId(*c)) {
+                        Some(copy) if steps.iter().all(|s| model.step_index(*s).is_some()) => {
+                            let frame = ins::layout::sub_build_layout(block.rect, steps.len());
+                            let laid = steps
+                                .iter()
+                                .zip(&frame.panels)
+                                .map(|(step, panel)| {
+                                    let number = numbers.sub.get(step).copied().unwrap_or(1);
+                                    let lines = ins::subbuild::copy_lines(model, *step, copy);
+                                    let at = ins::layout::step_layout_sized(*panel, &ins::BlockStyle::default(), number, lines.len(), ins::layout::SUB_NUMBER_MM);
+                                    (number, *step, lines, at.picture)
+                                })
+                                .collect();
+                            Want::Sub { times: copies.len(), copy, steps: laid }
+                        }
+                        _ => Want::Ready(BlockWhat::Missing),
                     },
                     BlockKind::Text { text } => Want::Ready(BlockWhat::Text {
                         text: if editing == Some(block.id) { String::new() } else { text.clone() },
@@ -674,7 +727,7 @@ impl LitorApp {
                         text: if editing == Some(block.id) { String::new() } else { text.clone() },
                         pt: block.style.text_pt,
                     }),
-                    BlockKind::PartsList { step } => Want::PartsList(ins::parts_list(model, *step)),
+                    BlockKind::PartsList { step, from } => Want::PartsList(ins::parts_list_shown(model, *step, *from, block.rect)),
                     BlockKind::Image { step } => {
                         if step.is_some_and(|s| model.step_index(s).is_none()) {
                             Want::Ready(BlockWhat::Missing)
@@ -701,19 +754,40 @@ impl LitorApp {
         doc: &InstructionDocument,
         index: usize,
         plan: Vec<(BlockId, RectMm, Want)>,
-        picture: &mut dyn FnMut(&mut Self, Option<StepId>, Option<[f32; 6]>, RectMm) -> Picture,
+        picture: &mut dyn FnMut(&mut Self, Option<StepId>, Option<[f32; 6]>, RectMm, Option<SubmodelId>) -> Picture,
         part: &mut dyn FnMut(&mut Self, PartsLine) -> Option<egui::TextureId>,
     ) -> view::SheetView {
         let mut blocks = Vec::new();
         for (id, rect, want) in plan {
             let what = match want {
                 Want::Ready(what) => what,
-                Want::Step { number, style, parts, picture: area, camera, step } => {
-                    let parts = parts.into_iter().map(|l| (part(self, l), l.count)).collect();
-                    let picture = picture(self, Some(step), camera, area);
-                    BlockWhat::Step { number, style, parts, picture }
+                Want::Step { number, style, parts, assembly, picture: area, camera, step } => {
+                    // The finished copy goes first, "×N" under it, as the
+                    // picture of a part would.
+                    let mut tiles: view::Callout = Vec::new();
+                    if let Some((a, square)) = assembly {
+                        let made = match picture(self, None, None, square, Some(a.copy)) {
+                            Picture::Ready(texture, _) => Some(texture),
+                            Picture::Pending => None,
+                        };
+                        tiles.push((made, a.times));
+                    }
+                    tiles.extend(parts.into_iter().map(|l| (part(self, l), l.count)));
+                    let picture = picture(self, Some(step), camera, area, None);
+                    BlockWhat::Step { number, style, parts: tiles, picture }
                 }
-                Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect) },
+                Want::Sub { times, copy, steps } => BlockWhat::SubBuild {
+                    times,
+                    steps: steps
+                        .into_iter()
+                        .map(|(number, step, lines, area)| view::SubStep {
+                            number,
+                            parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect(),
+                            picture: picture(self, Some(step), None, area, Some(copy)),
+                        })
+                        .collect(),
+                },
+                Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect, None) },
                 Want::PartsList(lines) => BlockWhat::PartsList { parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect() },
             };
             blocks.push(view::BlockView { id, rect, what });
@@ -741,7 +815,7 @@ impl LitorApp {
             doc,
             index,
             plan,
-            &mut |app, step, camera, rect| app.manual_picture(step, camera, Self::picture_size(rect), source, first),
+            &mut |app, step, camera, rect, only| app.manual_picture(step, camera, Self::picture_size(rect), source, only, first),
             &mut |app, line| app.part_picture(line.part),
         )
     }
@@ -755,9 +829,11 @@ impl LitorApp {
             PageLayout::PartsList => t("Parts list").to_owned(),
             PageLayout::Steps { .. } | PageLayout::Blank => {
                 let numbers: Vec<usize> = page.steps().filter_map(|s| printed.get(&s).copied()).collect();
+                let framed = page.blocks.iter().any(|b| matches!(b.kind, BlockKind::SubBuild { .. }));
                 match (numbers.iter().min(), numbers.iter().max()) {
                     (Some(a), Some(b)) if a == b => tf("Step {n}", &[("n", a)]),
                     (Some(a), Some(b)) => tf("Steps {a}-{b}", &[("a", a), ("b", b)]),
+                    _ if framed => t("Sub-build").to_owned(),
                     _ if page.layout.is_steps() => t("Steps gone").to_owned(),
                     _ => t("Blank").to_owned(),
                 }
@@ -904,7 +980,7 @@ impl LitorApp {
             .iter()
             .map(|doc| {
                 let stale = self.manual_stale_line(doc);
-                let cover = match self.manual_picture(None, None, COVER, 0, false) {
+                let cover = match self.manual_picture(None, None, COVER, 0, None, false) {
                     Picture::Ready(texture, size) => Some((texture, size)),
                     Picture::Pending => None,
                 };
@@ -1586,7 +1662,7 @@ impl LitorApp {
             None => t("Finished model").to_owned(),
         };
         let saved = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
-        let Some(subject_parts) = self.picture_subject(model, step) else { return };
+        let Some(subject_parts) = self.picture_subject(model, step, None) else { return };
         let Some(bounds) = subject_parts.1 else { return };
         let scene = litor_photo::Scene::default();
         let camera = Self::picture_camera(&scene, saved, bounds, ORBIT_PX.0 as f32 / ORBIT_PX.1 as f32);
@@ -1600,7 +1676,7 @@ impl LitorApp {
             return;
         }
         let model = self.workspace.model();
-        let Some(subject) = self.picture_subject(model, edit.step) else { return };
+        let Some(subject) = self.picture_subject(model, edit.step, None) else { return };
         let mut scene = litor_photo::Scene::default();
         scene.backdrop = litor_photo::Backdrop::Transparent;
         let mut camera = edit.camera;
@@ -1632,6 +1708,22 @@ impl LitorApp {
             ..ExportSettings::default()
         };
         self.manual.export = ExportState::Settings(settings);
+    }
+
+    /// Export again, asked from Add to LEFA: the document that made the PDF
+    /// open in INSTRUCTIONS with its export dialog, so the next PDF is of
+    /// the model as it is. Its Done offers Add to LEFA again.
+    pub(crate) fn manual_export_again(&mut self, doc: Option<DocumentId>) {
+        let known = |id: &DocumentId| self.manuals.iter().any(|d| d.id == *id);
+        let Some(id) = doc.filter(known).or(self.manual.open.filter(known)).or_else(|| self.manuals.first().map(|d| d.id)) else {
+            self.status = t("The document that made this PDF is gone. Make one in INSTRUCTIONS, then export it.").into();
+            return;
+        };
+        self.tab = Tab::Instructions;
+        if self.manual.open != Some(id) {
+            self.manual.open(id, Mode::Pages);
+        }
+        self.open_manual_export();
     }
 
     /// The pages an export writes, by index.
@@ -1695,6 +1787,8 @@ impl LitorApp {
         };
         let opened = open();
         let made_from = self.manual_made_from(&doc);
+        let frozen = self.frozen_source(&doc).map(|_| doc.source.revision);
+        let made = self.lefa_made_from(doc.id, frozen);
         match opened {
             Ok(pdf) => {
                 self.manual.export = ExportState::Running(Box::new(ExportJob {
@@ -1709,6 +1803,7 @@ impl LitorApp {
                     target,
                     started: Instant::now(),
                     made_from,
+                    made,
                 }));
             }
             Err(e) => {
@@ -1738,11 +1833,11 @@ impl LitorApp {
             doc,
             index,
             plan,
-            &mut |app, step, camera, rect| {
+            &mut |app, step, camera, rect, only| {
                 let (w, h) = (rect.w * px_per_mm, rect.h * px_per_mm);
                 let shrink = (PRINT_PICTURE_MAX / w.max(h).max(1.0)).min(1.0);
                 let size = (((w * shrink).round() as u32).max(16), ((h * shrink).round() as u32).max(16));
-                let key = PictureKey { step, camera: camera_bits(camera), size, source };
+                let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0) };
                 match app.render_manual_picture(key) {
                     Some(pixels) => {
                         let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
@@ -1831,7 +1926,7 @@ impl LitorApp {
                     self.side_revision += 1;
                 }
                 if job.settings.format == ExportFormat::Pdf {
-                    self.lefa_note_manual(&job.target, job.pages.len());
+                    self.lefa_note_manual(&job.target, job.pages.len(), job.made.clone());
                 }
                 self.status = tf("Exported {file}.", &[("file", &job.target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())]);
                 self.manual.export = ExportState::Done { target: job.target, line };
@@ -1880,12 +1975,17 @@ impl LitorApp {
                 // Out of date is only a Look at among the checks; here it is
                 // said outright, so a PDF of old pages is never a surprise.
                 let stale = self.manual_stale_line(&doc);
+                // The layout check, said here too: a box over a picture or
+                // words too small to print are best seen before the paper is.
+                let lint = doc.layout_lint(self.workspace.model(), &ins::lint::Approx);
+                let layout: Vec<(String, String)> = lint.iter().map(|f| (f.title.clone(), f.detail.clone())).collect();
                 let shown = print_view::ExportView {
                     under: &under,
                     pages: doc.page_count(),
                     sections: &sections,
                     blocking: &blocking,
                     stale: stale.as_deref(),
+                    layout: &layout,
                     file: &file,
                     size: &size,
                 };
@@ -1893,6 +1993,11 @@ impl LitorApp {
                     Some(ExportAction::Export) => self.start_export(settings),
                     Some(ExportAction::Cancel) => {}
                     Some(ExportAction::Review) => self.manual.review = Some(doc.id),
+                    Some(ExportAction::GoToPage(i)) => {
+                        if let Some(target) = lint.get(i).and_then(|f| f.target) {
+                            self.go_to_target(target);
+                        }
+                    }
                     Some(ExportAction::OpenInSteps) => {
                         if let Some(target) = found.iter().find(|f| f.severity == ins::Severity::Blocking).and_then(|f| f.target) {
                             self.go_to_target(target);
@@ -1962,10 +2067,9 @@ impl LitorApp {
                         }
                     }
                     Some(DoneAction::Close) => {}
-                    Some(DoneAction::AddToLefa) => {
-                        self.lefa_note_manual(&target, self.lefa_feedback.exports.manual_pdf.as_ref().map_or(0, |(_, n)| *n));
-                        self.lefa.request(super::lefa::LefaAction::ExportManual);
-                    }
+                    // The PDF was noted, with what it was made from, as it
+                    // was finished.
+                    Some(DoneAction::AddToLefa) => self.lefa.request(super::lefa::LefaAction::ExportManual),
                     None => self.manual.export = ExportState::Done { target, line },
                 }
             }

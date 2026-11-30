@@ -358,6 +358,7 @@ fn every_button_in_the_photo_panels_has_a_name() {
                 shots: &[],
                 poses: &[],
                 status: "",
+                rendering: None,
             };
             ui::photo::context(ui, &mut docks);
             ui::photo::inspector(ui, &mut docks);

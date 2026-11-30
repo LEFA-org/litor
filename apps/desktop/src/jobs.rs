@@ -71,6 +71,28 @@ impl Ticket {
     }
 }
 
+#[cfg(test)]
+impl Ticket {
+    /// A ticket with no job behind it, for calling a worker's half
+    /// directly and stopping it exactly where a test wants.
+    pub fn detached() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            stage: Arc::new(Mutex::new("")),
+            progress: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// What the worker last said it was doing.
+    pub fn said(&self) -> &'static str {
+        self.stage.lock().map_or("", |s| *s)
+    }
+}
+
 /// What a job has come to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Poll<T> {

@@ -522,11 +522,11 @@ impl LitorApp {
         (subject, camera)
     }
 
-    /// Render a shot as it was saved to a file.
+    /// Render a shot as it was saved to a file, on the export device, with
+    /// the same checks Take photo makes (`p1render.rs`).
     pub(super) fn render_shot(&self, shot: &litor_photo::Shot, path: &std::path::Path) -> Result<(), String> {
         let (subject, camera) = self.shot_view(shot);
-        crate::ui::photo::export(&self.device, &self.queue, &self.catalog, &subject, &shot.scene, &camera, path, self.env_image.as_ref())
-            .map(|_| ())
+        self.render_now(subject, &shot.scene, &camera, path).map(|_| ())
     }
 
     // -- shots: what is current, what is outdated --------------------------
@@ -742,6 +742,12 @@ impl LitorApp {
     /// Take photo: the view as it stands, saved under the Output tab's name
     /// and folder. Taken for the current shot, if there is one.
     pub(super) fn take_shot_photo(&mut self) {
+        // One render at a time, and one that fits: refused before asking
+        // where it goes.
+        if let Err(refused) = self.can_take_photo() {
+            self.export_status = refused;
+            return;
+        }
         let dir = self.settings.photo.resolved_directory();
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.export_status = tf("Cannot write to {path} — {e}", &[("path", &dir.display()), ("e", &e)]);
@@ -777,25 +783,10 @@ impl LitorApp {
         };
         // The whole stage, each instance posed as it is set: the same
         // instances the viewport draws.
+        // On a worker, with Cancel; the shot is marked taken when it lands.
         let subject = self.photo_instances(&self.stage);
-        self.export_status = match crate::ui::photo::export(
-            &self.device,
-            &self.queue,
-            &self.catalog,
-            &subject,
-            &self.scene,
-            &self.camera,
-            &path,
-            self.env_image.as_ref(),
-        ) {
-            Ok((w, h)) => {
-                if let Some(i) = current {
-                    self.mark_taken(i);
-                }
-                tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &path.display())])
-            }
-            Err(e) => tf("Export failed — {e}", &[("e", &e)]),
-        };
+        let (scene, camera) = (self.scene, self.camera);
+        self.start_photo_render(subject, &scene, &camera, &path, current);
     }
 
     /// Choose where photographs go.
@@ -859,8 +850,9 @@ impl LitorApp {
 fn thumb_key(model: u64, shot: &litor_photo::Shot) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     model.hash(&mut hasher);
-    // Not when it was rendered: that changes nothing in the picture.
-    format!("{:?}", litor_photo::Shot { taken: None, ..shot.clone() }).hash(&mut hasher);
+    // Not when it was rendered, nor whether it is the hero: neither changes
+    // anything in the picture.
+    format!("{:?}", litor_photo::Shot { taken: None, hero: false, ..shot.clone() }).hash(&mut hasher);
     hasher.finish()
 }
 
@@ -1103,5 +1095,77 @@ pub(super) mod tests {
         let third = app.workspace.model().iter().map(|i| i.id).find(|id| !left_out.contains(id)).unwrap();
         app.workspace.set_hidden(&[third], true);
         assert_eq!(parts(&app.photo_instances(&app.stage)), all - 1);
+    }
+
+    /// What a shot's picture is framed by: where the eye is, what it looks
+    /// at, the field of view, the frame's shape — and the matrix they make,
+    /// as the render builds it. All as bits.
+    fn framing(app: &LitorApp, shot: &litor_photo::Shot) -> ([u32; 3], [u32; 3], u32, (u32, u32), [u32; 16]) {
+        let (_, mut camera) = app.shot_view(shot);
+        camera.fov_y = shot.scene.lens.vertical_fov();
+        let matrix = camera.view_projection(shot.scene.aspect.ratio()).to_cols_array().map(f32::to_bits);
+        (
+            camera.eye().to_array().map(f32::to_bits),
+            camera.target.to_array().map(f32::to_bits),
+            camera.fov_y.to_bits(),
+            shot.scene.aspect.pair(),
+            matrix,
+        )
+    }
+
+    #[test]
+    fn shots_come_back_from_the_file_framed_as_they_were_with_their_hero() {
+        let Some(mut app) = app() else {
+            eprintln!("no GPU or no LDraw library here — skipping");
+            return;
+        };
+        // The sample, without `load_demo`, which marks it saved and so
+        // clears this Mac's recovery copy; for the same reason the file is
+        // written and read here rather than through Save and Open.
+        let sample = litor_build::demo::sample(&app.catalog);
+        if let Some(larger) = sample.catalog {
+            app.catalog = std::sync::Arc::new(larger);
+        }
+        app.workspace = sample.workspace;
+        app.rebuild_rig_quietly();
+        app.tab = Tab::Photo;
+
+        // Three framings: orbited, a long lens on a tall frame, and a plan
+        // from above in parallel projection.
+        let views = [
+            (litor_photo::Camera { target: [10.25, 40.5, -3.0], yaw: -0.73, pitch: 0.41, distance: 615.5, ..Default::default() }, 35.0, litor_photo::AspectRatio::Landscape169),
+            (litor_photo::Camera { target: [0.0, 96.125, 12.0], yaw: 2.2, pitch: 0.05, distance: 1203.25, ..Default::default() }, 135.0, litor_photo::AspectRatio::Portrait45),
+            (
+                litor_photo::Camera { target: [1.0, 2.0, 3.0], yaw: 0.0, pitch: 1.45, distance: 900.0, projection: litor_photo::Projection::Orthographic },
+                50.0,
+                litor_photo::AspectRatio::Cinema219,
+            ),
+        ];
+        for (i, (camera, lens, aspect)) in views.into_iter().enumerate() {
+            app.scene.camera = camera;
+            app.scene.lens = litor_photo::Lens::new(lens);
+            app.scene.aspect = aspect;
+            app.camera.take_photo_camera(&camera);
+            app.camera_written = camera;
+            app.photo_draft.shot_name = format!("View {i}");
+            app.shot_action(ShotAction::Capture);
+        }
+        app.shot_action(ShotAction::Hero(1));
+        app.shot_action(ShotAction::Hero(2));
+        assert_eq!(litor_photo::hero_of(&app.shots), Some(2), "the second mark moved the hero");
+        let before: Vec<_> = app.shots.iter().map(|s| framing(&app, s)).collect();
+        assert!(before.windows(2).all(|w| w[0] != w[1]), "three different framings");
+
+        let json = app.document_json_named("framing");
+        let (loaded, _) = litor_build::project::from_json_in(&json, &app.catalog).expect("reopens");
+        // As `apply_loaded` takes them.
+        let shots: Vec<litor_photo::Shot> = loaded.shots.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
+        assert_eq!(shots.len(), 3);
+        for (i, shot) in shots.iter().enumerate() {
+            assert_eq!(framing(&app, shot), before[i], "{} is framed differently after reopening", shot.name);
+            assert_eq!(shot.scene, app.shots[i].scene, "{}", shot.name);
+        }
+        assert_eq!(litor_photo::hero_of(&shots), Some(2), "the hero mark survives");
+        assert_eq!(shots.iter().filter(|s| s.hero).count(), 1);
     }
 }

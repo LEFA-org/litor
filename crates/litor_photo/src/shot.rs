@@ -40,6 +40,29 @@ pub struct Shot {
     /// was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<Taken>,
+    /// The project's hero shot: the one picture that stands for the model,
+    /// and what LEFA's cover starts from. At most one shot of a project is;
+    /// see [`set_hero`].
+    ///
+    /// Written only when set, so a project without one saves the bytes it
+    /// did before, and an older build that opens a newer file ignores the
+    /// key and loses nothing but the mark — no schema bump, as with locks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hero: bool,
+}
+
+/// Which of `shots` is the hero shot, if any. The first marked, should a
+/// hand-edited file mark more than one.
+pub fn hero_of(shots: &[Shot]) -> Option<usize> {
+    shots.iter().position(|s| s.hero)
+}
+
+/// Make shot `index` the hero shot and every other not; `None`, or an index
+/// past the end, leaves none.
+pub fn set_hero(shots: &mut [Shot], index: Option<usize>) {
+    for (i, shot) in shots.iter_mut().enumerate() {
+        shot.hero = Some(i) == index;
+    }
 }
 
 /// When a shot's image was made, and of what.
@@ -71,7 +94,7 @@ impl Taken {
 
 impl Shot {
     pub fn new(name: impl Into<String>, scene: Scene) -> Self {
-        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new(), stage: None, taken: None }
+        Self { name: name.into(), scene, pose: Vec::new(), hidden: Vec::new(), stage: None, taken: None, hero: false }
     }
 
     /// Whether its image is of a model other than the one hashing to `model`
@@ -101,9 +124,11 @@ mod tests {
             hidden: vec![PartInstanceId(7)],
             stage: None,
             taken: None,
+            hero: false,
         };
         let json = serde_json::to_string(&shot).expect("writes");
         assert!(!json.contains("taken"), "never rendered: nothing written");
+        assert!(!json.contains("\"hero\":"), "not the hero: nothing written");
         let back: Shot = serde_json::from_str(&json).expect("reads");
         assert_eq!(back, shot);
     }
@@ -139,9 +164,26 @@ mod tests {
     }
 
     #[test]
+    fn there_is_one_hero_at_most_and_it_survives_serialisation() {
+        let mut shots: Vec<Shot> = (0..3).map(|i| Shot::new(format!("s{i}"), Scene::default())).collect();
+        assert_eq!(hero_of(&shots), None);
+        set_hero(&mut shots, Some(1));
+        assert_eq!(hero_of(&shots), Some(1));
+        set_hero(&mut shots, Some(2));
+        assert_eq!(shots.iter().filter(|s| s.hero).count(), 1, "making another the hero unmakes the first");
+        assert_eq!(hero_of(&shots), Some(2));
+        let back: Vec<Shot> = serde_json::from_str(&serde_json::to_string(&shots).unwrap()).unwrap();
+        assert_eq!(hero_of(&back), Some(2));
+        set_hero(&mut shots, None);
+        assert_eq!(hero_of(&shots), None);
+        set_hero(&mut shots, Some(9));
+        assert_eq!(hero_of(&shots), None, "past the end: none");
+    }
+
+    #[test]
     fn sorting_a_shot_is_stable() {
         let make = |pose: Vec<((PartInstanceId, PartInstanceId), [f32; 3])>| {
-            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![], stage: None, taken: None }.sorted()
+            Shot { name: "s".into(), scene: Scene::default(), pose, hidden: vec![], stage: None, taken: None, hero: false }.sorted()
         };
         let a = make(vec![
             ((PartInstanceId(5), PartInstanceId(2)), [0.0; 3]),

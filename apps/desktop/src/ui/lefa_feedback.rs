@@ -1021,7 +1021,7 @@ pub fn photos_dialog(ctx: &egui::Context, view: &PhotosView) -> Option<PhotosAct
                         ui.spacing_mut().item_spacing.y = theme::space::MD;
                         for (target, label, hint) in [
                             (MediaTarget::Gallery, t("Project gallery"), t("on the project page")),
-                            (MediaTarget::Cover, t("Project cover"), t("the first photo becomes the cover")),
+                            (MediaTarget::Cover, t("Project cover"), t("the hero shot, or else the first photo, becomes the cover")),
                             (MediaTarget::PostDraft, t("New post draft"), t("nothing is posted until you post it on LEFA")),
                         ] {
                             ui.horizontal(|ui| {

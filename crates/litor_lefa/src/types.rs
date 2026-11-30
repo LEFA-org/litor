@@ -177,6 +177,15 @@ impl RevisionStatus {
     }
 }
 
+impl Revision {
+    /// Failed because its conversion was cancelled
+    /// ([`crate::Client::cancel_conversion`]), not because it could not be
+    /// converted.
+    pub fn is_cancelled(&self) -> bool {
+        self.status == RevisionStatus::Failed && self.failure.as_ref().is_some_and(|f| f.step == "cancelled")
+    }
+}
+
 /// One revision of a project.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -444,6 +453,123 @@ fn part_id_text<S: serde::Serializer>(v: &Option<u64>, s: S) -> Result<S::Ok, S:
     }
 }
 
+/// `GET …/feedback` with the `ETag` it was last answered with: what came
+/// back.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fresh<T> {
+    /// New rows, and the `ETag` to send next time (`None` from a server that
+    /// sends none: it is then asked in full every time).
+    Changed { rows: T, etag: Option<String> },
+    /// 304: nothing changed since that `ETag`.
+    Unchanged,
+}
+
+// ---------------------------------------------------------------------------
+// Pin impact
+// ---------------------------------------------------------------------------
+
+/// What Publish would do to a pin on the current revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinOutcome {
+    /// Its part is unchanged: it goes along as it is.
+    #[default]
+    Stay,
+    /// Its part moved, changed colour or became another part: it goes
+    /// along and needs a look.
+    Move,
+    /// Its part is not in the new model: nothing left to sit on.
+    Orphaned,
+    #[serde(other)]
+    Other,
+}
+
+/// One pin in a [`PinImpact`].
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ImpactPin {
+    pub comment_id: String,
+    pub number: u32,
+    #[serde(default, deserialize_with = "part_id")]
+    pub part: Option<u64>,
+    /// The `rebase.reason` it would get: `carried`, `moved`, `recolored`,
+    /// `replaced`, `removed`.
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub outcome: PinOutcome,
+    /// The comment's first words.
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, deserialize_with = "author")]
+    pub author: String,
+}
+
+/// `POST /projects/:id/pin-impact`: what publishing would do to the open
+/// pins on the current revision. Nothing is changed by asking.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct PinImpact {
+    /// The current revision, where the pins are; `None` when there is none
+    /// (then no pin moves).
+    #[serde(default)]
+    pub from: Option<u32>,
+    /// The revision asked about; `None` for a model not uploaded yet.
+    #[serde(default)]
+    pub to: Option<u32>,
+    /// `false` while `to` is still converting: only [`PinImpact::total`]
+    /// is known.
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub stay: u32,
+    #[serde(default, rename = "move")]
+    pub moves: u32,
+    #[serde(default)]
+    pub orphaned: u32,
+    #[serde(default)]
+    pub pins: Vec<ImpactPin>,
+}
+
+/// One part of a model not uploaded yet, for [`crate::Client::pin_impact_local`]:
+/// what `parts.json` would say of it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LocalPart {
+    /// The `PartInstanceId`, sent as decimal text.
+    #[serde(serialize_with = "id_text")]
+    pub id: u64,
+    /// The LDraw part number.
+    pub part: String,
+    /// The LDraw colour code.
+    pub color: u16,
+    /// Column-major 4x4, model space, mm: as `litor_pack` writes it.
+    pub transform: [f32; 16],
+}
+
+/// Millimetres in one LDraw unit: `parts.json` is in mm.
+const MM_PER_LDU: f32 = 0.4;
+
+impl LocalPart {
+    /// A part of the model as `litor_pack` would write it into
+    /// `parts.json`, with its catalog designation.
+    pub fn of(inst: &litor_model::PartInstance, designation: impl Into<String>) -> Self {
+        let mut transform = inst.transform().to_mat4();
+        for t in &mut transform[12..15] {
+            *t *= MM_PER_LDU;
+        }
+        Self { id: inst.id.0, part: designation.into(), color: inst.color, transform }
+    }
+}
+
+/// Every part of `model`, for [`crate::Client::pin_impact_local`].
+pub fn local_parts(model: &litor_model::Model, designation: impl Fn(litor_model::PartId) -> String) -> Vec<LocalPart> {
+    model.iter().map(|inst| LocalPart::of(inst, designation(inst.part))).collect()
+}
+
+fn id_text<S: serde::Serializer>(v: &u64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&v.to_string())
+}
+
 /// A reply just posted.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Reply {
@@ -542,7 +668,8 @@ pub struct WantedLine {
     pub qty: u32,
 }
 
-/// `POST /projects/:id/wanted`.
+/// `POST /projects/:id/wanted`, or `POST /wanted` with no project (then
+/// with no `revision`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct WantedRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -683,6 +810,26 @@ mod tests {
         let r: Revision = serde_json::from_str(r#"{"id":"r1","number":3,"status":"queued","progress":{"stage":"convert","pct":40,"at":"x"}}"#).unwrap();
         assert_eq!(r.status, RevisionStatus::Other);
         assert_eq!(r.progress.unwrap().pct, 40.0);
+    }
+
+    #[test]
+    fn a_pin_impact_reads_whole_and_a_local_part_sends_its_id_as_text() {
+        let i: PinImpact = serde_json::from_str(
+            r#"{"from":3,"to":null,"ready":true,"total":2,"stay":1,"move":0,"orphaned":1,"pins":[
+            {"comment_id":"c1","number":1,"part":"7","reason":"carried","outcome":"stay","body":"Nice","author":"Ana"},
+            {"comment_id":"c2","number":2,"part":null,"reason":"removed","outcome":"orphaned","body":"Gone","author":"Ben"}]}"#,
+        )
+        .unwrap();
+        assert_eq!((i.from, i.to, i.stay, i.moves, i.orphaned), (Some(3), None, 1, 0, 1));
+        assert_eq!(i.pins[0].part, Some(7));
+        assert_eq!(i.pins[1].outcome, PinOutcome::Orphaned);
+        use litor_model::{Orientation, PartId, PartInstance, PartInstanceId, Pos, StepId};
+        let inst = PartInstance::on_grid(PartInstanceId(7), PartId(0), 4, Pos::new(20, -24, 10), Orientation::IDENTITY, StepId::FIRST);
+        let local = LocalPart::of(&inst, "3001");
+        assert_eq!((local.id, local.color), (7, 4));
+        assert_eq!(&local.transform[12..16], &[8.0, -9.6, 4.0, 1.0], "the translation in mm, as parts.json has it");
+        let p = LocalPart { id: u64::MAX, part: "3001".into(), color: 4, transform: [0.0; 16] };
+        assert!(serde_json::to_string(&p).unwrap().starts_with(r#"{"id":"18446744073709551615","part":"3001","color":4,"transform":[0.0,"#));
     }
 
     #[test]

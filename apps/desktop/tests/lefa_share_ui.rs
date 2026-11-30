@@ -8,7 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::app::lefa::sync::Changes;
 use litor_desktop::ui::lefa_share::{
     self as share, ChangesShown, ConflictAction, ConflictChoice, ConflictView, ConnectionAction, ConnectionView, LinkAction, LinkChoice,
-    LinkDraft, LinkMode, LinkView, Pick, PublishAction, PublishDraft, PublishView, Side, SyncAction, SyncView, Visibility,
+    LinkDraft, LinkMode, LinkView, Pick, PinsShown, PublishAction, PublishDraft, PublishView, Side, SyncAction, SyncView, Visibility,
 };
 use litor_lefa::SyncPolicy;
 use ultima_egui::icons as lucide;
@@ -172,7 +172,13 @@ fn publish_offers_the_latest_synced_or_a_sync_first_and_unlisted_is_not_yet() {
         photos: false,
         manual: false,
     };
-    let mut h = harness(Publishing { draft, actions: Vec::new() }, |ctx, s: &mut Publishing| {
+    let pins = PinsShown {
+        summary: "Feedback pins on v4: 2 carry over, 1 loses its part.".into(),
+        lines: vec!["#3 Loose axle — the part is gone".into()],
+        busy: false,
+        warn: true,
+    };
+    let mut h = harness(Publishing { draft, actions: Vec::new() }, move |ctx, s: &mut Publishing| {
         let view = PublishView {
             name: "Voltron",
             header: "v5 · 2,317 parts",
@@ -185,12 +191,26 @@ fn publish_offers_the_latest_synced_or_a_sync_first_and_unlisted_is_not_yet() {
             busy: false,
             converting: false,
             error: None,
+            pins: Some(&pins),
         };
         if let Some(a) = share::publish_dialog(ctx, &view, &mut s.draft) {
             s.actions.push(a);
         }
     });
-    for label in ["Publish to LEFA", "v5 · latest synced", "Sync Revision 16 first", "Public", "Private draft", "3D model", "Parts list", "Photos", "Instructions PDF", "More settings in LEFA Studio"] {
+    for label in [
+        "Publish to LEFA",
+        "v5 · latest synced",
+        "Sync Revision 16 first",
+        "Public",
+        "Private draft",
+        "3D model",
+        "Parts list",
+        "Photos",
+        "Instructions PDF",
+        "More settings in LEFA Studio",
+        "Feedback pins on v4: 2 carry over, 1 loses its part.",
+        "#3 Loose axle — the part is gone",
+    ] {
         assert!(has(&h, label), "{label}");
     }
     assert!(h.get_by_label("Unlisted").accesskit_node().is_disabled(), "not available yet");

@@ -516,6 +516,124 @@ fn a_wanted_list_is_made_from_parts_lines() {
     );
 }
 
+#[test]
+fn a_wanted_list_without_a_project_goes_to_wanted_and_drops_the_revision() {
+    let mock = Mock::start(|_| Reply::json(201, json!({ "wanted": { "id": "w2", "url": "/library/wanted/w2" } })));
+    let request = WantedRequest { name: Some("Moon base — parts".into()), revision: Some(4), lines: vec![WantedLine { part: "3001".into(), color: 4, qty: 2 }] };
+    let w = mock.client(Some(TOKEN)).create_wanted_unlinked(&request).unwrap();
+    assert_eq!(w.url, "/library/wanted/w2");
+    let r = mock.only();
+    assert_authed(&r, "POST", "/api/litor/v1/wanted");
+    assert_eq!(r.json(), json!({ "name": "Moon base — parts", "lines": [{ "part": "3001", "color": 4, "qty": 2 }] }));
+    assert!(r.header("idempotency-key").is_some());
+}
+
+// ---------------------------------------------------------------------------
+// Conversion retry and cancel, pin impact, feedback by ETag
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_conversion_is_retried_and_cancelled_by_its_number() {
+    let mock = Mock::start(|r| {
+        if r.target.ends_with("/retry") {
+            Reply::json(202, json!({ "revision": revision_json(3, "uploaded") }))
+        } else {
+            let mut rv = revision_json(4, "failed");
+            rv["failure"] = json!({ "step": "cancelled", "message": "The conversion was cancelled." });
+            Reply::json(200, json!({ "revision": rv }))
+        }
+    });
+    let client = mock.client(Some(TOKEN));
+    let again = client.retry_conversion(P, 3).unwrap();
+    assert_eq!((again.number, again.status), (3, RevisionStatus::Uploaded));
+    let stopped = client.cancel_conversion(P, 4).unwrap();
+    assert!(stopped.is_cancelled());
+    let r = mock.requests();
+    assert_authed(&r[0], "POST", &format!("/api/litor/v1/projects/{P}/revisions/3/retry"));
+    assert_authed(&r[1], "POST", &format!("/api/litor/v1/projects/{P}/revisions/4/cancel"));
+    assert!(r.iter().all(|r| r.header("idempotency-key").is_some()), "writes, so a lost answer is asked for again safely");
+    assert!(!revision_failed("parse").is_cancelled());
+}
+
+fn revision_failed(step: &str) -> Revision {
+    let mut rv = revision_json(3, "failed");
+    rv["failure"] = json!({ "step": step, "message": "bad" });
+    serde_json::from_value(rv).unwrap()
+}
+
+#[test]
+fn a_lefa_without_the_routes_is_told_apart_from_a_refusal() {
+    // Hono's 404 for a route it does not have: no sentence of LEFA's.
+    let old = Mock::start(|_| Reply::bytes(404, "text/plain", b"404 Not Found".to_vec()));
+    let client = old.client(Some(TOKEN));
+    assert!(client.retry_conversion(P, 3).unwrap_err().is_unsupported());
+    assert!(client.cancel_conversion(P, 3).unwrap_err().is_unsupported());
+    assert!(client.pin_impact(P, 3).unwrap_err().is_unsupported());
+    assert!(client.create_wanted_unlinked(&WantedRequest::default()).unwrap_err().is_unsupported());
+    // A LEFA that has them and says no.
+    let new = Mock::start(|_| Reply::error(409, "Version 3 is already converted."));
+    let e = new.client(Some(TOKEN)).retry_conversion(P, 3).unwrap_err();
+    assert!(!e.is_unsupported());
+    assert_eq!(e.said(), Some("Version 3 is already converted."));
+    let gone = Mock::start(|_| Reply::error(404, "Version 9 not found."));
+    assert!(!gone.client(Some(TOKEN)).cancel_conversion(P, 9).unwrap_err().is_unsupported());
+}
+
+#[test]
+fn pin_impact_names_the_revision_or_sends_the_local_parts() {
+    let mock = Mock::start(|_| {
+        Reply::json(200, json!({ "impact": {
+            "from": 2, "to": 3, "ready": true, "total": 3, "stay": 1, "move": 1, "orphaned": 1,
+            "pins": [
+                { "comment_id": "c1", "number": 1, "part": "7", "reason": "carried", "outcome": "stay", "body": "Nice", "author": "Ana" },
+                { "comment_id": "c2", "number": 2, "part": "8", "reason": "moved", "outcome": "move", "body": "Loose", "author": "Ana" },
+                { "comment_id": "c3", "number": 3, "part": "9", "reason": "removed", "outcome": "orphaned", "body": "Gone", "author": "Ben" }
+            ]
+        } }))
+    });
+    let client = mock.client(Some(TOKEN));
+    let i = client.pin_impact(P, 3).unwrap();
+    assert_eq!((i.from, i.to, i.stay, i.moves, i.orphaned), (Some(2), Some(3), 1, 1, 1));
+    assert_eq!(i.pins[2].outcome, PinOutcome::Orphaned);
+    let mut transform = [0.0; 16];
+    transform[0] = 1.0;
+    transform[12] = 8.0;
+    client.pin_impact_local(P, &[LocalPart { id: 7, part: "3001".into(), color: 4, transform }]).unwrap();
+    let r = mock.requests();
+    assert_authed(&r[0], "POST", &format!("/api/litor/v1/projects/{P}/pin-impact"));
+    assert_eq!(r[0].json(), json!({ "revision": 3 }));
+    let parts = &r[1].json()["parts"];
+    assert_eq!(parts[0]["id"], "7");
+    assert_eq!(parts[0]["part"], "3001");
+    assert_eq!(parts[0]["transform"][12], 8.0);
+}
+
+#[test]
+fn feedback_is_asked_with_the_last_etag_and_304_is_nothing_new() {
+    let mock = Mock::start(|r| match r.header("if-none-match") {
+        Some("\"abc\"") => Reply::empty(304).with_header("ETag", "\"abc\""),
+        _ => Reply::json(200, json!({ "project": P, "feedback": [feedback_row(json!("7"), "open")] })).with_header("ETag", "\"abc\""),
+    });
+    let client = mock.client(Some(TOKEN));
+    let Fresh::Changed { rows, etag } = client.feedback_fresh(P, None, None).unwrap() else { panic!("the first ask has rows") };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(etag.as_deref(), Some("\"abc\""));
+    assert_eq!(client.feedback_fresh(P, None, etag.as_deref()).unwrap(), Fresh::Unchanged);
+    let r = mock.requests();
+    assert_eq!(r[0].header("if-none-match"), None);
+    assert_eq!(r[1].header("if-none-match"), Some("\"abc\""));
+    assert_authed(&r[1], "GET", &format!("/api/litor/v1/projects/{P}/feedback"));
+}
+
+#[test]
+fn feedback_from_a_lefa_without_etags_is_read_whole_every_time() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "project": P, "feedback": [] })));
+    let client = mock.client(Some(TOKEN));
+    let Fresh::Changed { etag, .. } = client.feedback_fresh(P, Some(2), Some("\"stale\"")).unwrap() else { panic!("200 is rows") };
+    assert_eq!(etag, None);
+    assert_eq!(mock.only().target, format!("/api/litor/v1/projects/{P}/feedback?revision=2"));
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------

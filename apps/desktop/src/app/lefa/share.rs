@@ -11,7 +11,14 @@
 //!   (`current=false`, `base`); the status bar shows the steps. A 409 opens
 //!   the conflict (LF-14). With sync after save (Preferences, or the link's
 //!   own policy) a save starts one with no dialog. Sync never publishes.
+//!   While LEFA converts, the status bar offers Cancel conversion; after a
+//!   failed conversion, Retry converts the same upload again on LEFA. A
+//!   LEFA without those routes gets no Cancel, and Retry uploads again.
 //! - **Publish** (LF-09, 10): the only act that changes what others see.
+//!   The dialog says what it does to the feedback pins on the current
+//!   revision (stay, move, lose their part), for the revision picked or
+//!   for this Mac's model before it is synced; nothing on a LEFA that
+//!   cannot say.
 //! - **Project connection** (LF-15): which project, sync policy, unlink.
 //! - **History** (LF-13): LEFA's revisions beside this Mac's.
 //!
@@ -30,8 +37,8 @@ use crate::app::{LitorApp, Pending};
 use crate::i18n::{plural, t, tf};
 use crate::ui::lefa_share::{
     self as view, Badge, ChangesShown, ConflictAction, ConflictChoice, ConnectionAction, LinkAction, LinkChoice, LinkDraft,
-    LinkMode, Pick, PublishAction, PublishDraft, PublishedAction, RemoteAction, RemoteRow, ReplaceAction, Side, Source, SyncAction,
-    Visibility,
+    LinkMode, Pick, PinsShown, PublishAction, PublishDraft, PublishedAction, RemoteAction, RemoteRow, ReplaceAction, Side, Source,
+    SyncAction, Visibility,
 };
 use ultima_egui::icons as lucide;
 
@@ -68,6 +75,90 @@ enum Resolved {
     Took(Taken2),
 }
 
+/// The Publish dialog's pin summary: asked once per pick.
+#[derive(Default)]
+pub(crate) struct Impact {
+    /// What it was asked for: a revision number, or `None` for this Mac's
+    /// model.
+    pub key: Option<(String, Option<u32>)>,
+    job: Option<Job<litor_lefa::PinImpact>>,
+    pub result: Option<litor_lefa::PinImpact>,
+    /// This LEFA has no route for it: the dialog shows no summary.
+    pub unsupported: bool,
+}
+
+/// How many pins that need a look the Publish dialog names one by one.
+const PINS_LISTED: usize = 4;
+
+/// What a pin summary says, from LEFA's answer: `None` when there is
+/// nothing to say (no current revision, or no open pins on it).
+pub(crate) fn pins_shown(impact: &litor_lefa::PinImpact) -> Option<PinsShown> {
+    use litor_lefa::PinOutcome;
+    let from = impact.from?;
+    if impact.total == 0 {
+        return None;
+    }
+    if !impact.ready {
+        let to = impact.to.map_or_else(String::new, |n| n.to_string());
+        let summary = plural(
+            impact.total as usize,
+            "{n} open feedback pin is on v{from}. What happens to it shows once v{to} is converted.",
+            "{n} open feedback pins are on v{from}. What happens to them shows once v{to} is converted.",
+        )
+        .replace("{from}", &from.to_string())
+        .replace("{to}", &to);
+        return Some(PinsShown { summary, ..PinsShown::default() });
+    }
+    let (stay, moves, orphaned) = (impact.stay as usize, impact.moves as usize, impact.orphaned as usize);
+    let summary = if moves == 0 && orphaned == 0 {
+        plural(stay, "The open feedback pin on v{from} carries over as it is.", "All {n} open feedback pins on v{from} carry over as they are.")
+            .replace("{from}", &from.to_string())
+    } else {
+        let mut bits = Vec::new();
+        if stay > 0 {
+            bits.push(plural(stay, "{n} carries over", "{n} carry over"));
+        }
+        if moves > 0 {
+            bits.push(plural(moves, "{n} moves with a changed part and needs a look", "{n} move with changed parts and need a look"));
+        }
+        if orphaned > 0 {
+            bits.push(plural(orphaned, "{n} loses its part", "{n} lose their parts"));
+        }
+        tf("Feedback pins on v{from}: {list}.", &[("from", &from), ("list", &bits.join(", "))])
+    };
+    let flagged: Vec<_> = impact.pins.iter().filter(|p| matches!(p.outcome, PinOutcome::Move | PinOutcome::Orphaned)).collect();
+    let mut lines: Vec<String> = flagged
+        .iter()
+        .take(PINS_LISTED)
+        .map(|p| {
+            let why = match p.reason.as_str() {
+                "moved" => t("the part moved"),
+                "recolored" => t("the part changed colour"),
+                "replaced" => t("the part became another part"),
+                "removed" => t("the part is gone"),
+                _ => t("needs a look"),
+            };
+            let body = short_body(&p.body);
+            tf("#{n} {body} — {why}", &[("n", &p.number), ("body", &body), ("why", &why)])
+        })
+        .collect();
+    if flagged.len() > PINS_LISTED {
+        lines.push(tf("and {n} more", &[("n", &(flagged.len() - PINS_LISTED))]));
+    }
+    Some(PinsShown { summary, lines, busy: false, warn: orphaned > 0 })
+}
+
+/// A comment's first words, for one line.
+fn short_body(body: &str) -> String {
+    const MAX: usize = 40;
+    let line = body.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= MAX {
+        line.to_owned()
+    } else {
+        format!("{}…", line.chars().take(MAX - 1).collect::<String>().trim_end())
+    }
+}
+
 /// What waits for the running sync to be ready.
 enum Then {
     Publish(PublishPlan),
@@ -98,6 +189,15 @@ pub struct Share {
     sync: Option<(SyncRun, Client)>,
     /// The plan of the sync that failed, for Retry.
     failed: Option<SyncPlan>,
+    /// A failed conversion's upload (the revision and the bytes), for Retry
+    /// to convert again without uploading.
+    failed_conversion: Option<(litor_lefa::UploadedRevision, sync::Taken)>,
+    /// This LEFA has no route to convert a revision again: Retry uploads.
+    no_reconvert: bool,
+    /// This LEFA has no route to cancel a conversion: Cancel is not offered.
+    no_cancel: bool,
+    /// What Publish would do to the feedback pins (`POST …/pin-impact`).
+    pub(crate) impact: Impact,
     then: Option<Then>,
     publish: Option<(PublishRun, Client)>,
     creating: Option<Job<Created>>,
@@ -300,7 +400,10 @@ impl LitorApp {
         let jobs = self.lefa.jobs().clone();
         let ctx = self.lefa.ctx().cloned();
         let Some((run, client)) = &mut self.lefa.share.sync else { return };
-        let Some(end) = run.poll(client, &jobs) else {
+        let end = run.poll(client, &jobs);
+        // Once LEFA says it cannot cancel, no later sync offers to.
+        self.lefa.share.no_cancel |= run.cancel_unsupported;
+        let Some(end) = end else {
             let wake = run.wake_after();
             let activity = run.activity();
             self.lefa.activity = Some(activity);
@@ -351,6 +454,33 @@ impl LitorApp {
                 self.lefa.note_latest(&project, number);
                 self.share_update_link(&path, &project, |l| sync::after_failed_conversion(l, number));
                 self.share_sync_failed(&run, &end);
+                self.lefa.share.failed_conversion = run.uploaded();
+                if !self.lefa.share.no_reconvert {
+                    let words = run.failure_words(&end);
+                    self.lefa.activity = Some(run.failed_activity_with(&words, true));
+                }
+            }
+            SyncEnd::Cancelled { number } => {
+                self.lefa.note_latest(&project, number);
+                self.share_update_link(&path, &project, |l| sync::after_failed_conversion(l, number));
+                self.lefa.activity = None;
+                self.lefa.share.failed = None;
+                self.lefa.share.failed_conversion = None;
+                self.lefa.share.revisions.at = 0;
+                if let Some(Then::Publish(_)) = self.lefa.share.then.take()
+                    && let Some(Dialog::Publish { error, .. }) = &mut self.lefa.share.dialog
+                {
+                    *error = Some(t("The conversion was cancelled, so nothing was published.").to_owned());
+                }
+                self.lefa.notice(tf("Stopped converting v{n}. It stays on LEFA as cancelled; what others see did not change.", &[("n", &number)]));
+            }
+            // This LEFA cannot convert a revision again: upload it again, as
+            // Retry always did.
+            SyncEnd::Failed(ref e) if run.reconverting() && e.is_unsupported() => {
+                self.lefa.share.no_reconvert = true;
+                self.lefa.share.failed_conversion = None;
+                self.lefa.activity = None;
+                self.share_start_sync(run.plan.label.clone(), false, false);
             }
             SyncEnd::Conflict(latest) => {
                 self.lefa.activity = None;
@@ -376,6 +506,7 @@ impl LitorApp {
         let words = run.failure_words(end);
         self.lefa.activity = Some(run.failed_activity(&words));
         self.lefa.share.failed = Some(run.plan.clone());
+        self.lefa.share.failed_conversion = None;
         if let Some(Then::Publish(_)) = self.lefa.share.then.take()
             && let Some(Dialog::Publish { error, .. }) = &mut self.lefa.share.dialog
         {
@@ -693,6 +824,43 @@ impl LitorApp {
         self.lefa.share.dialog = Some(Dialog::Sync { note: String::new(), changes });
     }
 
+    /// `LefaAction::CancelConversion`: ask LEFA to stop converting the
+    /// revision the running sync uploaded.
+    pub(crate) fn lefa_cancel_conversion(&mut self) {
+        let jobs = self.lefa.jobs().clone();
+        if let Some((run, client)) = &mut self.lefa.share.sync {
+            run.cancel_conversion(client, &jobs);
+            self.lefa.activity = Some(run.activity());
+        }
+    }
+
+    /// `LefaAction::RetryConversion`: convert the failed revision again on
+    /// LEFA, from the upload it has. Without that upload, or on a LEFA that
+    /// cannot, this is Retry as it always was: upload again.
+    pub(crate) fn lefa_retry_conversion(&mut self) {
+        if !self.lefa_require_connection() {
+            return;
+        }
+        let (Some(plan), Some((revision, taken))) = (self.lefa.share.failed.clone(), self.lefa.share.failed_conversion.clone()) else {
+            self.lefa_sync();
+            return;
+        };
+        if self.lefa.share.no_reconvert || self.lefa.share.sync.is_some() {
+            self.lefa_sync();
+            return;
+        }
+        let Some(client) = self.lefa.client() else {
+            self.lefa.open_connect();
+            return;
+        };
+        let mut run = SyncRun::reconvert(plan, revision, taken, &client, self.lefa.jobs());
+        run.cancel_unsupported = self.lefa.share.no_cancel;
+        self.lefa.activity = Some(run.activity());
+        self.lefa.share.failed = None;
+        self.lefa.share.failed_conversion = None;
+        self.lefa.share.sync = Some((run, client));
+    }
+
     /// What changed since the revision last synced, worked out once when
     /// Sync changes opens: the save the last sync read (the newest local
     /// revision at or before `last_synced_at`) rebuilt from the build log,
@@ -835,7 +1003,8 @@ impl LitorApp {
             auto,
             unsure: self.lefa.share.lost_uploads.iter().filter(|(p, _)| *p == link.project_id).map(|(_, h)| h.clone()).collect(),
         };
-        let run = SyncRun::start(plan, &client, self.lefa.jobs());
+        let mut run = SyncRun::start(plan, &client, self.lefa.jobs());
+        run.cancel_unsupported = self.lefa.share.no_cancel;
         self.lefa.activity = Some(run.activity());
         self.lefa.share.failed = None;
         self.lefa.share.sync = Some((run, client));
@@ -1074,6 +1243,9 @@ impl LitorApp {
         let title = self.share_project().map_or_else(|| self.share_name(), |p| p.title);
         let draft = PublishDraft { pick, title, note: String::new(), visibility: Visibility::Public, photos: false, manual: false };
         self.lefa.share.dialog = Some(Dialog::Publish { draft, preset, error: None });
+        // Pins may have changed since the dialog was last up: ask again.
+        let unsupported = self.lefa.share.impact.unsupported;
+        self.lefa.share.impact = Impact { unsupported, ..Impact::default() };
     }
 
     fn share_publish_window(&mut self, ctx: &egui::Context) {
@@ -1129,6 +1301,13 @@ impl LitorApp {
         let sync_first_line = tf("{here} has changes that are only on this Mac. Syncs it as v{n}, then publishes v{n}.", &[("here", &here), ("n", &next)]);
         let offer_sync = state == LinkState::LocalChanges || link.base_revision.is_none();
         let manual = (!self.manuals.is_empty()).then(|| plural(self.manuals.len(), "{n} document", "{n} documents"));
+        self.share_poll_impact(&link.project_id, draft.pick);
+        let pins = match &self.lefa.share.impact {
+            i if i.unsupported => None,
+            Impact { job: Some(_), .. } => Some(PinsShown { busy: true, ..PinsShown::default() }),
+            Impact { result: Some(impact), .. } => pins_shown(impact),
+            _ => None,
+        };
         let publishing = self.lefa.share.publish.as_ref();
         let shown = view::PublishView {
             name: &name,
@@ -1142,6 +1321,7 @@ impl LitorApp {
             busy: publishing.is_some() || self.lefa.share.then.is_some(),
             converting: publishing.is_some_and(|(p, _)| p.converting),
             error: error.as_deref(),
+            pins: pins.as_ref(),
         };
         let answer = view::publish_dialog(ctx, &shown, &mut draft);
         if let Some(Dialog::Publish { draft: kept, .. }) = &mut self.lefa.share.dialog {
@@ -1191,6 +1371,49 @@ impl LitorApp {
                 }
             }
             None => {}
+        }
+    }
+
+    /// Ask LEFA what publishing the pick does to the feedback pins, once per
+    /// pick, and take the answer when it comes. A LEFA without the route is
+    /// left alone after the first try: the dialog then shows no summary.
+    fn share_poll_impact(&mut self, project: &str, pick: Pick) {
+        if self.lefa.share.impact.unsupported {
+            return;
+        }
+        let want = (project.to_owned(), match pick {
+            Pick::Revision(n) => Some(n),
+            Pick::SyncFirst => None,
+        });
+        if self.lefa.share.impact.key.as_ref() != Some(&want) {
+            let Some(client) = self.lefa.client() else { return };
+            let jobs = self.lefa.jobs().clone();
+            let id = project.to_owned();
+            let job = match want.1 {
+                Some(n) => jobs.run(move |_| client.pin_impact(&id, n)),
+                None => {
+                    // What the sync first will upload: the model as it stands.
+                    let parts = litor_lefa::local_parts(self.workspace.model(), |p| self.catalog.designation(p).to_owned());
+                    jobs.run(move |_| client.pin_impact_local(&id, &parts))
+                }
+            };
+            self.lefa.share.impact = Impact { key: Some(want), job: Some(job), result: None, unsupported: false };
+        }
+        let impact = &mut self.lefa.share.impact;
+        if let Some(job) = &mut impact.job
+            && let Some(result) = job.poll()
+        {
+            impact.job = None;
+            match result {
+                Ok(answer) => impact.result = Some(answer),
+                Err(e) if e.is_unsupported() => impact.unsupported = true,
+                Err(e) => self.lefa.note_error(&e),
+            }
+        }
+        if self.lefa.share.impact.job.is_some()
+            && let Some(ctx) = self.lefa.ctx()
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -1782,6 +2005,45 @@ mod tests {
 
     fn link(base: Option<u32>, hash: Option<&str>, policy: SyncPolicy) -> LefaLink {
         LefaLink { base_revision: base, last_synced_hash: hash.map(str::to_owned), sync_policy: policy, ..LefaLink::new("http://x", "p") }
+    }
+
+    fn impact(json: serde_json::Value) -> litor_lefa::PinImpact {
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn the_pin_summary_says_what_stays_moves_and_loses_its_part() {
+        let i = impact(json!({ "from": 4, "to": 5, "ready": true, "total": 7, "stay": 2, "move": 2, "orphaned": 3, "pins": [
+            { "comment_id": "a", "number": 1, "outcome": "stay", "reason": "carried", "body": "Nice" },
+            { "comment_id": "b", "number": 2, "outcome": "move", "reason": "moved", "body": "This axle is loose and wobbles when the legs turn" },
+            { "comment_id": "c", "number": 3, "outcome": "orphaned", "reason": "removed", "body": "Gone" },
+            { "comment_id": "d", "number": 4, "outcome": "move", "reason": "recolored", "body": "Wrong red" },
+            { "comment_id": "e", "number": 5, "outcome": "orphaned", "reason": "removed", "body": "Tile" },
+            { "comment_id": "f", "number": 6, "outcome": "orphaned", "reason": "removed", "body": "Hinge" },
+            { "comment_id": "g", "number": 7, "outcome": "stay", "reason": "carried", "body": "Ok" }
+        ] }));
+        let shown = pins_shown(&i).unwrap();
+        assert_eq!(shown.summary, "Feedback pins on v4: 2 carry over, 2 move with changed parts and need a look, 3 lose their parts.");
+        assert_eq!(
+            shown.lines,
+            [
+                "#2 This axle is loose and wobbles when the… — the part moved",
+                "#3 Gone — the part is gone",
+                "#4 Wrong red — the part changed colour",
+                "#5 Tile — the part is gone",
+                "and 1 more",
+            ]
+        );
+        assert!(shown.warn);
+
+        let all = pins_shown(&impact(json!({ "from": 4, "to": 5, "ready": true, "total": 2, "stay": 2, "move": 0, "orphaned": 0, "pins": [] }))).unwrap();
+        assert_eq!(all.summary, "All 2 open feedback pins on v4 carry over as they are.");
+        assert!(!all.warn && all.lines.is_empty());
+        let waiting = pins_shown(&impact(json!({ "from": 4, "to": 6, "ready": false, "total": 1 }))).unwrap();
+        assert_eq!(waiting.summary, "1 open feedback pin is on v4. What happens to it shows once v6 is converted.");
+        // Nothing public yet, or no open pins: nothing to say.
+        assert_eq!(pins_shown(&impact(json!({ "from": null, "to": 1, "ready": true, "total": 0 }))), None);
+        assert_eq!(pins_shown(&impact(json!({ "from": 3, "to": 4, "ready": true, "total": 0 }))), None);
     }
 
     #[test]

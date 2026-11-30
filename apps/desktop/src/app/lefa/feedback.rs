@@ -8,9 +8,14 @@
 //!
 //! LEFA's comments are pinned to a part by its stable `PartInstanceId`, at a
 //! point in the part's own frame. Litor reads them through [`Jobs`] when the
-//! drawer opens, on Refresh, and every few minutes while the open document is
-//! linked and Preferences > Check for new feedback is on. New unread threads
-//! come in as one quiet toast; nothing opens by itself.
+//! drawer opens, on Refresh, and in the background while the open document
+//! is linked and Preferences > Check for new feedback is on. Each read sends
+//! the last answer's `ETag`, and a LEFA that keeps them answers 304 when
+//! nothing changed, so the check runs every minute and slows to every five
+//! when nothing has changed for a while; a LEFA without `ETag`s is asked
+//! every five minutes, in full, as before. Offline, nothing is asked (the
+//! account is retried on its own). New unread threads come in as one quiet
+//! toast; nothing opens by itself.
 //!
 //! - The drawer replaces the left dock in every workspace, without
 //!   switching workspace (`app.rs` asks [`LitorApp::feedback_drawer`]).
@@ -35,7 +40,7 @@ mod headless;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use litor_lefa::{Client, Feedback as Row, FeedbackReply, FeedbackStatus, Job, Jobs, LefaError};
+use litor_lefa::{Client, Feedback as Row, FeedbackReply, FeedbackStatus, Fresh, Job, Jobs, LefaError};
 use litor_model::PartInstanceId;
 
 use self::seen::Seen;
@@ -50,8 +55,26 @@ use crate::ui::lefa_feedback::{self as view, Body, DetailView, DrawerAction, Dra
 pub use exports::Exports;
 
 /// How often a linked project is asked for new feedback, while the check is
-/// on.
+/// on: the slowest pace, and the only one for a LEFA that sends no `ETag`
+/// (each ask is then the whole list).
 pub const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// The quickest pace, for a LEFA that answers an unchanged list with 304:
+/// right after something changed, and while the drawer is open.
+pub const CHECK_QUICK: Duration = Duration::from_secs(60);
+
+/// When the next background check is due, after `quiet` checks in a row
+/// that found nothing new: every minute, then doubling up to
+/// [`CHECK_EVERY`]. Without an `ETag` it is always `CHECK_EVERY`.
+pub fn check_interval(has_etag: bool, quiet: u32, open: bool) -> Duration {
+    if !has_etag {
+        return CHECK_EVERY;
+    }
+    if open {
+        return CHECK_QUICK;
+    }
+    let factor = 1u32 << quiet.saturating_sub(1).min(8);
+    (CHECK_QUICK * factor).min(CHECK_EVERY)
+}
 
 /// A write to a thread, while it is on its way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,10 +104,15 @@ pub struct Feedback {
     pub project: Option<String>,
     /// When they were read, in seconds since the epoch.
     pub loaded_at: Option<u64>,
-    loading: Option<Job<Vec<Row>>>,
+    loading: Option<Job<Fresh<Vec<Row>>>>,
     /// Why the last read failed.
     pub error: Option<String>,
     checked: Option<Instant>,
+    /// The last answer's `ETag`, sent back so an unchanged list is a 304.
+    pub etag: Option<String>,
+    /// Checks in a row that found nothing new (or failed): the background
+    /// check slows down with each ([`check_interval`]).
+    pub quiet: u32,
     pub seen: Seen,
     /// Resolved pins are drawn too.
     pub show_resolved: bool,
@@ -123,6 +151,8 @@ impl Default for Feedback {
             loading: None,
             error: None,
             checked: None,
+            etag: None,
+            quiet: 0,
             seen: Seen::default(),
             show_resolved: false,
             reply: String::new(),
@@ -196,7 +226,8 @@ impl Feedback {
             return;
         }
         let id = project.to_owned();
-        self.loading = Some(jobs.run(move |_| client.feedback(&id, None)));
+        let etag = self.etag.clone();
+        self.loading = Some(jobs.run(move |_| client.feedback_fresh(&id, None, etag.as_deref())));
     }
 
     /// Another project, or none: nothing read is about it.
@@ -213,16 +244,23 @@ impl Feedback {
         self.toast = None;
         self.toasted.clear();
         self.checked = None;
+        self.etag = None;
+        self.quiet = 0;
+    }
+
+    /// How long the background check waits after the last read.
+    pub fn check_every(&self) -> Duration {
+        check_interval(self.etag.is_some(), self.quiet, self.open)
     }
 
     /// Time for the background check.
     pub fn check_due(&self) -> bool {
-        self.loading.is_none() && self.checked.is_none_or(|at| at.elapsed() >= CHECK_EVERY)
+        self.loading.is_none() && self.checked.is_none_or(|at| at.elapsed() >= self.check_every())
     }
 
     /// How long until the next check is due.
     pub fn next_check(&self) -> Duration {
-        self.checked.map_or(Duration::ZERO, |at| CHECK_EVERY.saturating_sub(at.elapsed()))
+        self.checked.map_or(Duration::ZERO, |at| self.check_every().saturating_sub(at.elapsed()))
     }
 
     /// Whatever finished since the last frame. `name` is the project's name,
@@ -233,14 +271,24 @@ impl Feedback {
         {
             self.loading = None;
             match result {
-                Ok(rows) => {
+                Ok(Fresh::Changed { rows, etag }) => {
+                    // A LEFA without ETags answers in full every time: only
+                    // different rows count as something new.
+                    self.quiet = if etag.is_none() && rows == self.rows { self.quiet.saturating_add(1) } else { 0 };
                     self.rows = rows;
+                    self.etag = etag;
                     self.loaded_at = Some(super::now());
                     self.error = None;
                     self.announce(server, name);
                 }
+                Ok(Fresh::Unchanged) => {
+                    self.quiet = self.quiet.saturating_add(1);
+                    self.loaded_at = Some(super::now());
+                    self.error = None;
+                }
                 Err(e) => {
                     lefa.note_error(&e);
+                    self.quiet = self.quiet.saturating_add(1);
                     self.error = Some(crate::app::reasons::lefa(&e));
                 }
             }
@@ -966,6 +1014,57 @@ mod tests {
         fb.select("c1", "http://x");
         assert!(!fb.any_unread("http://x"));
         assert!(mock.requests().iter().all(|r| r.target.ends_with("/projects/p1/feedback")));
+    }
+
+    #[test]
+    fn a_check_sends_the_last_etag_and_a_304_keeps_the_rows() {
+        let mock = Mock::start(|r| match r.header("if-none-match") {
+            Some("\"v1\"") => Reply::empty(304).with_header("ETag", "\"v1\""),
+            _ => Reply::json(200, json!({ "project": "p1", "feedback": [row_json("open")] })).with_header("ETag", "\"v1\""),
+        });
+        let mut lefa = connected(&mock.base);
+        let mut fb = Feedback::default();
+        fb.load(lefa.client().unwrap(), lefa.jobs(), "p1");
+        until(&mut fb, &mut lefa, |f| !f.loading());
+        assert_eq!((fb.rows.len(), fb.etag.as_deref(), fb.quiet), (1, Some("\"v1\""), 0));
+        assert_eq!(fb.check_every(), CHECK_QUICK, "a LEFA with ETags is asked every minute");
+        for quiet in 1..=4 {
+            fb.load(lefa.client().unwrap(), lefa.jobs(), "p1");
+            until(&mut fb, &mut lefa, |f| !f.loading());
+            assert_eq!(fb.quiet, quiet);
+        }
+        assert_eq!(fb.rows.len(), 1, "a 304 keeps what was read");
+        assert_eq!(fb.check_every(), CHECK_EVERY, "nothing new for a while: back to every five minutes");
+        fb.open = true;
+        assert_eq!(fb.check_every(), CHECK_QUICK, "the drawer open: every minute");
+        let r = mock.requests();
+        assert_eq!(r[0].header("if-none-match"), None);
+        assert!(r[1..].iter().all(|r| r.header("if-none-match") == Some("\"v1\"")));
+        // Another project forgets the ETag.
+        fb.forget();
+        assert_eq!((fb.etag.as_deref(), fb.quiet), (None, 0));
+    }
+
+    #[test]
+    fn a_lefa_without_etags_is_asked_every_five_minutes_in_full() {
+        let mock = Mock::start(|_| Reply::json(200, json!({ "project": "p1", "feedback": [row_json("open")] })));
+        let mut lefa = connected(&mock.base);
+        let mut fb = Feedback::default();
+        fb.load(lefa.client().unwrap(), lefa.jobs(), "p1");
+        until(&mut fb, &mut lefa, |f| !f.loading());
+        assert_eq!(fb.etag, None);
+        assert_eq!(fb.check_every(), CHECK_EVERY);
+        fb.load(lefa.client().unwrap(), lefa.jobs(), "p1");
+        until(&mut fb, &mut lefa, |f| !f.loading());
+        assert_eq!(fb.quiet, 1, "the same rows again are nothing new");
+        assert!(mock.requests().iter().all(|r| r.header("if-none-match").is_none()));
+    }
+
+    #[test]
+    fn the_check_slows_from_a_minute_to_five() {
+        let mins = |q| check_interval(true, q, false).as_secs() / 60;
+        assert_eq!([0, 1, 2, 3, 4, 9, 40].map(mins), [1, 1, 2, 4, 5, 5, 5]);
+        assert_eq!(check_interval(false, 0, true), CHECK_EVERY);
     }
 
     #[test]

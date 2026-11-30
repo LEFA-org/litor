@@ -609,6 +609,7 @@ fn sync_activity(failed: Option<&str>) -> litor_desktop::app::lefa::Activity {
         ],
         error: failed.map(str::to_owned),
         retry: failed.map(|_| LefaAction::Sync),
+        cancel: None,
     }
 }
 

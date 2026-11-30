@@ -1247,8 +1247,11 @@ pub struct PartsView {
     pub all: Option<String>,
     pub selected: Option<String>,
     pub submodel: Option<String>,
-    /// The model is linked to a project; without one, Link is offered.
+    /// The model is linked to a project.
     pub linked: bool,
+    /// LEFA takes a list with no project, so an unlinked model can go too;
+    /// without that, Link is offered.
+    pub unlinked_ok: bool,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -1292,7 +1295,9 @@ pub fn parts_dialog(ctx: &egui::Context, view: &PartsView) -> Option<PartsAction
                     }
                 });
                 callout(ui, lucide::LIST, t("Litor sends only the list: part, colour and count. Owned parts, quote, shipping and payment are all on LEFA."));
-                if !view.linked {
+                if !view.linked && view.unlinked_ok {
+                    note(ui, lucide::INFO, t("This model is not on LEFA. The list goes to your account, on no project."));
+                } else if !view.linked {
                     note(ui, lucide::LINK, t("Get parts needs this model linked to a LEFA project."));
                 }
                 if let Some(error) = &view.error {
@@ -1301,7 +1306,7 @@ pub fn parts_dialog(ctx: &egui::Context, view: &PartsView) -> Option<PartsAction
             });
         },
         |ui| {
-            if view.linked {
+            if view.linked || view.unlinked_ok {
                 let label = if view.busy { t("Making the list…") } else { t("Continue on LEFA") };
                 let go = ui
                     .add_enabled(

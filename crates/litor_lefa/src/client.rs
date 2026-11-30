@@ -94,9 +94,11 @@ enum Method {
     Delete,
 }
 
-/// A 2xx answer, read whole.
+/// A 2xx answer (or a 304 to a conditional GET), read whole.
 struct Answer {
+    status: u16,
     disposition: Option<String>,
+    etag: Option<String>,
     bytes: Vec<u8>,
 }
 
@@ -308,6 +310,43 @@ impl Client {
         parse(&answer.bytes)
     }
 
+    /// `POST /projects/:id/revisions/:number/retry`: convert a failed (or
+    /// cancelled) revision again, from the file as uploaded. The answer is
+    /// `uploaded` (or still converting, when it already was): poll it with
+    /// [`Client::revision`]. A LEFA without the route is
+    /// [`LefaError::is_unsupported`]: upload again instead.
+    pub fn retry_conversion(&self, project: &str, number: u32) -> Result<Revision, LefaError> {
+        let path = format!("/projects/{}/revisions/{number}/retry", encode(project));
+        let answer = self.send(Method::Post, &path, Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "revision")
+    }
+
+    /// `POST /projects/:id/revisions/:number/cancel`: stop a conversion that
+    /// waits or runs. The revision stays, `failed` with the step
+    /// `cancelled` ([`Revision::is_cancelled`]), and can be retried. One
+    /// already converted is a 409.
+    pub fn cancel_conversion(&self, project: &str, number: u32) -> Result<Revision, LefaError> {
+        let path = format!("/projects/{}/revisions/{number}/cancel", encode(project));
+        let answer = self.send(Method::Post, &path, Body::Empty, Route::Plain)?;
+        field(&answer.bytes, "revision")
+    }
+
+    /// `POST /projects/:id/pin-impact` with `{ revision }`: what publishing
+    /// revision `number` would do to the open pins on the current one.
+    pub fn pin_impact(&self, project: &str, number: u32) -> Result<PinImpact, LefaError> {
+        let path = format!("/projects/{}/pin-impact", encode(project));
+        let answer = self.send(Method::Post, &path, json(&serde_json::json!({ "revision": number })), Route::Plain)?;
+        field(&answer.bytes, "impact")
+    }
+
+    /// The same for a model not uploaded yet, by its parts: what syncing it
+    /// and publishing that would do.
+    pub fn pin_impact_local(&self, project: &str, parts: &[LocalPart]) -> Result<PinImpact, LefaError> {
+        let path = format!("/projects/{}/pin-impact", encode(project));
+        let answer = self.send(Method::Post, &path, json(&serde_json::json!({ "parts": parts })), Route::Plain)?;
+        field(&answer.bytes, "impact")
+    }
+
     /// `GET /projects/:id/revisions/:number/source`: the file as uploaded,
     /// and its name. What "Download & open" reads; the converted package
     /// cannot rebuild a Litor project.
@@ -335,6 +374,26 @@ impl Client {
         }
         let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
         field(&answer.bytes, "feedback")
+    }
+
+    /// The same, asked with the `ETag` of the last answer: a LEFA that keeps
+    /// them says [`Fresh::Unchanged`] (304, no body) when nothing changed,
+    /// which is what makes asking often cheap. With no `etag`, or from a
+    /// LEFA that sends none, it is [`Client::feedback`] with the answer's
+    /// `ETag` beside it.
+    pub fn feedback_fresh(&self, project: &str, revision: Option<u32>, etag: Option<&str>) -> Result<Fresh<Vec<Feedback>>, LefaError> {
+        let mut path = format!("/projects/{}/feedback", encode(project));
+        if let Some(n) = revision {
+            path.push_str(&format!("?revision={n}"));
+        }
+        if !self.is_secure() {
+            return Err(LefaError::Insecure { server: self.base_url.clone() });
+        }
+        let answer = self.send_once(Method::Get, &path, &Sent::Empty, Route::Plain, None, etag).map_err(|f| f.error)?;
+        if answer.status == 304 {
+            return Ok(Fresh::Unchanged);
+        }
+        Ok(Fresh::Changed { rows: field(&answer.bytes, "feedback")?, etag: answer.etag })
     }
 
     /// `POST /projects/:id/feedback/:commentId/replies`: reply as this
@@ -433,6 +492,15 @@ impl Client {
         field(&answer.bytes, "wanted")
     }
 
+    /// `POST /wanted`: the same with no project, for a model that is not on
+    /// LEFA. `request.revision` is not sent. A LEFA without the route is
+    /// [`LefaError::is_unsupported`]: Get parts then needs a linked project.
+    pub fn create_wanted_unlinked(&self, request: &WantedRequest) -> Result<Wanted, LefaError> {
+        let body = WantedRequest { revision: None, ..request.clone() };
+        let answer = self.send(Method::Post, "/wanted", json(&body), Route::Plain)?;
+        field(&answer.bytes, "wanted")
+    }
+
     // -----------------------------------------------------------------------
     // The wire
     // -----------------------------------------------------------------------
@@ -464,7 +532,7 @@ impl Client {
             Body::Json(bytes) => Sent::Json(bytes),
             Body::Empty => Sent::Empty,
         };
-        let (first, never_sent) = match self.send_once(method, path, &body, route, key.as_deref()) {
+        let (first, never_sent) = match self.send_once(method, path, &body, route, key.as_deref(), None) {
             Ok(answer) => return Ok(answer),
             Err(f) => (f.error, f.never_sent),
         };
@@ -475,7 +543,7 @@ impl Client {
             return Err(first);
         }
         std::thread::sleep(RETRY_AFTER);
-        match self.send_once(method, path, &body, route, key.as_deref()) {
+        match self.send_once(method, path, &body, route, key.as_deref(), None) {
             Ok(answer) => Ok(answer),
             // 409 that isn't the first answer played back: the first is still running.
             Err(f) if f.status == Some(409) && !f.replayed => Err(first),
@@ -484,7 +552,8 @@ impl Client {
         }
     }
 
-    fn send_once(&self, method: Method, path: &str, body: &Sent<'_>, route: Route, key: Option<&str>) -> Result<Answer, Failed> {
+    /// One try. With `if_none_match` (a GET), a 304 is an answer too.
+    fn send_once(&self, method: Method, path: &str, body: &Sent<'_>, route: Route, key: Option<&str>, if_none_match: Option<&str>) -> Result<Answer, Failed> {
         let url = format!("{}{API_PREFIX}{path}", self.base_url);
         let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
         let failed = |error: LefaError| Failed { error, status: None, replayed: false, never_sent: false };
@@ -493,6 +562,10 @@ impl Client {
                 let rb = $rb.header("Accept", "application/json");
                 let rb = match &bearer {
                     Some(b) => rb.header("Authorization", b.as_str()),
+                    None => rb,
+                };
+                let rb = match if_none_match {
+                    Some(etag) => rb.header("If-None-Match", etag),
                     None => rb,
                 };
                 match key {
@@ -538,7 +611,11 @@ impl Client {
         let status = response.status().as_u16();
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let disposition = header("content-disposition");
+        let etag = header("etag");
         let replayed = header("idempotent-replayed").as_deref() == Some("true");
+        if status == 304 && if_none_match.is_some() {
+            return Ok(Answer { status, disposition, etag, bytes: Vec::new() });
+        }
         let bytes = if status == 204 {
             Vec::new()
         } else {
@@ -547,7 +624,7 @@ impl Client {
         if !(200..300).contains(&status) {
             return Err(Failed { error: from_status(status, &bytes, route), status: Some(status), replayed, never_sent: false });
         }
-        Ok(Answer { disposition, bytes })
+        Ok(Answer { status, disposition, etag, bytes })
     }
 }
 

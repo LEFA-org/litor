@@ -103,6 +103,18 @@ impl LefaError {
         self.is_offline() || self.status().is_some_and(|s| s >= 500)
     }
 
+    /// The server has no such route: a LEFA older than this build (404 with
+    /// no sentence of LEFA's own, or 405). The app then hides what needed it
+    /// or does what it did before. A 404 LEFA explains ("Project not
+    /// found.") is not this.
+    pub fn is_unsupported(&self) -> bool {
+        match self {
+            Self::NotFound { .. } => self.said().is_none(),
+            Self::Server { status, .. } => matches!(status, 405 | 501),
+            _ => false,
+        }
+    }
+
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid { message: message.into() }
     }
@@ -229,6 +241,18 @@ mod tests {
         assert!(!from_status(400, br#"{"error":"Use a .litor file."}"#, Route::Upload).outcome_unknown());
         assert!(!from_status(401, b"", Route::Plain).outcome_unknown());
         assert!(!LefaError::Cancelled.outcome_unknown());
+    }
+
+    #[test]
+    fn a_route_the_server_lacks_is_told_from_a_thing_it_lacks() {
+        // Hono's own 404, and a proxy's: no sentence of LEFA's.
+        assert!(from_status(404, b"404 Not Found", Route::Plain).is_unsupported());
+        assert!(from_status(404, b"", Route::Plain).is_unsupported());
+        assert!(from_status(405, b"Method Not Allowed", Route::Plain).is_unsupported());
+        // LEFA saying what is missing is an answer, not an old server.
+        assert!(!from_status(404, br#"{"error":"Project not found."}"#, Route::Plain).is_unsupported());
+        assert!(!from_status(409, br#"{"error":"Version 3 is already converted."}"#, Route::Plain).is_unsupported());
+        assert!(!LefaError::Offline { message: "refused".into() }.is_unsupported());
     }
 
     #[test]

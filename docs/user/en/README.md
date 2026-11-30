@@ -49,6 +49,26 @@ Litor runs on about twenty built-in stand-in parts, and the sample model
 opens as a small tower. LDraw parts are licensed by LDraw.org under CC BY 2.0
 and CC BY 4.0 (`CAreadme.txt` in the library).
 
+**Preferences › Files › Library version** says which release is in use and
+where it came from: the update named by the newest release note in the
+library's `models` folder (`Note2610CA.txt`), or, for a copy without notes
+such as Studio's, the newest `!LDRAW_ORG … UPDATE` in the parts' headers.
+**Check for update** asks LDraw.org's release list
+(<https://library.ldraw.org/ptreleases>) once; Litor never asks by itself.
+When there is a newer release, **Download** fetches `complete.zip` (about
+130 MB) into Litor's data folder (`~/Library/Application Support/Litor/libraries`,
+`%LOCALAPPDATA%\Litor\libraries`) with progress and **Cancel**, checks its
+size and MD5 against the list, unpacks it within size limits and reads it,
+and says how many of the open model's parts changed, were renumbered or are
+gone. Nothing changes until **Use it**, which swaps the library the same way
+changing the folder does; a part the new library lacks is not replaced by
+another, and shows as missing from the next launch. Only a copy Litor
+downloaded is replaced: with Studio's library or a folder you chose the
+button reads **Download a Litor copy**, and that folder is left alone. A
+failed or cancelled download deletes what it wrote and keeps the library in
+use, and says why. The library before the last change is kept, and
+**Previous library › Use previous library** goes back to it.
+
 Unofficial parts go in **Preferences › Files › Extra parts folder**; they
 never replace an official part. A part the library lacks is drawn as a
 placeholder and keeps its part number; **Project › Missing parts…** lists

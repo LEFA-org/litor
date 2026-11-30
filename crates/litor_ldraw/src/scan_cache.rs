@@ -24,7 +24,7 @@ use crate::ScannedPart;
 
 /// Bump when the record layout or the scan's own rules change, so an old cache
 /// is ignored rather than misread.
-const FORMAT: &str = "litor-scan-4";
+const FORMAT: &str = "litor-scan-5";
 
 /// Separators chosen because LDraw files are line-oriented ASCII text and
 /// cannot contain them. A record that splits into the wrong number of fields
@@ -188,8 +188,8 @@ pub(crate) fn load(fingerprint: Fingerprint) -> Option<Vec<ScannedPart>> {
     let mut out = Vec::with_capacity(count);
     for record in body.split(RECORD).filter(|r| !r.is_empty()) {
         let mut f = record.split(FIELD);
-        let (Some(file), Some(description), Some(category), Some(kind), Some(keywords), Some(aliases), None) =
-            (f.next(), f.next(), f.next(), f.next(), f.next(), f.next(), f.next())
+        let (Some(file), Some(description), Some(category), Some(kind), Some(keywords), Some(aliases), Some(update), None) =
+            (f.next(), f.next(), f.next(), f.next(), f.next(), f.next(), f.next(), f.next())
         else {
             return None;
         };
@@ -200,6 +200,7 @@ pub(crate) fn load(fingerprint: Fingerprint) -> Option<Vec<ScannedPart>> {
             kind: (!kind.is_empty()).then(|| kind.to_owned()),
             keywords: split_items(keywords),
             aliases: split_items(aliases),
+            update: crate::release::Update::parse(update),
         });
     }
     // A count that disagrees means the file was cut short.
@@ -268,6 +269,10 @@ pub(crate) fn store(fingerprint: Fingerprint, parts: &[ScannedPart]) {
         text.push_str(&keywords);
         text.push(FIELD);
         text.push_str(&aliases);
+        text.push(FIELD);
+        if let Some(update) = p.update {
+            text.push_str(&update.to_string());
+        }
         text.push(RECORD);
     }
 

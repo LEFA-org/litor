@@ -28,6 +28,7 @@ pub mod connectors;
 pub mod normals;
 pub mod receptacles;
 pub mod parse;
+pub mod release;
 mod scan_cache;
 pub mod skip;
 
@@ -110,6 +111,11 @@ pub struct ScannedPart {
     /// listed themselves (see [`Self::is_listable`]), so this is how their
     /// number still finds something.
     pub aliases: Vec<String>,
+    /// The update its `!LDRAW_ORG` line says brought this file: `2004-03`.
+    /// `None` for an `ORIGINAL`, an unofficial part, or a file that does not
+    /// say. The newest of these is what dates a library that ships no
+    /// release notes (see [`release`]).
+    pub update: Option<release::Update>,
 }
 
 /// The part an alias file stands for: the file its one type-1 line names,
@@ -806,7 +812,7 @@ fn scan_header(name: &str, header: &[String]) -> Option<ScannedPart> {
         return None;
     }
 
-    let (mut category, mut kind, mut keywords) = (None, None, Vec::new());
+    let (mut category, mut kind, mut keywords, mut update) = (None, None, Vec::new(), None);
     for line in header {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("0 !KEYWORDS") {
@@ -819,6 +825,7 @@ fn scan_header(name: &str, header: &[String]) -> Option<ScannedPart> {
                 category = Some(rest.split_whitespace().collect::<Vec<_>>().join(" "));
             }
         } else if let Some(rest) = line.strip_prefix("0 !LDRAW_ORG") {
+            update = release::Update::from_header(line);
             // Drop the trailing `UPDATE 2004-03` or `ORIGINAL`.
             let words: Vec<&str> = rest
                 .split_whitespace()
@@ -830,7 +837,7 @@ fn scan_header(name: &str, header: &[String]) -> Option<ScannedPart> {
         }
     }
 
-    Some(ScannedPart { file: name.to_owned(), description, category, kind, keywords, aliases: Vec::new() })
+    Some(ScannedPart { file: name.to_owned(), description, category, kind, keywords, aliases: Vec::new(), update })
 }
 
 fn read_lossy(path: &Path) -> std::io::Result<String> {

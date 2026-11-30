@@ -55,6 +55,33 @@ pub fn support_dir_in(os: Platform, env: &dyn Fn(&str) -> Option<OsString>) -> O
     }
 }
 
+/// Where Litor keeps what it downloads: large, the machine's own, and
+/// nothing a person edits — the LDraw library Litor fetched for itself
+/// (`library_update.rs`). On Windows the local profile, not the roaming one
+/// `support_dir` is in: a 600 MB library has no business following someone
+/// from machine to machine.
+///
+/// - macOS: `~/Library/Application Support/Litor`, beside the preferences
+/// - Windows: `%LOCALAPPDATA%\Litor`, or `%USERPROFILE%\AppData\Local\Litor`
+/// - Linux and the rest: `$XDG_DATA_HOME/litor`, or `~/.local/share/litor`
+pub fn data_dir() -> Option<PathBuf> {
+    data_dir_in(Platform::host(), &env)
+}
+
+pub fn data_dir_in(os: Platform, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    match os {
+        Platform::Mac => support_dir_in(os, env),
+        Platform::Windows => match env("LOCALAPPDATA") {
+            Some(local) => Some(PathBuf::from(local).join("Litor")),
+            None => Some(home_dir_in(os, env)?.join("AppData").join("Local").join("Litor")),
+        },
+        Platform::Linux => match env("XDG_DATA_HOME") {
+            Some(data) => Some(PathBuf::from(data).join("litor")),
+            None => Some(home_dir_in(os, env)?.join(".local/share/litor")),
+        },
+    }
+}
+
 /// The person's home folder: `HOME`, or on Windows — which seldom sets
 /// `HOME` — `USERPROFILE`, then `HOMEDRIVE` with `HOMEPATH`.
 pub fn home_dir() -> Option<PathBuf> {
@@ -1004,6 +1031,23 @@ mod tests {
         // Nothing to go on: nowhere, rather than the working directory.
         assert_eq!(support_dir_in(Platform::Windows, &fake(&[])), None);
         assert_eq!(support_dir_in(Platform::Mac, &fake(&[])), None);
+    }
+
+    #[test]
+    fn downloads_live_on_the_machine_not_in_the_roaming_profile() {
+        let mac = fake(&[("HOME", "/Users/a")]);
+        assert_eq!(data_dir_in(Platform::Mac, &mac), support_dir_in(Platform::Mac, &mac));
+        let windows = fake(&[("APPDATA", r"C:\Users\a\AppData\Roaming"), ("LOCALAPPDATA", r"C:\Users\a\AppData\Local")]);
+        assert_eq!(data_dir_in(Platform::Windows, &windows), Some(PathBuf::from(r"C:\Users\a\AppData\Local").join("Litor")));
+        let profile = fake(&[("USERPROFILE", r"C:\Users\a")]);
+        assert_eq!(
+            data_dir_in(Platform::Windows, &profile),
+            Some(PathBuf::from(r"C:\Users\a").join("AppData").join("Local").join("Litor"))
+        );
+        let linux = fake(&[("HOME", "/home/a")]);
+        assert_eq!(data_dir_in(Platform::Linux, &linux), Some(PathBuf::from("/home/a/.local/share/litor")));
+        let xdg = fake(&[("HOME", "/home/a"), ("XDG_DATA_HOME", "/data")]);
+        assert_eq!(data_dir_in(Platform::Linux, &xdg), Some(PathBuf::from("/data/litor")));
     }
 
     #[test]

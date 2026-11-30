@@ -130,6 +130,8 @@ pub struct View {
     pub ldraw: Option<String>,
     /// What is in it: `20,435 parts · Studio unofficial parts also read`.
     pub library: String,
+    /// Which release it is, where it came from, and its update.
+    pub release: LibraryView,
     /// Colour data and the other tables, for Advanced.
     pub tables: String,
     /// What the caches hold: `1.2 GB · rebuilt when needed`.
@@ -157,6 +159,43 @@ pub struct AccountView {
     pub note: Option<String>,
 }
 
+/// Files › Library version: which release the library is and where it
+/// came from, and an update from LDraw.org as far as it has got.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LibraryView {
+    /// `LDraw.org update 2026-10 · released 2026-10-26`.
+    pub version: String,
+    /// `Bundled with BrickLink Studio`.
+    pub origin: String,
+    pub update: UpdateShown,
+    /// The library one step back, to go back to:
+    /// `2026-10 · Downloaded by Litor from LDraw.org`.
+    pub previous: Option<String>,
+    /// A library is being read: nothing can be swapped in until it is.
+    pub busy: bool,
+    /// What the last check, download or swap came to, in a sentence.
+    pub note: Option<String>,
+}
+
+/// How far an update has got.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum UpdateShown {
+    /// Not asked, or done with.
+    #[default]
+    Idle,
+    /// Asking, downloading, unpacking or reading: the title, the stage in
+    /// words, and how far when it can say.
+    Working { title: String, stage: String, fraction: Option<f32> },
+    /// LDraw.org has nothing newer than this.
+    UpToDate { latest: String },
+    /// LDraw.org has a newer release. `own_copy`: the library in use is not
+    /// one Litor downloaded, so the download is a copy of Litor's own and
+    /// the folder in use is left alone.
+    Available { update: String, size: String, date: String, own_copy: bool },
+    /// Downloaded, checked and read; used once the builder says so.
+    Ready { update: String, summary: String },
+}
+
 /// Something the window asks the app to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -181,6 +220,18 @@ pub enum Action {
     LefaAbout,
     /// Ask the server again.
     LefaRetry,
+    /// Files › Library version: ask LDraw.org for its latest release.
+    CheckLibrary,
+    /// Download the release on offer.
+    DownloadLibrary,
+    /// Stop the check or the download; nothing changes.
+    CancelLibrary,
+    /// Use the release downloaded.
+    UseLibrary,
+    /// Delete the release downloaded, unused.
+    DiscardLibrary,
+    /// Go back to the library in use before the last change here.
+    PreviousLibrary,
 }
 
 /// Hand this frame's key presses to Input's recorder, when it is listening,
@@ -894,6 +945,7 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
             actions.push(Action::DefaultLdraw);
         }
     });
+    library_release(ui, &view.release, actions);
     let extra = f.parts_path.trim();
     let description = if extra.is_empty() {
         t("Unofficial parts you keep, read after the library · none").to_owned()
@@ -908,6 +960,82 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
             actions.push(Action::NoParts);
         }
     });
+}
+
+/// Files › Library version, and the rows an update adds under it.
+fn library_release(ui: &mut Ui, view: &LibraryView, actions: &mut Vec<Action>) {
+    let working = matches!(view.update, UpdateShown::Working { .. });
+    // No version for the stand-in parts: only where they come from.
+    let description = match (view.version.is_empty(), view.origin.is_empty()) {
+        (false, false) => format!("{} · {}", view.version, view.origin),
+        (true, _) => view.origin.clone(),
+        (false, true) => view.version.clone(),
+    };
+    setting(ui, t("Library version"), &description, |ui| {
+        if !working && button(ui, t("Check for update")).clicked() {
+            actions.push(Action::CheckLibrary);
+        }
+    });
+    match &view.update {
+        UpdateShown::Idle => {}
+        UpdateShown::Working { title, stage, fraction } => {
+            setting(ui, title, stage, |ui| {
+                if button(ui, t("Cancel")).clicked() {
+                    actions.push(Action::CancelLibrary);
+                }
+                ui.allocate_ui_with_layout(vec2(180.0, 24.0), Layout::top_down(Align::Max), |ui| {
+                    ui.set_width(180.0);
+                    match fraction {
+                        Some(f) => ui.add(ultima_egui::Progress::new(*f).width(180.0)),
+                        None => ui.add(ultima_egui::Progress::indeterminate().width(180.0)),
+                    };
+                });
+            });
+        }
+        UpdateShown::UpToDate { latest } => {
+            setting(ui, t("Up to date"), &tf("LDraw.org's latest release is update {update}.", &[("update", latest)]), |_| ());
+        }
+        UpdateShown::Available { update, size, date, own_copy } => {
+            let mut description = tf("{size} · released {date} · nothing changes until you choose to use it", &[("size", size), ("date", date)]);
+            if *own_copy {
+                description.push_str(" · ");
+                description.push_str(t("the library in use is left as it is: Litor downloads a copy of its own"));
+            }
+            setting(ui, &tf("LDraw.org has update {update}", &[("update", update)]), &description, |ui| {
+                let label = if *own_copy { t("Download a Litor copy") } else { t("Download") };
+                if ui.add(ultima_egui::Button::new(label).size(ultima_egui::Size::Sm)).clicked() {
+                    actions.push(Action::DownloadLibrary);
+                }
+            });
+        }
+        UpdateShown::Ready { update, summary } => {
+            setting(ui, &tf("Update {update} is ready", &[("update", update)]), summary, |ui| {
+                if button(ui, t("Discard")).clicked() {
+                    actions.push(Action::DiscardLibrary);
+                }
+                let using = ui
+                    .add_enabled(!view.busy, ultima_egui::Button::new(t("Use it")).size(ultima_egui::Size::Sm))
+                    .disabled_tip(t("The part library is still being read"));
+                if using.clicked() {
+                    actions.push(Action::UseLibrary);
+                }
+            });
+        }
+    }
+    if let Some(previous) = &view.previous {
+        setting(ui, t("Previous library"), previous, |ui| {
+            let back = ui
+                .add_enabled(!view.busy && !working, ultima_egui::Button::new(t("Use previous library")).secondary().size(ultima_egui::Size::Sm))
+                .disabled_tip(t("Not while a library is being read or downloaded"));
+            if back.clicked() {
+                actions.push(Action::PreviousLibrary);
+            }
+        });
+    }
+    if let Some(text) = &view.note {
+        note(ui, text);
+    }
+    note(ui, t("Check for update asks library.ldraw.org for its release list. Litor never asks by itself."));
 }
 
 /// Account & LEFA (LF-02, 02b): the account card, how syncing behaves,

@@ -31,6 +31,8 @@ pub mod palette;
 
 /// For tests that need the LDraw library; see [`litor_ldraw::skip`].
 pub use litor_ldraw::skip;
+/// Which LDraw.org release a library is; see [`Catalog::release`].
+pub use litor_ldraw::release;
 
 pub use geometry::Mesh;
 pub use ldraw_source::Source;
@@ -157,6 +159,9 @@ pub struct Catalog {
     colors: Option<litor_ldraw::ColorTable>,
     /// The picker's colours, in `LDConfig.ldr` order.
     palette: Vec<PaletteColor>,
+    /// Which LDraw.org release the library is, as far as it says; see
+    /// [`litor_ldraw::release`].
+    release: Option<litor_ldraw::release::Release>,
 }
 
 /// The BrickLink numbers in a part's `!KEYWORDS`: `Bricklink 3070`, however
@@ -260,6 +265,7 @@ impl Catalog {
             colors: None,
             palette: palette::builtin(),
             availability: None,
+            release: None,
         }
     }
 
@@ -286,8 +292,13 @@ impl Catalog {
         // number is still the part an older model was built with. Aliases are
         // not: they are stubs pointing at the part they mean, and the importer
         // follows them there (`find_redirecting`).
-        let (listed, unlisted): (Vec<_>, Vec<_>) = library
-            .scan_all_parts()
+        let all = library.scan_all_parts();
+        // The newest update a certified part names: what dates a library
+        // that ships no release notes. An extra root's parts are not the
+        // library's, whatever they say.
+        let newest = all.iter().filter(|p| !library.is_unofficial(&p.file)).filter_map(|p| p.update).max();
+        let release = litor_ldraw::release::detect(library.root(), newest);
+        let (listed, unlisted): (Vec<_>, Vec<_>) = all
             .into_iter()
             .filter(|p| !p.description.starts_with('=') && !p.kind.as_deref().is_some_and(|k| k.contains("Alias")))
             .partition(litor_ldraw::ScannedPart::is_listable);
@@ -386,6 +397,7 @@ impl Catalog {
             colors: Some(table),
             palette,
             availability,
+            release,
         }
     }
 
@@ -464,6 +476,7 @@ impl Catalog {
             colors: self.colors.clone(),
             palette: self.palette.clone(),
             availability: self.availability.clone(),
+            release: self.release.clone(),
         };
         Some((catalog, added))
     }
@@ -505,6 +518,17 @@ impl Catalog {
 
     pub fn has_ldraw(&self) -> bool {
         self.library.is_some()
+    }
+
+    /// The folder the LDraw library was read from; `None` for the
+    /// procedural catalog.
+    pub fn ldraw_root(&self) -> Option<&std::path::Path> {
+        self.library.as_ref().map(litor_ldraw::Library::root)
+    }
+
+    /// Which LDraw.org release the library is, when it says.
+    pub fn release(&self) -> Option<&litor_ldraw::release::Release> {
+        self.release.as_ref()
     }
 
     /// How many parts have been loaded so far.
@@ -1529,6 +1553,15 @@ mod tests {
         // `stud` is real, and is a primitive rather than a part. Resolving it
         // as something to place would put a bare stud in the model.
         assert!(c.find_redirecting("stud").is_none());
+    }
+
+    #[test]
+    fn the_library_says_which_release_it_is() {
+        let Some(c) = ldraw_catalog() else { return };
+        let release = c.release().expect("a library says something of its release");
+        let update = release.update.expect("LDraw.org's library names its update");
+        assert!(update >= release::Update { year: 2020, number: 1 }, "{update}");
+        assert!(Catalog::new().release().is_none(), "the stand-ins are no release");
     }
 
     #[test]

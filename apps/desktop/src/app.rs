@@ -53,6 +53,7 @@ pub mod window_frame;
 mod left_dock;
 mod home;
 mod import_flow;
+mod library_flow;
 mod library_swap;
 mod open_flow;
 mod background;
@@ -478,6 +479,9 @@ pub struct LitorApp {
     /// Set while a library chosen in Preferences is read; see
     /// `app/library_swap.rs`.
     library_reload: Option<library_swap::Reload>,
+    /// Checking LDraw.org for a newer library, fetching it and going back
+    /// one; see `app/library_flow.rs`.
+    library_flow: library_flow::LibraryFlow,
     /// A session that did not end cleanly, offered once at startup.
     recovery: Option<Recovered>,
     photo_draft: ui::photo::Draft,
@@ -869,6 +873,7 @@ impl LitorApp {
             status: t("Reading the part library…").into(),
             loading: Some(loading),
             library_reload: None,
+            library_flow: library_flow::LibraryFlow::default(),
             undo_log: undo::UndoLog::default(),
             palette: palette::Palette::default(),
             rig_at: u64::MAX,
@@ -923,8 +928,10 @@ impl LitorApp {
         let Ok(catalog) = rx.try_recv() else { return false };
         self.loading = None;
         // A library changed in Preferences, not the one read at launch.
-        if let Some(reload) = self.library_reload.take() {
-            self.install_reloaded(catalog, reload);
+        if let Some(mut reload) = self.library_reload.take() {
+            let after = reload.after.take();
+            let swap = self.install_reloaded(catalog, reload);
+            self.library_reloaded(swap, after);
             return false;
         }
         self.catalog = Arc::new(catalog);
@@ -4243,6 +4250,7 @@ impl LitorApp {
         if self.take_catalog() {
             self.status = tf("{n} parts.", &[("n", &thousands(self.catalog.len() as u64))]);
         }
+        self.library_flow_frame(ui.ctx());
         // Keep the clock running while the library is still being read, or
         // egui sleeps and the swap never happens.
         if self.loading.is_some() {

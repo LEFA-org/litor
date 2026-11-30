@@ -1976,6 +1976,7 @@ dependencies = [
  "ultima-egui",
  "ureq",
  "wgpu",
+ "zip",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::app::keymap;
 use litor_desktop::settings::Settings;
 use litor_desktop::ui::command_palette::{self, Entry, Kind, Reply};
-use litor_desktop::ui::settings::{self, Action, Cell, Diagnostics, Section, View, Window};
+use litor_desktop::ui::settings::{self, Action, Cell, Diagnostics, LibraryView, Section, UpdateShown, View, Window};
 use litor_desktop::ui::shortcuts::{self, Scope, ShortcutRow};
 
 fn harness<State>(state: State, draw: impl FnMut(&mut egui::Ui, &mut State) + 'static) -> Harness<'static, State> {
@@ -297,6 +297,152 @@ fn files_sets_autosave_and_asks_for_the_rest() {
     harness.get_by_label("Change…").click();
     harness.run();
     assert_eq!(harness.state().actions, vec![Action::ClearCache, Action::ChooseLdraw]);
+}
+
+// -- files: the library's version and its update -------------------------------
+
+/// Files, with the library row showing `release`.
+fn library(release: LibraryView) -> Harness<'static, Prefs> {
+    let mut harness = prefs(Section::Files, mac_rows());
+    harness.state_mut().view.release = release;
+    // A step at a time: a bar that cannot say how far animates, and never
+    // settles.
+    harness.run_steps(3);
+    harness
+}
+
+/// The library as LDraw.org's complete download lays it out, in Studio.
+fn studio() -> LibraryView {
+    LibraryView {
+        version: "LDraw.org update 2026-10 · released 2026-10-26".into(),
+        origin: "Bundled with BrickLink Studio".into(),
+        ..LibraryView::default()
+    }
+}
+
+fn enabled(harness: &Harness<'_, Prefs>, label: &str) -> bool {
+    !harness.get_by_label(label).accesskit_node().is_disabled()
+}
+
+#[test]
+fn files_says_which_release_the_library_is_and_checks_only_when_asked() {
+    let mut harness = library(studio());
+    assert!(has(&harness, "Library version"));
+    assert!(has(&harness, "LDraw.org update 2026-10 · released 2026-10-26 · Bundled with BrickLink Studio"));
+    assert!(has(&harness, "Check for update asks library.ldraw.org for its release list. Litor never asks by itself."));
+    assert!(harness.state().actions.is_empty(), "drawing the page asks nothing");
+    assert!(!has(&harness, "Previous library"), "nothing to go back to yet");
+    harness.get_by_label("Check for update").click();
+    harness.run();
+    assert_eq!(harness.state().actions, vec![Action::CheckLibrary]);
+}
+
+#[test]
+fn a_check_and_a_download_show_how_far_they_are_and_can_be_cancelled() {
+    let checking = LibraryView {
+        update: UpdateShown::Working { title: "Asking LDraw.org for its latest release…".into(), stage: String::new(), fraction: None },
+        ..studio()
+    };
+    let mut harness = library(checking);
+    assert!(has(&harness, "Asking LDraw.org for its latest release…"));
+    assert!(!has(&harness, "Check for update"), "one check at a time");
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().actions, vec![Action::CancelLibrary]);
+
+    let downloading = LibraryView {
+        update: UpdateShown::Working {
+            title: "Downloading update 2026-11".into(),
+            stage: "Downloading · 45.0 MB of 130.7 MB".into(),
+            fraction: Some(0.34),
+        },
+        ..studio()
+    };
+    let harness = library(downloading);
+    assert!(has(&harness, "Downloading update 2026-11"));
+    assert!(has(&harness, "Downloading · 45.0 MB of 130.7 MB"));
+    assert!(harness.query_by_role(Role::ProgressIndicator).is_some(), "a bar shows how far");
+}
+
+#[test]
+fn up_to_date_says_so_and_offers_nothing_to_download() {
+    let harness = library(LibraryView { update: UpdateShown::UpToDate { latest: "2026-10".into() }, ..studio() });
+    assert!(has(&harness, "Up to date"));
+    assert!(has(&harness, "LDraw.org's latest release is update 2026-10."));
+    assert!(!has(&harness, "Download") && !has(&harness, "Download a Litor copy"));
+}
+
+#[test]
+fn an_update_for_a_folder_litor_did_not_download_is_a_copy_of_its_own() {
+    let offer = |own_copy| UpdateShown::Available { update: "2026-11".into(), size: "130.7 MB".into(), date: "2026-11-29".into(), own_copy };
+    let mut harness = library(LibraryView { update: offer(true), ..studio() });
+    assert!(has(&harness, "LDraw.org has update 2026-11"));
+    assert!(has(
+        &harness,
+        "130.7 MB · released 2026-11-29 · nothing changes until you choose to use it · the library in use is left as it is: Litor downloads a copy of its own"
+    ));
+    harness.get_by_label("Download a Litor copy").click();
+    harness.run();
+    assert_eq!(harness.state().actions, vec![Action::DownloadLibrary]);
+
+    // Litor's own copy: the download replaces it, once used.
+    let mut harness = library(LibraryView { origin: "Downloaded by Litor from LDraw.org".into(), update: offer(false), ..studio() });
+    assert!(!has(&harness, "Download a Litor copy"));
+    harness.get_by_label("Download").click();
+    harness.run();
+    assert_eq!(harness.state().actions, vec![Action::DownloadLibrary]);
+}
+
+#[test]
+fn a_downloaded_update_waits_to_be_used_or_discarded() {
+    let ready = |busy| LibraryView {
+        update: UpdateShown::Ready {
+            update: "2026-11".into(),
+            summary: "20,642 parts · of the parts the open model uses, 3 changed, 1 renumbered and 0 not in it".into(),
+        },
+        busy,
+        ..studio()
+    };
+    let mut harness = library(ready(false));
+    assert!(has(&harness, "Update 2026-11 is ready"));
+    assert!(has(&harness, "20,642 parts · of the parts the open model uses, 3 changed, 1 renumbered and 0 not in it"));
+    harness.get_by_label("Use it").click();
+    harness.run();
+    harness.get_by_label("Discard").click();
+    harness.run();
+    assert_eq!(harness.state().actions, vec![Action::UseLibrary, Action::DiscardLibrary]);
+
+    // While a library is being read nothing can be swapped in.
+    let mut harness = library(ready(true));
+    assert!(!enabled(&harness, "Use it"));
+    harness.get_by_label("Use it").click();
+    harness.run();
+    assert!(harness.state().actions.is_empty());
+}
+
+#[test]
+fn the_library_before_is_one_step_back_and_a_failure_says_why() {
+    let view = LibraryView {
+        origin: "Downloaded by Litor from LDraw.org".into(),
+        previous: Some("2026-10 · Bundled with BrickLink Studio".into()),
+        note: Some("The update did not finish: the archive is damaged: invalid Zip archive. The library in use is unchanged.".into()),
+        ..studio()
+    };
+    let mut harness = library(view.clone());
+    assert!(has(&harness, "Previous library"));
+    assert!(has(&harness, "2026-10 · Bundled with BrickLink Studio"));
+    assert!(has(&harness, "The update did not finish: the archive is damaged: invalid Zip archive. The library in use is unchanged."));
+    harness.get_by_label("Use previous library").click();
+    harness.run();
+    assert_eq!(harness.state().actions, vec![Action::PreviousLibrary]);
+
+    // Not while a download runs.
+    let busy = LibraryView {
+        update: UpdateShown::Working { title: "Downloading update 2026-11".into(), stage: String::new(), fraction: None },
+        ..view
+    };
+    let harness = library(busy);
+    assert!(!enabled(&harness, "Use previous library"));
 }
 
 // -- command palette -----------------------------------------------------------

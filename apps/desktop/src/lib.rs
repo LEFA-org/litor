@@ -14,6 +14,7 @@ pub mod camera;
 pub mod diagnostics;
 pub mod i18n;
 pub mod jobs;
+pub mod library_update;
 pub mod logs;
 pub mod icon;
 pub mod palettes;

@@ -275,6 +275,20 @@ impl LitorApp {
         self.settings_window.section = crate::ui::settings::Section::Account;
     }
 
+    /// Preferences, on Files, with LDraw.org having answered a check with
+    /// a release newer than any library here — no network asked.
+    pub fn headless_preferences_library_update(&mut self) {
+        self.settings_window.open = true;
+        self.settings_window.section = crate::ui::settings::Section::Files;
+        self.library_flow_offer(crate::library_update::Offer {
+            update: litor_parts::release::Update { year: 2999, number: 1 },
+            date: "2999-01-30".into(),
+            url: "https://library.ldraw.org/library/updates/complete.zip".into(),
+            size: 137_100_624,
+            md5: "0".repeat(32),
+        });
+    }
+
     /// Link the open document to `project`, synced from `base` and changed
     /// since.
     pub fn headless_lefa_link(&mut self, project: &str, base: u32) {

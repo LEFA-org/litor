@@ -332,6 +332,13 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        file: "prefs-library-update.png",
+        setup: |app| {
+            sample(app);
+            app.headless_preferences_library_update();
+        },
+    },
+    Scenario {
         file: "prefs-account-signed-out.png",
         setup: |app| {
             sample(app);

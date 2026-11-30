@@ -48,7 +48,7 @@ fn the_scan_cache_follows_the_library_rather_than_outliving_it() {
     scratch(
         &library,
         &[
-            ("parts/3001.dat", "0 Brick 2 x 4\n0 !LDRAW_ORG Part\n"),
+            ("parts/3001.dat", "0 Brick 2 x 4\n0 !LDRAW_ORG Part UPDATE 2004-03\n"),
             ("parts/3002.dat", "0 Brick 2 x 3\n0 !LDRAW_ORG Part\n"),
         ],
     );
@@ -59,6 +59,11 @@ fn the_scan_cache_follows_the_library_rather_than_outliving_it() {
     assert_eq!(described(&library), first, "a library that has not moved reads the same");
     let written: Vec<_> = std::fs::read_dir(&cache).unwrap().flatten().collect();
     assert_eq!(written.len(), 1, "one library, one cache file");
+    // The update a header names comes back out of the cache as it went in:
+    // it is what dates a library with no release notes.
+    let updates: Vec<_> =
+        litor_ldraw::Library::open(&library).unwrap().scan_parts().into_iter().map(|p| p.update.map(|u| u.to_string())).collect();
+    assert_eq!(updates, [Some("2004-03".to_owned()), None]);
 
     // Edited in place. The length changes here, but so does the modification
     // time, and the fingerprint would catch this on either.

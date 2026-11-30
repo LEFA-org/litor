@@ -23,7 +23,7 @@
 //! stages and otherwise means the work runs out unseen. Worker panics do not
 //! take the app down: the channel closes and the job reads as [`Poll::Gone`].
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +34,9 @@ use std::time::{Duration, Instant};
 pub struct Ticket {
     cancelled: Arc<AtomicBool>,
     stage: Arc<Mutex<&'static str>>,
+    /// How far through its stage, for a worker that can count: done and
+    /// out of how many. A total of zero is "cannot say".
+    progress: Arc<[AtomicU64; 2]>,
 }
 
 /// Returned by [`Ticket::check`] once the job has been cancelled; `?` it out
@@ -57,6 +60,14 @@ impl Ticket {
         if let Ok(mut stage) = self.stage.lock() {
             *stage = what;
         }
+        self.progress(0, 0);
+    }
+
+    /// Say how far through the stage the worker is: `done` of `total` — of
+    /// bytes, of files. A new [`Ticket::stage`] starts it over.
+    pub fn progress(&self, done: u64, total: u64) {
+        self.progress[1].store(total, Ordering::Relaxed);
+        self.progress[0].store(done, Ordering::Relaxed);
     }
 }
 
@@ -83,7 +94,11 @@ pub fn spawn<T: Send + 'static>(
     work: impl FnOnce(&Ticket) -> Option<T> + Send + 'static,
 ) -> Job<T> {
     let (tx, rx) = mpsc::channel();
-    let ticket = Ticket { cancelled: Arc::new(AtomicBool::new(false)), stage: Arc::new(Mutex::new("")) };
+    let ticket = Ticket {
+        cancelled: Arc::new(AtomicBool::new(false)),
+        stage: Arc::new(Mutex::new("")),
+        progress: Arc::new([AtomicU64::new(0), AtomicU64::new(0)]),
+    };
     let theirs = ticket.clone();
     let spawned = std::thread::Builder::new().name(format!("litor-{name}")).spawn(move || {
         // `work` is consumed by the call, so what it captured is dropped by
@@ -139,6 +154,13 @@ impl<T> Job<T> {
 
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
+    }
+
+    /// How far through its stage the worker last said it was: done, of
+    /// how many. `None` when it has not said.
+    pub fn progress(&self) -> Option<(u64, u64)> {
+        let total = self.ticket.progress[1].load(Ordering::Relaxed);
+        (total > 0).then(|| (self.ticket.progress[0].load(Ordering::Relaxed).min(total), total))
     }
 }
 
@@ -245,6 +267,25 @@ mod tests {
         assert_eq!(settle(&mut job), Poll::Done(42));
         assert_eq!(job.stage(), "Reading the file");
         assert!(!job.is_running());
+    }
+
+    #[test]
+    fn progress_is_said_within_a_stage_and_starts_over_with_the_next() {
+        let gate = Arc::new(Barrier::new(2));
+        let in_worker = gate.clone();
+        let mut job = spawn("test", move |ticket| {
+            ticket.stage("Downloading");
+            ticket.progress(30, 120);
+            in_worker.wait();
+            in_worker.wait();
+            ticket.stage("Unpacking");
+            Some(())
+        });
+        gate.wait();
+        assert_eq!(job.progress(), Some((30, 120)));
+        gate.wait();
+        assert_eq!(settle(&mut job), Poll::Done(()));
+        assert_eq!(job.progress(), None, "a new stage has said nothing yet");
     }
 
     #[test]

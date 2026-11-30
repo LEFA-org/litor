@@ -18,6 +18,9 @@
 //! While the new one is read the old one stays in use; placing is refused
 //! with the same "still reading" the launch shows, since the part placed
 //! might not survive the swap as itself.
+//!
+//! An update from LDraw.org comes in the same way (`library_flow.rs`): the
+//! same rules, with a library that has already been read.
 
 use std::collections::BTreeMap;
 
@@ -29,8 +32,23 @@ use crate::i18n::{plural, t, tf};
 
 /// What to go back to if the new library is not one.
 pub(super) struct Reload {
-    ldraw_path: String,
-    parts_path: String,
+    pub(super) ldraw_path: String,
+    pub(super) parts_path: String,
+    /// What Use previous library offers once this one is in: the library
+    /// it is going back from. Set only by going back.
+    pub(super) after: Option<crate::library_update::Previous>,
+}
+
+/// What became of a library handed to [`LitorApp::install_reloaded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Swap {
+    /// It is the library now.
+    Swapped,
+    /// It is not one: the old library and the old setting stay.
+    Refused,
+    /// It lacks parts the open model uses: the setting names it, and it is
+    /// read from the next launch, where those parts show as missing.
+    NextLaunch,
 }
 
 impl LitorApp {
@@ -38,6 +56,11 @@ impl LitorApp {
     /// by `take_catalog` when it arrives. `previous` is the setting before
     /// the change: the library path and the extra parts folder.
     pub(super) fn reload_library(&mut self, previous: (String, String)) {
+        self.reload_library_then(previous, None);
+    }
+
+    /// The same, with what Use previous library offers once it is in.
+    pub(super) fn reload_library_then(&mut self, previous: (String, String), after: Option<crate::library_update::Previous>) {
         let ldraw = self.settings.files.ldraw_override();
         let extra = self.settings.files.extra_parts();
         let (send, loading) = std::sync::mpsc::channel();
@@ -45,18 +68,18 @@ impl LitorApp {
             let _ = send.send(crate::settings::Files::open_catalog(ldraw, &extra));
         });
         self.loading = Some(loading);
-        self.library_reload = Some(Reload { ldraw_path: previous.0, parts_path: previous.1 });
+        self.library_reload = Some(Reload { ldraw_path: previous.0, parts_path: previous.1, after });
         self.status = t("Reading the part library…").into();
     }
 
     /// The library a change in Preferences asked for has been read. Swap it
     /// in if it can be, and say what happened either way.
-    pub(super) fn install_reloaded(&mut self, catalog: Catalog, reload: Reload) {
+    pub(super) fn install_reloaded(&mut self, catalog: Catalog, reload: Reload) -> Swap {
         if !catalog.has_ldraw() && self.catalog.has_ldraw() {
             self.settings.files.ldraw_path = reload.ldraw_path;
             self.settings.files.parts_path = reload.parts_path;
             self.status = t("That folder could not be read as an LDraw library, so Litor keeps the one it had.").into();
-            return;
+            return Swap::Refused;
         }
 
         // The parts the open model brought with it come along: the new
@@ -88,7 +111,7 @@ impl LitorApp {
                 "The new library lacks {parts} this model uses, {first} among them. Litor reads it from the next launch.",
                 &[("parts", &plural(n, "{n} part", "{n} parts")), ("first", first)],
             );
-            return;
+            return Swap::NextLaunch;
         }
 
         let had_parts = !model.is_empty();
@@ -119,17 +142,18 @@ impl LitorApp {
         } else {
             tf("Library changed · {n} parts.", &[("n", &n)])
         };
+        Swap::Swapped
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// The app over a device with no surface, with the real part library
     /// read in and the sample open — or `None` where there is no GPU, no
     /// library or no sample.
-    fn app() -> Option<LitorApp> {
+    pub(in crate::app) fn app() -> Option<LitorApp> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
@@ -180,7 +204,7 @@ mod tests {
     }
 
     fn reload() -> Reload {
-        Reload { ldraw_path: "/before".into(), parts_path: String::new() }
+        Reload { ldraw_path: "/before".into(), parts_path: String::new(), after: None }
     }
 
     #[test]
@@ -195,7 +219,7 @@ mod tests {
         let first = catalog.find("0000aaa").expect("the extra part is read");
         assert_ne!(Some(first), app.catalog.find("0000aaa"));
         app.mark_saved();
-        app.install_reloaded(catalog, reload());
+        assert_eq!(app.install_reloaded(catalog, reload()), Swap::Swapped);
         assert!(app.catalog.find("0000aaa").is_some(), "{}", app.status);
         assert_eq!(designations(&app), before, "every part is the part it was");
         assert!(!app.is_dirty(), "the same parts under new numbers is nothing to save");
@@ -208,7 +232,7 @@ mod tests {
         let Some(mut app) = app() else { return };
         let parts = app.catalog.len();
         app.settings.files.ldraw_path = "/somewhere/wrong".into();
-        app.install_reloaded(Catalog::new(), reload());
+        assert_eq!(app.install_reloaded(Catalog::new(), reload()), Swap::Refused);
         assert_eq!(app.catalog.len(), parts);
         assert!(app.catalog.has_ldraw());
         assert_eq!(app.settings.files.ldraw_path, "/before", "the setting goes back too");
@@ -222,7 +246,7 @@ mod tests {
         let tiny = folder("tiny", &[("parts/3005.dat", "0 Brick 1 x 1\n4 16 -10 0 -10 10 0 -10 10 0 10 -10 0 10\n")]);
         let catalog = Catalog::with_ldraw_and(&tiny, &[]);
         assert!(catalog.has_ldraw());
-        app.install_reloaded(catalog, reload());
+        assert_eq!(app.install_reloaded(catalog, reload()), Swap::NextLaunch);
         assert_eq!(designations(&app), before);
         assert!(app.catalog.len() > 1_000, "the old library stays");
         assert!(app.status.contains("next launch"), "{}", app.status);

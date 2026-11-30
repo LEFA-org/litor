@@ -35,6 +35,10 @@ rfd = "0.16"
 # Only for the WebP encoder. `image` is already in the tree via eframe, so the
 # one crate this actually adds is `image-webp`.
 image = { version = "0.25", default-features = false, features = ["webp", "png", "jpeg", "hdr"] }
+# Fetching the LDraw library from LDraw.org (`library_update.rs`), on a
+# worker, when asked. Already in the tree through `litor_lefa`, with these
+# features; `tests/lefa_e2e.rs` uses it as well.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 # `eframe`: the small-window tests host the whole app, as eframe would.
@@ -42,10 +46,9 @@ egui_kittest = { version = "0.37.0", features = ["eframe"] }
 # Blocks on the adapter and device in `examples/screens.rs`, as the
 # `litor_render` examples do.
 pollster = "0.4"
-# `tests/lefa_e2e.rs` writes a comment through LEFA's web action, which the
-# Litor API has no route for. Already in the tree through `litor_lefa`, with
-# these features.
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+# The library-update tests write a release archive. Already in the tree
+# through `litor_io`, with these features.
+zip = { version = "6", default-features = false, features = ["deflate"] }
 
 # The traffic lights, moved to the middle of the 56 px top bar (`macos.rs`),
 # and the menu bar at the top of the screen (`macos/menu.rs`). All four are

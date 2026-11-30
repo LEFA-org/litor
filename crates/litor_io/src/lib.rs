@@ -18,7 +18,9 @@
 
 pub mod base64;
 pub mod ldr;
+pub mod library;
 mod local;
+pub mod md5;
 pub mod write;
 
 pub use ldr::{Imported, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr, parse_ldr};

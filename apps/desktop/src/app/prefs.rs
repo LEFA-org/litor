@@ -98,6 +98,12 @@ impl LitorApp {
             Action::LefaConnect => self.lefa.request(crate::app::lefa::LefaAction::Connect),
             Action::LefaDisconnect => self.lefa.request(crate::app::lefa::LefaAction::Disconnect),
             Action::LefaRetry => self.lefa.request(crate::app::lefa::LefaAction::Retry),
+            Action::CheckLibrary => self.library_check(),
+            Action::DownloadLibrary => self.library_download(),
+            Action::CancelLibrary => self.library_cancel(),
+            Action::UseLibrary => self.library_use(),
+            Action::DiscardLibrary => self.library_discard(),
+            Action::PreviousLibrary => self.library_previous(),
             Action::LefaAbout => self.lefa_open_web("/about"),
             Action::LefaProfile => {
                 let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
@@ -154,6 +160,7 @@ impl LitorApp {
                 .or_else(litor_parts::default_ldraw_path)
                 .map(|p| tilde(&p)),
             library,
+            release: if self.settings_window.section == Section::Files { self.library_view() } else { Default::default() },
             tables,
             cache,
             account: self.preferences_account(),

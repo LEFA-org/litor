@@ -354,3 +354,13 @@
 "The words printed on the pages: headings and notes Litor writes" = "페이지에 인쇄되는 말이에요: Litor가 쓰는 제목과 안내"
 "Could not show the file — {e}" = "파일을 보여 주지 못했어요 — {e}"
 "Could not open the file — {e}" = "파일을 열지 못했어요 — {e}"
+
+# --- sub-builds and the layout check (LITOR-08-05, 08-06) ---------------------------
+"Sub-build" = "부분 조립"
+"Sub-build ×{n}" = "부분 조립 ×{n}"
+"{n} layout finding on the pages" = "페이지 레이아웃 확인 사항 {n}개"
+"{n} layout findings on the pages" = "페이지 레이아웃 확인 사항 {n}개"
+"Go to page" = "페이지로 이동"
+"Go to page · {title}" = "페이지로 이동 · {title}"
+"They do not stop the export." = "내보내기를 막지는 않아요."
+"The document that made this PDF is gone. Make one in INSTRUCTIONS, then export it." = "이 PDF를 만든 문서가 없어요. 설명서에서 문서를 만든 다음 내보내세요."

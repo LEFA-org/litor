@@ -1137,6 +1137,9 @@ pub struct ManualView {
     pub footer: String,
     /// Over LEFA's limit: why it cannot go.
     pub too_big: Option<String>,
+    /// The PDF is not of the model the project is at: how. Said before the
+    /// upload, with Export again beside Upload.
+    pub mismatch: Option<String>,
     pub busy: bool,
     pub progress: Option<f32>,
     pub error: Option<String>,
@@ -1149,6 +1152,8 @@ pub enum ManualAction {
     Upload,
     Cancel,
     View,
+    /// Make the PDF again from the model as it is, in INSTRUCTIONS.
+    ExportAgain,
 }
 
 /// Add to LEFA, from the instructions export.
@@ -1195,6 +1200,40 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
                 );
                 if let Some(why) = &view.too_big {
                     error_line(ui, why);
+                }
+                if let Some(how) = view.mismatch.as_deref().filter(|_| view.done.is_none()) {
+                    egui::Frame::NONE
+                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .corner_radius(theme::radius::CARD)
+                        .inner_margin(egui::Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::Sides::new().shrink_left().show(
+                                ui,
+                                |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = theme::space::LG;
+                                        glyph(ui, lucide::TRIANGLE_ALERT, theme::metric::ICON_SM, theme::WARN);
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                                            ui.add(egui::Label::new(body(how)).wrap());
+                                            ui.add(egui::Label::new(muted(t("Upload it as it is, or export it again from the model now."))).wrap());
+                                        });
+                                    });
+                                },
+                                |ui| {
+                                    let again = ui
+                                        .add_enabled(
+                                            !view.busy,
+                                            ultima_egui::Button::new(t("Export again")).secondary().size(ultima_egui::Size::Sm),
+                                        )
+                                        .disabled_tip(t("Uploading…"));
+                                    if again.clicked() {
+                                        action.set(Some(ManualAction::ExportAgain));
+                                    }
+                                },
+                            );
+                        });
                 }
                 status_lines(ui, view.progress, view.error.as_deref(), view.done.as_deref());
             });

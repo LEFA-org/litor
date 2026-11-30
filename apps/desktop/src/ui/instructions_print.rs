@@ -622,6 +622,10 @@ pub struct ExportView<'a> {
     /// ("The model is now rev 18 · 3 parts changed"). It does not stop the
     /// export; it says so before the PDF goes out.
     pub stale: Option<&'a str>,
+    /// What the layout check found on the pages — blocks over blocks, text
+    /// out of its box or too small to print — as a title and a detail each.
+    /// It does not stop the export either; each has its Go to page.
+    pub layout: &'a [(String, String)],
     /// "Voltron - Full build.pdf".
     pub file: &'a str,
     /// "64 pages · about 48 MB".
@@ -637,9 +641,14 @@ pub enum ExportAction {
     OpenInSteps,
     /// The document is out of date: open Review changes.
     Review,
+    /// Show the page a layout finding is on, by its index.
+    GoToPage(usize),
     /// Choose where it goes.
     ChoosePath,
 }
+
+/// How many layout findings the export dialog lists; the rest are in Checks.
+pub const LAYOUT_SHOWN: usize = 4;
 
 /// "Export instructions": format, pages, quality, credit line and where to,
 /// what blocks it, and Export. Exporting writes to this Mac only.
@@ -773,6 +782,47 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                                     }
                                 },
                             );
+                        });
+                }
+                if !view.layout.is_empty() {
+                    egui::Frame::NONE
+                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .corner_radius(theme::radius::CARD)
+                        .inner_margin(egui::Margin::same(theme::space::LG as i8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_top(|ui| {
+                                ui.spacing_mut().item_spacing.x = theme::space::MD;
+                                icon(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                                    let n = view.layout.len();
+                                    ui.label(body(plural(n, "{n} layout finding on the pages", "{n} layout findings on the pages")));
+                                    for (i, (title, detail)) in view.layout.iter().enumerate().take(LAYOUT_SHOWN) {
+                                        egui::Sides::new().shrink_left().show(
+                                            ui,
+                                            |ui| {
+                                                ui.vertical(|ui| {
+                                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                                    ui.add(egui::Label::new(body(title)).wrap());
+                                                    ui.add(egui::Label::new(muted(detail)).wrap());
+                                                });
+                                            },
+                                            |ui| {
+                                                let go = ui.add(ultima_egui::Button::new(t("Go to page")).ghost().size(sm()));
+                                                crate::ui::name(&go, &tf("Go to page · {title}", &[("title", title)]));
+                                                if go.clicked() {
+                                                    action.set(Some(ExportAction::GoToPage(i)));
+                                                }
+                                            },
+                                        );
+                                    }
+                                    if n > LAYOUT_SHOWN {
+                                        ui.label(muted(tf("and {n} more · see Checks", &[("n", &(n - LAYOUT_SHOWN))])));
+                                    }
+                                    ui.add(egui::Label::new(muted(t("They do not stop the export."))).wrap());
+                                });
+                            });
                         });
                 }
                 egui::Frame::NONE

@@ -497,4 +497,41 @@ fn the_manual_dialog_says_it_replaces_the_projects_one_pdf() {
     harness.get_by_label("Upload PDF").click();
     harness.run();
     assert_eq!(harness.state().picked, Some(ManualAction::Upload));
+    assert!(!has(&harness, "Export again"), "a PDF of the project's revision has nothing to warn of");
+}
+
+#[test]
+fn a_manual_of_another_revision_is_said_with_export_again_and_can_still_go() {
+    let view = ManualView {
+        under: "Voltron · exported instructions".into(),
+        file: "Voltron - Full build.pdf".into(),
+        pages: "382 pages".into(),
+        projects: vec![("p1".into(), "Voltron".into())],
+        project: "p1".into(),
+        footer: "PDF · about 40 MB".into(),
+        mismatch: Some("This PDF was made from v6. The project on LEFA is at v7 now.".into()),
+        ..ManualView::default()
+    };
+    let mut harness = Harness::<Manual>::builder()
+        .with_size(egui::vec2(1000.0, 900.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut Manual| {
+                let ctx = &ui.ctx().clone();
+                if let Some(a) = view::manual_dialog(ctx, &s.view) {
+                    s.picked = Some(a);
+                }
+            },
+            Manual { view, picked: None },
+        );
+    harness.run();
+    assert!(has(&harness, "This PDF was made from v6. The project on LEFA is at v7 now."));
+    assert!(has(&harness, "Upload it as it is, or export it again from the model now."));
+    harness.get_by_label("Export again").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(ManualAction::ExportAgain));
+    // A warning, not a refusal.
+    harness.get_by_label("Upload PDF").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(ManualAction::Upload));
 }

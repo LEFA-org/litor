@@ -158,7 +158,11 @@ impl InstructionDocument {
             });
         }
         for (i, page) in self.pages.iter().enumerate() {
-            if let Some(block) = page.blocks.iter().find(|b| b.kind.step().is_some_and(|s| !known.contains(&s))) {
+            let gone = |b: &&super::PageBlock| match &b.kind {
+                BlockKind::SubBuild { steps, .. } => steps.iter().any(|s| !known.contains(s)),
+                kind => kind.step().is_some_and(|s| !known.contains(&s)),
+            };
+            if let Some(block) = page.blocks.iter().find(gone) {
                 out.push(Finding {
                     severity: Severity::Blocking,
                     title: format!("Page {} shows a step the model no longer has", i + 1),
@@ -258,7 +262,7 @@ impl InstructionDocument {
         }
         // A step is named by the number Steps shows, since that is where
         // the link goes; when the pages print another, the detail says so.
-        let printed = super::printed_numbers(model);
+        let printed = self.numbers(model).main;
         for (i, step) in model.steps().iter().enumerate() {
             let n = counts.get(&step.id).copied().unwrap_or(0);
             if n > BIG_STEP {
@@ -274,6 +278,7 @@ impl InstructionDocument {
                 });
             }
         }
+        out.extend(self.layout_lint(model, &super::lint::Approx));
         out.sort_by_key(|f| f.severity);
         out
     }

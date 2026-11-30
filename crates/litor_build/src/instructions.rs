@@ -19,14 +19,18 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use litor_model::{Model, PartId, StepId, SubmodelId};
+use litor_model::{Model, PartId, PartInstance, StepId, SubmodelId};
 use serde::{Deserialize, Serialize};
 
 pub mod checks;
+pub mod layout;
+pub mod lint;
 pub mod objects;
+pub mod subbuild;
 
 pub use checks::{Finding, Severity, Target};
 pub use objects::{Grip, Guide, Snapped};
+pub use subbuild::{Assembly, Numbers, StepTiles, SubBuild};
 
 // ---------------------------------------------------------------------------
 // ids
@@ -258,6 +262,10 @@ pub enum BlockKind {
     PartsList {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<StepId>,
+        /// The first line it shows: a list longer than one page goes on
+        /// in the next page's block from where this one stops.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        from: u32,
     },
     /// A picture of the model: as it stands after a step, or with `None`
     /// finished.
@@ -271,6 +279,24 @@ pub enum BlockKind {
     Callout { text: String },
     /// A plain box, to frame or group things on the page.
     Shape,
+    /// An assembly built once and placed several times: its steps in a
+    /// frame, one copy's parts and pictures, "×N" in the corner. See
+    /// [`subbuild`].
+    SubBuild {
+        /// The steps in this frame. A sub-build too long for one block
+        /// goes on in the next, its numbers running on.
+        steps: Vec<StepId>,
+        /// Every copy placed, by submodel number; the first is pictured.
+        copies: Vec<u32>,
+        /// The step that attaches the copies.
+        placed: StepId,
+        /// The number the first of `steps` is printed with.
+        first: u32,
+    },
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 impl BlockKind {
@@ -278,8 +304,8 @@ impl BlockKind {
     pub fn step(&self) -> Option<StepId> {
         match self {
             Self::Step { step } => Some(*step),
-            Self::PartsList { step } | Self::Image { step } => *step,
-            Self::Text { .. } | Self::Arrow { .. } | Self::Callout { .. } | Self::Shape => None,
+            Self::PartsList { step, .. } | Self::Image { step } => *step,
+            Self::Text { .. } | Self::Arrow { .. } | Self::Callout { .. } | Self::Shape | Self::SubBuild { .. } => None,
         }
     }
 
@@ -292,6 +318,7 @@ impl BlockKind {
             Self::Arrow { .. } => "Arrow",
             Self::Callout { .. } => "Callout",
             Self::Shape => "Box",
+            Self::SubBuild { .. } => "Sub-build",
         }
     }
 
@@ -509,8 +536,21 @@ pub struct InstructionPage {
 }
 
 impl InstructionPage {
-    /// The steps this page shows, in the order its blocks are.
+    /// The steps this page shows, in the order its blocks are: a step
+    /// block's, and every step in a sub-build's frame.
     pub fn steps(&self) -> impl Iterator<Item = StepId> + '_ {
+        self.blocks
+            .iter()
+            .flat_map(|b| match &b.kind {
+                BlockKind::Step { step } => std::slice::from_ref(step),
+                BlockKind::SubBuild { steps, .. } => steps.as_slice(),
+                _ => &[],
+            })
+            .copied()
+    }
+
+    /// The steps this page shows as step blocks of their own.
+    pub fn main_steps(&self) -> impl Iterator<Item = StepId> + '_ {
         self.blocks.iter().filter_map(|b| match b.kind {
             BlockKind::Step { step } => Some(step),
             _ => None,
@@ -707,6 +747,11 @@ pub struct InstructionDocument {
     /// How text, arrows and boxes look unless a block says otherwise.
     #[serde(default)]
     pub styles: DocStyles,
+    /// An assembly built once and placed several times is framed once with
+    /// "×N" ([`subbuild`]). Documents saved before there were sub-builds
+    /// read as without, and keep their pages until they are laid out again.
+    #[serde(default)]
+    pub sub_builds: bool,
 }
 
 impl InstructionDocument {
@@ -727,6 +772,7 @@ impl InstructionDocument {
             highlight_new: true,
             exported: None,
             styles: DocStyles::default(),
+            sub_builds: true,
         };
         doc.sections = doc.derive_sections(model);
         let id = doc.page_id();
@@ -948,8 +994,14 @@ impl InstructionDocument {
         let present: HashSet<StepId> = model.steps().iter().map(|s| s.id).collect();
         let adding = steps_adding(model);
         for page in &mut self.pages {
-            page.blocks.retain(|b| match b.kind {
-                BlockKind::Step { step } => adding.contains(&step),
+            for block in &mut page.blocks {
+                if let BlockKind::SubBuild { steps, .. } = &mut block.kind {
+                    steps.retain(|s| adding.contains(s));
+                }
+            }
+            page.blocks.retain(|b| match &b.kind {
+                BlockKind::Step { step } => adding.contains(step),
+                BlockKind::SubBuild { steps, .. } => !steps.is_empty(),
                 _ => b.kind.step().is_none_or(|s| present.contains(&s)),
             });
         }
@@ -1009,17 +1061,29 @@ impl InstructionDocument {
     /// A step page holding these steps, styled as `styles` says where it
     /// has a style for a step.
     fn step_page(&mut self, steps: &[StepId], styles: Option<&HashMap<StepId, BlockStyle>>) -> InstructionPage {
+        let cells: Vec<Cell> = steps.iter().map(|s| Cell::Step(*s)).collect();
+        self.cell_page(&cells, styles)
+    }
+
+    /// A step page holding these cells: step blocks and sub-build frames.
+    fn cell_page(&mut self, cells: &[Cell], styles: Option<&HashMap<StepId, BlockStyle>>) -> InstructionPage {
         let per_page = self.template.per_page();
-        let cells = Self::cells(&self.preset, per_page);
+        let rects = Self::cells(&self.preset, per_page);
         let id = self.page_id();
-        let blocks = steps
+        let blocks = cells
             .iter()
-            .zip(cells)
-            .map(|(step, rect)| PageBlock {
-                id: self.block_id(),
-                kind: BlockKind::Step { step: *step },
-                rect,
-                style: styles.and_then(|s| s.get(step).copied()).unwrap_or_default(),
+            .zip(rects)
+            .map(|(cell, rect)| {
+                let (kind, style) = match cell {
+                    Cell::Step(step) => {
+                        (BlockKind::Step { step: *step }, styles.and_then(|s| s.get(step).copied()).unwrap_or_default())
+                    }
+                    Cell::Sub { steps, copies, placed, first } => (
+                        BlockKind::SubBuild { steps: steps.clone(), copies: copies.clone(), placed: *placed, first: *first },
+                        BlockStyle::default(),
+                    ),
+                };
+                PageBlock { id: self.block_id(), kind, rect, style }
             })
             .collect();
         InstructionPage { id, layout: PageLayout::Steps { per_page: per_page as u8 }, blocks }
@@ -1047,43 +1111,84 @@ impl InstructionDocument {
         InstructionPage { id, layout: PageLayout::Cover, blocks }
     }
 
-    /// Every part the build uses, under a heading.
-    fn parts_page(&mut self) -> InstructionPage {
+    /// Every part the build uses, under a heading: as many pages as its
+    /// lines need, each going on from where the one before stopped.
+    fn parts_pages(&mut self, model: &Model) -> Vec<InstructionPage> {
         let c = self.preset.content();
         let heading = 12.0;
-        let id = self.page_id();
-        let blocks = vec![
-            PageBlock {
-                id: self.block_id(),
-                kind: BlockKind::Text { text: "Parts".into() },
-                rect: RectMm::new(c.x, c.y, c.w, heading),
-                style: BlockStyle { text_pt: 18.0, ..BlockStyle::default() },
-            },
-            PageBlock {
-                id: self.block_id(),
-                kind: BlockKind::PartsList { step: None },
-                rect: RectMm::new(c.x, c.y + heading + GAP_MM / 2.0, c.w, c.h - heading - GAP_MM / 2.0),
-                style: BlockStyle::default(),
-            },
-        ];
-        InstructionPage { id, layout: PageLayout::PartsList, blocks }
+        let list = RectMm::new(c.x, c.y + heading + GAP_MM / 2.0, c.w, c.h - heading - GAP_MM / 2.0);
+        let per = layout::parts_capacity(list).max(1);
+        let lines = parts_list(model, None).len();
+        (0..lines.div_ceil(per).max(1))
+            .map(|n| {
+                let id = self.page_id();
+                let blocks = vec![
+                    PageBlock {
+                        id: self.block_id(),
+                        kind: BlockKind::Text { text: "Parts".into() },
+                        rect: RectMm::new(c.x, c.y, c.w, heading),
+                        style: BlockStyle { text_pt: 18.0, ..BlockStyle::default() },
+                    },
+                    PageBlock {
+                        id: self.block_id(),
+                        kind: BlockKind::PartsList { step: None, from: (n * per) as u32 },
+                        rect: list,
+                        style: BlockStyle::default(),
+                    },
+                ];
+                InstructionPage { id, layout: PageLayout::PartsList, blocks }
+            })
+            .collect()
     }
 
     /// Cut the steps into step pages: `per_page` to a sheet, a new sheet at
     /// each section. Steps that add no parts are left out; see
     /// [`empty_steps`].
+    ///
+    /// With sub-builds on, the steps of an assembly built once and placed
+    /// several times go in frames, as many to a frame as its cell holds,
+    /// where its first step falls; the step placing it follows them as a
+    /// step block of its own.
     fn lay_out_steps(&mut self, model: &Model, styles: Option<&HashMap<StepId, BlockStyle>>) -> Vec<InstructionPage> {
         let adding = steps_adding(model);
+        let subs = if self.sub_builds { subbuild::sub_builds(model) } else { Vec::new() };
+        let framed: HashMap<StepId, usize> =
+            subs.iter().enumerate().flat_map(|(i, s)| s.steps.iter().map(move |step| (*step, i))).collect();
+        let per_page = self.template.per_page();
+        let capacity = Self::cells(&self.preset, per_page).first().map_or(1, |c| layout::sub_build_capacity(*c));
+        let mut emitted = vec![false; subs.len()];
         let runs: Vec<Vec<StepId>> = self
             .outline(model)
             .into_iter()
             .map(|(_, steps)| steps.into_iter().filter(|s| adding.contains(s)).collect())
             .collect();
-        let per_page = self.template.per_page();
         let mut pages = Vec::new();
         for run in runs {
-            for chunk in run.chunks(per_page) {
-                pages.push(self.step_page(chunk, styles));
+            let mut cells = Vec::new();
+            for step in run {
+                let Some(&i) = framed.get(&step) else {
+                    cells.push(Cell::Step(step));
+                    continue;
+                };
+                let sub = &subs[i];
+                if !emitted[i] {
+                    emitted[i] = true;
+                    let copies: Vec<u32> = sub.copies.iter().map(|c| c.0).collect();
+                    for (n, chunk) in sub.steps.chunks(capacity).enumerate() {
+                        cells.push(Cell::Sub {
+                            steps: chunk.to_vec(),
+                            copies: copies.clone(),
+                            placed: sub.placed,
+                            first: (n * capacity + 1) as u32,
+                        });
+                    }
+                }
+                if step == sub.placed {
+                    cells.push(Cell::Step(step));
+                }
+            }
+            for chunk in cells.chunks(per_page) {
+                pages.push(self.cell_page(chunk, styles));
             }
         }
         pages
@@ -1134,6 +1239,12 @@ impl InstructionDocument {
             self.relayout(model, self.template);
         }
     }
+}
+
+/// What one cell of a step page holds while the pages are being cut.
+enum Cell {
+    Step(StepId),
+    Sub { steps: Vec<StepId>, copies: Vec<u32>, placed: StepId, first: u32 },
 }
 
 /// The submodel directly under the model that holds this one.
@@ -1207,9 +1318,9 @@ pub fn create_from_steps_on(model: &Model, template: Template, preset: PagePrese
     doc.template = template;
     doc.pages.clear();
     let cover = doc.cover_page();
-    let parts = doc.parts_page();
+    let parts = doc.parts_pages(model);
     doc.pages.push(cover);
-    doc.pages.push(parts);
+    doc.pages.extend(parts);
     let steps = doc.lay_out_steps(model, None);
     doc.pages.extend(steps);
     doc
@@ -1226,13 +1337,23 @@ pub struct PartsLine {
 /// What a step adds, or with `None` the whole build: one line per part and
 /// colour, most first.
 pub fn parts_list(model: &Model, step: Option<StepId>) -> Vec<PartsLine> {
-    let picked = model.iter().filter(|i| step.is_none_or(|s| i.step == s)).map(|i| (i.part.0, i.color));
-    let mut lines: Vec<PartsLine> = crate::bom::count(picked)
+    lines_of(model.iter().filter(|i| step.is_none_or(|s| i.step == s)))
+}
+
+/// These parts as a parts list: one line per part and colour, most first.
+pub fn lines_of<'a>(parts: impl Iterator<Item = &'a PartInstance>) -> Vec<PartsLine> {
+    let mut lines: Vec<PartsLine> = crate::bom::count(parts.map(|i| (i.part.0, i.color)))
         .into_iter()
         .map(|((part, color), count)| PartsLine { part: PartId(part), color, count: count as usize })
         .collect();
     lines.sort_by(|a, b| b.count.cmp(&a.count).then(a.part.0.cmp(&b.part.0)).then(a.color.cmp(&b.color)));
     lines
+}
+
+/// The lines a parts list block shows: from its first, as many as its
+/// rectangle has room for.
+pub fn parts_list_shown(model: &Model, step: Option<StepId>, from: u32, rect: RectMm) -> Vec<PartsLine> {
+    parts_list(model, step).into_iter().skip(from as usize).take(layout::parts_capacity(rect)).collect()
 }
 
 /// A step's parts split in two for "Split": the lower half (built first)

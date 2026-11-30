@@ -592,3 +592,12 @@
 "needs a look" = "확인이 필요해요"
 "and {n} more" = "외 {n}개"
 "This model is not on LEFA. The list goes to your account, on no project." = "이 모델은 LEFA에 없어요. 목록은 프로젝트 없이 내 계정에 만들어져요."
+
+# --- the manual against the project's revision (app/lefa/feedback/exports.rs, ---
+# ui/lefa_feedback.rs, LITOR-08-11)
+"This PDF shows the model as it was at rev {n}, before the changes since." = "이 PDF는 리비전 {n} 때의 모델을 보여 줘요. 그 뒤의 변경은 들어 있지 않아요."
+"The model has changed on this Mac since this PDF was made." = "이 PDF를 만든 뒤 이 Mac에서 모델이 바뀌었어요."
+"This PDF was made from v{n}. The project on LEFA is at v{m} now." = "이 PDF는 v{n}으로 만들었어요. LEFA의 프로젝트는 이제 v{m}이에요."
+"This PDF was made from changes LEFA does not have. The project on LEFA is at v{m}." = "이 PDF는 LEFA에 없는 변경 사항으로 만들었어요. LEFA의 프로젝트는 v{m}이에요."
+"Upload it as it is, or export it again from the model now." = "이대로 올리거나, 지금 모델로 다시 내보내세요."
+"Export again" = "다시 내보내기"

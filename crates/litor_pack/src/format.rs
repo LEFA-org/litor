@@ -437,6 +437,55 @@ pub struct AnalysisFile {
     /// Parts the catalog had no weight for; the totals leave them out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unweighed: Vec<String>,
+    /// How much of each instance can be seen from outside the model, in the
+    /// rest pose. Absent in packages written before it was measured, and
+    /// when no instance has geometry to measure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<Visibility>,
+}
+
+/// Which parts can be seen from outside the finished model — so a part
+/// nobody can see may be bought in any colour.
+///
+/// A **sampling estimate**, like the rest of this file. Rays are cast at the
+/// model's actual triangles (the geometry `model.glb` draws, as placed) from
+/// `directions` directions spread evenly over the sphere, as a grid of
+/// parallel rays `ray_spacing_mm` apart covering the whole model. The first
+/// opaque surface a ray meets marks its instance as seen from that
+/// direction; a transparent instance (a colour with alpha below 1) is marked
+/// seen and the ray carries on through it, so what is behind a window counts
+/// as seen. A face narrower than the spacing, or a gap narrower than it, can
+/// be missed, so `0` means hidden from every sampled direction rather than
+/// proven hidden. Rest pose only: a part that comes into view when the model
+/// is posed is not caught.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Visibility {
+    /// How the numbers were made. `"rays-v1"` is the method described above;
+    /// a reader that does not know the method should not trust the numbers.
+    pub method: String,
+    /// How many directions were sampled (64 for `rays-v1`).
+    pub directions: u32,
+    /// The distance between neighbouring parallel rays, millimetres: 1.6 for
+    /// models up to about 820 mm across, coarser for larger ones, so a model
+    /// is never crossed by more than 512 rays per direction.
+    pub ray_spacing_mm: f32,
+    /// Stable id (the `id` of an instance in `parts.json`) → the share of the
+    /// sampled directions from which some of the instance is seen, `0` to
+    /// `1`. `0` is hidden: no ray from any direction reached it. Every
+    /// instance with geometry is listed, the hidden ones included; an
+    /// instance that is not listed was not measured (its part has no
+    /// geometry in the library) and must be treated as unknown, not hidden.
+    pub instances: BTreeMap<StableId, f32>,
+}
+
+impl Visibility {
+    /// The instances seen from no sampled direction.
+    pub fn hidden(&self) -> impl Iterator<Item = &StableId> {
+        self.instances
+            .iter()
+            .filter(|(_, share)| **share <= 0.0)
+            .map(|(id, _)| id)
+    }
 }
 
 /// Signed margin in millimetres, never a percentage (v0.2 §21.1).
@@ -521,6 +570,32 @@ mod tests {
                 "analysis"
             ]
         );
+    }
+
+    #[test]
+    fn an_analysis_from_before_visibility_still_reads() {
+        let old = r#"{"estimate":true,"weight_g":12.5,"center_of_mass":[0,1,2],
+            "balance":{"grade":"stable","margin_mm":3.0}}"#;
+        let a: AnalysisFile = serde_json::from_str(old).unwrap();
+        assert!(a.visibility.is_none());
+        // And one without it is written without it.
+        assert!(!serde_json::to_string(&a).unwrap().contains("visibility"));
+    }
+
+    #[test]
+    fn visibility_is_keyed_by_stable_id_strings() {
+        let v = Visibility {
+            method: "rays-v1".into(),
+            directions: 64,
+            ray_spacing_mm: 1.6,
+            instances: [(StableId::from(u64::MAX), 0.0), (StableId::from(7), 0.5)].into(),
+        };
+        let json = serde_json::to_value(&v).unwrap();
+        assert_eq!(json["instances"]["18446744073709551615"], 0.0);
+        assert_eq!(json["instances"]["7"], 0.5);
+        let back: Visibility = serde_json::from_value(json).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(back.hidden().collect::<Vec<_>>(), [&StableId::from(u64::MAX)]);
     }
 
     #[test]

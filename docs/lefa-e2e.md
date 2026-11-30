@@ -71,3 +71,25 @@ conversions.
 
 The server must be `https`, or `http` on this computer: Litor sends no token
 to plain `http` anywhere else.
+
+## The round trip, with a browser (`lefa_roundtrip.rs`)
+
+`apps/desktop/tests/lefa_roundtrip.rs` covers what `lefa_e2e.rs` leaves to a
+person: signing in through the browser (the app's `SignIn`, the connect page,
+PKCE), the web showing the published model in 3D, the downloaded source
+opening with every `PartInstanceId` (past 2^53 and 2^63), step and the
+allocator intact and LEFA's `parts.json` carrying the same ids, pins written
+on the web read in Litor by part, a reply and a resolve showing on the web,
+a moved and a deleted part making their pins need review after a republish
+(as the pin impact said beforehand) and one re-attached from Litor, and a
+photo-only project getting a model with its photos and comment kept.
+
+It prints `@open <url>` and `@web <id> …` lines for the browser half and,
+with `LEFA_RT_ACK_DIR`, waits for each answer. The LEFA repository runs the
+whole thing against an isolated LEFA it starts and seeds itself, answering in
+a real browser:
+
+```sh
+# in ../lefa, with this checkout as LITOR_DIR (its litor-pack is used too)
+LITOR_DIR=../litor pnpm litor:roundtrip
+```

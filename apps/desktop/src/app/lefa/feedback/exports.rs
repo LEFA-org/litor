@@ -740,9 +740,10 @@ mod tests {
         // Made from v7: nothing to say.
         assert_eq!(manual_mismatch(&from(Some(("p1", 7))), 3, "p1", latest), None);
         // The model edited here since the export, whatever it was made from.
+        // "this Mac" reads "this PC" on Windows.
         assert_eq!(
             manual_mismatch(&from(Some(("p1", 7))), 4, "p1", latest).as_deref(),
-            Some("The model has changed on this Mac since this PDF was made.")
+            Some(&*crate::i18n::native("The model has changed on this Mac since this PDF was made."))
         );
         // Made from changes never synced, or for another project.
         let unsynced = "This PDF was made from changes LEFA does not have. The project on LEFA is at v7.";

@@ -23,6 +23,8 @@ use litor_parts::Catalog;
 /// own dependency on a specific wgpu version.
 pub use wgpu;
 
+pub mod export;
+
 /// Depth bias for the blended pass.
 ///
 /// LEGO parts are designed to touch: a stud is exactly the bore of the tube it
@@ -1750,6 +1752,15 @@ impl Renderer {
         Some(pixels)
     }
 
+    /// Upload one part's geometry now, if it is not up already.
+    ///
+    /// For a caller that wants to say how far through a large model it is,
+    /// and to stop between parts; [`Self::set_instances`] uploads whatever
+    /// is still missing.
+    pub fn upload_part(&mut self, device: &wgpu::Device, catalog: &Catalog, part: PartId) {
+        self.ensure_geometry(device, catalog, part);
+    }
+
     /// Upload a part's geometry if it has not been seen before.
     fn ensure_geometry(&mut self, device: &wgpu::Device, catalog: &Catalog, part: PartId) {
         self.geometry
@@ -2302,6 +2313,20 @@ fn alloc_instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer
     })
 }
 
+/// Write `bytes` to the start of a buffer made mapped at creation, and unmap
+/// it.
+///
+/// On a device that has been lost the buffer is invalid and will not map;
+/// then nothing is written, and the loss is the device's to report — a
+/// render to keep checks for it (`export::Gpu::guarded`) rather than
+/// panicking here.
+fn fill_mapped(buffer: &wgpu::Buffer, bytes: &[u8]) {
+    if let Ok(mut range) = buffer.slice(..).get_mapped_range_mut() {
+        range.slice(..bytes.len()).copy_from_slice(bytes);
+    }
+    buffer.unmap();
+}
+
 fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry {
     let vertices: Vec<GpuVertex> = mesh
         .vertices
@@ -2315,11 +2340,7 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry 
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: true,
     });
-    vbuf.slice(..)
-        .get_mapped_range_mut()
-        .expect("freshly mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(&vertices));
-    vbuf.unmap();
+    fill_mapped(&vbuf, bytemuck::cast_slice(&vertices));
 
     let ibuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("litor.part.indices"),
@@ -2327,11 +2348,7 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry 
         usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: true,
     });
-    ibuf.slice(..)
-        .get_mapped_range_mut()
-        .expect("freshly mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
-    ibuf.unmap();
+    fill_mapped(&ibuf, bytemuck::cast_slice(&mesh.indices));
 
     let edge_points: Vec<[f32; 3]> = mesh.edges.iter().flatten().copied().collect();
     let ebuf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -2342,13 +2359,7 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry 
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: true,
     });
-    if !edge_points.is_empty() {
-        ebuf.slice(..)
-            .get_mapped_range_mut()
-            .expect("freshly mapped at creation")
-            .copy_from_slice(bytemuck::cast_slice(&edge_points));
-    }
-    ebuf.unmap();
+    fill_mapped(&ebuf, bytemuck::cast_slice(&edge_points));
 
     PartGeometry {
         vertices: vbuf,
@@ -2381,11 +2392,7 @@ fn build_sweep_quad(device: &wgpu::Device) -> wgpu::Buffer {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: true,
     });
-    buf.slice(..)
-        .get_mapped_range_mut()
-        .expect("freshly mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(&corners));
-    buf.unmap();
+    fill_mapped(&buf, bytemuck::cast_slice(&corners));
     buf
 }
 
@@ -2419,11 +2426,7 @@ fn build_ground_grid(device: &wgpu::Device) -> (wgpu::Buffer, u32) {
         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: true,
     });
-    buf.slice(..)
-        .get_mapped_range_mut()
-        .expect("freshly mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(&verts));
-    buf.unmap();
+    fill_mapped(&buf, bytemuck::cast_slice(&verts));
 
     (buf, verts.len() as u32)
 }

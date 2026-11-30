@@ -127,9 +127,10 @@ impl LitorApp {
             return;
         }
         let project = self.feedback_project().or_else(|| self.lefa.projects().and_then(|p| p.first()).map(|p| p.id.clone())).unwrap_or_default();
-        // The shot being worked on is ticked to start with; else the first.
+        // The hero shot is ticked to start with; else the shot being worked
+        // on; else the first.
         let n = self.shots.len();
-        let first = self.photo_draft.current.filter(|i| *i < n).unwrap_or(0);
+        let first = litor_photo::hero_of(&self.shots).or(self.photo_draft.current.filter(|i| *i < n)).unwrap_or(0);
         let selected = (0..n).map(|i| i == first).collect();
         self.lefa_feedback.exports.photos = Some(Photos { selected, project, target: Some(MediaTarget::Gallery), ..Photos::default() });
     }
@@ -344,10 +345,8 @@ impl LitorApp {
             return;
         }
         let mut files = Vec::new();
-        for (i, shot) in self.shots.iter().enumerate() {
-            if !photos.selected.get(i).copied().unwrap_or(false) {
-                continue;
-            }
+        for i in upload_order(&photos.selected, litor_photo::hero_of(&self.shots), target) {
+            let Some(shot) = self.shots.get(i) else { continue };
             let ext = shot.scene.export_format.extension();
             let name = format!("{}.{ext}", file_safe(&shot.name, i));
             let path = dir.join(&name);
@@ -625,6 +624,20 @@ pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf
     })
 }
 
+/// The ticked shots, in the order they go up. LEFA makes the first photo of
+/// a cover upload the cover, so the hero shot, when it is ticked, goes first
+/// there; elsewhere they keep the shot list's order.
+pub fn upload_order(selected: &[bool], hero: Option<usize>, target: MediaTarget) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..selected.len()).filter(|i| selected[*i]).collect();
+    if target == MediaTarget::Cover
+        && let Some(at) = hero.and_then(|h| order.iter().position(|i| *i == h))
+    {
+        let hero = order.remove(at);
+        order.insert(0, hero);
+    }
+    order
+}
+
 /// A shot's name as a file name.
 fn file_safe(name: &str, index: usize) -> String {
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
@@ -640,6 +653,19 @@ mod tests {
 
     fn client(mock: &Mock) -> Client {
         Client::new(&mock.base, Some("lefa_good".into()))
+    }
+
+    #[test]
+    fn the_hero_shot_is_the_cover_when_it_goes_up() {
+        let ticked = [true, false, true, true];
+        // Cover: the hero first, the rest in the list's order.
+        assert_eq!(upload_order(&ticked, Some(2), MediaTarget::Cover), [2, 0, 3]);
+        // Not ticked, or no hero: the list's order, and the first is the cover.
+        assert_eq!(upload_order(&ticked, Some(1), MediaTarget::Cover), [0, 2, 3]);
+        assert_eq!(upload_order(&ticked, None, MediaTarget::Cover), [0, 2, 3]);
+        // The gallery and a draft keep the list's order.
+        assert_eq!(upload_order(&ticked, Some(2), MediaTarget::Gallery), [0, 2, 3]);
+        assert_eq!(upload_order(&ticked, Some(3), MediaTarget::PostDraft), [0, 2, 3]);
     }
 
     #[test]

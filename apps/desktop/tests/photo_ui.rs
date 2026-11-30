@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::ui::photo::{
     self, DockTab, Docks, Draft, Info, LookPreset, OutdatedAction, PanelAction, QueueAction, QueueRow, QueueState,
-    ShotAction, ShotInfo,
+    Rendering, ShotAction, ShotInfo,
 };
 use litor_photo::stage::{Stage, StageInstance};
 use litor_photo::{Scene, Shot};
@@ -19,6 +19,7 @@ struct State {
     poses: Vec<String>,
     left: PanelAction,
     right: PanelAction,
+    rendering: Option<Rendering>,
 }
 
 fn shot(name: &str, lens: f32, pose: Option<&str>) -> Shot {
@@ -64,6 +65,7 @@ fn state() -> State {
         poses: vec!["Takeoff".into(), "Glide".into()],
         left: PanelAction::default(),
         right: PanelAction::default(),
+        rendering: None,
     }
 }
 
@@ -76,6 +78,7 @@ fn docks(s: &mut State) -> Docks<'_> {
         shots: &s.shots,
         poses: &s.poses,
         status: "",
+        rendering: s.rendering,
     }
 }
 
@@ -256,6 +259,45 @@ fn take_photo_and_update_shot_come_back_as_actions() {
     harness.get_by_label("Update shot").click();
     harness.run();
     assert!(harness.state().right.update_shot);
+}
+
+#[test]
+fn a_photo_being_rendered_says_where_it_is_and_can_be_stopped() {
+    let mut s = state();
+    s.rendering = Some(Rendering { size: (7000, 3000), stage: "Preparing the parts", fraction: Some(0.25) });
+    let mut harness = right_dock(s);
+    assert!(has(&harness, "Rendering 7000 × 3000 · Preparing the parts"));
+    // One render at a time: the footer is the render's until it is done.
+    assert!(harness.query_by_label("Take photo").is_none());
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(harness.state().right.cancel_render);
+}
+
+#[test]
+fn the_hero_shot_is_marked_and_the_menu_makes_or_unmakes_it() {
+    let mut s = state();
+    s.shots[1].hero = true;
+    let harness = left_dock(s);
+    assert!(has(&harness, "Hero shot · 16:9 · 85 mm"), "the hero says so");
+    assert!(!has(&harness, "Hero shot · 16:9 · 50 mm"), "and only the hero");
+
+    // The current shot, from the right dock's menu: it is not the hero.
+    let mut harness = right_dock(state());
+    harness.get_by_label("Shot actions").click();
+    harness.run();
+    harness.get_by_label("Make hero shot").click();
+    harness.run();
+    assert_eq!(harness.state().right.shot, Some(ShotAction::Hero(0)));
+
+    let mut s = state();
+    s.shots[0].hero = true;
+    let mut harness = right_dock(s);
+    harness.get_by_label("Shot actions").click();
+    harness.run();
+    harness.get_by_label("Not the hero shot").click();
+    harness.run();
+    assert_eq!(harness.state().right.shot, Some(ShotAction::Hero(0)));
 }
 
 #[test]

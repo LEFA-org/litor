@@ -303,6 +303,18 @@ pub struct PanelAction {
     pub pick_folder: bool,
     /// Add to LEFA: rendered shots to the project (`app/lefa/feedback`).
     pub add_to_lefa: bool,
+    /// Stop the photo being rendered.
+    pub cancel_render: bool,
+}
+
+/// A photo being rendered, as the footer shows it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rendering {
+    pub size: (u32, u32),
+    /// What the worker said it is doing, in English; shown translated.
+    pub stage: &'static str,
+    /// How far through that, when it can say.
+    pub fraction: Option<f32>,
 }
 
 /// Loading or dropping the environment picture.
@@ -362,6 +374,9 @@ pub enum ShotAction {
     Variant(usize),
     Rename(usize),
     Delete(usize),
+    /// Make it the project's hero shot — the one picture that stands for
+    /// the model — or, when it already is, make it not.
+    Hero(usize),
 }
 
 /// The right dock's three tabs.
@@ -469,6 +484,8 @@ pub struct Docks<'a> {
     pub poses: &'a [String],
     /// The last thing the export said; an error shows above the footer.
     pub status: &'a str,
+    /// The photo being rendered, if one is.
+    pub rendering: Option<Rendering>,
 }
 
 /// A look: light, backdrop, exposure and finish together. Twelve: the
@@ -1140,7 +1157,7 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         if row.clicked() {
             action.shot = Some(ShotAction::Apply(index));
         }
-        row.context_menu(|ui| shot_menu(ui, d.draft, index, &shot.name, action));
+        row.context_menu(|ui| shot_menu(ui, d.draft, index, shot, action));
     }
 
     if let Some(from) = d.draft.dragging {
@@ -1160,12 +1177,21 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     }
 }
 
-/// Rename, duplicate, make a variant, render, delete.
-fn shot_menu(ui: &mut Ui, draft: &mut Draft, index: usize, name: &str, action: &mut PanelAction) {
+/// Rename, make the hero shot, duplicate, make a variant, render, delete.
+fn shot_menu(ui: &mut Ui, draft: &mut Draft, index: usize, shot: &litor_photo::Shot, action: &mut PanelAction) {
     if kit::button(ui, t("Rename…")).clicked() {
         draft.renaming = Some(index);
-        draft.shot_name = name.to_owned();
+        draft.shot_name = shot.name.clone();
         draft.rename_focus = true;
+        ui.close();
+    }
+    let (label, tip) = if shot.hero {
+        (t("Not the hero shot"), t("No shot stands for the project until another is made the hero"))
+    } else {
+        (t("Make hero shot"), t("The one picture that stands for the project: LEFA's cover starts from it"))
+    };
+    if kit::button(ui, label).tip(tip).clicked() {
+        action.shot = Some(ShotAction::Hero(index));
         ui.close();
     }
     if kit::button(ui, t("Duplicate")).clicked() {
@@ -1195,7 +1221,10 @@ fn shot_menu(ui: &mut Ui, draft: &mut Draft, index: usize, name: &str, action: &
 fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo, current: bool) -> (Response, Response) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), TWO_LINE + theme::space::XS), Sense::click());
     let meta = shot_meta(shot);
-    let described = if info.outdated { format!("{meta} · {}", t("Outdated")) } else { meta.clone() };
+    let mut described = if info.outdated { format!("{meta} · {}", t("Outdated")) } else { meta.clone() };
+    if shot.hero {
+        described = format!("{} · {described}", t("Hero shot"));
+    }
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, current, &shot.name));
     response.ctx.accesskit_node_builder(response.id, |node| node.set_description(described));
     let grip_rect = Rect::from_min_max(rect.min, pos2(rect.left() + theme::space::XXL, rect.bottom()));
@@ -1243,11 +1272,22 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
             right = tag.left() - theme::space::SM;
         }
         let width = right - x;
-        let name_g = one_line(ui, &shot.name, theme::text::BODY, width, theme::INK);
+        // The hero shot's star goes before its name.
+        let star = if shot.hero { theme::metric::ICON_SM + theme::space::XS } else { 0.0 };
+        let name_g = one_line(ui, &shot.name, theme::text::BODY, width - star, theme::INK);
         let meta_g = one_line(ui, &meta, theme::text::LABEL, width, theme::INK_MUTED);
         let top = rect.center().y - (name_g.size().y + meta_g.size().y + theme::space::XXS) / 2.0;
         let name_h = name_g.size().y;
-        painter.galley(pos2(x, top), name_g, theme::INK);
+        if shot.hero {
+            painter.text(
+                pos2(x, top + name_h / 2.0),
+                Align2::LEFT_CENTER,
+                lucide::STAR,
+                ultima_egui::icon_font(theme::metric::ICON_SM),
+                theme::ACCENT,
+            );
+        }
+        painter.galley(pos2(x + star, top), name_g, theme::INK);
         painter.galley(pos2(x, top + name_h + theme::space::XXS), meta_g, theme::INK_MUTED);
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -1304,7 +1344,7 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
                         ui.close();
                     }
                     if let Some(index) = current {
-                        shot_menu(ui, d.draft, index, &d.shots[index].name, &mut action);
+                        shot_menu(ui, d.draft, index, &d.shots[index], &mut action);
                     }
                 });
                 let (glyph, label) = if locked { (lucide::LOCK, t("Unlock camera")) } else { (lucide::LOCK_OPEN, t("Lock camera")) };
@@ -1317,8 +1357,10 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
             tab_row(ui, &mut d.draft.tab);
         });
 
-    let error = matches!(crate::status::classify(d.status), crate::status::Kind::Error) && !d.status.is_empty();
-    let footer = theme::metric::BUTTON + theme::space::XL * 2.0 + if error { theme::metric::ROW } else { 0.0 };
+    let error = d.rendering.is_none() && matches!(crate::status::classify(d.status), crate::status::Kind::Error) && !d.status.is_empty();
+    let footer = theme::metric::BUTTON
+        + theme::space::XL * 2.0
+        + if error || d.rendering.is_some() { theme::metric::ROW } else { 0.0 };
     let body = (ui.available_height() - footer).max(0.0);
     let tab = d.draft.tab;
     egui::ScrollArea::vertical()
@@ -1342,6 +1384,12 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
         .show(ui, |ui| {
             if error {
                 ui.add(egui::Label::new(RichText::new(d.status).size(theme::text::LABEL).color(theme::BAD)).truncate());
+            }
+            if let Some(rendering) = &d.rendering {
+                if rendering_row(ui, rendering) {
+                    action.cancel_render = true;
+                }
+                return;
             }
             egui::Sides::new().show(
                 ui,
@@ -1378,6 +1426,35 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
             );
         });
     action
+}
+
+/// The footer while a photo renders: what it is doing, how far, and the way
+/// out. True when Cancel was pressed.
+fn rendering_row(ui: &mut Ui, rendering: &Rendering) -> bool {
+    let (w, h) = rendering.size;
+    let line = match rendering.stage {
+        "" => tf("Rendering {w} × {h}…", &[("w", &w), ("h", &h)]),
+        stage => tf("Rendering {w} × {h} · {stage}", &[("w", &w), ("h", &h), ("stage", &t(stage))]),
+    };
+    ui.add(egui::Label::new(RichText::new(line).size(theme::text::LABEL).color(theme::INK_MUTED)).truncate());
+    let mut cancel = false;
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            let width = (ui.available_width() - 96.0).max(60.0);
+            match rendering.fraction {
+                Some(f) => ui.add(ultima_egui::Progress::new(f).width(width)),
+                None => ui.add(ultima_egui::Progress::indeterminate().width(width)),
+            };
+        },
+        |ui| {
+            cancel = ui
+                .add(ultima_egui::Button::new(t("Cancel")).secondary().size(ultima_egui::Size::Sm))
+                .tip(t("Stop the render; nothing is saved"))
+                .clicked();
+        },
+    );
+    cancel
 }
 
 /// Camera · Look · Output, underlined.
@@ -1933,7 +2010,9 @@ fn approx_size(width: u32, height: u32, format: ImageFormat) -> String {
 /// A file size in words.
 pub fn bytes_label(bytes: u64) -> String {
     let mb = bytes as f64 / 1_000_000.0;
-    if mb >= 10.0 {
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0).replace(".0 ", " ")
+    } else if mb >= 10.0 {
         format!("{mb:.0} MB")
     } else if mb >= 1.0 {
         format!("{mb:.1} MB").replace(".0 ", " ")
@@ -2172,7 +2251,7 @@ pub fn shot_strip(ui: &mut Ui, shots: &[litor_photo::Shot], infos: &[ShotInfo], 
             ui.spacing_mut().item_spacing.x = theme::space::MD;
             for (index, shot) in shots.iter().enumerate() {
                 let info = infos.get(index).copied().unwrap_or_default();
-                if shot_card(ui, &shot.name, info, current == Some(index)).clicked() {
+                if shot_card(ui, &shot.name, shot.hero, info, current == Some(index)).clicked() {
                     picked = Some(index);
                 }
             }
@@ -2182,15 +2261,16 @@ pub fn shot_strip(ui: &mut Ui, shots: &[litor_photo::Shot], infos: &[ShotInfo], 
 }
 
 /// A shot as a card: its picture and its name. The current one has the
-/// orange edge.
-fn shot_card(ui: &mut Ui, name: &str, info: ShotInfo, on: bool) -> Response {
+/// orange edge; the hero shot, a star before its name.
+fn shot_card(ui: &mut Ui, name: &str, hero: bool, info: ShotInfo, on: bool) -> Response {
     let picture = vec2(120.0, 68.0);
     let pad = theme::space::SM;
     let size = vec2(picture.x + pad * 2.0, picture.y + pad * 2.0 + theme::space::XS + theme::text::BODY + theme::space::XS);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
-    if info.outdated {
-        response.ctx.accesskit_node_builder(response.id, |node| node.set_description(t("Outdated").to_owned()));
+    let described: Vec<&str> = [(hero, t("Hero shot")), (info.outdated, t("Outdated"))].into_iter().filter(|(on, _)| *on).map(|(_, s)| s).collect();
+    if !described.is_empty() {
+        response.ctx.accesskit_node_builder(response.id, |node| node.set_description(described.join(" · ")));
     }
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
@@ -2210,6 +2290,16 @@ fn shot_card(ui: &mut Ui, name: &str, info: ShotInfo, on: bool) -> Response {
         if info.outdated {
             ui.painter().circle_filled(pos2(x + 3.0, y), 3.0, theme::WARN);
             x += 6.0 + theme::space::XS;
+        }
+        if hero {
+            ui.painter().text(
+                pos2(x, y),
+                Align2::LEFT_CENTER,
+                lucide::STAR,
+                ultima_egui::icon_font(theme::metric::ICON_SM),
+                theme::ACCENT,
+            );
+            x += theme::metric::ICON_SM + theme::space::XS;
         }
         let galley = one_line(ui, name, theme::text::BODY, thumb.right() - x, theme::INK);
         ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, theme::INK);
@@ -2397,9 +2487,36 @@ pub fn render_photo(
     subject: &Subject,
     scene: &Scene,
     camera: &crate::camera::OrbitCamera,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     env: Option<&EnvImage>,
 ) -> Result<Vec<u8>, String> {
+    render_photo_staged(device, queue, catalog, subject, scene, camera, size, env, &mut |_| true)?
+        .ok_or_else(|| t("could not read the frame back").to_owned())
+}
+
+/// Where a render is, for the one that says so (`app/p1render.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderStage {
+    /// Parts' shapes going up to the GPU: done, of how many.
+    Parts(usize, usize),
+    Drawing,
+    Reading,
+}
+
+/// [`render_photo`], saying where it is. `on` is told each stage, and each
+/// part as its shape goes up, and answers whether to go on. `Ok(None)` when
+/// it said no, or when nothing came back from the GPU.
+pub fn render_photo_staged(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    catalog: &litor_parts::Catalog,
+    subject: &Subject,
+    scene: &Scene,
+    camera: &crate::camera::OrbitCamera,
+    (width, height): (u32, u32),
+    env: Option<&EnvImage>,
+    on: &mut dyn FnMut(RenderStage) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
     let (grouped, bounds) = subject;
     let Some(b) = bounds else { return Err(t("nothing to photograph").into()) };
 
@@ -2412,6 +2529,15 @@ pub fn render_photo(
     renderer.set_show_backdrop(true);
     renderer.set_clear_color(scene.clear_color());
     renderer.resize(device, width, height);
+    // The shapes one at a time: on a large model they are most of the wait,
+    // and the place to stop.
+    let total = grouped.len();
+    for (done, part) in grouped.keys().enumerate() {
+        if !on(RenderStage::Parts(done, total)) {
+            return Ok(None);
+        }
+        renderer.upload_part(device, catalog, *part);
+    }
     renderer.set_instances(device, queue, catalog, grouped);
     renderer.set_photo(scene.render_params(Vec3::from(b.min), Vec3::from(b.max)));
     // Full detail regardless of how the viewport happened to be zoomed.
@@ -2421,6 +2547,9 @@ pub fn render_photo(
     let mut export_camera = *camera;
     export_camera.fov_y = scene.lens.vertical_fov();
 
+    if !on(RenderStage::Drawing) {
+        return Ok(None);
+    }
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.export") });
     renderer.render(
@@ -2434,28 +2563,10 @@ pub fn render_photo(
     );
     queue.submit([encoder.finish()]);
 
-    renderer.read_pixels(device, queue).ok_or_else(|| t("could not read the frame back").to_owned())
-}
-
-/// Write the photograph to a file at the scene's export resolution.
-pub fn export(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    catalog: &litor_parts::Catalog,
-    subject: &Subject,
-    scene: &Scene,
-    camera: &crate::camera::OrbitCamera,
-    path: &std::path::Path,
-    env: Option<&EnvImage>,
-) -> Result<(u32, u32), String> {
-    let (width, height) = scene.export_resolution();
-    let pixels = render_photo(device, queue, catalog, subject, scene, camera, (width, height), env)?;
-    // What the file is called decides the format, and the scene decides what
-    // the file is called — so a path that already says `.webp` wins, which is
-    // what a builder who typed it into the save dialog meant.
-    let format = litor_photo::ImageFormat::of_path(path).unwrap_or(scene.export_format);
-    write_image(path, format, &pixels, width, height)?;
-    Ok((width, height))
+    if !on(RenderStage::Reading) {
+        return Ok(None);
+    }
+    Ok(renderer.read_pixels(device, queue))
 }
 
 /// RGBA8 pixels as PNG bytes.

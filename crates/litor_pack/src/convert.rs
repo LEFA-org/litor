@@ -72,6 +72,9 @@ struct Source {
     poses: rig::PoseLibrary,
     edits: rig::RigEdits,
     shots: Vec<serde_json::Value>,
+    /// Parts the source names that nothing knows, left out of the model:
+    /// designation → copies.
+    skipped: BTreeMap<String, u32>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -122,6 +125,12 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
         } else {
             loaded.name
         };
+        let mut skipped = BTreeMap::new();
+        for note in &loaded.notes {
+            if let project::Note::UnknownPart { designation, .. } = note {
+                *skipped.entry(designation.clone()).or_insert(0) += 1;
+            }
+        }
         return Ok(Source {
             workspace,
             catalog: extended,
@@ -130,6 +139,7 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
             poses: loaded.poses,
             edits: loaded.edits,
             shots: loaded.shots,
+            skipped,
         });
     }
     let imported = match ext.as_str() {
@@ -171,6 +181,11 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
         poses: rig::PoseLibrary::default(),
         edits: rig::RigEdits::default(),
         shots: Vec::new(),
+        skipped: report
+            .unknown_parts
+            .iter()
+            .map(|(d, n)| (d.clone(), *n as u32))
+            .collect(),
     })
 }
 
@@ -361,6 +376,11 @@ pub fn convert(
         }
     }
     let every_part_drawn = glb_instances.len() == file_instances.len();
+    let undrawn: Vec<StableId> = file_instances
+        .iter()
+        .filter(|i| lod_bounds[i.part as usize].is_none())
+        .map(|i| i.id.clone())
+        .collect();
 
     let parts_file = PartsFile {
         parts,
@@ -692,6 +712,17 @@ pub fn convert(
             steps: parts_file.steps.len() > 1,
         },
         files,
+        unmatched: Some(Unmatched {
+            undrawn,
+            skipped: src
+                .skipped
+                .iter()
+                .map(|(designation, &count)| SkippedPart {
+                    designation: designation.clone(),
+                    count,
+                })
+                .collect(),
+        }),
     };
     std::fs::write(out.join("manifest.json"), json(&manifest))
         .map_err(|e| Failure::new("write", format!("manifest.json: {e}")))?;

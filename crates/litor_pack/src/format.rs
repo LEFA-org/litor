@@ -49,6 +49,33 @@ pub struct Manifest {
     pub capabilities: Capabilities,
     /// Every other file in the package with its hash.
     pub files: Vec<FileEntry>,
+    /// The bricks the conversion could not match, by id and by part. Written
+    /// by every package from this version on; a package without it is from
+    /// before, and a reader must say the count is not known rather than
+    /// assume there were none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<Unmatched>,
+}
+
+/// What the conversion could not match.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Unmatched {
+    /// Instances in `parts.json` whose part has no geometry in the library:
+    /// listed, counted and in the steps, but not drawn in `model.glb`, so
+    /// they cannot be clicked or pinned. Empty exactly when
+    /// [`Capabilities::part_selection`] is true.
+    pub undrawn: Vec<StableId>,
+    /// Parts in the source file that neither the library nor the file itself
+    /// knows, left out of the model altogether, by designation as written.
+    pub skipped: Vec<SkippedPart>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SkippedPart {
+    /// The part as the source file names it, e.g. `"3001"` or `"x1234.dat"`.
+    pub designation: String,
+    /// How many copies of it the file placed.
+    pub count: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -595,7 +622,10 @@ mod tests {
         assert_eq!(json["instances"]["7"], 0.5);
         let back: Visibility = serde_json::from_value(json).unwrap();
         assert_eq!(back, v);
-        assert_eq!(back.hidden().collect::<Vec<_>>(), [&StableId::from(u64::MAX)]);
+        assert_eq!(
+            back.hidden().collect::<Vec<_>>(),
+            [&StableId::from(u64::MAX)]
+        );
     }
 
     #[test]

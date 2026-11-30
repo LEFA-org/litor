@@ -11,6 +11,11 @@
 //!   hinges, clips, balls and turntables are not connectors in the library's
 //!   sense, so their line is measured against the part they are fitted to.
 //!   A hinge half fitted to nothing has no line to offer and lists nothing.
+//! * **Joints read off round shapes** ([`litor_ldraw::shapes`]): a clip on a
+//!   bar, a bar in a hole, a ball in its socket, a click hinge — where the
+//!   connection graph says the part is held by one. Many such parts name
+//!   no joint, and BUILD now seats them, so they turn about what holds them
+//!   as a pin does.
 //!
 //! Each kind turns by its own step — the table on the design's states board.
 //! A turn that leaves the lattice gives the part a free transform, the way a
@@ -130,7 +135,8 @@ impl PivotKind {
 
     /// The declared kinds only. Bars, clips, balls and hinges read off a
     /// part's round shapes are offered by the joints the part is fitted into
-    /// instead, which also say which way the part turns about them.
+    /// or held by instead, which also say which way the part turns about
+    /// them: a lone clip has no bar to turn about.
     fn of_connector(kind: ConnectorKind) -> Option<Self> {
         Some(match kind {
             ConnectorKind::Stud => Self::Stud,
@@ -198,12 +204,15 @@ fn canonical_axis(axis: Vec3) -> Vec3 {
 /// Every connector of one placed part that it can be turned about.
 ///
 /// Declared connectors first, in the library's order, then the joints the
-/// part is fitted into. Two of one kind at one point on one line are one: a
-/// Technic pin declares each end from the same centre.
-pub fn connectors_of(model: &Model, catalog: &Catalog, id: PartInstanceId) -> Vec<PivotConnector> {
+/// part is fitted into, then the joints read off round shapes that it is
+/// held by in `index` — a clip on a bar, a bar in a hole, a ball in its
+/// socket, a click hinge — where the fitted joints did not already offer
+/// that line. Two of one kind at one point on one line are one: a Technic
+/// pin declares each end from the same centre.
+pub fn connectors_of(model: &Model, catalog: &Catalog, index: &litor_snap::Index, id: PartInstanceId) -> Vec<PivotConnector> {
     let Some(inst) = model.get(id) else { return Vec::new() };
     let mut out: Vec<PivotConnector> = Vec::new();
-    let mut push = |kind: PivotKind, pos: Vec3, axis: Vec3| {
+    fn push(out: &mut Vec<PivotConnector>, kind: PivotKind, pos: Vec3, axis: Vec3) {
         let axis = canonical_axis(axis);
         let same = out
             .iter()
@@ -213,16 +222,93 @@ pub fn connectors_of(model: &Model, catalog: &Catalog, id: PartInstanceId) -> Ve
         }
         let number = out.iter().filter(|c| c.kind == kind).count() as u32 + 1;
         out.push(PivotConnector { kind, pos, axis, number });
-    };
+    }
     let local: Vec<litor_snap::LocalSocket> = <Catalog as crate::connect::PartConnectors>::connectors(catalog, inst.part);
     for socket in crate::connect::world_sockets(inst, &local) {
         if let Some(kind) = PivotKind::of_connector(socket.kind) {
-            push(kind, socket.pos, socket.axis);
+            push(&mut out, kind, socket.pos, socket.axis);
         }
     }
     let clicks = catalog.description(inst.part).to_ascii_lowercase().contains("locking");
     for joint in crate::rig::articulations_of(model, catalog, id) {
-        push(PivotKind::of_port(joint.port, clicks), joint.pivot, joint.axis);
+        push(&mut out, PivotKind::of_port(joint.port, clicks), joint.pivot, joint.axis);
+    }
+    for (kind, pos, axis) in held_by(index, id) {
+        // The fitted joints measure the same clip or hinge from the parts'
+        // shapes and may put its point elsewhere on the line; one line is
+        // one pivot. A ball is a point, and has no line to share.
+        let offered = out.iter().any(|c| {
+            let d = pos - c.pos;
+            c.kind == kind
+                && if kind == PivotKind::Ball {
+                    d.length() < 2.0
+                } else {
+                    c.axis.dot(axis).abs() > 0.99 && (d - c.axis * d.dot(c.axis)).length() < 2.0
+                }
+        });
+        if !offered {
+            push(&mut out, kind, pos, axis);
+        }
+    }
+    out
+}
+
+/// The joints read off round shapes that a placed part is held by, each as
+/// the pivot kind it turns as, the point and the line: a clip on a bar or a
+/// bar in a hole turns about the bar, a ball about its centre, a click hinge
+/// about its hinge line. Confirmed by the connection graph's own rules
+/// ([`crate::connect`]), which is what makes it held.
+fn held_by(index: &litor_snap::Index, id: PartInstanceId) -> Vec<(PivotKind, Vec3, Vec3)> {
+    use crate::connect::{self, Mate, Verdict};
+    let kind_of = |k: ConnectorKind| match k {
+        ConnectorKind::Ball | ConnectorKind::Socket => PivotKind::Ball,
+        ConnectorKind::HingeFinger | ConnectorKind::HingeFork => PivotKind::ClickHinge,
+        _ => PivotKind::Clip,
+    };
+    let mut out = Vec::new();
+    let mut keep = |kind: ConnectorKind, mate: Option<Mate>| {
+        if let Some(m) = mate.filter(|m| m.verdict == Verdict::Confirmed) {
+            out.push((kind_of(kind), m.pos, m.axis));
+        }
+    };
+    for (_, socket) in index.of_owner(id) {
+        match socket.kind {
+            ConnectorKind::Ball | ConnectorKind::HingeFinger => {
+                for (_, other) in index.near(socket.pos, connect::TOLERANCE_LDU) {
+                    keep(socket.kind, connect::point_mate(socket, other));
+                }
+            }
+            ConnectorKind::Socket | ConnectorKind::HingeFork => {
+                for (_, other) in index.near(socket.pos, connect::TOLERANCE_LDU) {
+                    if matches!(other.kind, ConnectorKind::Ball | ConnectorKind::HingeFinger) {
+                        keep(socket.kind, connect::point_mate(other, socket));
+                    }
+                }
+            }
+            ConnectorKind::Clip | ConnectorKind::BarHole => {
+                // Another part's bar through it; the bar's ends may be well
+                // away along it.
+                let mut owners: Vec<PartInstanceId> = index
+                    .near(socket.pos, litor_snap::engine::BAR_REACH)
+                    .into_iter()
+                    .filter(|(_, s)| s.kind == ConnectorKind::Bar && s.owner != id)
+                    .map(|(_, s)| s.owner)
+                    .collect();
+                owners.sort_unstable();
+                owners.dedup();
+                for owner in owners {
+                    for rod in connect::rods(index.of_owner(owner)).into_iter().filter(|r| r.kind == ConnectorKind::Bar) {
+                        keep(socket.kind, rod.mate(socket));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for rod in connect::rods(index.of_owner(id)).into_iter().filter(|r| r.kind == ConnectorKind::Bar) {
+        for (_, other) in rod.near(index) {
+            keep(ConnectorKind::Bar, rod.mate(other));
+        }
     }
     out
 }
@@ -289,7 +375,7 @@ impl Workspace {
     /// The connectors of one placed part that Rotate can turn it about. See
     /// [`connectors_of`].
     pub fn pivot_connectors(&self, catalog: &Catalog, id: PartInstanceId) -> Vec<PivotConnector> {
-        connectors_of(&self.model, catalog, id)
+        connectors_of(&self.model, catalog, &self.sockets, id)
     }
 
     /// What a planned [`Workspace::transform_many`] would run into, without
@@ -570,5 +656,48 @@ mod tests {
         // Behind the eye does not count.
         let up = Ray { origin: Vec3::new(0.0, 100.0, 0.0), dir: Vec3::Y };
         assert_eq!(nearest_to_ray(&list, &up, 4.0), None);
+    }
+
+    #[test]
+    fn an_arm_held_by_its_bar_in_the_shoulder_turns_about_the_bar() {
+        // A Fabuland arm names no joint; its bar is read off its shape, and
+        // in the torso's shoulder hole it is what the arm swings on.
+        let Some(catalog) = catalog() else { return };
+        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let arm = catalog.find("u9101").expect("Figure Fabuland Arm");
+        let mut w = Workspace::new();
+        let body = w.add_part(catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let loose = w.add_part(catalog, arm, 4, Pos::new(200, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        assert!(
+            w.pivot_connectors(catalog, loose).iter().all(|c| c.kind != PivotKind::Clip),
+            "held by nothing, it has no bar to turn about"
+        );
+
+        w.set_allow_overlap(true);
+        let held = w.add_part(catalog, arm, 4, Pos::new(27, 5, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let list = w.pivot_connectors(catalog, held);
+        let bars: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Clip).collect();
+        assert_eq!(bars.len(), 1, "{list:?}");
+        assert!(bars[0].axis.abs_diff_eq(Vec3::X, 1e-4), "along the shoulder: {:?}", bars[0]);
+        assert!((bars[0].pos - Vec3::new(21.0, 35.0, 0.0)).length() < 1.0, "through the hole: {:?}", bars[0]);
+        assert_eq!(bars[0].kind.rule(), TurnRule::Step(15.0));
+        // And the torso is held by the same bar, from its side.
+        let theirs = w.pivot_connectors(catalog, body);
+        assert!(theirs.iter().any(|c| c.kind == PivotKind::Clip && c.axis.abs_diff_eq(Vec3::X, 1e-4)), "{theirs:?}");
+    }
+
+    #[test]
+    fn a_ball_in_its_socket_turns_about_the_centre_once() {
+        let Some(catalog) = catalog() else { return };
+        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let ball = catalog.find("22890").expect("Plate 1 x 2 with Ball Joint-8 on End");
+        let mut w = Workspace::new();
+        w.add_part(catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        w.set_allow_overlap(true);
+        let id = w.add_part(catalog, ball, 4, Pos::new(-21, 31, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let list = w.pivot_connectors(catalog, id);
+        let balls: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Ball).collect();
+        assert_eq!(balls.len(), 1, "{list:?}");
+        assert!((balls[0].pos - Vec3::new(0.0, 39.0, 0.0)).length() < 2.0, "{:?}", balls[0]);
     }
 }

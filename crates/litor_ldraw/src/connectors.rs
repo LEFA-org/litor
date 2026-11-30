@@ -87,8 +87,9 @@ impl ConnectorKind {
     }
 
     /// Whether the library names it: the six kinds read off a primitive's
-    /// description, which BUILD's snapping seats. The rest are read off the
-    /// part's round shapes and, for now, only say what is joined.
+    /// description. The rest are read off the part's round shapes; BUILD
+    /// seats them only where the builder points at one, and the rig leaves
+    /// them to its own joint finding.
     pub fn is_declared(self) -> bool {
         matches!(self, Self::Stud | Self::StudTube | Self::PinHole | Self::AxleHole | Self::Pin | Self::Axle)
     }

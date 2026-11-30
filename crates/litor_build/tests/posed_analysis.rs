@@ -328,3 +328,43 @@ fn a_pose_is_checked_where_it_moved_and_agrees_with_checking_it_all() {
     }
     assert!(posed_into_something > 0, "turned that far, some limb runs into the model");
 }
+
+/// The rig on the sample, as a few numbers and one checksum over every
+/// joint and every link: which two parts, what kind, what was decided.
+/// Bars, clips, balls and hinges seat a part in BUILD now; the rig finds
+/// those joints its own way and must not see them twice, so what it builds
+/// on the sample is pinned here to what it built before they did.
+#[test]
+fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
+    let Some((_, rig, _)) = rigged() else { return };
+    // FNV-1a, written out so the number does not depend on the standard
+    // library's hasher.
+    let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |x: u64| {
+        for b in x.to_le_bytes() {
+            sum ^= u64::from(b);
+            sum = sum.wrapping_mul(0x0100_0000_01b3);
+        }
+    };
+    let mut joints: Vec<(u64, u64, u8)> = rig
+        .joints
+        .iter()
+        .map(|j| (j.parts.0.0.min(j.parts.1.0), j.parts.0.0.max(j.parts.1.0), j.port as u8))
+        .collect();
+    joints.sort_unstable();
+    for (a, b, port) in &joints {
+        feed(*a);
+        feed(*b);
+        feed(u64::from(*port));
+    }
+    let mut links: Vec<(u64, u64, u8)> =
+        rig.links.iter().map(|l| (l.parts.0.0, l.parts.1.0, l.verdict as u8)).collect();
+    links.sort_unstable();
+    for (a, b, verdict) in &links {
+        feed(*a);
+        feed(*b);
+        feed(u64::from(*verdict));
+    }
+    let found = (rig.segments.len(), rig.joints.len(), rig.links.len(), sum);
+    assert_eq!(found, (69, 68, 3_548, 14_931_224_741_447_092_339), "segments, joints, links, checksum");
+}

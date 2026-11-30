@@ -411,6 +411,39 @@ impl LitorApp {
     pub fn headless_shown_box(&self, id: litor_model::PartInstanceId) -> Option<(glam::Vec3, glam::Vec3)> {
         self.shown_box(id)
     }
+
+    /// Pick up a part of the library to place, as a click on it in Parts
+    /// does. `false` when the library has no such part.
+    pub fn headless_arm_part(&mut self, designation: &str) -> bool {
+        let Some(part) = self.catalog.find(designation) else { return false };
+        self.arm_part(part);
+        true
+    }
+
+    /// Set Settings ▸ Build's collision policy.
+    pub fn headless_collision(&mut self, policy: crate::settings::Collision) {
+        self.settings.build.collision = policy;
+    }
+
+    /// Where a world point is drawn in the viewport the last frame laid
+    /// out, in points: what a pointer aimed at it is aimed at.
+    pub fn headless_screen_of(&self, world: glam::Vec3) -> Option<egui::Pos2> {
+        let rect = self.onboarding.anchors.viewport?;
+        let clip = self.camera.view_projection(rect.width() / rect.height().max(1.0)) * world.extend(1.0);
+        if clip.w <= 0.0 {
+            return None;
+        }
+        let ndc = clip.truncate() / clip.w;
+        Some(egui::pos2(
+            rect.left() + (ndc.x * 0.5 + 0.5) * rect.width(),
+            rect.top() + (0.5 - ndc.y * 0.5) * rect.height(),
+        ))
+    }
+
+    /// The document as built, for a scenario to check what joins what.
+    pub fn headless_workspace(&self) -> &litor_build::Workspace {
+        &self.workspace
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

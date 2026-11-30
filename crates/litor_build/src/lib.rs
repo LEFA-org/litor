@@ -368,32 +368,61 @@ impl Workspace {
         };
 
         let local = connect::PartConnectors::connectors(catalog, part);
-        let params = litor_snap::Params { allow, ..Default::default() };
-        let snap = litor_snap::solve(&local, &self.sockets, cursor, params)?;
+        let params = litor_snap::Params { allow, sight: Some((ray.origin, ray.dir)), ..Default::default() };
+        let found = litor_snap::candidates(&local, &self.sockets, cursor, params);
+        let best = found.first()?;
 
-        // Connectors sit on the lattice, so a seated placement is a whole
-        // number of LDU; rounding here turns float arithmetic back into the
-        // exact position the model stores.
-        let pos = Pos::new(
-            snap.translation.x.round() as i32,
-            snap.translation.y.round() as i32,
-            snap.translation.z.round() as i32,
-        );
-        let probe = PartInstance::on_grid(
-            PartInstanceId(u64::MAX),
-            part,
-            0,
-            pos,
-            snap.orientation,
-            StepId::FIRST,
-        );
-        Some(SnapPlacement {
-            pos,
-            orient: snap.orientation,
-            valid: self.occ.is_free_for(&probe, extent_of(part)),
-            joints: snap.joints,
-            freedom: snap.freedom,
-        })
+        // With how far into what is already there it runs: the volume its box
+        // shares with theirs, in cubic LDU.
+        let place = |snap: &litor_snap::Snap| {
+            // Connectors sit on the lattice, so a seated placement is a whole
+            // number of LDU; rounding here turns float arithmetic back into
+            // the exact position the model stores.
+            let pos = Pos::new(
+                snap.translation.x.round() as i32,
+                snap.translation.y.round() as i32,
+                snap.translation.z.round() as i32,
+            );
+            let probe = PartInstance::on_grid(
+                PartInstanceId(u64::MAX),
+                part,
+                0,
+                pos,
+                snap.orientation,
+                StepId::FIRST,
+            );
+            let blockers = self.occ.blockers(&probe, extent_of(part));
+            let (lo, hi) = probe.bounds(extent_of(part));
+            let into: i64 = blockers
+                .iter()
+                .filter_map(|b| self.model.get(*b))
+                .map(|other| {
+                    let (olo, ohi) = other.bounds(extent_of(other.part));
+                    let span = |a0: i32, a1: i32, b0: i32, b1: i32| i64::from((a1.min(b1) - a0.max(b0)).max(0));
+                    span(lo.x, hi.x, olo.x, ohi.x) * span(lo.y, hi.y, olo.y, ohi.y) * span(lo.z, hi.z, olo.z, ohi.z)
+                })
+                .sum();
+            let placement = SnapPlacement {
+                pos,
+                orient: snap.orientation,
+                valid: blockers.is_empty(),
+                joints: snap.joints,
+                freedom: snap.freedom,
+            };
+            (placement, into)
+        };
+        // What ties with the best is the same joint made another way: a
+        // hinge's half rolled about its line, a bar put in by its other end.
+        // The engine cannot tell those apart; the one of them that runs least
+        // into what is there is the one a builder means — the hinge laid out
+        // flat, not folded into its other half. A clip and a pin run into
+        // their part's box whichever way, so it is the least, not the none.
+        found
+            .iter()
+            .take_while(|s| s.joints == best.joints && (s.score - best.score).abs() < 1e-4)
+            .map(place)
+            .min_by_key(|(_, into)| *into)
+            .map(|(placement, _)| placement)
     }
 
     pub fn history(&self) -> &History {
@@ -2132,6 +2161,7 @@ mod tests {
 #[cfg(test)]
 mod snap_tests {
     use super::*;
+    use litor_ldraw::ConnectorKind;
     use litor_snap::Allowed;
 
     const fn first() -> StepId {
@@ -2238,6 +2268,144 @@ mod snap_tests {
             .expect("a pin should find a hole");
         assert!(snap.freedom.rotates(), "a pin turns in its hole");
         assert_ne!(snap.orient, Orientation::IDENTITY, "the pin had to be turned to fit");
+    }
+
+    /// Place what `resolve_snap` proposed, overlapping or not — a clip's box
+    /// takes in the bar it grips — and say what joins it to `to`.
+    fn seat(w: &mut Workspace, catalog: &Catalog, part: PartId, snap: &SnapPlacement, to: PartInstanceId) -> (PartInstanceId, connect::Relation) {
+        w.set_allow_overlap(true);
+        let id = w.add_part(catalog, part, 1, snap.pos, snap.orient, first()).expect("placed");
+        w.set_allow_overlap(false);
+        let pair = if id < to { (id, to) } else { (to, id) };
+        let relation = w.relations().into_iter().find(|r| r.parts == pair).expect("the two are related");
+        (id, relation)
+    }
+
+    fn x_of(w: &Workspace, id: PartInstanceId) -> i32 {
+        match w.model().get(id).unwrap().placement {
+            litor_model::Placement::Grid { pos, .. } => pos.x,
+            litor_model::Placement::Free(_) => panic!("snapped onto the grid"),
+        }
+    }
+
+    #[test]
+    fn a_clip_plate_goes_on_a_handle_and_lies_out_from_it() {
+        let Some(catalog) = library_catalog() else { return };
+        let handle = catalog.find("60478").expect("Plate 1 x 2 with Handle on End");
+        let clip = catalog.find("63868").expect("Plate 1 x 2 with Clip Horizontal on End");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, handle, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+
+        // Straight down onto the handle, which runs along Z at the plate's +X
+        // end. Its two studs are in reach too, and the clip plate's two tubes
+        // would sit on them; pointed at the handle, the handle is meant.
+        let snap = w.resolve_snap(&catalog, &down_ray(22.0, 0.0), clip, Allowed::Any).expect("a clip finds the handle");
+        assert_eq!(snap.freedom, litor_snap::Freedom::SlideRotate, "it slides along the handle and turns about it");
+        let (id, joined) = seat(&mut w, &catalog, clip, &snap, held);
+        assert_eq!(joined.state, connect::RelationState::Confirmed, "{}", joined.explain());
+        assert_eq!(joined.confirmed, vec![(ConnectorKind::Bar, 1)], "{}", joined.explain());
+        // Of the ways round the clip grips the handle, the one that runs
+        // least into the other plate: out past the handle, not on top of it.
+        assert!(x_of(&w, id) > 22, "the clip plate lies beyond the handle, at {}", x_of(&w, id));
+
+        // And it comes off again in one undo.
+        assert!(w.undo(&catalog));
+        assert!(w.model().get(id).is_none());
+    }
+
+    #[test]
+    fn a_round_plate_with_an_open_stud_goes_onto_the_top_of_a_bar() {
+        let Some(catalog) = library_catalog() else { return };
+        let bar = catalog.find("87994").expect("Bar 3L");
+        let round = catalog.find("85861").expect("Plate 1 x 1 Round with Open Stud");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, bar, 0, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+
+        let snap = w
+            .resolve_snap(&catalog, &down_ray(0.0, 0.0), round, Allowed::Only(Orientation::IDENTITY))
+            .expect("its hole takes the bar");
+        assert_eq!(snap.freedom, litor_snap::Freedom::SlideRotate);
+        // Its hole's middle on the bar's top end, which the cursor is on.
+        assert!((snap.pos.y - 52).abs() <= 1, "at {:?}", snap.pos);
+        let (_, joined) = seat(&mut w, &catalog, round, &snap, held);
+        assert_eq!(joined.confirmed, vec![(ConnectorKind::Bar, 1)], "{}", joined.explain());
+    }
+
+    #[test]
+    fn an_arm_s_bar_goes_into_the_shoulder_by_its_tip() {
+        let Some(catalog) = library_catalog() else { return };
+        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let arm = catalog.find("u9101").expect("Figure Fabuland Arm");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+
+        // At the right shoulder, from the right.
+        let ray = pick::Ray { origin: glam::Vec3::new(400.0, 35.0, 0.0), dir: -glam::Vec3::X };
+        let snap = w.resolve_snap(&catalog, &ray, arm, Allowed::Only(Orientation::IDENTITY)).expect("the arm's bar finds the hole");
+        assert_eq!(snap.freedom, litor_snap::Freedom::SlideRotate);
+        // The bar's tip in the hole, the arm hanging outside the torso: of
+        // its two ends, the one that leaves the arm least inside it.
+        assert_eq!((snap.pos.x, snap.pos.y), (27, 5), "{:?}", snap.pos);
+        let (_, joined) = seat(&mut w, &catalog, arm, &snap, held);
+        assert_eq!(joined.confirmed, vec![(ConnectorKind::Bar, 1)], "{}", joined.explain());
+    }
+
+    #[test]
+    fn a_ball_goes_into_a_socket_centre_on_centre() {
+        // A Joint-8 ball in a Fabuland torso's neck: not a pair anyone
+        // builds, but the library's ball sockets are mostly modelled by hand
+        // and this one is drawn as a sphere, which is what is read.
+        let Some(catalog) = library_catalog() else { return };
+        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let ball = catalog.find("22890").expect("Plate 1 x 2 with Ball Joint-8 on End");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+
+        let snap = w
+            .resolve_snap(&catalog, &down_ray(0.0, 0.0), ball, Allowed::Only(Orientation::IDENTITY))
+            .expect("the ball finds the socket");
+        assert_eq!(snap.freedom, litor_snap::Freedom::Rotate);
+        assert_eq!((snap.pos.x, snap.pos.y, snap.pos.z), (-21, 31, 0), "the ball's centre on the socket's");
+        let (_, joined) = seat(&mut w, &catalog, ball, &snap, held);
+        assert_eq!(joined.confirmed, vec![(ConnectorKind::Ball, 1)], "{}", joined.explain());
+    }
+
+    #[test]
+    fn a_click_hinge_finger_goes_between_the_fork_laid_out_flat() {
+        let Some(catalog) = library_catalog() else { return };
+        let fork = catalog.find("44302a").expect("Hinge Plate 1 x 2 Locking with Dual Finger on End");
+        let finger = catalog.find("44301a").expect("Hinge Plate 1 x 2 Locking with Single Finger on End");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, fork, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+
+        let snap = w.resolve_snap(&catalog, &down_ray(22.0, 0.0), finger, Allowed::Any).expect("the finger finds the fork");
+        assert_eq!(snap.freedom, litor_snap::Freedom::Rotate);
+        let (id, joined) = seat(&mut w, &catalog, finger, &snap, held);
+        assert_eq!(joined.confirmed, vec![(ConnectorKind::HingeFinger, 1)], "{}", joined.explain());
+        // Turned end to end: the roll that is not folded into the fork's plate.
+        assert!(x_of(&w, id) > 22, "at {}", x_of(&w, id));
+    }
+
+    #[test]
+    fn a_head_s_hollow_stud_does_not_take_it_off_the_stud_it_is_pointed_at() {
+        // The hollow stud on top of a minifig head is drawn as a clip is, and
+        // read as one. Beside the plate stands a bar the head could slide
+        // down on; pointed between a stud and the bar, nearer the stud, the
+        // head goes on the stud.
+        let Some(catalog) = library_catalog() else { return };
+        let plate = catalog.find("3022").expect("Plate 2 x 2");
+        let bar = catalog.find("87994").expect("Bar 3L");
+        let head = catalog.find("3626b").expect("Minifig Head with Blocked Hollow Stud");
+        assert!(catalog.connectors(head).iter().any(|c| c.kind == ConnectorKind::Clip), "the false clip is still read");
+        let mut w = Workspace::new();
+        w.add_part(&catalog, plate, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        w.add_part(&catalog, bar, 0, Pos::new(30, 0, 10), Orientation::IDENTITY, first()).unwrap();
+
+        let snap = w
+            .resolve_snap(&catalog, &down_ray(17.0, 10.0), head, Allowed::Only(Orientation::IDENTITY))
+            .expect("a snap");
+        assert_eq!(snap.freedom, litor_snap::Freedom::Fixed, "the stud, not the bar");
+        assert_eq!((snap.pos.x, snap.pos.y, snap.pos.z), (10, 8, 10));
     }
 }
 

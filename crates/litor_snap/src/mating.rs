@@ -19,8 +19,9 @@
 //! carry a thousand radius-4 cylinders between them — and that is why the
 //! first attempt stopped. Which way the faces point and how far round they go
 //! is what tells a bar from a clip from a fillet; see `litor_ldraw::shapes`.
-//! The read kinds join here so the connection graph sees them; BUILD's
-//! snapping still seats only the declared six (see `engine`).
+//! The read kinds join here so the connection graph sees them and BUILD's
+//! snapping seats them — a clip along a bar, a ball in its socket — though
+//! only where the builder points at one (see `engine`).
 
 use litor_ldraw::ConnectorKind;
 

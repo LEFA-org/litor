@@ -215,6 +215,11 @@ pub(crate) fn is_point(kind: ConnectorKind) -> bool {
     matches!(kind, ConnectorKind::Stud | ConnectorKind::Ball | ConnectorKind::HingeFinger)
 }
 
+/// Whether a connector of this kind is a bar or meets one along its length.
+pub(crate) fn is_on_a_bar(kind: ConnectorKind) -> bool {
+    matches!(kind, ConnectorKind::Bar | ConnectorKind::Clip | ConnectorKind::BarHole)
+}
+
 /// A point on a point: `socket` is the male half — a stud, a ball, a hinge's
 /// single finger — and `other` anything near it.
 ///
@@ -373,6 +378,20 @@ impl Rod {
     pub fn near<'a>(&self, index: &'a Index) -> Vec<(u32, &'a Socket)> {
         let (a, b, line) = self.span();
         index.near((a + b) * 0.5, a.distance(b) * 0.5 + line + 1.0)
+    }
+
+    /// The move that puts `other` on its line, square to it, when `other`
+    /// would mate with it there and lies within [`SEAT_REACH`] of it.
+    pub fn onto_line(&self, other: &Socket) -> Option<glam::Vec3> {
+        litor_snap::mating::mating(self.kind, other.kind)?;
+        if other.kind.is_male() || self.axis.dot(other.axis).abs() < MIN_ALIGNMENT {
+            return None;
+        }
+        let (lo, hi) = self.reach();
+        let d = other.pos - self.origin;
+        let t = d.dot(self.axis);
+        let by = self.axis * t - d;
+        (t >= lo && t <= hi && by.length() <= SEAT_REACH).then_some(by)
     }
 
     /// Whether `other` is a hole on its line, and the candidate if it is.
@@ -570,7 +589,8 @@ pub fn welded_pairs_of(mates: &[Mate]) -> Vec<(PartInstanceId, PartInstanceId)> 
 /// a bar, a ball in its socket and a click hinge are joints the rig already
 /// finds and shapes on its own terms ([`crate::rig`]); handing it the same
 /// joints a second way would give it two answers to reconcile. They join
-/// the connection graph, which is what they were read for.
+/// the connection graph, BUILD seats parts by them and Rotate turns a part
+/// about them ([`crate::pivot`]); the rig stays as it was.
 pub fn turning_pairs(index: &Index) -> Vec<TurningPair> {
     turning_pairs_of(&mates(index))
 }
@@ -644,9 +664,8 @@ pub fn seatings_except(index: &Index, decisions: &crate::decisions::Decisions) -
         if confirmed.contains(&socket.owner) {
             continue;
         }
-        // Offered only for what BUILD seats: a part is moved along a stud,
-        // a pin or an axle, not along the round shapes a bar is read from.
-        if !socket.kind.is_declared() {
+        // A bar is a line, and what takes it is met anywhere along it: below.
+        if is_on_a_bar(socket.kind) {
             continue;
         }
         for (_, other) in index.near(socket.pos, SEAT_REACH) {
@@ -656,7 +675,10 @@ pub fn seatings_except(index: &Index, decisions: &crate::decisions::Decisions) -
             if decisions.is_rejected(socket.owner, other.owner) {
                 continue;
             }
-            let alignment = if socket.kind.axis_is_directional() && other.kind.axis_is_directional() {
+            // A ball has no direction to agree on.
+            let alignment = if matches!(socket.kind, ConnectorKind::Ball | ConnectorKind::Socket) {
+                1.0
+            } else if socket.kind.axis_is_directional() && other.kind.axis_is_directional() {
                 -socket.axis.dot(other.axis)
             } else {
                 socket.axis.dot(other.axis).abs()
@@ -669,6 +691,31 @@ pub fn seatings_except(index: &Index, decisions: &crate::decisions::Decisions) -
                 continue; // already close enough to count as mated
             }
             moves.entry(socket.owner).or_default().push((by, other.owner));
+        }
+    }
+    // A clip or a hole just off a bar's line is moved onto it, square to it:
+    // where along the bar it sits was the builder's choice. Or the bar's part
+    // is moved, when it is the one joined to nothing.
+    for rod in rods(index.iter()).into_iter().filter(|r| r.kind == ConnectorKind::Bar) {
+        let (a, b, _) = rod.span();
+        for (_, other) in index.near((a + b) * 0.5, a.distance(b) * 0.5 + SEAT_REACH + 1.0) {
+            if other.owner == rod.owner || !matches!(other.kind, ConnectorKind::Clip | ConnectorKind::BarHole) {
+                continue;
+            }
+            let (bar_loose, other_loose) = (!confirmed.contains(&rod.owner), !confirmed.contains(&other.owner));
+            if !(bar_loose || other_loose) || decisions.is_rejected(rod.owner, other.owner) {
+                continue;
+            }
+            let Some(by) = rod.onto_line(other) else { continue };
+            if by.length() <= LINE_LDU {
+                continue; // on it already
+            }
+            if other_loose {
+                moves.entry(other.owner).or_default().push((by, rod.owner));
+            }
+            if bar_loose {
+                moves.entry(rod.owner).or_default().push((-by, other.owner));
+            }
         }
     }
 
@@ -1051,6 +1098,32 @@ mod tests {
         assert!(seatings_except(&index, &decisions).is_empty());
         decisions.restore(PartInstanceId(1), PartInstanceId(2));
         assert_eq!(seatings_except(&index, &decisions), offered);
+    }
+
+    #[test]
+    fn a_clip_just_off_a_bar_is_offered_the_move_onto_it_and_no_further() {
+        // A bar held by a stud below, so only the clip is loose; the clip
+        // 3 LDU above the bar's line, a long way along it from either end.
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Stud, Vec3::new(0.0, -8.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::StudTube, Vec3::new(0.0, -8.0, 0.0), Vec3::NEG_Y));
+        index.insert(socket(2, ConnectorKind::Bar, Vec3::new(-40.0, 0.0, 0.0), Vec3::X));
+        index.insert(socket(2, ConnectorKind::Bar, Vec3::new(40.0, 0.0, 0.0), Vec3::X));
+        index.insert(socket(3, ConnectorKind::Clip, Vec3::new(13.0, 3.0, 0.0), Vec3::X));
+        let offered = seatings(&index);
+        assert_eq!(offered.len(), 1, "{offered:?}");
+        assert_eq!(offered[0].part, PartInstanceId(3));
+        assert_eq!(offered[0].by, Vec3::new(0.0, -3.0, 0.0), "square onto the bar, where it is along it");
+        assert_eq!(offered[0].with, vec![PartInstanceId(2)]);
+    }
+
+    #[test]
+    fn a_ball_just_out_of_its_socket_is_offered_the_move_in() {
+        let mut index = Index::new();
+        index.insert(socket(1, ConnectorKind::Ball, Vec3::new(0.0, 3.0, 0.0), Vec3::Y));
+        index.insert(socket(2, ConnectorKind::Socket, Vec3::ZERO, Vec3::Y));
+        let offered = seatings(&index);
+        assert!(offered.iter().any(|s| s.part == PartInstanceId(1) && s.by == Vec3::new(0.0, -3.0, 0.0)), "{offered:?}");
     }
 
     #[test]

@@ -873,7 +873,7 @@ impl Screen {
         viewport.focused = Some(true);
 
         let (app, frame) = (&mut self.app, &mut self.frame);
-        let output = self.ctx.run_ui(raw, |ui| {
+        let mut output = self.ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx(), frame);
             app.ui(ui, frame);
         });
@@ -926,6 +926,8 @@ impl Screen {
             renderer.free_texture(id);
         }
         drop(renderer);
+        // Applied above; epaint refuses to drop a delta it thinks was not.
+        output.textures_delta.clear();
 
         if read { Some(read_back(device, queue, &self.target, w, h)) } else { None }
     }

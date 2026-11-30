@@ -6,6 +6,12 @@
 //! and that one sentence is the whole specification of this module — the
 //! round-trip tests below hold it to it.
 //!
+//! What a model carries beyond its parts goes out with it: each
+//! `!TEXMAP` around the parts it covers (see [`texture_block`]), and the
+//! part files and images the model brought as `0 FILE` and `0 !DATA`
+//! sections after it — the LDraw way of making one file that opens
+//! anywhere, and the way the reader takes them in again.
+//!
 //! Two shapes come out:
 //!
 //! * **Flat.** One model, every part in it, the assemblies forgotten. What
@@ -24,7 +30,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use glam::Vec3;
 
-use crate::ldr::{Imported, ImportedPart};
+use crate::ldr::{Imported, ImportedPart, ImportedTexture};
 
 /// How assemblies are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,21 +77,27 @@ fn step_count(model: &Imported) -> usize {
 
 fn flat(model: &Imported, options: &WriteOptions) -> String {
     let mut out = String::new();
-    header(&mut out, &options.name, &format!("{}.ldr", file_stem(&options.name)));
+    let file = format!("{}.ldr", file_stem(&options.name));
+    // Part files and images after the model make it an MPD, whose first
+    // section has to be named like every other.
+    if carries(model) {
+        out.push_str(&format!("0 FILE {file}\n"));
+    }
+    header(&mut out, &options.name, &file);
     let steps = written_steps(model, options);
-    let mut by_step: Vec<Vec<&ImportedPart>> = vec![Vec::new(); steps];
+    let mut by_step: Vec<Vec<Entry<'_>>> = (0..steps).map(|_| Vec::new()).collect();
     for part in &model.parts {
         let step = if options.steps { part.step.min(steps - 1) } else { 0 };
-        by_step[step].push(part);
+        by_step[step].push(Entry::Part(part));
     }
-    for (index, parts) in by_step.iter().enumerate() {
+    let mut done = HashSet::new();
+    for (index, entries) in by_step.iter().enumerate() {
         if index > 0 {
             out.push_str("0 STEP\n");
         }
-        for part in parts {
-            part_line(&mut out, part);
-        }
+        entry_lines(&mut out, model, entries, &[], &mut done);
     }
+    carried(&mut out, model);
     out
 }
 
@@ -140,6 +152,7 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
     // File names, unique as the reader compares them: case-insensitively,
     // and never the name of a part some line refers to.
     let mut taken: HashSet<String> = model.parts.iter().map(|p| part_file(&p.designation).to_lowercase()).collect();
+    taken.extend(model.part_files.iter().map(|(path, _)| section_name(path).replace('\\', "/").to_lowercase()));
     let main = unique(&mut taken, &file_stem(&options.name));
     let mut files = vec![main];
     for index in 1..count {
@@ -149,6 +162,7 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
 
     let mut out = String::new();
     let steps = written_steps(model, options);
+    let mut done = HashSet::new();
     for (index, entries) in sections.iter().enumerate() {
         if index > 0 {
             out.push_str("0 NOFILE\n");
@@ -169,15 +183,13 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
                 if !std::mem::take(&mut first) {
                     out.push_str("0 STEP\n");
                 }
-                for entry in entries.get(&step).into_iter().flatten() {
-                    entry_line(&mut out, entry, &files);
+                if let Some(group) = entries.get(&step) {
+                    entry_lines(&mut out, model, group, &files, &mut done);
                 }
             }
             // Anything past the last step lands in it rather than vanishing.
             for (_, rest) in entries.range(steps..) {
-                for entry in rest {
-                    entry_line(&mut out, entry, &files);
-                }
+                entry_lines(&mut out, model, rest, &files, &mut done);
             }
         } else {
             // A submodel's own steps, only the ones with something in them:
@@ -186,22 +198,130 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
                 if n > 0 && options.steps {
                     out.push_str("0 STEP\n");
                 }
-                for entry in group {
-                    entry_line(&mut out, entry, &files);
-                }
+                entry_lines(&mut out, model, group, &files, &mut done);
             }
         }
     }
+    carried(&mut out, model);
     out
 }
 
-fn entry_line(out: &mut String, entry: &Entry<'_>, files: &[String]) {
-    match entry {
-        Entry::Part(part) => part_line(out, part),
-        Entry::Child(index) => {
-            out.push_str(&format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {}\n", files[*index]));
+/// One step of one section, in order. The parts under a texture go out
+/// together, inside its block, where the first of them stands; `done` is
+/// the textures already written, whose parts elsewhere — another step,
+/// another assembly — are written plain rather than twice under one image.
+fn entry_lines(out: &mut String, model: &Imported, entries: &[Entry<'_>], files: &[String], done: &mut HashSet<usize>) {
+    let block_of = |entry: &Entry<'_>| match entry {
+        Entry::Part(part) => part.texture.map(|t| t.block).filter(|b| *b < model.textures.len()),
+        Entry::Child(_) => None,
+    };
+    let mut here = HashSet::new();
+    for entry in entries {
+        match (entry, block_of(entry)) {
+            (Entry::Part(_), Some(block)) if here.contains(&block) => {}
+            (Entry::Part(_), Some(block)) if done.insert(block) => {
+                here.insert(block);
+                let parts: Vec<&ImportedPart> = entries
+                    .iter()
+                    .filter(|e| block_of(e) == Some(block))
+                    .filter_map(|e| match e {
+                        Entry::Part(part) => Some(*part),
+                        Entry::Child(_) => None,
+                    })
+                    .collect();
+                texture_block(out, &model.textures[block], &parts);
+            }
+            (Entry::Part(part), _) => part_line(out, part),
+            (Entry::Child(index), _) => {
+                out.push_str(&format!("1 16 0 0 0 1 0 0 0 1 0 0 0 1 {}\n", files[*index]));
+            }
         }
     }
+}
+
+/// A `!TEXMAP` and the parts under it, the way the reader takes them in:
+/// `NEXT` and the one part it is for, or `START`, the parts the image is
+/// laid on, the lines only a program that draws textures reads,
+/// `FALLBACK` and the plain stand-ins, `END`.
+fn texture_block(out: &mut String, texture: &ImportedTexture, parts: &[&ImportedPart]) {
+    let (on, plain): (Vec<&ImportedPart>, Vec<&ImportedPart>) =
+        parts.iter().partition(|p| p.texture.is_some_and(|t| !t.fallback));
+    if texture.next {
+        // `NEXT` covers one line; anything else that claimed it is plain.
+        let mut rest = on.into_iter().chain(plain);
+        if let Some(first) = rest.next() {
+            out.push_str(&format!("0 !TEXMAP NEXT {}\n", texture.map.words()));
+            part_line(out, first);
+        }
+        for part in rest {
+            part_line(out, part);
+        }
+        return;
+    }
+    out.push_str(&format!("0 !TEXMAP START {}\n", texture.map.words()));
+    for part in on {
+        part_line(out, part);
+    }
+    for line in &texture.lines {
+        out.push_str(&format!("0 !: {}\n", line.trim()));
+    }
+    if !plain.is_empty() {
+        out.push_str("0 !TEXMAP FALLBACK\n");
+        for part in plain {
+            part_line(out, part);
+        }
+    }
+    out.push_str("0 !TEXMAP END\n");
+}
+
+/// Whether the model brings part files or images to write after it.
+fn carries(model: &Imported) -> bool {
+    !model.part_files.is_empty() || !model.images.is_empty()
+}
+
+/// The part files and images the model carries, each a section of its own
+/// after the model: `0 FILE` under the name its references use, `0 !DATA`
+/// with its bytes in base64.
+fn carried(out: &mut String, model: &Imported) {
+    for (path, text) in &model.part_files {
+        out.push_str(&format!("0 NOFILE\n0 FILE {}\n", section_name(path)));
+        for line in text.lines() {
+            // A line that would end the section early is not the part's.
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let ends = tokens.first() == Some(&"0")
+                && tokens.get(1).is_some_and(|t| ["FILE", "NOFILE", "!DATA"].iter().any(|w| t.eq_ignore_ascii_case(w)));
+            if !ends {
+                out.push_str(line.trim_end());
+                out.push('\n');
+            }
+        }
+    }
+    for (name, bytes) in &model.images {
+        out.push_str(&format!("0 NOFILE\n0 !DATA {}\n", name.replace('\\', "/")));
+        let base64 = crate::base64::encode(bytes);
+        // Lines of 76, as MIME keeps them: short enough for any reader.
+        for chunk in base64.as_bytes().chunks(76) {
+            out.push_str("0 !: ");
+            out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+            out.push('\n');
+        }
+    }
+}
+
+/// `parts/x.dat` → `x.dat`, `p/s/x.dat` → `s\x.dat`: the name the part's
+/// references use, which is what an MPD section of it is called. The
+/// reader puts the file back in its folder by its `!LDRAW_ORG` line.
+fn section_name(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let lower = path.to_ascii_lowercase();
+    let rest = if lower.starts_with("parts/") {
+        &path["parts/".len()..]
+    } else if lower.starts_with("p/") {
+        &path["p/".len()..]
+    } else {
+        &path
+    };
+    rest.replace('/', "\\")
 }
 
 /// The title and name lines every LDraw file starts with.
@@ -280,7 +400,7 @@ fn part_line(out: &mut String, part: &ImportedPart) {
 /// Rounded to four places when that changes it by less than a hundred
 /// thousandth of an LDU — which turns 0.99999994 into 1 and leaves 0.38268
 /// alone — and never `-0`.
-fn number(v: f32) -> String {
+pub(crate) fn number(v: f32) -> String {
     if !v.is_finite() || v.abs() < 1e-6 {
         return "0".to_owned();
     }
@@ -318,6 +438,7 @@ mod tests {
             transform: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], at],
             step,
             submodel,
+            texture: None,
         }
     }
 
@@ -346,6 +467,8 @@ mod tests {
             unknown_colors: Vec::new(),
             part_files: Vec::new(),
             textured: Default::default(),
+            textures: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -482,6 +605,65 @@ mod tests {
     fn an_unknown_part_keeps_its_number() {
         let text = to_ldr(&sample(), &WriteOptions::default());
         assert!(text.contains(" 99999.dat\n"), "{text}");
+    }
+
+    const TEXTURED: &str = "\
+0 FILE main.ldr
+1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 !TEXMAP START PLANAR -20 -32 -10 20 -32 -10 -20 -32 10 logo.png
+0 !: 1 15 0 -24 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP FALLBACK
+1 15 0 -32 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP END
+0 STEP
+0 !TEXMAP NEXT PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+1 1 40 -24 0 1 0 0 0 1 0 0 0 1 3001.dat
+0 NOFILE
+0 FILE mine.dat
+0 My part
+0 !LDRAW_ORG Unofficial_Part
+3 16 0 0 0 1 0 0 0 0 1
+0 NOFILE
+0 !DATA logo.png
+0 !: iVBORw0KGgo=";
+
+    #[test]
+    fn a_texture_its_image_and_the_part_files_go_out_and_come_back() {
+        let model = from_ldr(TEXTURED);
+        assert_eq!(model.textures.len(), 2);
+        for assemblies in [Assemblies::Flatten, Assemblies::Keep] {
+            let text = to_ldr(&model, &WriteOptions { name: "Textured".into(), assemblies, steps: true });
+            let back = from_ldr(&text);
+            assert!(back.skipped.is_empty(), "{:?}\n{text}", back.skipped);
+            same_parts(&model.parts, &back.parts);
+            assert_eq!(back.textures, model.textures, "{text}");
+            let tags = |m: &Imported| m.parts.iter().map(|p| (p.designation.clone(), p.texture)).collect::<Vec<_>>();
+            assert_eq!(tags(&back), tags(&model), "{text}");
+            assert_eq!(back.images, model.images, "{text}");
+            assert_eq!(back.part_files.len(), 1, "{text}");
+            assert_eq!(back.part_files[0].0, "parts/mine.dat");
+            assert_eq!(back.steps, 2);
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_texture_in_another_step_is_written_plain_not_twice() {
+        let mut model = from_ldr(TEXTURED);
+        // The stand-in moved to the next step; the brick under NEXT stays.
+        let at = model.parts.iter().position(|p| p.designation == "3068b").unwrap();
+        model.parts[at].step = 1;
+        let text = to_ldr(&model, &WriteOptions { name: "T".into(), ..Default::default() });
+        assert_eq!(text.matches("!TEXMAP START").count(), 1, "{text}");
+        let back = from_ldr(&text);
+        assert_eq!(back.parts.len(), model.parts.len());
+    }
+
+    #[test]
+    fn a_subpart_goes_out_under_the_name_its_references_use() {
+        assert_eq!(section_name("parts/s/mine s01.dat"), "s\\mine s01.dat");
+        assert_eq!(section_name("p/s/mine s01.dat"), "s\\mine s01.dat");
+        assert_eq!(section_name("parts/mine.dat"), "mine.dat");
+        assert_eq!(section_name("p/48/ring.dat"), "48\\ring.dat");
     }
 
     #[test]

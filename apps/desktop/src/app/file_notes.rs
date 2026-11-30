@@ -96,6 +96,13 @@ pub(super) fn lines(notes: &[Note], at: u64) -> Vec<ReportLine> {
                     &[("n", assembly)],
                 ),
             )),
+            Note::CarriedFilesLeftOut { files } => out.push(line(
+                Tone::Warn,
+                tf(
+                    "{files} the file carries were left out: past what a project may bring, or not readable. Parts that needed them are markers",
+                    &[("files", &plural(*files, "{n} part file or image", "{n} part files or images"))],
+                ),
+            )),
         }
     }
     let mut first = Vec::new();

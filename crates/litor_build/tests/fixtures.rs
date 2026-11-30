@@ -6,12 +6,13 @@
 //! written once and are kept as they are, so they prove the other thing: a
 //! file saved by an older Litor still opens, and saving it again loses
 //! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
-//! poses, the scene and its shots, the manual, the weights and the link.
+//! poses, the scene and its shots, the manual, the weights, the link, and
+//! the part files, textures and images a model carries.
 //!
 //! They are made from the procedural catalog, so no library is needed:
-//! `v13` is the procedural tower with one of everything a project holds
-//! (and one part no catalog has, which has to be carried), and each older
-//! one is the newer without what its version added. `v3-steps` is steps and
+//! `v14` is the procedural tower with one of everything a project holds
+//! (and one part no catalog has, which has to be carried, with its part
+//! file), and each older one is the newer without what its version added. `v3-steps` is steps and
 //! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
 //! this file; `cargo test -p litor_build --test fixtures -- --ignored`
 //! writes them again, which is only ever right when adding a new one.
@@ -99,6 +100,9 @@ fn document(catalog: &Catalog, loaded: &Loaded) -> String {
     out.push_str(&format!("manuals {:?}\n", loaded.instructions));
     out.push_str(&format!("lefa {:?}\n", loaded.lefa));
     out.push_str(&format!("carried {:?}\n", loaded.carried.markers()));
+    out.push_str(&format!("part files {:?}\n", loaded.carried.part_files));
+    out.push_str(&format!("textures {:?}\n", loaded.carried.textures));
+    out.push_str(&format!("images {:?}\n", loaded.carried.images));
     out
 }
 
@@ -114,7 +118,8 @@ fn survives(name: &str) -> (Catalog, Loaded) {
     (catalog, first)
 }
 
-const FIXTURES: [&str; 6] = ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor"];
+const FIXTURES: [&str; 7] =
+    ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor", "v14.litor"];
 
 #[test]
 fn every_fixture_is_there() {
@@ -220,14 +225,63 @@ fn a_version_thirteen_project_keeps_everything_it_holds() {
     let mut ids: Vec<u64> = m.iter().map(|i| i.id.0).collect();
     ids.sort_unstable();
     assert_eq!(ids.first(), Some(&100), "the file numbers its parts from 100");
+    // Before version 14 a file carries no part files and no textures.
+    assert!(loaded.carried.part_files.is_empty() && loaded.carried.textures.is_empty());
+}
+
+#[test]
+fn a_version_fourteen_project_keeps_its_part_files_textures_and_images() {
+    let (catalog, loaded) = survives("v14.litor");
+    assert_eq!(loaded.model.len(), 18);
+    // The procedural catalog has no library to read a part file against,
+    // so the part stays a marker — and its file stays in the project.
+    assert_eq!(loaded.carried.markers().len(), 1);
+    let files: Vec<&str> = loaded.carried.part_files.keys().map(String::as_str).collect();
+    assert_eq!(files, vec!["parts/99999.dat", "parts/s/99999s01.dat"]);
+    assert_eq!(loaded.carried.textures.len(), 1);
+    assert_eq!(loaded.carried.textures[0].parts[0].id, 116, "on a cap tile, by its id");
+    assert_eq!(loaded.carried.images.get("logo.png").map(Vec::len), Some(70), "a one-pixel PNG");
+    let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v14.litor")).unwrap();
+    for key in ["part_files", "textures", "images"] {
+        assert_eq!(saved[key], file[key], "{key} written back as the file had it");
+    }
+    // Nothing older pretends to read it: this build reads 14 and no more.
+    assert_eq!(project::SCHEMA_VERSION, 14);
 }
 
 // ---------------------------------------------------------------------------
 // how they were made
 // ---------------------------------------------------------------------------
 
-/// The richest document: the procedural tower with one of everything a
-/// project can hold, as version 13 writes it.
+/// The richest document: version 13's, with the part files of the part no
+/// catalog has, a texture on a cap tile and the image it uses.
+fn version_14(catalog: &Catalog) -> serde_json::Value {
+    let mut value = version_13(catalog);
+    value["schema_version"] = 14.into();
+    value["part_files"] = serde_json::json!({
+        "parts/99999.dat": "0 Brick Made Here\n0 Name: 99999.dat\n0 !LDRAW_ORG Unofficial_Part\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\99999s01.dat\n",
+        "parts/s/99999s01.dat": "0 ~Brick Made Here Sub\n0 !LDRAW_ORG Unofficial_Subpart\n4 16 -20 0 -10 20 0 -10 20 0 10 -20 0 10\n",
+    });
+    let tile = value["parts"].as_array().unwrap().iter().find(|p| p["id"] == 116).cloned().unwrap();
+    let t = &tile["transform"];
+    let at: Vec<f32> = match t.as_array() {
+        Some(numbers) => numbers.iter().map(|n| n.as_f64().unwrap() as f32).collect(),
+        None => vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+    };
+    value["textures"] = serde_json::json!([{
+        "map": "PLANAR -40 -8 -20 40 -8 -20 -40 -8 20 logo.png",
+        "lines": ["1 16 0 0 0 1 0 0 0 1 0 0 0 1 87079.dat"],
+        "parts": [{ "id": 116, "fallback": true, "at": at }],
+    }]);
+    value["images"] = serde_json::json!({
+        "logo.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4f4bhPwAHZALLB0SopwAAAABJRU5ErkJggg==",
+    });
+    value
+}
+
+/// Version 13's document: the procedural tower with one of everything a
+/// project could hold then.
 fn version_13(catalog: &Catalog) -> serde_json::Value {
     use litor_build::rig::{Effector, NamedPose, PoseLibrary, RigEdits};
     use litor_model::{PartInstanceId, SubmodelId};
@@ -289,6 +343,7 @@ fn version_13(catalog: &Catalog) -> serde_json::Value {
     unknown["x"] = 200.into();
     parts.push(unknown);
     renumber(&mut value, 100);
+    value["schema_version"] = 13.into();
     value
 }
 
@@ -348,7 +403,12 @@ fn write(name: &str, value: &serde_json::Value) {
 #[ignore = "writes the fixtures; only for adding one"]
 fn write_fixtures() {
     let catalog = Catalog::new();
-    let mut v = version_13(&catalog);
+    let mut v = version_14(&catalog);
+    write("v14.litor", &v);
+    v["schema_version"] = 13.into();
+    for key in ["part_files", "textures", "images"] {
+        v.as_object_mut().unwrap().remove(key);
+    }
     write("v13.litor", &v);
     // Each older one is the newer without what its version added.
     v["schema_version"] = 12.into();

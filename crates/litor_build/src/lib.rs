@@ -6,6 +6,7 @@
 
 pub mod analyze;
 pub mod bom;
+pub mod carry;
 pub mod clip;
 pub mod connect;
 pub mod decisions;

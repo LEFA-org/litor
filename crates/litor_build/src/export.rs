@@ -10,19 +10,67 @@
 //! — go out under the numbers they came in with, so the tool that does have
 //! them can draw them. A marker knows its place but not its turn, so it is
 //! written upright, and in the last step, since it has no step of its own.
+//!
+//! What the model carries ([`crate::carry`]) goes out with it through
+//! [`to_exchange_carrying`]: the textures on its parts, moved with them,
+//! and the part files and images it brought, for the writer to put after
+//! the model so the file opens anywhere.
 
 use std::collections::HashMap;
 
-use litor_io::ldr::{Imported, ImportedPart, ImportedSubmodel};
+use litor_io::ldr::{Imported, ImportedPart, ImportedSubmodel, TexturePart};
 use litor_model::{Model, SubmodelId, Transform};
 use litor_parts::Catalog;
 
 use crate::import::MissingPart;
+use crate::project::Carried;
 
 /// The model in the reader's shape, ready for [`litor_io::to_ldr`].
 ///
 /// `placeholders` are written after the parts; pass none to leave them out.
 pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name: &str) -> Imported {
+    exchange(model, catalog, placeholders, name).0
+}
+
+/// The same, with what the model carries: each texture whose parts are all
+/// still here, moved with them (see [`crate::carry`]); the part files the
+/// parts, the placeholders and those textures reach; and the images they
+/// name.
+pub fn to_exchange_carrying(
+    model: &Model,
+    catalog: &Catalog,
+    placeholders: &[MissingPart],
+    name: &str,
+    carried: &Carried,
+) -> Imported {
+    let (mut out, ids) = exchange(model, catalog, placeholders, name);
+    let at: HashMap<u64, usize> = ids.iter().enumerate().filter_map(|(i, id)| id.map(|id| (id, i))).collect();
+    let placed = crate::carry::placed_textures(&carried.textures, |id| at.get(&id).map(|i| out.parts[*i].transform));
+    for (texture, parts) in placed {
+        let block = out.textures.len();
+        for (id, fallback) in parts {
+            out.parts[at[&id]].texture = Some(TexturePart { block, fallback });
+        }
+        out.textures.push(texture);
+    }
+    let lines: Vec<&str> = out.textures.iter().flat_map(|t| t.lines.iter().map(String::as_str)).collect();
+    let files = crate::carry::reached(&carried.part_files, out.parts.iter().map(|p| p.designation.as_str()), lines);
+    let saved: Vec<&crate::carry::SavedTexture> = carried
+        .textures
+        .iter()
+        .filter(|t| t.parts.iter().all(|p| at.contains_key(&p.id)))
+        .collect();
+    out.images = crate::carry::named_images(&carried.images, saved, files.values())
+        .into_iter()
+        .map(|(name, bytes)| (name, bytes.to_vec()))
+        .collect();
+    out.part_files = files.into_iter().collect();
+    out
+}
+
+/// The model in the reader's shape, and beside each part the id of the
+/// instance it is — `None` for a placeholder.
+fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name: &str) -> (Imported, Vec<Option<u64>>) {
     // The assemblies depth-first, so a parent always comes before its
     // children and the model itself is index 0.
     let tree = model.submodel_tree();
@@ -54,6 +102,7 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
                 transform: litor_io::write::from_litor(&inst.transform(), catalog.origin_offset(inst.part)),
                 step,
                 submodel: at(inst.submodel),
+                texture: None,
             };
             (step, inst.id.0, part)
         })
@@ -61,6 +110,7 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
     // Build order, then the order the parts were placed in: the same model
     // always writes the same file.
     placed.sort_by_key(|(step, id, _)| (*step, *id));
+    let mut ids: Vec<Option<u64>> = placed.iter().map(|(_, id, _)| Some(*id)).collect();
     let mut parts: Vec<ImportedPart> = placed.into_iter().map(|(_, _, p)| p).collect();
 
     for marker in placeholders {
@@ -77,10 +127,12 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
             transform: litor_io::write::from_litor(&place, [0.0; 3]),
             step: steps - 1,
             submodel: at(marker.submodel),
+            texture: None,
         });
+        ids.push(None);
     }
 
-    Imported {
+    let imported = Imported {
         name: name.to_owned(),
         source: String::new(),
         parts,
@@ -90,7 +142,10 @@ pub fn to_exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart
         unknown_colors: Vec::new(),
         part_files: Vec::new(),
         textured: Default::default(),
-    }
+        textures: Vec::new(),
+        images: Vec::new(),
+    };
+    (imported, ids)
 }
 
 #[cfg(test)]

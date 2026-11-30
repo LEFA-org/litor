@@ -88,11 +88,27 @@ impl LitorApp {
         stem.as_deref() != Some(self.export_name().as_str())
     }
 
-    /// The model in the reader's shape, with the form's placeholders.
+    /// The model in the reader's shape, with the form's placeholders and
+    /// what the model carries: its textures, and for an MPD the part files
+    /// and images it brought, so the file opens anywhere. A `.ldr` is one
+    /// model and has nowhere to put a file of its own; its textures still
+    /// go out, naming their images.
     fn exchange(&self, form: &ExportForm) -> litor_io::Imported {
         let placeholders: &[litor_build::import::MissingPart] =
             if form.leave_out_placeholders { &[] } else { &self.missing_parts };
-        litor_build::export::to_exchange(self.workspace.model(), &self.catalog, placeholders, &self.export_name())
+        let carried = self.carried_with_catalog();
+        let mut exchange = litor_build::export::to_exchange_carrying(
+            self.workspace.model(),
+            &self.catalog,
+            placeholders,
+            &self.export_name(),
+            &carried,
+        );
+        if form.kind != Kind::Mpd {
+            exchange.part_files.clear();
+            exchange.images.clear();
+        }
+        exchange
     }
 
     fn write_options(&self, form: &ExportForm) -> litor_io::WriteOptions {

@@ -34,6 +34,9 @@ pub struct Report {
     pub lifted_ldu: f32,
     /// Assemblies brought in, not counting the model itself.
     pub submodels: usize,
+    /// The `!TEXMAP`s on the parts placed, bound to their ids. Drawn plain;
+    /// kept to be saved and written back (see [`crate::carry`]).
+    pub textures: Vec<crate::carry::SavedTexture>,
 }
 
 /// A part reference the catalog could not resolve, and where it belongs.
@@ -108,6 +111,19 @@ pub fn catalog_for(catalog: &Catalog, imported: &Imported) -> Option<(Catalog, V
     catalog.with_parts(&imported.part_files).filter(|(_, added)| !added.is_empty())
 }
 
+/// What a project keeps of an import beyond its parts: the part files the
+/// file brought, the textures on the parts it placed and the images they
+/// use — for [`crate::project::Carried`], so they are saved with it and
+/// written back on export.
+pub fn carried(imported: &Imported, report: &Report) -> crate::project::Carried {
+    crate::project::Carried {
+        part_files: imported.part_files.iter().cloned().collect(),
+        textures: report.textures.clone(),
+        images: imported.images.iter().cloned().collect(),
+        ..Default::default()
+    }
+}
+
 /// Replace the workspace's model with an imported one.
 pub fn into_workspace(
     workspace: &mut Workspace,
@@ -167,8 +183,11 @@ pub fn into_workspace(
         ..Default::default()
     };
 
+    // The id each part was given, for the textures to name them by.
+    let mut placed: Vec<Option<litor_model::PartInstanceId>> = Vec::with_capacity(imported.parts.len());
     for part in &imported.parts {
         let Some(id) = catalog.find_redirecting(&part.designation) else {
+            placed.push(None);
             *report.unknown_parts.entry(part.designation.clone()).or_default() += 1;
             // No geometry, so no origin offset to apply: the part's own
             // origin is the best this can say about where it is.
@@ -194,8 +213,12 @@ pub fn into_workspace(
             hidden: false,
             slot: None,
         });
+        placed.push(Some(instance_id));
         report.placed += 1;
     }
+    // Before the lift below: a texture is where the file put it, and the
+    // export moves it by however far its parts have gone since.
+    report.textures = crate::carry::textures_of(imported, &placed);
 
     report.lifted_ldu = rest_on_plate(&mut model, catalog);
     // The lift moved every placed part; the markers have to come with it.

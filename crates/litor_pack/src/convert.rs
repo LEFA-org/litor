@@ -105,6 +105,10 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
         } else {
             IdSource::FileOrder
         };
+        // The parts the project carries itself, for the parts no library
+        // has, as an import's would be.
+        let extended = project::catalog_for(&file, catalog);
+        let catalog = extended.as_ref().unwrap_or(catalog);
         let loaded = project::from_json_full(
             text,
             |d| catalog.find_redirecting(d),
@@ -120,7 +124,7 @@ fn read_source(path: &Path, bytes: &[u8], catalog: &Catalog) -> Result<Source, F
         };
         return Ok(Source {
             workspace,
-            catalog: None,
+            catalog: extended,
             name,
             id_source,
             poses: loaded.poses,

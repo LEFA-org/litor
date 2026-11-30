@@ -43,6 +43,9 @@ pub struct Sample {
     /// carries any the catalog lacks. The workspace's ids are this catalog's,
     /// so a caller swaps it in; every id the old one had means the same in it.
     pub catalog: Option<Catalog>,
+    /// What the file brought beyond its parts — its own part files, and any
+    /// textures — for the project to keep; see [`crate::import::carried`].
+    pub carried: crate::project::Carried,
 }
 
 /// The sample file, if it can be found.
@@ -99,6 +102,7 @@ pub fn sample(catalog: &Catalog) -> Sample {
     Sample {
         workspace,
         status: format!("{name} — {}", report.summary()),
+        carried: crate::import::carried(&imported, &report),
         missing: report.missing_at,
         catalog: extended,
     }
@@ -110,6 +114,7 @@ fn fallback(catalog: &Catalog, why: String) -> Sample {
         status: format!("Demo tower loaded — {why}."),
         missing: Vec::new(),
         catalog: None,
+        carried: Default::default(),
     }
 }
 

@@ -87,6 +87,9 @@ struct Read {
     rows: Vec<Row>,
     choices: Vec<Use>,
     notes: Vec<Note>,
+    /// What the file brought besides its parts — its own part files, the
+    /// textures on its parts and their images — for the project to keep.
+    carried: litor_build::project::Carried,
     /// The thumbnail, rendered, until it is handed to egui.
     pixels: Option<(Vec<u8>, [usize; 2])>,
     texture: Option<egui::TextureHandle>,
@@ -552,6 +555,8 @@ struct Counts {
     lifted_ldu: f32,
     steps: usize,
     submodels: usize,
+    /// Parts under a texture, which come in plain with the texture kept.
+    textured: usize,
 }
 
 fn counts_of(report: &Report, rows: &[MissingRow]) -> Counts {
@@ -561,6 +566,7 @@ fn counts_of(report: &Report, rows: &[MissingRow]) -> Counts {
         lifted_ldu: report.lifted_ldu,
         steps: report.steps,
         submodels: report.submodels,
+        textured: report.textures.iter().map(|t| t.parts.len()).sum(),
         ..Counts::default()
     };
     let mut codes = BTreeSet::new();
@@ -647,6 +653,13 @@ fn notes_for(c: &Counts) -> Vec<Note> {
             Tone::Info,
             kinds(c.renamed, "{parts} ({kinds}) renamed in the library", "{parts} ({kinds}) renamed in the library"),
             t("Shown under their current numbers"),
+        ));
+    }
+    if c.textured > 0 {
+        notes.push(note(
+            Tone::Info,
+            tf("{parts} under a texture", &[("parts", &plural(c.textured, "{n} part", "{n} parts"))]),
+            t("Drawn plain. The texture is kept with the project and written back on an LDraw export"),
         ));
     }
     if c.lifted_ldu > 0.0 {
@@ -811,6 +824,7 @@ fn read_import(
     let rows = rows_of(catalog, workspace.model(), &report.missing_at, &renamed);
     let views: Vec<MissingRow> = rows.iter().map(|r| r.view.clone()).collect();
     let notes = notes_for(&counts_of(&report, &views));
+    let carried = litor_build::import::carried(imported, &report);
 
     // The report: what was read, then each thing that did not come
     // through as itself.
@@ -836,20 +850,21 @@ fn read_import(
         let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
         lines.push(line(at, tone, row.log.clone()));
     }
-    // Litor draws no textures. Said, rather than the texture vanishing
-    // from a file that is opened and exported again.
+    // Litor draws no textures, but keeps them: saved with the project and
+    // written back on an LDraw export. Said, so plain parts are not taken
+    // for a texture lost.
     let textured = imported.textured;
     if textured.parts + textured.lines > 0 {
         lines.push(line(
             at,
-            Tone::Warn,
+            Tone::Info,
             format!(
-                "{} under a TEXMAP · drawn plain, the texture is not kept{}",
+                "{} under a TEXMAP · drawn plain, the texture is kept and written back on export{}",
                 en_plural(textured.parts, "{n} part", "{n} parts"),
-                if textured.lines > 0 {
-                    format!(" · {} only a texturing program reads, left out", en_plural(textured.lines, "{n} line", "{n} lines"))
-                } else {
+                if imported.images.is_empty() {
                     String::new()
+                } else {
+                    format!(" · {} kept with it", en_plural(imported.images.len(), "{n} image", "{n} images"))
                 }
             ),
         ));
@@ -878,6 +893,7 @@ fn read_import(
         renamed,
         rows,
         notes,
+        carried,
         pixels: None,
         texture: None,
     }
@@ -1010,6 +1026,8 @@ impl LitorApp {
         self.workspace.load_model(&self.catalog, model.clone());
         self.missing_parts = missing;
         self.forget_file_notes();
+        // Saved with the project from its first save on, which is below.
+        self.opened.carried = std::mem::take(&mut read.carried);
         self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.hover = None;
@@ -1613,6 +1631,32 @@ mod tests {
         let placed = read.read.as_ref().expect("placed");
         assert_eq!((placed.report.placed, placed.report.missing()), (1, 0));
         assert!(read.lines.iter().any(|l| l.text.contains("from the file itself")), "{:?}", read.lines);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_texture_is_said_to_be_kept_and_comes_with_the_import() {
+        let catalog: &'static Catalog = Catalog::shared();
+        if !catalog.has_ldraw() {
+            litor_parts::skip::no_library();
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("litor-import-texture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("textured.mpd");
+        std::fs::write(
+            &path,
+            "0 FILE main.ldr\n0 !TEXMAP NEXT PLANAR 0 -8 0 20 -8 0 0 -8 20 logo.png\n1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat\n0 NOFILE\n0 !DATA logo.png\n0 !: Zm9v\n",
+        )
+        .unwrap();
+        let from = path.clone();
+        let read = crate::jobs::spawn("import", move |ticket| read_model(catalog, &from, ticket)).wait().expect("read");
+        let placed = read.read.as_ref().expect("placed");
+        assert_eq!(placed.carried.textures.len(), 1);
+        assert_eq!(placed.carried.images.get("logo.png").map(Vec::as_slice), Some(&b"foo"[..]));
+        assert!(placed.notes.iter().any(|n| n.title == "1 part under a texture"), "{:?}", placed.notes);
+        let said = read.lines.iter().find(|l| l.text.contains("TEXMAP")).expect("the report says so");
+        assert!(said.text.contains("the texture is kept") && said.text.contains("1 image"), "{}", said.text);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -22,6 +22,186 @@ pub struct ImportedPart {
     pub step: usize,
     /// Which entry of [`Imported::submodels`] it belongs to; 0 is the model.
     pub submodel: usize,
+    /// The `!TEXMAP` it is under, if it is under one.
+    pub texture: Option<TexturePart>,
+}
+
+/// Where a part stands in a `!TEXMAP`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TexturePart {
+    /// Which entry of [`Imported::textures`].
+    pub block: usize,
+    /// One of the parts after `FALLBACK`: the plain stand-in a program that
+    /// draws no textures draws instead. Otherwise a part the image is laid on.
+    pub fallback: bool,
+}
+
+/// A `!TEXMAP`: an image projected onto the parts under it.
+///
+/// Litor draws parts plain, so this is kept only to be written back: the
+/// projection, the lines only a program that draws textures reads, and —
+/// through [`ImportedPart::texture`] — which parts it covers and which are
+/// its plain stand-ins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedTexture {
+    /// `NEXT`: the image is laid on the one line after it. Otherwise a
+    /// `START` … `FALLBACK` … `END` block.
+    pub next: bool,
+    pub map: TexMap,
+    /// The `0 !:` lines, without the `0 !:`: geometry a program that draws
+    /// textures reads in place of the stand-ins. In the model's frame, as
+    /// the parts are.
+    pub lines: Vec<String>,
+}
+
+/// How a `!TEXMAP` lays its image: `PLANAR x1 y1 z1 x2 y2 z2 x3 y3 z3
+/// image.png`, with the angles `CYLINDRICAL` and `SPHERICAL` take after the
+/// points, and `GLOSSMAP gloss.png` at the end when there is one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TexMap {
+    /// `PLANAR`, `CYLINDRICAL` or `SPHERICAL`, as written.
+    pub method: String,
+    /// The three points that place the image, in the model's frame.
+    pub points: [[f32; 3]; 3],
+    /// Whatever numbers follow the points: the angles of the curved methods.
+    pub angles: Vec<f32>,
+    /// The image, by the name the file gives it.
+    pub image: String,
+    pub gloss: Option<String>,
+}
+
+impl TexMap {
+    /// The words after `START` or `NEXT`. `None` for a projection without
+    /// three points and an image, which there is no writing back.
+    pub fn parse(tokens: &[&str]) -> Option<Self> {
+        let (method, rest) = tokens.split_first()?;
+        let numbers: Vec<f32> = rest.iter().map_while(|t| t.parse::<f32>().ok()).collect();
+        if numbers.len() < 9 || method.parse::<f32>().is_ok() {
+            return None;
+        }
+        let names = rest[numbers.len()..].join(" ");
+        let (image, gloss) = match names.to_ascii_uppercase().find(" GLOSSMAP ") {
+            Some(at) => (names[..at].to_owned(), Some(unquote(&names[at + " GLOSSMAP ".len()..]))),
+            None => (names, None),
+        };
+        let image = unquote(&image);
+        if image.is_empty() {
+            return None;
+        }
+        let point = |i: usize| [numbers[i], numbers[i + 1], numbers[i + 2]];
+        Some(Self {
+            method: method.to_ascii_uppercase(),
+            points: [point(0), point(3), point(6)],
+            angles: numbers[9..].to_vec(),
+            image,
+            gloss: gloss.filter(|g| !g.is_empty()),
+        })
+    }
+
+    /// The projection, carried along by `m`: its points move with the parts
+    /// it is laid on. The angles are the image's own and do not.
+    pub fn moved(&self, m: &Mat4) -> Self {
+        let mut out = self.clone();
+        for p in &mut out.points {
+            *p = m.transform_point3(Vec3::from(*p)).to_array();
+        }
+        out
+    }
+
+    /// The words [`TexMap::parse`] reads.
+    pub fn words(&self) -> String {
+        let mut out = self.method.clone();
+        for n in self.points.iter().flatten().chain(&self.angles) {
+            out.push(' ');
+            out.push_str(&crate::write::number(*n));
+        }
+        out.push(' ');
+        out.push_str(&quote(&self.image));
+        if let Some(gloss) = &self.gloss {
+            out.push_str(" GLOSSMAP ");
+            out.push_str(&quote(gloss));
+        }
+        out
+    }
+}
+
+/// A file name with spaces in it goes in double quotes.
+fn quote(name: &str) -> String {
+    if name.contains(char::is_whitespace) { format!("\"{name}\"") } else { name.to_owned() }
+}
+
+fn unquote(name: &str) -> String {
+    let name = name.trim();
+    name.strip_prefix('"').and_then(|n| n.strip_suffix('"')).unwrap_or(name).to_owned()
+}
+
+/// Every image the `!TEXMAP` lines of an LDraw text name, texture and gloss
+/// map alike, in the order they come — a part file's own textures as much
+/// as a model's.
+pub fn texture_images(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let opens = tokens.len() > 3
+            && tokens[0] == "0"
+            && tokens[1] == "!TEXMAP"
+            && (tokens[2].eq_ignore_ascii_case("START") || tokens[2].eq_ignore_ascii_case("NEXT"));
+        if let Some(map) = opens.then(|| TexMap::parse(&tokens[3..])).flatten() {
+            for name in std::iter::once(map.image).chain(map.gloss) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A geometry line (`1` to `5`) carried along by `m`, with an inherited
+/// colour `16` made `color` — what flattening a submodel does to a part, done
+/// to a line only a program that draws textures reads. Anything else, and
+/// a line `m` does not change, comes back as it was written.
+pub fn moved_line(line: &str, m: &Mat4, color: u16) -> String {
+    let line = line.trim();
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let count = match tokens.first().copied() {
+        Some("1" | "4" | "5") => 12,
+        Some("2") => 6,
+        Some("3") => 9,
+        _ => return line.to_owned(),
+    };
+    let recolour = tokens.get(1) == Some(&"16") && color != INHERIT;
+    if (*m == Mat4::IDENTITY && !recolour) || tokens.len() < 2 + count || (tokens[0] == "1" && tokens.len() < 15) {
+        return line.to_owned();
+    }
+    let mut numbers: Vec<f32> = Vec::with_capacity(count);
+    for token in &tokens[2..2 + count] {
+        match token.parse::<f32>() {
+            Ok(n) => numbers.push(n),
+            Err(_) => return line.to_owned(),
+        }
+    }
+    if tokens[0] == "1" {
+        let Some((_, child, _)) = reference(&tokens) else { return line.to_owned() };
+        let [x, y, z, t] = columns(*m * child);
+        numbers = vec![t[0], t[1], t[2], x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+    } else {
+        for point in numbers.chunks_mut(3) {
+            let moved = m.transform_point3(Vec3::new(point[0], point[1], point[2]));
+            point.copy_from_slice(&moved.to_array());
+        }
+    }
+    let colour = if recolour { color.to_string() } else { tokens[1].to_owned() };
+    let mut out = format!("{} {colour}", tokens[0]);
+    for n in numbers {
+        out.push(' ');
+        out.push_str(&crate::write::number(n));
+    }
+    for rest in &tokens[2 + count..] {
+        out.push(' ');
+        out.push_str(rest);
+    }
+    out
 }
 
 /// What came out of a model file.
@@ -53,10 +233,47 @@ pub struct Imported {
     pub part_files: Vec<(String, String)>,
     /// Parts placed under a `!TEXMAP` — an image projected onto them — and
     /// lines only a program that draws textures reads (`0 !:`). Litor draws
-    /// no textures and keeps no projection, so the parts come in plain and
-    /// those lines not at all; counted so the import can say so rather than
-    /// lose them quietly.
+    /// no textures, so the parts come in plain; counted so the import can
+    /// say so.
     pub textured: Textured,
+    /// Those textures, kept to be written back: one per placement of the
+    /// file each is in, in the model's frame as the parts are. The parts
+    /// each one covers say so in [`ImportedPart::texture`].
+    pub textures: Vec<ImportedTexture>,
+    /// The images they use, by the name a `!TEXMAP` gives them: from an
+    /// MPD's `0 !DATA` sections, a Studio archive, or `textures/` beside the
+    /// model. Bounded by [`crate::limits::CARRIED_BYTES`].
+    pub images: Vec<(String, Vec<u8>)>,
+}
+
+impl Imported {
+    /// Every image a texture here names — the model's own, and those of the
+    /// part files it carries.
+    pub fn texture_images(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let model = self.textures.iter().flat_map(|t| std::iter::once(t.map.image.clone()).chain(t.map.gloss.clone()));
+        let parts = self.part_files.iter().flat_map(|(_, text)| texture_images(text));
+        for name in model.chain(parts) {
+            if !out.iter().any(|o| o.eq_ignore_ascii_case(&name)) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// Whether an image of this name is here already, as LDraw compares
+    /// names: without regard to case or which way the slashes lean.
+    pub fn has_image(&self, name: &str) -> bool {
+        let key = image_key(name);
+        self.images.iter().any(|(n, _)| image_key(n) == key)
+    }
+}
+
+/// An image's name as names are compared: lower-cased, slashes forward,
+/// and without the `textures/` folder every search path keeps them in.
+pub fn image_key(name: &str) -> String {
+    let lower = name.trim().replace('\\', "/").to_lowercase();
+    lower.strip_prefix("textures/").unwrap_or(&lower).to_owned()
 }
 
 /// What a file's textures came to. See [`Imported::textured`].
@@ -166,8 +383,8 @@ fn places_anything(lines: &[String]) -> bool {
 /// sub-assembly's steps rather than repeating them. Each placement is still
 /// an assembly of its own.
 pub fn from_ldr(text: &str) -> Imported {
-    let (order, sections, name) = split_sections(text);
-    let mut out = Imported { name, ..Default::default() };
+    let (order, sections, name, images) = split_sections(text);
+    let mut out = Imported { name, images, ..Default::default() };
     let Some(root) = order.first() else { return out };
 
     out.submodels.push(ImportedSubmodel { name: out.name.clone(), parent: None });
@@ -201,22 +418,54 @@ pub fn parse_ldr(text: &str) -> Result<Imported, crate::Error> {
     if over { Err(crate::Error::TooLarge(crate::Limit::Parts)) } else { Ok(imported) }
 }
 
-/// Split an MPD into its named sections, keeping their order.
+/// Split an MPD into its named sections, keeping their order, and the
+/// images its `0 !DATA` sections hold.
 ///
 /// A file with no `0 FILE` at all is one unnamed section, which is what a
-/// plain `.ldr` is.
-fn split_sections(text: &str) -> (Vec<String>, HashMap<String, Section>, String) {
+/// plain `.ldr` is. A `0 !DATA` section is an image, its bytes base64 on
+/// the `0 !:` lines that follow, up to the next section or `0 NOFILE`.
+fn split_sections(text: &str) -> (Vec<String>, HashMap<String, Section>, String, Vec<(String, Vec<u8>)>) {
     let mut order: Vec<String> = Vec::new();
     let mut sections: HashMap<String, Section> = HashMap::new();
     let mut current = String::new();
     let mut name = String::new();
+    let mut images: Vec<(String, Vec<u8>)> = Vec::new();
+    // The image being read: its name and its base64 so far.
+    let mut data: Option<(String, String)> = None;
+    let mut budget = (crate::limits::CARRIED_FILES, crate::limits::CARRIED_BYTES);
+    let mut finish = |data: &mut Option<(String, String)>, images: &mut Vec<(String, Vec<u8>)>| {
+        let Some((name, text)) = data.take() else { return };
+        // An image that is not base64 or does not fit is one texture the
+        // model goes without; the parts under it are there all the same.
+        let Some(bytes) = crate::base64::decode(&text) else { return };
+        if budget.0 == 0 || bytes.len() as u64 > budget.1 {
+            return;
+        }
+        budget = (budget.0 - 1, budget.1 - bytes.len() as u64);
+        images.push((name, bytes));
+    };
 
     for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}');
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.first() == Some(&"0")
-            && tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case("FILE"))
-        {
+        let meta = |word: &str| tokens.first() == Some(&"0") && tokens.get(1).is_some_and(|t| t.eq_ignore_ascii_case(word));
+        if meta("FILE") || meta("NOFILE") || meta("!DATA") {
+            finish(&mut data, &mut images);
+        }
+        if meta("!DATA") {
+            let named = tokens[2..].join(" ").replace('\\', "/");
+            if !named.is_empty() {
+                data = Some((named, String::new()));
+            }
+            continue;
+        }
+        if let Some((_, base64)) = &mut data {
+            if tokens.first() == Some(&"0") && tokens.get(1) == Some(&"!:") {
+                base64.extend(tokens[2..].iter().copied());
+            }
+            continue;
+        }
+        if meta("FILE") {
             let written = tokens[2..].join(" ").replace('\\', "/");
             current = written.to_ascii_lowercase();
             if name.is_empty() {
@@ -232,6 +481,7 @@ fn split_sections(text: &str) -> (Vec<String>, HashMap<String, Section>, String)
         });
         section.lines.push(line.to_owned());
     }
+    finish(&mut data, &mut images);
     // The first section is the model, whatever it looks like: a part file
     // opened on its own is still the thing being opened.
     for key in order.iter().skip(1) {
@@ -239,7 +489,7 @@ fn split_sections(text: &str) -> (Vec<String>, HashMap<String, Section>, String)
             section.part = Section::library_folder(&section.name, &section.lines);
         }
     }
-    (order, sections, name)
+    (order, sections, name, images)
 }
 
 /// One placement of a file: where, in what colour, as which assembly.
@@ -324,28 +574,78 @@ impl Walker<'_> {
         let mut items: Vec<Item> = Vec::new();
         // The files this step places, each with every placement of it.
         let mut built: Vec<(String, Vec<Placement>)> = Vec::new();
-        // `START` … `FALLBACK` … `END`, or `NEXT` for one line. The parts
-        // after `FALLBACK` are the plain stand-ins for programs that cannot
-        // draw a texture — this one — and are what comes in.
+        // `START` … `FALLBACK` … `END`, or `NEXT` for one line. Lines before
+        // `FALLBACK` are drawn with the texture by a program that can, and
+        // plain by one that cannot; the parts after it are the plain
+        // stand-ins only the second draws. Litor is the second: both come in
+        // as parts, and the texture is kept beside them — one per placement
+        // of this file, by index into `out.textures`.
         let (mut block, mut fallback, mut next) = (false, false, false);
+        let mut blocks: Vec<usize> = Vec::new();
+        let mut nexts: Vec<usize> = Vec::new();
 
         for line in lines {
             let tokens: Vec<&str> = line.split_whitespace().collect();
             match (tokens.first().copied(), tokens.get(1).copied()) {
-                (Some("0"), Some("!TEXMAP")) => match tokens.get(2).map(|t| t.to_ascii_uppercase()).as_deref() {
-                    Some("START") => (block, fallback) = (true, false),
-                    Some("NEXT") => next = true,
-                    Some("FALLBACK") => fallback = true,
-                    Some("END") => (block, fallback) = (false, false),
-                    _ => {}
-                },
-                (Some("0"), Some("!:")) => self.out.textured.lines += placements.len(),
+                (Some("0"), Some("!TEXMAP")) => {
+                    let word = tokens.get(2).map(|t| t.to_ascii_uppercase());
+                    match word.as_deref() {
+                        Some(opens @ ("START" | "NEXT")) => {
+                            let map = TexMap::parse(tokens.get(3..).unwrap_or_default());
+                            let made: Vec<usize> = map
+                                .map(|map| {
+                                    placements
+                                        .iter()
+                                        .map(|p| {
+                                            self.out.textures.push(ImportedTexture {
+                                                next: opens == "NEXT",
+                                                map: map.moved(&p.transform),
+                                                lines: Vec::new(),
+                                            });
+                                            self.out.textures.len() - 1
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            if opens == "START" {
+                                (block, fallback, blocks) = (true, false, made);
+                            } else {
+                                (next, nexts) = (true, made);
+                            }
+                        }
+                        Some("FALLBACK") => fallback = true,
+                        Some("END") => (block, fallback, blocks) = (false, false, Vec::new()),
+                        _ => {}
+                    }
+                    continue;
+                }
+                (Some("0"), Some("!:")) => {
+                    self.out.textured.lines += placements.len();
+                    let body = line.trim_start().strip_prefix('0').map(str::trim_start).and_then(|l| l.strip_prefix("!:"));
+                    if let Some(body) = body.filter(|_| block && !fallback) {
+                        for (placement, at) in placements.iter().zip(&blocks) {
+                            self.out.textures[*at].lines.push(moved_line(body, &placement.transform, placement.color));
+                        }
+                    }
+                    continue;
+                }
                 _ => {}
             }
+            if tokens.first().is_none_or(|t| *t == "0") {
+                continue;
+            }
+            // A line that draws something is the line a `NEXT` was for,
+            // whatever it draws.
+            let after_next = std::mem::take(&mut next).then(|| std::mem::take(&mut nexts));
             if tokens.first() != Some(&"1") {
                 continue;
             }
-            if (block && !fallback) || std::mem::take(&mut next) {
+            let under: Option<(&[usize], bool)> = match &after_next {
+                Some(nexts) => Some((nexts, false)),
+                None if block => Some((&blocks, fallback)),
+                None => None,
+            };
+            if after_next.is_some() || (block && !fallback) {
                 self.out.textured.parts += placements.len();
             }
             // A short line is malformed too, and saying so beats dropping
@@ -360,7 +660,7 @@ impl Walker<'_> {
             // A part the file carries is a part like any other; it is in
             // `part_files` for the catalog to read.
             let is_submodel = self.sections.get(&key).is_some_and(|s| s.part.is_none());
-            for placement in placements {
+            for (index, placement) in placements.iter().enumerate() {
                 if !self.spend() {
                     break;
                 }
@@ -403,6 +703,9 @@ impl Walker<'_> {
                         transform: columns(accumulated),
                         step: 0,
                         submodel: placement.submodel,
+                        texture: under.and_then(|(blocks, fallback)| {
+                            blocks.get(index).map(|block| TexturePart { block: *block, fallback })
+                        }),
                     }));
                 }
             }
@@ -724,6 +1027,81 @@ mod tests {
         assert_eq!(m.parts.len(), 3, "the plain stand-in comes in; the texture-only line does not");
         assert_eq!(m.textured, Textured { parts: 1, lines: 1 });
         assert_eq!(from_ldr(SIMPLE).textured, Textured::default());
+    }
+
+    #[test]
+    fn a_texture_is_kept_with_the_parts_it_covers() {
+        let text = "\
+0 !TEXMAP NEXT PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP START CYLINDRICAL 0 0 0 0 -8 0 20 0 0 90 \"my logo.png\" GLOSSMAP shine.png
+0 !: 3 16 0 0 0 20 0 0 0 0 20 0.5 0.5
+0 !TEXMAP FALLBACK
+1 4 40 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP END
+1 4 80 0 0 1 0 0 0 1 0 0 0 1 3068b.dat";
+        let m = from_ldr(text);
+        assert_eq!(m.textures.len(), 2);
+        let (next, block) = (&m.textures[0], &m.textures[1]);
+        assert!(next.next && !block.next);
+        assert_eq!(next.map.method, "PLANAR");
+        assert_eq!(next.map.points, [[0.0; 3], [20.0, 0.0, 0.0], [0.0, 0.0, 20.0]]);
+        assert_eq!(next.map.image, "logo.png");
+        assert_eq!((block.map.image.as_str(), block.map.gloss.as_deref()), ("my logo.png", Some("shine.png")));
+        assert_eq!(block.map.angles, vec![90.0]);
+        assert_eq!(block.lines, vec!["3 16 0 0 0 20 0 0 0 0 20 0.5 0.5"], "kept as written");
+        let tags: Vec<Option<TexturePart>> = m.parts.iter().map(|p| p.texture).collect();
+        assert_eq!(
+            tags,
+            vec![
+                Some(TexturePart { block: 0, fallback: false }),
+                Some(TexturePart { block: 1, fallback: true }),
+                None
+            ]
+        );
+        // Written back as it was read.
+        assert_eq!(TexMap::parse(&block.map.words().split_whitespace().collect::<Vec<_>>()).as_ref(), Some(&block.map));
+    }
+
+    #[test]
+    fn a_texture_in_a_submodel_moves_with_each_placement() {
+        let text = "\
+0 FILE main.ldr
+1 2 100 0 0 1 0 0 0 1 0 0 0 1 badge.ldr
+1 2 0 0 50 0 0 1 0 1 0 -1 0 0 badge.ldr
+0 FILE badge.ldr
+0 !TEXMAP START PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+0 !: 1 16 0 -8 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP FALLBACK
+1 16 0 -8 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 !TEXMAP END";
+        let m = from_ldr(text);
+        assert_eq!(m.textures.len(), 2, "one per placement");
+        assert_eq!(m.textures[0].map.points[1], [120.0, 0.0, 0.0]);
+        assert_eq!(m.textures[0].lines, vec!["1 2 100 -8 0 1 0 0 0 1 0 0 0 1 3068b.dat"], "placed and coloured as its part");
+        // Turned a quarter about Y: the image's x axis now runs along -z.
+        assert_eq!(m.textures[1].map.points[1], [0.0, 0.0, 30.0]);
+        assert_eq!(m.parts[1].texture, Some(TexturePart { block: 1, fallback: true }));
+    }
+
+    #[test]
+    fn an_mpds_data_section_is_an_image_and_not_part_of_any_model() {
+        let text = "\
+0 FILE main.ldr
+0 !TEXMAP NEXT PLANAR 0 0 0 20 0 0 0 0 20 logo.png
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3068b.dat
+0 NOFILE
+0 !DATA logo.png
+0 !: Zm9v
+0 !: YmFy
+0 NOFILE
+0 FILE wing.ldr
+1 4 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat";
+        let m = from_ldr(text);
+        assert_eq!(m.images, vec![("logo.png".to_owned(), b"foobar".to_vec())]);
+        assert_eq!(m.textured.lines, 0, "the image's lines are not a texture's geometry");
+        assert_eq!(m.parts.len(), 1, "the wing is not placed");
+        assert!(m.skipped.is_empty(), "{:?}", m.skipped);
     }
 
     #[test]

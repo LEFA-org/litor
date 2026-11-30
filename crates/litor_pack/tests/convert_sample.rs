@@ -205,8 +205,10 @@ fn a_litor_file_brings_its_ids_poses_and_shots() {
 }
 
 /// What Sync uploads: the `.litor` file as saved, link and all. LEFA's worker
-/// runs this converter on it, so a version 13 file has to convert, and the
-/// link (which server, which project) has no business in a package others see.
+/// runs this converter on it, so a version 14 file has to convert — the
+/// parts the model carries drawn from the part files the file keeps, not
+/// left out — and the link (which server, which project) has no business in
+/// a package others see.
 #[test]
 fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     let Some(root) = library() else {
@@ -219,24 +221,30 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
         .join(litor_build::demo::SAMPLE_DIR)
         .join(litor_build::demo::SAMPLE_FILE);
     let mut ws = litor_build::Workspace::new();
-    litor_build::import::into_workspace(&mut ws, &catalog, &litor_io::read(&sample).unwrap());
+    let imported = litor_io::read(&sample).unwrap();
+    let larger = litor_build::import::catalog_for(&catalog, &imported).map(|(c, _)| c);
+    let made_with = larger.as_ref().unwrap_or(&catalog);
+    let report = litor_build::import::into_workspace(&mut ws, made_with, &imported);
+    assert!(report.unknown_parts.is_empty(), "{:?}", report.unknown_parts);
+    let carried = litor_build::import::carried(&imported, &report);
     let link = litor_build::project::LefaLink {
         base_revision: Some(3),
         last_synced_hash: Some("fnv1a64:0123456789abcdef".into()),
         ..litor_build::project::LefaLink::new("http://localhost:3000", "8a3c7d2e-feed-4000-8000-000000000001")
     };
-    let text = litor_build::project::to_json_linked(
+    let text = litor_build::project::to_json_carrying(
         ws.model(),
         "Voltron",
-        |p| catalog.designation(p).to_owned(),
+        |p| made_with.designation(p).to_owned(),
         &Default::default(),
         &Default::default(),
         None,
         &[],
         &[],
         Some(&link),
+        &carried,
     );
-    assert!(text.contains("\"schema_version\": 13") && text.contains("\"lefa\""));
+    assert!(text.contains("\"schema_version\": 14") && text.contains("\"lefa\"") && text.contains("\"part_files\""));
     let dir = std::env::temp_dir().join(format!("litor-pack-linked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -244,9 +252,11 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
     std::fs::write(&file, &text).unwrap();
 
     let out = dir.join("pkg");
-    let manifest = convert(&file, &out, &catalog, &Options::default()).expect("a version 13 file converts");
+    // Against the library alone, as LEFA's worker has it.
+    let manifest = convert(&file, &out, &catalog, &Options::default()).expect("a version 14 file converts");
     assert!(matches!(manifest.id_source, IdSource::Litor));
     assert_eq!(manifest.counts.instances as usize, ws.model().len());
+    assert_eq!(ws.model().len(), 2_317, "the sample's own parts among them");
     for entry in std::fs::read_dir(&out).unwrap() {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         let body = String::from_utf8_lossy(&bytes);

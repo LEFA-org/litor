@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 
 pub use litor_model::lefa::{LefaLink, SyncPolicy};
 
+pub use crate::carry::{SavedTexture, TexturedPart};
+
+/// Version 14 stores what a model brought from the file it was imported
+/// from that no library has: the part files its catalog gained from it, the
+/// `!TEXMAP`s laid on its parts and the images they use (see
+/// [`crate::carry`]). Absent when there are none, so a model without any
+/// writes what 13 wrote, and an older file opens with none.
 /// Version 13 stores the document's link to its project on LEFA: which
 /// server and project, and the revision and content last synced. Absent when
 /// the document is not linked, so an unlinked project writes what 12 wrote
@@ -43,7 +50,7 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 13;
+pub const SCHEMA_VERSION: u32 = 14;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -124,6 +131,20 @@ pub struct ProjectFile {
     /// of the file is unaffected.
     #[serde(default, skip_serializing_if = "litor_model::Locks::is_empty")]
     pub locks: litor_model::Locks,
+    /// The part files the model carries — those the file it came from
+    /// brought, for parts no library has — by their path in a parts folder
+    /// (`parts/x.dat`, `parts/s/x.dat`, `p/x.dat`), with their text. Only
+    /// those the parts, the markers and the textures still reach. Version 14
+    /// on; absent before, and then a part no library has is a marker.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub part_files: std::collections::BTreeMap<String, String>,
+    /// The `!TEXMAP`s laid on the parts, kept to be written back. Version 14.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub textures: Vec<SavedTexture>,
+    /// The images those textures and the part files' own use, by name, in
+    /// base64 — the encoding an MPD's `0 !DATA` uses too. Version 14.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub images: std::collections::BTreeMap<String, String>,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -390,6 +411,15 @@ pub struct Carried {
     pub groups: Vec<SavedGroup>,
     /// Weights set for parts this library does not have, by designation.
     pub weights: std::collections::BTreeMap<String, f32>,
+    /// Part files the model carries, by path in a parts folder; see
+    /// [`ProjectFile::part_files`]. An import puts in what its file brought,
+    /// and the app what its catalog gained since. Whatever the model does not
+    /// reach is left out of the file.
+    pub part_files: std::collections::BTreeMap<String, String>,
+    /// The textures on the model's parts; see [`crate::carry`].
+    pub textures: Vec<SavedTexture>,
+    /// The images they and the part files use, by name.
+    pub images: std::collections::BTreeMap<String, Vec<u8>>,
 }
 
 impl Carried {
@@ -402,6 +432,28 @@ impl Carried {
             && self.members.is_empty()
             && self.groups.is_empty()
             && self.weights.is_empty()
+            && self.part_files.is_empty()
+            && self.textures.is_empty()
+            && self.images.is_empty()
+    }
+
+    /// These part files too, besides the ones already carried. A file
+    /// already here — under its name as the library compares names, whatever
+    /// its case or folder — keeps its text.
+    pub fn add_part_files(&mut self, files: impl IntoIterator<Item = (String, String)>) {
+        let mut have: std::collections::HashSet<String> = self.part_files.keys().map(|p| crate::carry::file_key(p)).collect();
+        for (path, text) in files {
+            if have.insert(crate::carry::file_key(&path)) {
+                self.part_files.insert(path, text);
+            }
+        }
+    }
+
+    /// Whether every one of these part files is carried already, in the
+    /// sense of [`Carried::add_part_files`].
+    pub fn carries_all(&self, files: &[(String, String)]) -> bool {
+        let have: std::collections::HashSet<String> = self.part_files.keys().map(|p| crate::carry::file_key(p)).collect();
+        files.iter().all(|(path, _)| have.contains(&crate::carry::file_key(path)))
     }
 
     /// Where each carried part stands, as the markers an import draws for a
@@ -473,6 +525,11 @@ pub enum Note {
     /// A submodel whose parents loop, or name one the file does not have.
     /// It is put in the model itself, with everything inside it.
     AssemblyOutOfTree { assembly: u32 },
+    /// Part files and images the file carried past what a project may
+    /// bring ([`litor_io::limits::CARRIED_FILES`] and
+    /// [`litor_io::limits::CARRIED_BYTES`]), or images that were not
+    /// base64. Left out; the parts that needed them are markers.
+    CarriedFilesLeftOut { files: usize },
 }
 
 /// What a dangling reference is.
@@ -748,6 +805,10 @@ pub fn to_json_carrying(
             submodels: model.locks().submodels.iter().copied().filter(|id| model.submodel(*id).is_some()).collect(),
         },
         lefa: lefa.cloned(),
+        // From `carried`, once the parts are known; see `carry_files_into`.
+        part_files: Default::default(),
+        textures: Vec::new(),
+        images: Default::default(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
         revision: None,
@@ -789,9 +850,33 @@ pub fn to_json_carrying(
             .collect(),
     };
     carry_into(&mut file, carried, model);
+    carry_files_into(&mut file, carried);
     // A pose with no joint left says nothing; it is not written.
     file.poses.retain(|p| !p.joints.is_empty());
     serde_json::to_string_pretty(&file).expect("project serialises")
+}
+
+/// The part files, textures and images the model still has a use for.
+///
+/// A texture is written while every part it covers is in the file, placed
+/// or carried; a part file while one of those parts, or a texture's lines,
+/// reaches it; an image while a texture or a part file written names it.
+fn carry_files_into(file: &mut ProjectFile, carried: &Carried) {
+    if carried.part_files.is_empty() && carried.textures.is_empty() {
+        return;
+    }
+    let ids: std::collections::HashSet<u64> = file.parts.iter().filter_map(|p| p.id).collect();
+    file.textures =
+        carried.textures.iter().filter(|t| t.parts.iter().all(|p| ids.contains(&p.id))).cloned().collect();
+    file.part_files = crate::carry::reached(
+        &carried.part_files,
+        file.parts.iter().map(|p| p.part.as_str()),
+        file.textures.iter().flat_map(|t| t.lines.iter().map(String::as_str)),
+    );
+    file.images = crate::carry::named_images(&carried.images, &file.textures, file.part_files.values())
+        .into_iter()
+        .map(|(name, bytes)| (name, litor_io::base64::encode(bytes)))
+        .collect();
 }
 
 /// Put back what the file was opened with and the model could not hold.
@@ -1174,6 +1259,72 @@ pub struct Loaded {
     pub notes: Vec<Note>,
 }
 
+/// The part files and images a file carries, taken out of it within the
+/// limits an import has, and how many were left out.
+struct CarriedFiles {
+    part_files: std::collections::BTreeMap<String, String>,
+    images: std::collections::BTreeMap<String, Vec<u8>>,
+    left_out: usize,
+}
+
+impl CarriedFiles {
+    fn take(file: &mut ProjectFile) -> Self {
+        let (part_files, images, left_out) =
+            crate::carry::within_limits(std::mem::take(&mut file.part_files), std::mem::take(&mut file.images));
+        Self { part_files, images, left_out }
+    }
+}
+
+/// The catalog a project needs: this one, with the part files the project
+/// carries added, when a part the project names is one this catalog lacks.
+///
+/// The same rule as an import's ([`crate::import::catalog_for`]): **the
+/// library's own part wins**. A part file naming a part the library has is
+/// not read, and neither is anything it would only have replaced; the
+/// carried file fills holes and never changes a part that was there. So a
+/// project opened against a newer library that has gained one of its parts
+/// draws the library's, and still carries its own file for a library that
+/// lacks it. Every part already in the catalog keeps its id.
+///
+/// `None` when there is nothing to add, and the caller goes on with the
+/// catalog it has.
+pub fn catalog_for(file: &ProjectFile, catalog: &litor_parts::Catalog) -> Option<litor_parts::Catalog> {
+    if file.part_files.is_empty() || file.parts.iter().all(|p| catalog.find(&p.part).is_some()) {
+        return None;
+    }
+    let (part_files, _, _) = crate::carry::within_limits(file.part_files.clone(), Default::default());
+    larger(catalog, part_files)
+}
+
+fn larger(catalog: &litor_parts::Catalog, files: std::collections::BTreeMap<String, String>) -> Option<litor_parts::Catalog> {
+    let files: Vec<(String, String)> = files.into_iter().collect();
+    catalog.with_parts(&files).filter(|(_, added)| !added.is_empty()).map(|(c, _)| c)
+}
+
+/// Read a project as the app opens one: against `catalog`, made larger by
+/// the part files the project carries when it names a part the catalog
+/// lacks (see [`catalog_for`] for which part wins). The larger catalog comes
+/// back beside the project, and the model's ids are its; `None` when the
+/// project needed nothing added.
+///
+/// Building it reads every carried part's header, so this belongs off the
+/// UI thread with the rest of opening a file.
+pub fn from_json_in(
+    json: &str,
+    catalog: &litor_parts::Catalog,
+) -> Result<(Loaded, Option<litor_parts::Catalog>), LoadError> {
+    let mut file = parse_file(json)?;
+    if file.schema_version > SCHEMA_VERSION {
+        return Err(LoadError::UnsupportedVersion(file.schema_version));
+    }
+    let files = CarriedFiles::take(&mut file);
+    let lacking = file.parts.iter().any(|p| catalog.find(&p.part).is_none());
+    let grown = if lacking && !files.part_files.is_empty() { larger(catalog, files.part_files.clone()) } else { None };
+    let using = grown.as_ref().unwrap_or(catalog);
+    let loaded = from_file(file, files, |d| using.find(d), |p| using.size(p).extent())?;
+    Ok((loaded, grown))
+}
+
 /// The file, refused before anything is built from it when it is past
 /// [`MAX_FILE_BYTES`] or [`MAX_PARTS`].
 fn parse_file(json: &str) -> Result<ProjectFile, LoadError> {
@@ -1193,8 +1344,26 @@ pub fn from_json_full(
     lookup: impl Fn(&str) -> Option<litor_model::PartId>,
     extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
 ) -> Result<Loaded, LoadError> {
-    let file = parse_file(json)?;
+    let mut file = parse_file(json)?;
+    let files = CarriedFiles::take(&mut file);
+    from_file(file, files, lookup, extent_of)
+}
+
+/// [`from_json_full`], once the file is parsed and what it carries taken
+/// out of it.
+fn from_file(
+    file: ProjectFile,
+    files: CarriedFiles,
+    lookup: impl Fn(&str) -> Option<litor_model::PartId>,
+    extent_of: impl Fn(litor_model::PartId) -> litor_model::Extent,
+) -> Result<Loaded, LoadError> {
     let (model, mut carried, mut notes) = read_model(&file, &lookup, extent_of)?;
+    carried.part_files = files.part_files;
+    carried.images = files.images;
+    carried.textures = file.textures.clone();
+    if files.left_out > 0 {
+        notes.push(Note::CarriedFilesLeftOut { files: files.left_out });
+    }
 
     // What a joint's two numbers name. A version 8 file wrote part ids, and
     // so — without knowing it — did every older file: ids were handed out in
@@ -1416,7 +1585,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 13"), "{json}");
+        assert!(json.contains("\"schema_version\": 14"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -1430,7 +1599,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 14", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -1858,7 +2027,7 @@ mod tests {
             &[],
             std::slice::from_ref(&doc),
         );
-        assert!(json.contains("\"schema_version\": 13"), "{json}");
+        assert!(json.contains("\"schema_version\": 14"), "{json}");
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.instructions, vec![doc.clone()]);
         // The steps it points at are the model's, by id, after the load too.
@@ -1871,7 +2040,7 @@ mod tests {
     #[test]
     fn a_version_10_file_loads_with_no_instructions() {
         // What version 10 wrote: no `instructions` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 10");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 14", "\"schema_version\": 10");
         assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
         assert!(loaded.instructions.is_empty());
@@ -1886,7 +2055,7 @@ mod tests {
         assert!(m.set_weight_override(PartId(1), Some(3.25)));
         let name = |p: PartId| if p.0 == 0 { "3001".to_owned() } else { "3003".to_owned() };
         let json = to_json(&m, "weighed", name);
-        assert!(json.contains("\"schema_version\": 13"), "{json}");
+        assert!(json.contains("\"schema_version\": 14"), "{json}");
         assert!(json.contains("\"weights\"") && json.contains("\"3003\": 3.25"), "by designation: {json}");
 
         // Loaded into a library that numbers its parts differently.
@@ -1907,7 +2076,7 @@ mod tests {
     #[test]
     fn a_version_11_file_loads_with_every_part_at_its_catalog_weight() {
         // What version 11 wrote: no `weights` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 13", "\"schema_version\": 11");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 14", "\"schema_version\": 11");
         assert!(json.contains("\"schema_version\": 11") && !json.contains("weights"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 11 loads");
         assert!(loaded.model.weight_overrides().is_empty());
@@ -1935,7 +2104,7 @@ mod tests {
         assert!(!json.contains("lefa"), "{json}");
         assert_eq!(json, to_json(&m, "linked", |_| "3001".into()));
         // Byte for byte what 12 wrote, but for the number.
-        let v12 = json.replace("\"schema_version\": 13", "\"schema_version\": 12");
+        let v12 = json.replace("\"schema_version\": 14", "\"schema_version\": 12");
         let back = from_json_full(&v12, |_| Some(PartId(0)), extent_of).expect("version 12 loads");
         assert_eq!(back.lefa, None, "an older file is not linked");
         assert_eq!(back.model.len(), 2);
@@ -1952,7 +2121,7 @@ mod tests {
             ..LefaLink::new("http://localhost:3000", "8a3c7d2e-0000-4000-8000-000000000001")
         };
         let json = linked(&model(), Some(&link));
-        assert!(json.contains("\"schema_version\": 13"), "{json}");
+        assert!(json.contains("\"schema_version\": 14"), "{json}");
         assert!(json.contains("\"lefa\": {"), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(link.clone()));
@@ -1973,7 +2142,7 @@ mod tests {
         // it knew how to use.
         let now = old.owned_by("u-17", "mira");
         let json = linked(&model(), Some(&now));
-        assert!(json.contains("\"schema_version\": 13") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        assert!(json.contains("\"schema_version\": 14") && json.contains("\"user_id\": \"u-17\""), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(now));
     }
@@ -2118,6 +2287,76 @@ mod tests {
             from_json(json, |_| Some(PartId(0)), extent_of),
             Err(LoadError::UnsupportedVersion(99))
         ));
+    }
+
+    #[test]
+    fn the_schema_after_this_one_is_refused_by_both_readers() {
+        // A version 14 file opens here; the next one, whatever it holds, is
+        // refused by the reader the app opens with too, before it builds a
+        // catalog out of part files it may mean something else by.
+        let json = format!(
+            r#"{{"schema_version":{},"name":"x","part_files":{{"parts/a.dat":"0 A"}},"parts":[{{"part":"a","color":4,"x":0,"y":0,"z":0}}]}}"#,
+            SCHEMA_VERSION + 1
+        );
+        assert!(matches!(
+            from_json(&json, |_| Some(PartId(0)), extent_of),
+            Err(LoadError::UnsupportedVersion(v)) if v == SCHEMA_VERSION + 1
+        ));
+        let catalog = litor_parts::Catalog::new();
+        assert!(matches!(from_json_in(&json, &catalog), Err(LoadError::UnsupportedVersion(_))));
+        let current = json.replacen(&format!(":{}", SCHEMA_VERSION + 1), &format!(":{SCHEMA_VERSION}"), 1);
+        assert!(from_json_in(&current, &catalog).is_ok());
+    }
+
+    #[test]
+    fn carried_files_are_written_while_the_model_still_has_a_use_for_them() {
+        let at = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        let texture = |id: u64, image: &str| SavedTexture {
+            next: true,
+            map: format!("PLANAR 0 0 0 20 0 0 0 0 20 {image}"),
+            lines: Vec::new(),
+            parts: vec![TexturedPart { id, fallback: false, at }],
+        };
+        let carried = Carried {
+            part_files: [
+                ("parts/3001.dat".to_owned(), "1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\3001s01.dat".to_owned()),
+                ("parts/s/3001s01.dat".to_owned(), "3 16 0 0 0 1 0 0 0 0 1".to_owned()),
+                ("parts/gone.dat".to_owned(), "3 16 0 0 0 1 0 0 0 0 1".to_owned()),
+            ]
+            .into(),
+            textures: vec![texture(0, "kept.png"), texture(77, "lost.png")],
+            images: [("kept.png".to_owned(), b"k".to_vec()), ("lost.png".to_owned(), b"l".to_vec())].into(),
+            ..Default::default()
+        };
+        let save = |carried: &Carried| {
+            to_json_carrying(
+                &model(),
+                "m",
+                |_| "3001".into(),
+                &Default::default(),
+                &Default::default(),
+                None,
+                &[],
+                &[],
+                None,
+                carried,
+            )
+        };
+        let file: ProjectFile = serde_json::from_str(&save(&carried)).unwrap();
+        let files: Vec<&str> = file.part_files.keys().map(String::as_str).collect();
+        assert_eq!(files, vec!["parts/3001.dat", "parts/s/3001s01.dat"], "not a part nothing uses");
+        assert_eq!(file.textures, vec![texture(0, "kept.png")], "not one on a part that is not there");
+        assert_eq!(file.images.keys().collect::<Vec<_>>(), vec!["kept.png"]);
+        assert_eq!(file.images["kept.png"], "aw==");
+
+        // Read back, they are what the next save writes.
+        let loaded = from_json_full(&save(&carried), |_| Some(PartId(0)), extent_of).expect("opens");
+        assert_eq!(loaded.carried.part_files.len(), 2);
+        assert_eq!(loaded.carried.images.get("kept.png").map(Vec::as_slice), Some(&b"k"[..]));
+        assert_eq!(save(&loaded.carried), save(&carried));
+        // And a model that carries nothing writes nothing about it.
+        let plain = save(&Carried::default());
+        assert!(!plain.contains("part_files") && !plain.contains("textures") && !plain.contains("images"), "{plain}");
     }
 
     #[test]

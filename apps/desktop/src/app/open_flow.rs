@@ -9,6 +9,11 @@
 //! replaces anything. Cancel drops the worker's result and everything it
 //! held; the model that was open is the model that is open.
 //!
+//! **A project that carries part files** — the parts its model brought from
+//! the file it was imported from — opens into a catalog with them added, made
+//! on the same worker (`project::from_json_in`), so those parts open as
+//! parts and not as markers. It is swapped in as the project lands.
+//!
 //! **A project that does not read** used to end at "Open failed" — true, and
 //! no help to someone whose model is in it. Every save keeps the version it
 //! replaces beside the file (`storage::save_document`), and a session that
@@ -33,11 +38,15 @@ use crate::ui::dialogs::{self, BusyView, RescueChoice, RescueView};
 /// read in less, and a dialog that flashes up and away is worse than none.
 const QUIET_FOR: Duration = Duration::from_millis(250);
 
+/// A project read, and the larger catalog its own part files make when it
+/// needs one; the model's ids are that catalog's.
+pub type Opened = (project::Loaded, Option<Arc<Catalog>>);
+
 /// What Open is in the middle of.
 #[derive(Default)]
 pub struct OpenFlow {
     /// A project being read.
-    opening: Option<Reading<Result<project::Loaded, Failed>>>,
+    opening: Option<Reading<Result<Opened, Failed>>>,
     /// A model file being read for the import preview.
     importing: Option<Reading<ModelRead>>,
     /// A project that would not open, waiting for the builder to pick a copy.
@@ -61,9 +70,9 @@ pub enum Failed {
     Load(project::LoadError),
 }
 
-/// The worker's half of opening a project: read it and parse it. `None`
-/// once cancelled.
-pub fn read_project(path: &Path, catalog: &Catalog, ticket: &Ticket) -> Option<Result<project::Loaded, Failed>> {
+/// The worker's half of opening a project: read it and parse it, and make
+/// the catalog its part files need. `None` once cancelled.
+pub fn read_project(path: &Path, catalog: &Catalog, ticket: &Ticket) -> Option<Result<Opened, Failed>> {
     ticket.stage("Reading the file");
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -71,9 +80,9 @@ pub fn read_project(path: &Path, catalog: &Catalog, ticket: &Ticket) -> Option<R
     };
     ticket.check().ok()?;
     ticket.stage("Building the model");
-    let loaded = project::from_json_full(&text, |d| catalog.find(d), |p| catalog.size(p).extent());
+    let loaded = project::from_json_in(&text, catalog);
     ticket.check().ok()?;
-    Some(loaded.map_err(Failed::Load))
+    Some(loaded.map(|(loaded, larger)| (loaded, larger.map(Arc::new))).map_err(Failed::Load))
 }
 
 impl OpenFlow {
@@ -109,7 +118,7 @@ impl OpenFlow {
 
     /// What a finished read gave, if one has finished: the project, when it
     /// was read against `catalog`.
-    fn take_opened(&mut self, catalog: &Arc<Catalog>) -> Option<Landed<Result<project::Loaded, Failed>>> {
+    fn take_opened(&mut self, catalog: &Arc<Catalog>) -> Option<Landed<Result<Opened, Failed>>> {
         take(&mut self.opening, catalog)
     }
 
@@ -188,7 +197,14 @@ impl LitorApp {
             None => {}
             Some(Landed::Stale(path)) => self.start_open(&path),
             Some(Landed::Lost(path)) => self.open_lost(&path),
-            Some(Landed::Done(path, Ok(loaded))) => self.apply_loaded(loaded, Some(path)),
+            Some(Landed::Done(path, Ok((loaded, larger)))) => {
+                // Read against the catalog that is still here, so every id
+                // the model has means the same part in the larger one.
+                if let Some(larger) = larger {
+                    self.adopt_larger_catalog(larger);
+                }
+                self.apply_loaded(loaded, Some(path));
+            }
             // Not text at all: as damaged as a file gets, and worth the same
             // offer of a copy.
             Some(Landed::Done(path, Err(Failed::Io(e)))) if e.kind() == std::io::ErrorKind::InvalidData => {
@@ -328,7 +344,7 @@ mod tests {
         project::to_json(&model, "Tower", |p| catalog.designation(p).to_owned())
     }
 
-    fn settle(flow: &mut OpenFlow, catalog: &Arc<Catalog>) -> Option<Landed<Result<project::Loaded, Failed>>> {
+    fn settle(flow: &mut OpenFlow, catalog: &Arc<Catalog>) -> Option<Landed<Result<Opened, Failed>>> {
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < until {
             if let Some(landed) = flow.take_opened(catalog) {
@@ -352,7 +368,8 @@ mod tests {
         flow.open(&path, &catalog);
         assert!(flow.is_busy());
         match settle(&mut flow, &catalog) {
-            Some(Landed::Done(at, Ok(loaded))) => {
+            Some(Landed::Done(at, Ok((loaded, larger)))) => {
+                assert!(larger.is_none(), "nothing carried, nothing added");
                 assert_eq!(at, path);
                 assert_eq!(loaded.model.len(), 6);
                 assert_eq!(loaded.name, "Tower");
@@ -404,6 +421,31 @@ mod tests {
         // The library lands while the file is read.
         let new = Arc::new(Catalog::new());
         assert!(matches!(settle(&mut flow, &new), Some(Landed::Stale(p)) if p == path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_that_carries_its_parts_is_read_with_them_on_the_worker() {
+        let catalog: &'static Catalog = Catalog::shared();
+        if !catalog.has_ldraw() {
+            litor_parts::skip::no_library();
+            return;
+        }
+        let dir = scratch("carried");
+        let path = dir.join("carried.litor");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":14,"name":"Carried","part_files":{"parts/mine.dat":"0 Brick Mine\n0 !LDRAW_ORG Unofficial_Part\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 3001.dat\n"},"parts":[{"id":0,"part":"mine","color":4,"x":0,"y":0,"z":0,"orient":0}]}"#,
+        )
+        .unwrap();
+        let from = path.clone();
+        let read = jobs::spawn("open", move |ticket| read_project(&from, catalog, ticket)).wait().expect("read");
+        let (loaded, larger) = read.expect("opens");
+        let larger = larger.expect("its own part makes a larger catalog");
+        assert_eq!(loaded.model.len(), 1, "a part, not a marker");
+        assert!(loaded.carried.parts.is_empty());
+        assert!(larger.find("mine").is_some());
+        assert!(catalog.find("mine").is_none(), "the catalog in use is not touched until it lands");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

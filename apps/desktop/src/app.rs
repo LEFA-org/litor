@@ -964,6 +964,8 @@ impl LitorApp {
         self.workspace = sample.workspace;
         self.missing_parts = sample.missing;
         self.forget_import();
+        // What the sample brought besides its parts goes with its project.
+        self.opened.carried = sample.carried;
         self.selection.clear();
         self.hover = None;
         self.uploaded = None;
@@ -1248,6 +1250,7 @@ impl LitorApp {
     /// The same, under a name. Save, autosave and checkpoints all write this
     /// one thing, so none of them can leave a part of the document out.
     fn document_json_named(&self, name: &str) -> String {
+        let carried = self.carried_with_catalog();
         project::to_json_carrying(
             self.workspace.model(),
             name,
@@ -1276,8 +1279,22 @@ impl LitorApp {
             &self.shots.iter().filter_map(|s| serde_json::to_value(s).ok()).collect::<Vec<_>>(),
             &self.manuals,
             self.lefa_link.as_ref(),
-            &self.opened.carried,
+            &carried,
         )
+    }
+
+    /// What the document carries, with the part files the catalog gained
+    /// from any file this session — a part placed from one of those is as
+    /// much the model's as a part the file came with. The writer keeps only
+    /// the ones the model reaches.
+    fn carried_with_catalog(&self) -> std::borrow::Cow<'_, project::Carried> {
+        let gained = self.catalog.carried_files();
+        if self.opened.carried.carries_all(&gained) {
+            return std::borrow::Cow::Borrowed(&self.opened.carried);
+        }
+        let mut carried = self.opened.carried.clone();
+        carried.add_part_files(gained);
+        std::borrow::Cow::Owned(carried)
     }
 
     /// Park a copy of the open document, if anything has changed since the
@@ -3965,14 +3982,14 @@ impl LitorApp {
 
     /// Open a project from its JSON, however it was obtained — a file, or the
     /// recovery snapshot. On `Err` the status line has said why and nothing
-    /// open has changed.
+    /// open has changed. The part files it carries join the catalog, as
+    /// they do when a project is opened from disk (`open_flow.rs`).
     fn load_json(&mut self, text: &str, path: Option<std::path::PathBuf>) -> Result<(), project::LoadError> {
-        match project::from_json_full(
-            text,
-            |d| self.catalog.find(d),
-            |p| self.catalog.size(p).extent(),
-        ) {
-            Ok(loaded) => {
+        match project::from_json_in(text, &self.catalog) {
+            Ok((loaded, larger)) => {
+                if let Some(larger) = larger {
+                    self.adopt_larger_catalog(Arc::new(larger));
+                }
                 self.apply_loaded(loaded, path);
                 Ok(())
             }

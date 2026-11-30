@@ -16,11 +16,12 @@
 //! become steps of the build just before the step that places it; see
 //! [`ldr::from_ldr`].
 
+pub mod base64;
 pub mod ldr;
 mod local;
 pub mod write;
 
-pub use ldr::{Imported, ImportedPart, Textured, from_ldr, parse_ldr};
+pub use ldr::{Imported, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr, parse_ldr};
 pub use write::{Assemblies, WriteOptions, to_ldr};
 
 /// Why a file could not be read.
@@ -57,6 +58,13 @@ pub mod limits {
     /// Parts placed, counting every placement of every submodel, and the
     /// submodel placements themselves.
     pub const PARTS: usize = 250_000;
+    /// The part files and texture images one model may bring with it — from
+    /// beside it, from inside a `.io` or an MPD, or back out of a `.litor`
+    /// that kept them — and how many bytes of them in all. A model that
+    /// needs more than this is not a model with a few custom parts; past it
+    /// the rest stay missing, and that is said.
+    pub const CARRIED_FILES: usize = 2_000;
+    pub const CARRIED_BYTES: u64 = 64 * 1024 * 1024;
 }
 
 /// Which limit a file went past; see [`limits`].
@@ -110,7 +118,8 @@ const CUSTOM_PARTS: &str = "customparts/";
 ///
 /// Its custom parts come with it, in [`Imported::part_files`]: a part made
 /// in Studio's part designer is in no library anywhere, and without its file
-/// it can only ever be a marker.
+/// it can only ever be a marker. So do the images under `CustomParts` its
+/// textures use, in [`Imported::images`], by the name after `textures/`.
 ///
 /// Limited by [`limits`]: the entry count and the sizes the archive declares
 /// are checked before anything is unpacked, and every read is capped as well,
@@ -166,6 +175,7 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
     let mut imported = parse_ldr(&text)?;
     imported.source = name.to_owned();
 
+    let mut images = (limits::CARRIED_FILES, limits::CARRIED_BYTES);
     for index in 0..archive.len() {
         // A custom part that will not open is a part that stays missing,
         // which the import already reports; it is no reason to refuse the
@@ -178,6 +188,26 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
             continue;
         };
         let lower = rest.to_ascii_lowercase();
+        if !entry.is_dir() && lower.ends_with(".png") {
+            let name = match lower.rfind("textures/") {
+                Some(at) => rest[at + "textures/".len()..].to_owned(),
+                None => rest.rsplit('/').next().unwrap_or(rest).to_owned(),
+            };
+            let declared = entry.size();
+            if images.0 == 0 || declared > images.1 {
+                continue;
+            }
+            match take(&mut entry, declared) {
+                Ok(bytes) if bytes.len() as u64 <= images.1 => {
+                    images = (images.0 - 1, images.1 - bytes.len() as u64);
+                    imported.images.push((name, bytes));
+                }
+                Ok(_) => {}
+                Err(e @ Error::TooLarge(_)) => return Err(e),
+                Err(_) => {}
+            }
+            continue;
+        }
         if entry.is_dir() || !(lower.ends_with(".dat") || lower.ends_with(".ldr")) {
             continue;
         }
@@ -198,7 +228,9 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
 ///
 /// An LDraw model also takes the part files beside it that LDraw's own
 /// search would find: the model's folder, and `parts/` and `p/` in it. That
-/// is where a model's unofficial parts travel with it.
+/// is where a model's unofficial parts travel with it — and the images its
+/// textures use, in a `textures/` folder there, that the file does not hold
+/// itself.
 pub fn read(path: &std::path::Path) -> Result<Imported, Error> {
     let size = std::fs::metadata(path).map_err(Error::Io)?.len();
     if size > limits::FILE_BYTES {
@@ -213,6 +245,8 @@ pub fn read(path: &std::path::Path) -> Result<Imported, Error> {
     if let Some(dir) = path.parent() {
         let beside = local::part_files(dir, &imported);
         imported.part_files.extend(beside);
+        let images = local::images(dir, &imported);
+        imported.images.extend(images);
     }
     Ok(imported)
 }
@@ -294,6 +328,8 @@ mod tests {
         let names: Vec<&str> = imported.part_files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, vec!["parts/mine.dat", "parts/s/mine s01.dat", "p/myprim.dat"], "part files only");
         assert!(imported.part_files[0].1.starts_with("0 My Part"));
+        // The image is kept, by the name a `!TEXMAP` gives it.
+        assert_eq!(imported.images, vec![("mine.png".to_owned(), b"not a part".to_vec())]);
     }
 
     #[test]

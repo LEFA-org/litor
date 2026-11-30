@@ -1,0 +1,205 @@
+# The part search's evaluation set (LITOR-09-01). Read by
+# crates/litor_parts/tests/search_eval.rs; described in docs/ai-part-search.md.
+#
+# One query per line, tab-separated:
+#   kind   en | ko — the language the query is written in
+#   group  what it exercises: size, feature, typo, number, colour
+#   query  as a builder would type it
+#   parts  the LDraw parts that answer it, any one of them a hit; a trailing *
+#          is any part number starting so
+#   colour the LDraw colour code the query names, or empty
+#
+# Every part number here is checked against the library before the set is
+# scored, so a renumbering shows up as a broken line rather than as a miss.
+# Where a query does not pin one part down ("1x2 plate with clip") every part
+# that answers it is listed; where it does, only that part.
+
+en	size	2x4 brick	3001
+en	size	1x2 brick	3004
+en	size	1x1 brick	3005
+en	size	2x2 brick	3003
+en	size	1x4 brick	3010
+en	size	1x6 brick	3009
+en	size	1x3 brick	3622
+en	size	2 x 3 brick	3002
+en	size	brick 2x6	2456
+en	size	1x2 plate	3023b
+en	size	1x1 plate	3024
+en	size	2x2 plate	3022
+en	size	2x4 plate	3020
+en	size	2x3 plate	3021
+en	size	1x4 plate	3710
+en	size	1x6 plate	3666
+en	size	1x8 plate	3460
+en	size	4x4 plate	3031
+en	size	6x8 plate	3036
+en	size	8x8 plate	41539
+en	size	plate 1 x 3	3623
+en	size	2x6 plate	3795
+en	size	1x1 tile	3070b
+en	size	1x2 tile	3069b
+en	size	2x2 tile	3068b
+en	size	2x4 tile	87079
+en	size	1x4 tile	2431
+en	size	1x6 tile	6636
+en	size	1 by 2 plate	3023b
+en	size	two by four brick	3001
+en	size	2×4 brick	3001
+en	size	4x2 plate	3020
+en	size	BRICK 2X2	3003
+en	feature	1x2 plate with clip	92280 78256 60470a 60470b 44861 63868 11476
+en	feature	1x1 plate with vertical clip	4085a 4085b 4085c 60897
+en	feature	1x1 plate with clip	4081a 4081b 4085a 4085b 4085c 60897 61252 6019
+en	feature	1x1 round plate	6141
+en	feature	2x2 round plate	4032a 4032b
+en	feature	1x1 round tile	98138
+en	feature	2x2 round tile	14769 4150
+en	feature	2x2 round brick	3941 6143
+en	feature	1x1 round brick	3062b
+en	feature	2x2 slope 45	3039
+en	feature	2x1 slope 45	3040b
+en	feature	slope 33 3x1	4286
+en	feature	1x1 cheese slope	54200
+en	feature	inverted slope 2x1	3665a 3665b
+en	feature	2x1 curved slope	11477
+en	feature	curved slope 4x1	61678
+en	feature	1x2 hinge	3937 3938 3937c01
+en	feature	hinge plate 1x4	2429 2430
+en	feature	1x2 jumper plate	3794a 3794b 15573
+en	feature	technic beam 3	32523
+en	feature	1x3 liftarm	32523
+en	feature	technic beam 7	32524
+en	feature	technic pin	3673 2780
+en	feature	friction pin	2780 4459
+en	feature	long pin with friction	6558 42924
+en	feature	technic axle 4	3705
+en	feature	axle 3	4519
+en	feature	8 tooth gear	3647
+en	feature	40 tooth gear	3649
+en	feature	technic bush	3713 4265a 6577
+en	feature	2x2 dish	2654a 2654b 4740
+en	feature	1x2 grille tile	2412b
+en	feature	1x1 headlight brick	4070
+en	feature	1x2 brick with studs on side	11211 52107
+en	feature	bracket 1x2 - 1x2 down	99781
+en	feature	bracket 1x2 - 2x2	44728
+en	feature	1x4 arch	3659
+en	feature	1x6 arch	3455
+en	feature	1x1 cone	4589 59900
+en	feature	2x2 corner plate	2420
+en	feature	2x2 corner brick	2357
+en	feature	1x2 tile with handle	2432
+en	feature	1x2 log brick	30136
+en	feature	1x1 brick with stud on side	87087
+en	feature	2x2 turntable	3680 3679 3680c01
+en	feature	4x4 round plate	60474 11833
+en	feature	minifig head	3626c 3626b
+en	feature	minifig torso	973
+en	feature	1x2x2 window	60592
+en	feature	1x2 plate with handle	2540
+en	feature	2x2 plate with holes	2817
+en	feature	lightsaber blade	30374
+en	feature	1x1 tile without groove	3070a
+en	typo	brcik 2x4	3001
+en	typo	palte 1x2	3023b
+en	typo	slpoe 2x2	3039
+en	typo	tiel 1x1	3070b
+en	typo	brikc 1x1	3005
+en	typo	technc pin	3673 2780
+en	typo	axel 4	3705
+en	typo	round tlie 1x1	98138
+en	typo	curvd slope 2x1	11477
+en	typo	hinge plaet 1x4	2429 2430
+en	typo	1x2 plate with clipp	92280 78256 60470a 60470b 44861 63868 11476
+en	typo	windsheild 3x6	30366 35299 62360 92583
+en	number	3001	3001
+en	number	3070	3070b
+en	number	3023	3023b
+en	number	3068	3068b
+en	number	3062	3062b
+en	number	3040	3040b
+en	number	4032	4032a 4032b
+en	number	4073	6141
+en	number	3941	3941 6143
+en	number	60470	60470a
+en	number	3665	3665a 3665b
+en	number	11153	61678
+en	number	92280	92280
+en	number	3626c	3626c
+en	colour	red 2x4 brick	3001	4
+en	colour	blue 1x2 plate	3023b	1
+en	colour	trans clear 1x1 round plate	6141	47
+en	colour	trans blue 1x1 round tile	98138	33
+en	colour	light bluish gray 2x2 tile	3068b	71
+en	colour	dark bluish grey 1x4 plate	3710	72
+en	colour	lbg 2x2 plate	3022	71
+en	colour	black technic pin	2780 3673	0
+en	colour	yellow 1x1 brick	3005	14
+en	colour	tan 1x6 plate	3666	19
+en	colour	reddish brown 1x2 log brick	30136	70
+en	colour	trans-red 1x1 round plate	6141	36
+en	colour	dark red 2x2 slope	3039	320
+en	colour	white 1x1 tile	3070b	15
+en	colour	lime 2x2 round brick	3941 6143	27
+en	colour	pearl gold 1x1 round tile	98138	297
+en	colour	green 2x2 corner plate	2420	2
+en	colour	orange 1x2 tile	3069b	25
+ko	size	2x4 블록	3001
+ko	size	1x2 브릭	3004
+ko	size	1x1 벽돌	3005
+ko	size	2x2 블럭	3003
+ko	size	2x2 플레이트	3022
+ko	size	1x2 판	3023b
+ko	size	1x4 플레이트	3710
+ko	size	2x4 플레이트	3020
+ko	size	2x2 타일	3068b
+ko	size	1x1 타일	3070b
+ko	size	1x4 타일	2431
+ko	size	2X4블록	3001
+ko	size	2 곱하기 4 블록	3001
+ko	feature	경사 블록 2x2	3039
+ko	feature	경사블록2x2	3039
+ko	feature	2x1 경사	3040b
+ko	feature	역경사 2x1	3665a 3665b
+ko	feature	곡선 경사 2x1	11477
+ko	feature	1x1 원형 플레이트	6141
+ko	feature	2x2 원형 타일	14769 4150
+ko	feature	둥근 블록 2x2	3941 6143
+ko	feature	클립 있는 1x2 플레이트	92280 78256 60470a 60470b 44861 63868 11476
+ko	feature	클립이 달린 1x1 플레이트	4081a 4081b 4085a 4085b 4085c 60897 61252 6019
+ko	feature	힌지 플레이트 1x4	2429 2430
+ko	feature	테크닉 핀	3673 2780
+ko	feature	테크닉 빔 3	32523
+ko	feature	액슬 4	3705
+ko	feature	8 톱니 기어	3647
+ko	feature	미니피그 머리	3626c 3626b
+ko	feature	미니피그 몸통	973
+ko	feature	2x2 접시	2654a 2654b 4740
+ko	feature	1x2 그릴 타일	2412b
+ko	feature	1x1 헤드라이트 블록	4070
+ko	feature	모서리 플레이트 2x2	2420
+ko	feature	코너 블록 2x2	2357
+ko	feature	손잡이 달린 1x2 타일	2432
+ko	feature	1x2 점퍼 플레이트	3794a 3794b 15573
+ko	feature	브래킷 1x2 - 1x2 아래	99781
+ko	feature	아치 1x4	3659
+ko	feature	원뿔 1x1	4589 59900
+ko	feature	턴테이블 2x2	3680 3679 3680c01
+ko	feature	4x4 원형 플레이트	60474 11833
+ko	feature	1x2 통나무 블록	30136
+ko	colour	투명 파랑 원형 타일	98138 14769 4150	33
+ko	colour	빨간 2x4 블록	3001	4
+ko	colour	파란색 1x2 플레이트	3023b	1
+ko	colour	검은색 테크닉 핀	2780 3673	0
+ko	colour	흰색 1x1 타일	3070b	15
+ko	colour	노란 2x2 블록	3003	14
+ko	colour	밝은 회색 2x2 플레이트	3022	71
+ko	colour	진회색 1x4 타일	2431	72
+ko	colour	투명 빨강 1x1 원형 플레이트	6141	36
+ko	colour	투명한 원형 타일 1x1	98138	47
+ko	colour	빨간색 경사 2x2	3039	4
+ko	colour	연두색 2x2 플레이트	3022	27
+ko	colour	갈색 1x2 통나무 블록	30136	70
+ko	colour	주황색 1x1 원형 타일	98138	25
+ko	typo	경사블럭 2x2	3039
+ko	typo	플레잇 1x2	3023b

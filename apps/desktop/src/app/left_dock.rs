@@ -7,6 +7,7 @@
 
 use litor_model::{PartId, PartInstanceId, SubmodelId};
 use litor_parts::CategoryId;
+use litor_parts::search::{self, Reason, Suggestion, Understood};
 
 use super::p1palette::{Manage, Pick};
 use super::{LitorApp, Tool, thousands};
@@ -17,6 +18,101 @@ use crate::ui::kit::{self, Tip};
 use crate::ui::parts::{self, MenuEntry, Source, Swatch, Tile};
 use crate::ui::structure::{self, StructureAction, TreeInput};
 use crate::ui::{self, Tier};
+
+/// How many parts "more like this" ranks. Each is loaded to be measured,
+/// as Replace's are.
+const SIMILAR_POOL: usize = 120;
+
+/// "More like this", in place of the search.
+#[derive(Debug, Clone)]
+pub(super) struct Similar {
+    pub(super) of: PartId,
+    pub(super) ranked: Vec<litor_build::replace::Candidate>,
+    /// Only the ones that fit where the selected part is.
+    pub(super) only_fits: bool,
+    /// Worked out for which part, at which revision.
+    pub(super) fits: Option<(PartInstanceId, u64, Vec<litor_build::recommend::Fit>)>,
+}
+
+/// What a search read, as the chips under the field show it.
+pub(crate) fn read_as(catalog: &litor_parts::Catalog, read: &Understood) -> Vec<parts::ReadAs> {
+    let mut out = Vec::new();
+    let chip = |text: String, warn: bool| parts::ReadAs { text, warn };
+    for n in &read.numbers {
+        out.push(chip(tf("number {n}", &[("n", n)]), false));
+    }
+    if let Some(size) = &read.size {
+        let mut text = search::size_text(size);
+        if let Some(then) = &read.then_size {
+            text = format!("{text} - {}", search::size_text(then));
+        }
+        out.push(chip(text, false));
+    }
+    if let Some(code) = read.colour {
+        out.push(chip(catalog.color_name(code).to_owned(), false));
+    }
+    if read.printed {
+        out.push(chip(t("printed").to_owned(), false));
+    }
+    for word in &read.words {
+        let text = if word.corrected {
+            tf("{word} (typed {typed})", &[("word", &word.library), ("typed", &word.typed)])
+        } else if word.partial {
+            format!("{}…", word.library)
+        } else if word.typed.to_lowercase() != word.library && !word.typed.is_ascii() {
+            format!("{} ({})", word.library, word.typed)
+        } else {
+            word.library.clone()
+        };
+        out.push(chip(text, word.corrected));
+    }
+    for word in &read.unknown {
+        out.push(chip(tf("not understood: {word}", &[("word", word)]), true));
+    }
+    out
+}
+
+/// Why a part was found, short enough for a line under its tile.
+pub(crate) fn reason_line(catalog: &litor_parts::Catalog, found: &search::Found, hit: &search::Hit) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut add = |text: String| {
+        if !text.is_empty() && !parts.iter().any(|p| p.eq_ignore_ascii_case(&text)) {
+            parts.push(text);
+        }
+    };
+    let size = found.understood.size.as_deref().map(search::size_text).unwrap_or_default();
+    for reason in &hit.reasons {
+        match reason {
+            Reason::Number => add(t("its number").to_owned()),
+            Reason::NumberStart => add(t("number starts so").to_owned()),
+            Reason::BrickLink(n) => add(tf("BrickLink {n}", &[("n", n)])),
+            Reason::Alias(n) => add(tf("also {n}", &[("n", n)])),
+            Reason::Size => add(size.clone()),
+            Reason::SizeAlmost => add(tf("about {size}", &[("size", &size)])),
+            Reason::Category(c) => add(catalog.category_name(*c).to_owned()),
+            Reason::Word(w) => add(w.clone()),
+            Reason::Keyword(w) => add(tf("keyword {word}", &[("word", w)])),
+            Reason::Printed => add(t("printed").to_owned()),
+            Reason::InColour => add(t("made in that colour").to_owned()),
+        }
+    }
+    if !hit.missing.is_empty() {
+        add(tf("no {words}", &[("words", &hit.missing.join(", "))]));
+    }
+    parts.join(" · ")
+}
+
+/// A way out of a search, as its button says it.
+pub(crate) fn suggestion_words(catalog: &litor_parts::Catalog, suggestion: &Suggestion) -> String {
+    match suggestion {
+        Suggestion::Without { word, count, .. } => tf("Without '{word}' ({n})", &[("word", word), ("n", &thousands(*count as u64))]),
+        Suggestion::InCategory { category, count } => {
+            tf("In {category} ({n})", &[("category", &catalog.category_name(*category)), ("n", &thousands(*count as u64))])
+        }
+        Suggestion::WithSize { size, count, .. } => tf("{size} ({n})", &[("size", size), ("n", &thousands(*count as u64))]),
+        Suggestion::EveryCategory { count } => tf("In every category ({n})", &[("n", &thousands(*count as u64))]),
+    }
+}
 
 /// What the source select can pick.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,10 +167,65 @@ impl LitorApp {
         // scroll that gives up rather than as a limit. It was not buying
         // anything either: `search` ranks and sorts the whole library before
         // it truncates, so capping saved 0 ms of the 5 it costs.
-        let (hits, total) = self.catalog.search(&key.0, key.1, usize::MAX);
-        self.result_count = total;
-        self.results = hits;
+        //
+        // The local finder reads the query as a builder means it — sizes,
+        // colours, Korean, slips — and says why each part is there
+        // (`litor_parts::search`).
+        let found = self.catalog.find_parts(&key.0, key.1, usize::MAX);
+        self.result_count = found.total;
+        self.results = found.parts();
+        self.found = found;
         self.results_key = Some(key);
+    }
+
+    /// Show the parts like `part` in place of the search: ranked on
+    /// connectors and shape, the way Replace ranks them.
+    pub(super) fn show_similar(&mut self, part: PartId) {
+        let ranked = litor_build::replace::similar(&self.catalog, part, SIMILAR_POOL);
+        self.build_draft.left_tab = LeftTab::Parts;
+        self.build_draft.source = Source::Library;
+        self.status = tf("Parts like {part} {name}.", &[("part", &self.catalog.designation(part)), ("name", &self.catalog.description(part))]);
+        self.similar = Some(Similar { of: part, ranked, only_fits: false, fits: None });
+    }
+
+    /// The similar parts the grid shows, with why: all of them, or the ones
+    /// that fit where the selected part is.
+    fn similar_items(&mut self) -> (Vec<PartId>, Vec<String>) {
+        let primary = self.selection.primary().filter(|id| self.workspace.model().get(*id).is_some());
+        let revision = self.workspace.revision();
+        let Some(similar) = self.similar.as_mut() else { return (Vec::new(), Vec::new()) };
+        if similar.only_fits
+            && let Some(at) = primary
+            && similar.fits.as_ref().is_none_or(|(for_at, rev, _)| *for_at != at || *rev != revision)
+        {
+            let parts: Vec<PartId> = similar.ranked.iter().map(|c| c.part).collect();
+            let fits = litor_build::recommend::fits(&self.workspace, &self.catalog, at, &parts);
+            similar.fits = Some((at, revision, fits));
+        }
+        let fits = match (&similar.fits, primary, similar.only_fits) {
+            (Some((at, _, fits)), Some(now), true) if *at == now => Some(fits),
+            _ => None,
+        };
+        let mut items = Vec::new();
+        let mut why = Vec::new();
+        for (i, c) in similar.ranked.iter().enumerate() {
+            let fit = fits.and_then(|f| f.get(i));
+            if fits.is_some() && !fit.is_some_and(|f| f.fits()) {
+                continue;
+            }
+            items.push(c.part);
+            let connectors = if c.total == 0 {
+                t("no connectors").to_owned()
+            } else {
+                tf("{kept}/{total} connectors", &[("kept", &c.kept), ("total", &c.total)])
+            };
+            let mut line = tf("{connectors} · shape {fit}%", &[("connectors", &connectors), ("fit", &format!("{:.0}", c.fit * 100.0))]);
+            if fit.is_some() {
+                line = tf("{line} · fits", &[("line", &line)]);
+            }
+            why.push(line);
+        }
+        (items, why)
     }
 
     /// Ultima's search field, with the hint for the shortcut.
@@ -107,19 +258,40 @@ impl LitorApp {
         let mut pick: Option<Pick> = None;
         let mut manage = Manage::default();
         parts::padded(ui, |ui| {
+            let typed = self.search.clone();
             self.search_box(ui);
+            // A new search is a new question: "like this" was an answer to
+            // the last one.
+            if self.search != typed {
+                self.similar = None;
+            }
             ui.add_space(theme::space::MD);
             self.source_select(ui);
             self.palette_rename(ui, &mut manage);
             ui.add_space(theme::space::XS);
 
             let source = self.build_draft.source;
-            let (items, total) = self.source_items(&ui.ctx().clone(), source);
+            if source != Source::Library {
+                self.similar = None;
+            }
+            let (items, total, why) = if self.similar.is_some() {
+                let (items, why) = self.similar_items();
+                (items, None, Some(why))
+            } else {
+                let (items, total) = self.source_items(&ui.ctx().clone(), source);
+                (items, total, None)
+            };
             let total = total.unwrap_or(items.len());
             let words = plural(total, "{n} part", "{n} parts");
             let mut menu = |ui: &mut egui::Ui| self.palette_menu(ui, &mut manage);
             parts::caption(ui, &words, Some(&mut menu));
             ui.add_space(theme::space::XS);
+            let searching = source == Source::Library && self.similar.is_none() && !self.search.trim().is_empty();
+            if self.similar.is_some() {
+                self.similar_heading(ui);
+            } else if searching {
+                self.search_feedback(ui, items.is_empty());
+            }
 
             if source == Source::Collection {
                 self.chrome.planned(ui, Tier::P1, |ui| {
@@ -131,12 +303,19 @@ impl LitorApp {
                 );
                 return;
             }
-            if items.is_empty() {
+            if items.is_empty() && !searching {
                 ui::empty_note(ui, empty_words(source, !self.search.trim().is_empty()));
             }
 
             let chosen = self.chosen_part();
-            let lines = (self.settings.parts.show_name, self.settings.parts.show_number);
+            let lines = parts::Lines {
+                name: self.settings.parts.show_name,
+                number: self.settings.parts.show_number,
+                reason: searching || why.is_some(),
+            };
+            // A search that named a colour hands it over with the part.
+            let colour = self.found.understood.colour.filter(|_| searching);
+            let found = &self.found;
             let catalog = &self.catalog;
             let thumbnails = &self.thumbnails;
             let palettes = &self.settings.palettes;
@@ -149,7 +328,7 @@ impl LitorApp {
                 Source::Palette(at) => Some(at),
                 _ => None,
             };
-            let output = parts::tile_grid(
+            let output = parts::tile_grid_with(
                 ui,
                 "litor.parts.grid",
                 items.len(),
@@ -157,6 +336,11 @@ impl LitorApp {
                 |i| {
                     let id = items[i];
                     let designation = catalog.designation(id);
+                    let reason = match &why {
+                        Some(why) => why.get(i).cloned(),
+                        None if lines.reason => found.hits.get(i).filter(|h| h.part == id).map(|h| reason_line(catalog, found, h)),
+                        None => None,
+                    };
                     Tile {
                         name: catalog.description(id).to_owned(),
                         number: designation.to_owned(),
@@ -164,11 +348,16 @@ impl LitorApp {
                         chosen: chosen == Some(id),
                         favourite: palettes.is_favourite(designation),
                         unofficial: catalog.is_unofficial(id),
+                        reason,
                     }
                 },
                 |ui, i| {
                     let id = items[i];
                     let designation = catalog.designation(id).to_owned();
+                    if kit::button(ui, t("Similar parts")).clicked() {
+                        pick = Some(Pick::Similar(id));
+                        ui.close();
+                    }
                     let pinned = palettes.is_favourite(&designation);
                     if kit::button(ui, if pinned { t("Unpin from favorites") } else { t("Pin to favorites") }).clicked() {
                         pick = Some(Pick::Pin(designation.clone()));
@@ -217,12 +406,57 @@ impl LitorApp {
                 self.thumbnails.request(items[i]);
             }
             if let Some(i) = output.picked {
-                pick = Some(Pick::Part(items[i]));
+                pick = Some(match colour {
+                    Some(c) => Pick::PartIn(items[i], c),
+                    None => Pick::Part(items[i]),
+                });
             }
-            self.put_back(source, items);
+            // The similar list is its own; the search's waits under it.
+            if why.is_none() {
+                self.put_back(source, items);
+            }
         });
         self.apply_pick(pick);
         self.apply_manage(manage);
+    }
+
+    /// "Like 3001 Brick 2 x 4", the way back, and — when a part of the model
+    /// is selected — the filter to what fits where it is.
+    fn similar_heading(&mut self, ui: &mut egui::Ui) {
+        let Some(similar) = self.similar.as_mut() else { return };
+        let title = tf("Like {part} {name}", &[("part", &self.catalog.designation(similar.of)), ("name", &self.catalog.description(similar.of))]);
+        if parts::similar_heading(ui, &title) {
+            self.similar = None;
+            return;
+        }
+        if self.selection.primary().is_some() {
+            kit::checkbox(ui, &mut similar.only_fits, t("Only what fits the selection"))
+                .tip(t("Collides with nothing where the selected part is, and keeps every connection it has there"));
+        }
+        ui.add_space(theme::space::XS);
+    }
+
+    /// What the search read, why it shows what it shows, and the searches
+    /// worth trying instead.
+    fn search_feedback(&mut self, ui: &mut egui::Ui, empty: bool) {
+        let found = &self.found;
+        parts::read_as(ui, &read_as(&self.catalog, &found.understood));
+        if found.closest_only {
+            parts::notice(ui, t("No part has every word — the closest are shown."), true);
+        } else if empty {
+            parts::notice(ui, t("No part matches."), true);
+        } else if found.ambiguous {
+            parts::notice(ui, t("Many parts match. Narrow it down:"), false);
+        }
+        let offers: Vec<String> = found.suggestions.iter().map(|s| suggestion_words(&self.catalog, s)).collect();
+        if let Some(i) = parts::suggestions(ui, &offers) {
+            match self.found.suggestions[i].clone() {
+                Suggestion::Without { query, .. } | Suggestion::WithSize { query, .. } => self.search = query,
+                Suggestion::InCategory { category, .. } => self.category_filter = Some(category),
+                Suggestion::EveryCategory { .. } => self.category_filter = None,
+            }
+        }
+        ui.add_space(theme::space::XS);
     }
 
     /// The part the grid outlines: the one being placed, or else the part

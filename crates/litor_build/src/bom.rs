@@ -116,6 +116,10 @@ pub struct BomLine {
     pub origin: Origin,
     /// The BrickLink numbers the library notes for the part, if any.
     pub bricklink: Vec<String>,
+    /// Another LDraw part whose `Bricklink` keyword claims this part's own
+    /// number: BrickLink's part of that number is that one, so this one's
+    /// is not known. See [`litor_parts::bricklink`].
+    pub bricklink_taken_by: Option<String>,
 }
 
 /// A whole list.
@@ -153,15 +157,20 @@ pub fn bom(
     }
 
     // What each part number is, from the first part seen with it.
-    let mut about: BTreeMap<String, (String, Origin, Vec<String>)> = BTreeMap::new();
+    let mut about: BTreeMap<String, (String, Origin, Vec<String>, Option<String>)> = BTreeMap::new();
+    let map = catalog.bricklink_map();
     for p in &placed {
         about.entry(part_number(catalog.designation(p.part))).or_insert_with(|| {
             let origin = if catalog.is_carried(p.part) { Origin::Custom } else { Origin::Library };
-            (catalog.description(p.part).to_owned(), origin, catalog.bricklink_numbers(p.part).to_vec())
+            let taken = match map.to_bricklink(catalog, p.part) {
+                litor_parts::bricklink::ToBrickLink::Taken { by, .. } => Some(catalog.designation(by).to_owned()),
+                _ => None,
+            };
+            (catalog.description(p.part).to_owned(), origin, catalog.bricklink_numbers(p.part).to_vec(), taken)
         });
     }
     for m in &absent {
-        about.entry(part_number(&m.designation)).or_insert_with(|| (String::new(), Origin::Missing, Vec::new()));
+        about.entry(part_number(&m.designation)).or_insert_with(|| (String::new(), Origin::Missing, Vec::new(), None));
     }
 
     let keys = placed
@@ -171,8 +180,9 @@ pub fn bom(
     let lines = tally(keys)
         .into_iter()
         .map(|(part, color, qty)| {
-            let (description, origin, bricklink) = about.get(&part).cloned().unwrap_or((String::new(), Origin::Missing, Vec::new()));
-            BomLine { color_name: catalog.color_name(color).to_owned(), part, color, qty, description, origin, bricklink }
+            let (description, origin, bricklink, bricklink_taken_by) =
+                about.get(&part).cloned().unwrap_or((String::new(), Origin::Missing, Vec::new(), None));
+            BomLine { color_name: catalog.color_name(color).to_owned(), part, color, qty, description, origin, bricklink, bricklink_taken_by }
         })
         .collect();
     Some(Bom { lines })
@@ -251,8 +261,9 @@ pub enum PartMatch {
     /// The library's `!KEYWORDS` name exactly one BrickLink number.
     Noted,
     /// A plain number (digits, perhaps one mould letter) the library notes no
-    /// other number for: BrickLink uses the same one, as LDraw only writes a
-    /// `Bricklink` keyword where the two differ.
+    /// other number for, and no other part's keyword claims: BrickLink uses
+    /// the same one, as LDraw only writes a `Bricklink` keyword where the two
+    /// differ.
     Same,
     /// Nothing settles it — a printed or patterned number with no note, a
     /// sticker sheet the library ties to several, a custom or missing part —
@@ -268,16 +279,14 @@ pub fn bricklink_part(line: &BomLine) -> (String, PartMatch) {
     match line.bricklink.as_slice() {
         [one] if line.origin == Origin::Library => (one.clone(), PartMatch::Noted),
         [first, ..] => (first.clone(), PartMatch::Unsure),
-        [] if line.origin == Origin::Library && is_plain_number(&line.part) => (line.part.clone(), PartMatch::Same),
+        [] if line.origin == Origin::Library && is_plain_number(&line.part) && line.bricklink_taken_by.is_none() => {
+            (line.part.clone(), PartMatch::Same)
+        }
         [] => (line.part.clone(), PartMatch::Unsure),
     }
 }
 
-/// `3001`, `3070b`: digits, and at most one letter after them.
-fn is_plain_number(part: &str) -> bool {
-    let digits = part.trim_end_matches(|c: char| c.is_ascii_lowercase());
-    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && part.len() - digits.len() <= 1
-}
+use litor_parts::bricklink::is_plain_number;
 
 /// A BrickLink Wanted List and what went into it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -354,15 +363,18 @@ pub fn to_bricklink_xml(bom: &Bom, colors: &CrossReference) -> WantedList {
         parts_matched += usize::from(part_match != PartMatch::Unsure);
         colors_matched += usize::from(color.is_some());
 
-        let mut what = Vec::new();
-        match (line.origin, part_match) {
-            (Origin::Missing, _) => what.push("part not in the LDraw library"),
-            (Origin::Custom, _) => what.push("custom part carried by the model file"),
-            (_, PartMatch::Unsure) => what.push("check the part number"),
+        let mut what: Vec<String> = Vec::new();
+        match (line.origin, part_match, &line.bricklink_taken_by) {
+            (Origin::Missing, ..) => what.push("part not in the LDraw library".into()),
+            (Origin::Custom, ..) => what.push("custom part carried by the model file".into()),
+            (_, PartMatch::Unsure, Some(other)) => {
+                what.push(format!("check the part number: BrickLink {} is LDraw {other}", line.part));
+            }
+            (_, PartMatch::Unsure, None) => what.push("check the part number".into()),
             _ => {}
         }
         if color.is_none() {
-            what.push("set the colour");
+            what.push("set the colour".into());
         }
         let remarks = if what.is_empty() {
             Vec::new()
@@ -419,6 +431,7 @@ mod tests {
             description: format!("Part {part}"),
             origin,
             bricklink: bricklink.iter().map(|s| s.to_string()).collect(),
+            bricklink_taken_by: None,
         }
     }
 
@@ -471,6 +484,11 @@ mod tests {
         assert_eq!(check(line("3001", 4, 1, Origin::Missing, &[])).1, PartMatch::Unsure);
         assert_eq!(check(line("3001", 4, 1, Origin::Custom, &[])).1, PartMatch::Unsure);
         assert!(!is_plain_number("3001ab") && !is_plain_number("abc") && !is_plain_number(""));
+        // LDraw's 3941 is not BrickLink's: 6143's keyword claims that number.
+        let taken = BomLine { bricklink_taken_by: Some("6143".into()), ..line("3941", 4, 1, Origin::Library, &[]) };
+        assert_eq!(bricklink_part(&taken), ("3941".into(), PartMatch::Unsure));
+        let list = to_bricklink_xml(&Bom { lines: vec![taken] }, &CrossReference::parse(XREF));
+        assert!(list.xml.contains("BrickLink 3941 is LDraw 6143"), "{}", list.xml);
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod pick;
 pub mod posed;
 pub mod project;
 pub mod mirror;
+pub mod recommend;
 pub mod replace;
 pub mod revision;
 pub mod select;

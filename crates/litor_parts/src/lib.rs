@@ -24,10 +24,12 @@ use litor_model::{GridSize, LDU_PER_PLATE, LDU_PER_STUD, PLATES_PER_BRICK, PartI
 use serde::{Deserialize, Serialize};
 
 pub mod availability;
+pub mod bricklink;
 pub mod geometry;
 pub mod joints;
 pub mod ldraw_source;
 pub mod palette;
+pub mod search;
 
 /// For tests that need the LDraw library; see [`litor_ldraw::skip`].
 pub use litor_ldraw::skip;
@@ -162,6 +164,10 @@ pub struct Catalog {
     /// Which LDraw.org release the library is, as far as it says; see
     /// [`litor_ldraw::release`].
     release: Option<litor_ldraw::release::Release>,
+    /// The local finder's index, built on the first search that wants it.
+    search_index: std::sync::OnceLock<search::Index>,
+    /// BrickLink's numbers against these parts, built on first use.
+    bricklink_map: std::sync::OnceLock<bricklink::BrickLinkMap>,
 }
 
 /// The BrickLink numbers in a part's `!KEYWORDS`: `Bricklink 3070`, however
@@ -266,6 +272,8 @@ impl Catalog {
             palette: palette::builtin(),
             availability: None,
             release: None,
+            search_index: std::sync::OnceLock::new(),
+            bricklink_map: std::sync::OnceLock::new(),
         }
     }
 
@@ -398,6 +406,8 @@ impl Catalog {
             palette,
             availability,
             release,
+            search_index: std::sync::OnceLock::new(),
+            bricklink_map: std::sync::OnceLock::new(),
         }
     }
 
@@ -477,6 +487,8 @@ impl Catalog {
             palette: self.palette.clone(),
             availability: self.availability.clone(),
             release: self.release.clone(),
+            search_index: std::sync::OnceLock::new(),
+            bricklink_map: std::sync::OnceLock::new(),
         };
         Some((catalog, added))
     }
@@ -749,6 +761,33 @@ impl Catalog {
     /// usually means BrickLink uses the same one.
     pub fn bricklink_numbers(&self, id: PartId) -> &[String] {
         &self.entries[id.0 as usize].bricklink
+    }
+
+    /// BrickLink's numbers against this catalog's, both ways; see
+    /// [`bricklink`].
+    pub fn bricklink_map(&self) -> &bricklink::BrickLinkMap {
+        self.bricklink_map.get_or_init(|| bricklink::BrickLinkMap::build(self))
+    }
+
+    /// The listed part a number comes to: itself when the browser lists
+    /// it, else wherever the library's `~Moved to` and alias stubs lead.
+    /// [`Catalog::find_redirecting`] stops at any part a model may name,
+    /// listed or not; a search wants one the browser offers.
+    pub fn follow_to_listed(&self, designation: &str) -> Option<PartId> {
+        let listed = |id: PartId| !self.entries[id.0 as usize].hidden;
+        if let Some(id) = self.find(designation).filter(|id| listed(*id)) {
+            return Some(id);
+        }
+        let library = self.library.as_ref()?;
+        let mut name = format!("{}.dat", designation.trim_end_matches(".dat").to_lowercase());
+        for _ in 0..8 {
+            let target = library.redirect_target(&name)?;
+            if let Some(id) = self.find(target.trim_end_matches(".dat")).filter(|id| listed(*id)) {
+                return Some(id);
+            }
+            name = target;
+        }
+        None
     }
 
     /// How many catalog parts came from an extra library.

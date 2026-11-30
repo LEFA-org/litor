@@ -570,6 +570,11 @@ pub struct LitorApp {
     results: Vec<PartId>,
     result_count: usize,
     results_key: Option<(String, Option<CategoryId>)>,
+    /// What the library search read and suggested, and why each result was
+    /// found, in the order of `results`.
+    found: litor_parts::search::Found,
+    /// "More like this": the parts the browser shows instead of a search.
+    similar: Option<left_dock::Similar>,
     /// Preferences: the values that are defaults rather than decisions.
     settings: crate::settings::Settings,
     settings_window: ui::settings::Window,
@@ -858,6 +863,8 @@ impl LitorApp {
             results: Vec::new(),
             result_count: 0,
             results_key: None,
+            found: litor_parts::search::Found::default(),
+            similar: None,
             saved_settings: settings.clone(),
             settings,
             settings_window: ui::settings::Window::default(),

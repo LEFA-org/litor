@@ -125,7 +125,10 @@ impl LitorApp {
                 let want = limit(Kind::Part);
                 let fresh = !matches!(&self.palette.parts, Some((q, n, _)) if *q == query && *n == want);
                 if fresh {
-                    let (found, _) = self.catalog.search(&query, None, want);
+                    // Read as the parts browser reads it; a part that has
+                    // only some of the words is not offered beside commands.
+                    let found = self.catalog.find_parts(&query, None, want);
+                    let found = if found.closest_only { Vec::new() } else { found.parts() };
                     self.palette.parts = Some((query.clone(), want, found));
                 }
                 for id in self.palette.parts.as_ref().map(|(_, _, ids)| ids.clone()).unwrap_or_default() {

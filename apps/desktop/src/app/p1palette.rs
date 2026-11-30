@@ -21,6 +21,10 @@ pub(super) enum Pick {
     /// Select every visible part of this kind, or in this colour.
     SelectPart(PartId),
     SelectColor(u16),
+    /// Show the parts like this one ("more like this").
+    Similar(PartId),
+    /// Pick a part a search named a colour for: the part, and the colour.
+    PartIn(PartId, u16),
 }
 
 /// What the palette management row asked for.
@@ -129,6 +133,13 @@ impl LitorApp {
                 }
             }
             Some(Pick::SelectPart(id)) => self.select_matching(|i| i.part == id),
+            Some(Pick::Similar(id)) => self.show_similar(id),
+            Some(Pick::PartIn(id, colour)) => {
+                self.arm_part(id);
+                // The colour in hand, not a repaint: the selection keeps its
+                // colours (`choose_color` would paint them).
+                self.active_color = colour;
+            }
             Some(Pick::SelectColor(code)) => self.select_matching(|i| i.color == code),
             None => {}
         }

@@ -15,6 +15,8 @@ use litor_model::PartInstanceId;
 use crate::Collision;
 use crate::analyze::{Analysis, MM_PER_LDU};
 use crate::coverage::Coverage;
+use crate::load::{Carried, Loads};
+use crate::rig::Rig;
 
 /// What this file format is, written into every JSON export.
 pub const SCHEMA: &str = "litor.analysis/1";
@@ -59,13 +61,15 @@ pub struct Sections {
     pub balance: bool,
     /// Which parts have connectors to read.
     pub coverage: bool,
+    /// The load on each joint, beside an estimate of what it holds.
+    pub joint_load: bool,
 }
 
 impl Sections {
-    pub const ALL: Self = Self { collisions: true, support: true, balance: true, coverage: true };
+    pub const ALL: Self = Self { collisions: true, support: true, balance: true, coverage: true, joint_load: true };
 
     pub fn any(&self) -> bool {
-        self.collisions || self.support || self.balance || self.coverage
+        self.collisions || self.support || self.balance || self.coverage || self.joint_load
     }
 }
 
@@ -104,6 +108,9 @@ pub struct Input<'a> {
     pub built: Option<&'a [Collision]>,
     pub coverage: &'a Coverage,
     pub weights: WeightData,
+    /// The load on each joint in the state exported, and the rig it is of;
+    /// `None` when the rig has no joints.
+    pub joint_load: Option<(&'a Loads, &'a Rig)>,
 }
 
 /// A part in the model, as an export names it.
@@ -179,6 +186,66 @@ pub struct CoverageOut {
     pub joints_unread: Vec<UsedOut>,
 }
 
+/// One row of the holding table, as exported.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HoldingOut {
+    pub kind: &'static str,
+    /// N·mm; for studs, per stud.
+    pub holds_nmm: f32,
+    pub source: &'static str,
+}
+
+/// One joint's load.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JointOut {
+    /// 1 is the most at risk. `None` for a joint that turns freely, which is
+    /// not ranked.
+    pub rank: Option<usize>,
+    /// Made to turn freely (a plain pin, an axle in a round hole, a
+    /// turntable): held by something the rig does not see, and given no
+    /// capacity or ratio.
+    pub turns_freely: bool,
+    /// "Red Lion joint": named by the body it moves.
+    pub joint: String,
+    pub a: PartRef,
+    pub b: PartRef,
+    /// What holds it, and what else holds the same two bodies together.
+    pub grips: Vec<&'static str>,
+    /// What it holds up: "moving side", "rest of the model" or "shared with
+    /// the floor".
+    pub holds_up: &'static str,
+    pub carried_parts: usize,
+    pub carried_g: f32,
+    /// Carried parts with no weight, which count for nothing here.
+    pub unweighed: usize,
+    pub moment_nmm: f32,
+    /// Estimated, from the holding table. `None` when it turns freely.
+    pub capacity_nmm: Option<f32>,
+    pub ratio: Option<f32>,
+}
+
+/// The load on each joint, most at risk first. **Estimated**: the holding
+/// strengths are not measurements.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JointLoadOut {
+    pub estimated: bool,
+    /// The edition of the holding table the ratios are of.
+    pub table: &'static str,
+    pub note: &'static str,
+    pub joints: usize,
+    pub at_or_over_100: usize,
+    /// Rigged parts with no weight, in no load.
+    pub missing_weight: usize,
+    pub holding: Vec<HoldingOut>,
+    /// Joints that hold by their grip, most at risk first.
+    pub ranked: Vec<JointOut>,
+    /// Joints made to turn freely, largest moment first.
+    pub free: Vec<JointOut>,
+}
+
+/// Said with every joint load, in every format.
+pub const JOINT_LOAD_NOTE: &str = "Estimates for comparing joints with each other, not engineering figures. Over 100% means a joint may not hold, not that it will break.";
+
 /// One export, before it is written in a format.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Report {
@@ -201,6 +268,8 @@ pub struct Report {
     pub balance: Option<BalanceOut>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage: Option<CoverageOut>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub joint_load: Option<JointLoadOut>,
 }
 
 /// The assumptions every number rests on, worded once.
@@ -242,6 +311,15 @@ fn assumptions(input: &Input<'_>, sections: Sections) -> Vec<String> {
         ));
         out.push("Weights: the library's listed weight where there is one, else an estimate from size and the category's density; a weight the builder set wins.".into());
     }
+    if sections.joint_load
+        && let Some((loads, _)) = input.joint_load
+    {
+        out.push(format!(
+            "Joint load (estimated): gravity only, standing still, in the state above. A joint holds what is on its far side from the floor; where both sides stand, the floor's push is shared by where the centre of mass falls between them. A hinge, pin or clip holds only about its own axis, a ball every way. What a joint holds is estimated per kind of joint from holding table {}, not measured. A joint made to turn freely (a plain pin, an axle in a round hole, a turntable) is held by something the rig does not see; it is listed apart by its moment and given no ratio. {} rigged parts with no weight are in no load. {JOINT_LOAD_NOTE}",
+            crate::load::TABLE_VERSION,
+            loads.unweighed,
+        ));
+    }
     out
 }
 
@@ -280,8 +358,26 @@ fn missing(input: &Input<'_>, sections: Sections) -> Vec<String> {
             out.push(format!("{} parts were not examined: imported, with no connector to read", input.analysis.free_parts));
         }
     }
-    out.push("Joint load is not worked out".into());
+    if sections.joint_load {
+        match input.joint_load {
+            None => out.push("Joint load: the rig has no joints".into()),
+            Some((loads, _)) if loads.unweighed > 0 => {
+                out.push(format!("{} rigged parts have no weight and are in no joint load", loads.unweighed));
+            }
+            Some(_) => {}
+        }
+    }
     out
+}
+
+/// A joint's name as an export writes it: by the body it moves, as POSE
+/// names it.
+fn joint_name(rig: &Rig, joint: &crate::rig::Joint) -> String {
+    let body = rig.segment(joint.child).map(|s| s.name.trim()).filter(|n| !n.is_empty()).map_or_else(
+        || format!("Body {}", rig.segments.iter().position(|s| s.id == joint.child).unwrap_or(0) + 1),
+        str::to_owned,
+    );
+    format!("{body} joint")
 }
 
 /// The export, from what was worked out.
@@ -328,6 +424,20 @@ pub fn build(input: &Input<'_>, sections: Sections, name: impl Fn(PartInstanceId
             joints_unread: c.unread_joints.iter().map(|u| used(u, true)).collect(),
         }
     });
+    let joint_load = sections.joint_load.then_some(()).and(input.joint_load).map(|(loads, rig)| JointLoadOut {
+        estimated: true,
+        table: crate::load::TABLE_VERSION,
+        note: JOINT_LOAD_NOTE,
+        joints: loads.joints.len() + loads.free.len(),
+        at_or_over_100: loads.over(),
+        missing_weight: loads.unweighed,
+        holding: crate::load::TABLE
+            .iter()
+            .map(|h| HoldingOut { kind: h.grip.key(), holds_nmm: h.nmm, source: h.source })
+            .collect(),
+        ranked: loads.joints.iter().enumerate().filter_map(|(i, l)| joint_out(rig, l, Some(i + 1), &name)).collect(),
+        free: loads.free.iter().filter_map(|l| joint_out(rig, l, None, &name)).collect(),
+    });
     Report {
         schema: SCHEMA,
         local_only: LOCAL_ONLY,
@@ -344,7 +454,32 @@ pub fn build(input: &Input<'_>, sections: Sections, name: impl Fn(PartInstanceId
         support,
         balance,
         coverage,
+        joint_load,
     }
+}
+
+/// One joint's load, as exported.
+fn joint_out(rig: &Rig, l: &crate::load::JointLoad, rank: Option<usize>, name: &impl Fn(PartInstanceId) -> PartRef) -> Option<JointOut> {
+    let joint = rig.joint(l.joint)?;
+    Some(JointOut {
+        rank,
+        turns_freely: l.turns_freely,
+        joint: joint_name(rig, joint),
+        a: name(joint.parts.0),
+        b: name(joint.parts.1),
+        grips: l.grips.iter().map(|g| g.key()).collect(),
+        holds_up: match l.carried {
+            Carried::Child => "moving side",
+            Carried::Rest => "rest of the model",
+            Carried::Shared => "shared with the floor",
+        },
+        carried_parts: l.carried_parts,
+        carried_g: l.carried_g,
+        unweighed: l.unweighed,
+        moment_nmm: l.moment_nmm,
+        capacity_nmm: (!l.turns_freely).then_some(l.capacity_nmm),
+        ratio: (!l.turns_freely).then_some(l.ratio),
+    })
 }
 
 fn used(u: &crate::coverage::Used, joint: bool) -> UsedOut {
@@ -443,6 +578,40 @@ pub fn to_csv(report: &Report) -> String {
             row(["Connectors", "Joint not read", &u.part, &u.name, none, none, &u.count.to_string(), "placed", u.joint.as_deref().unwrap_or(none)]);
         }
     }
+    if let Some(j) = &report.joint_load {
+        let section = "Joint load (estimated)";
+        row([section, "Holding table", none, none, none, none, j.table, none, j.note]);
+        row([section, "Joints", none, none, none, none, &j.joints.to_string(), none, none]);
+        row([section, "At or over 100%", none, none, none, none, &j.at_or_over_100.to_string(), none, none]);
+        row([section, "Parts with no weight", none, none, none, none, &j.missing_weight.to_string(), none, none]);
+        for h in &j.holding {
+            row([section, "Holds", h.kind, none, none, none, &format!("{:.1}", h.holds_nmm), "N·mm", h.source]);
+        }
+        row([section, "Turning freely", none, none, none, none, &j.free.len().to_string(), none, none]);
+        for r in j.ranked.iter().chain(&j.free) {
+            let id_a = format!("{} #{}", r.a.part, r.a.id);
+            let id_b = format!("{} #{}", r.b.part, r.b.id);
+            let holds = format!("holds up the {}, {} parts, {:.1} g", r.holds_up, r.carried_parts, r.carried_g);
+            let (value, unit, note) = match (r.rank, r.capacity_nmm, r.ratio) {
+                (Some(rank), Some(capacity), Some(ratio)) => (
+                    format!("{:.1}", ratio * 100.0),
+                    "%",
+                    format!(
+                        "turns freely: no; #{rank} {}: {:.2} of est. {capacity:.1} N·mm; {}; {holds}",
+                        r.joint,
+                        r.moment_nmm,
+                        r.grips.join(" + ")
+                    ),
+                ),
+                _ => (
+                    format!("{:.2}", r.moment_nmm),
+                    "N·mm",
+                    format!("turns freely: yes; {}: held by something the rig does not see; {}; {holds}", r.joint, r.grips.join(" + ")),
+                ),
+            };
+            row([section, "Joint", &id_a, &r.a.name, &id_b, &r.b.name, &value, unit, &note]);
+        }
+    }
     out
 }
 
@@ -537,6 +706,42 @@ pub fn to_markdown(report: &Report) -> String {
             }
         }
     }
+    if let Some(j) = &report.joint_load {
+        let _ = writeln!(out, "\n## Joint load (estimated)\n");
+        let _ = writeln!(
+            out,
+            "{} joints, {} at or over 100% of what they are estimated to hold, {} made to turn freely. Holding table {}; {} parts with no weight are in no load.\n",
+            j.joints, j.at_or_over_100, j.free.len(), j.table, j.missing_weight
+        );
+        let _ = writeln!(out, "{}\n", j.note);
+        let _ = writeln!(out, "| # | Joint | Parts | Holds | Moment (N·mm) | Est. holds (N·mm) | Load |\n|---:|---|---|---|---:|---:|---:|");
+        for r in &j.ranked {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} · {} | {} | {:.2} | {:.1} | {:.0}% |",
+                r.rank.unwrap_or(0),
+                cell(&r.joint),
+                name(&r.a),
+                name(&r.b),
+                r.grips.join(" + "),
+                r.moment_nmm,
+                r.capacity_nmm.unwrap_or(0.0),
+                r.ratio.unwrap_or(0.0) * 100.0
+            );
+        }
+        if !j.free.is_empty() {
+            let _ = writeln!(out, "\nTurning freely, held by something the rig does not see (no ratio), largest moment first:\n");
+            let _ = writeln!(out, "| Joint | Parts | Holds | Moment (N·mm) |\n|---|---|---|---:|");
+            for r in &j.free {
+                let _ = writeln!(out, "| {} | {} · {} | {} | {:.2} |", cell(&r.joint), name(&r.a), name(&r.b), r.grips.join(" + "), r.moment_nmm);
+            }
+        }
+        let _ = writeln!(out, "\nHolding table {}, every row an estimate:\n", j.table);
+        let _ = writeln!(out, "| Kind | Holds (N·mm) | From |\n|---|---:|---|");
+        for h in &j.holding {
+            let _ = writeln!(out, "| {} | {:.1} | {} |", h.kind, h.holds_nmm, cell(h.source));
+        }
+    }
     out
 }
 
@@ -568,6 +773,7 @@ mod tests {
             built,
             coverage,
             weights: WeightData { parts: 3, measured: 2, estimated: 1, missing: 0, absent: 2, set: 0 },
+            joint_load: None,
         }
     }
 
@@ -617,7 +823,7 @@ mod tests {
     fn only_the_results_asked_for_go_in() {
         let analysis = Analysis::empty();
         let coverage = coverage();
-        let only = Sections { collisions: false, support: false, balance: true, coverage: false };
+        let only = Sections { collisions: false, support: false, balance: true, coverage: false, joint_load: false };
         let report = build(&input(&analysis, None, None, &coverage), only, name);
         assert!(report.collisions.is_none() && report.support.is_none() && report.coverage.is_none());
         assert!(report.balance.is_some());
@@ -657,5 +863,103 @@ mod tests {
         assert!(md.contains("| 3001 #1 Brick 1, \"red\" | 3002 #2 Brick 2, \"red\" | 2.00 | new in this pose |"), "{md}");
         assert!(md.contains("## Missing data"));
         assert!(md.contains(LOCAL_ONLY));
+    }
+
+    #[test]
+    fn joint_load_goes_out_ranked_as_an_estimate_with_its_table_and_what_was_unweighed() {
+        use crate::load::{Grip, JointLoad};
+        use crate::rig::{Joint, JointId, Limits, Segment, SegmentId};
+        let segments = vec![
+            Segment { id: SegmentId(0), parts: vec![PartInstanceId(1)], name: "Torso".into() },
+            Segment { id: SegmentId(1), parts: vec![PartInstanceId(2)], name: "Left arm".into() },
+        ];
+        let joint = Joint {
+            id: JointId(0),
+            parent: SegmentId(0),
+            child: SegmentId(1),
+            port: litor_parts::joints::Port::Clip,
+            pivot: glam::Vec3::ZERO,
+            axis: glam::Vec3::Z,
+            across: glam::Vec3::X,
+            parts: (PartInstanceId(1), PartInstanceId(2)),
+            limits: Limits::FREE,
+            anchored_by_size: false,
+            locked: false,
+            axis_locked: [false; 3],
+            twist: None,
+            checked: false,
+        };
+        let rig = Rig::assembled(segments, vec![joint], vec![SegmentId(0)]);
+        let loads = Loads {
+            joints: vec![JointLoad {
+                joint: JointId(0),
+                turns_freely: false,
+                grips: vec![Grip::ClipOnBar],
+                carried: Carried::Child,
+                carried_parts: 1,
+                carried_g: 12.5,
+                unweighed: 1,
+                moment_nmm: 9.0,
+                capacity_nmm: 6.0,
+                ratio: 1.5,
+            }],
+            free: vec![JointLoad {
+                joint: JointId(0),
+                turns_freely: true,
+                grips: vec![Grip::Pin],
+                carried: Carried::Child,
+                carried_parts: 1,
+                carried_g: 12.5,
+                unweighed: 0,
+                moment_nmm: 4.25,
+                capacity_nmm: 0.0,
+                ratio: 0.0,
+            }],
+            unweighed: 3,
+            hung: false,
+        };
+        let analysis = Analysis::empty();
+        let coverage = coverage();
+        let mut with = input(&analysis, None, None, &coverage);
+        with.joint_load = Some((&loads, &rig));
+        let report = build(&with, Sections::ALL, name);
+        let j = report.joint_load.as_ref().expect("asked for, and there are joints");
+        assert!(j.estimated);
+        assert_eq!(j.table, crate::load::TABLE_VERSION);
+        assert_eq!((j.joints, j.at_or_over_100, j.missing_weight), (2, 1, 3));
+        assert_eq!(j.ranked[0].joint, "Left arm joint");
+        assert_eq!((j.ranked[0].rank, j.ranked[0].turns_freely), (Some(1), false));
+        assert_eq!((j.free[0].rank, j.free[0].turns_freely, j.free[0].ratio), (None, true, None));
+        assert_eq!(j.ranked[0].grips, ["clip_on_bar"]);
+        assert_eq!(j.holding.len(), crate::load::TABLE.len());
+        let said = report.assumptions.iter().find(|a| a.starts_with("Joint load (estimated)")).expect("an assumption");
+        assert!(said.contains(crate::load::TABLE_VERSION) && said.contains("3 rigged parts with no weight"), "{said}");
+        assert!(report.missing.iter().any(|m| m.starts_with("3 rigged parts have no weight")));
+
+        let json: serde_json::Value = serde_json::from_str(&to_json(&report)).expect("valid JSON");
+        assert_eq!(json["joint_load"]["ranked"][0]["ratio"], 1.5);
+        assert_eq!(json["joint_load"]["ranked"][0]["a"]["part"], "3001");
+        assert_eq!(json["joint_load"]["estimated"], true);
+        assert_eq!(json["joint_load"]["ranked"][0]["turns_freely"], false);
+        assert_eq!(json["joint_load"]["free"][0]["turns_freely"], true);
+        assert!(json["joint_load"]["free"][0]["ratio"].is_null());
+        let csv = to_csv(&report);
+        assert!(csv.contains(&format!("Joint load (estimated),Holding table,,,,,{},,", crate::load::TABLE_VERSION)), "{csv}");
+        assert!(csv.contains("Joint load (estimated),Joint,3001 #1,"), "{csv}");
+        assert!(csv.contains(",150.0,%,\"turns freely: no; #1 Left arm joint: 9.00 of est. 6.0 N·mm; clip_on_bar;"), "{csv}");
+        assert!(csv.contains(",4.25,N·mm,\"turns freely: yes; Left arm joint: held by something the rig does not see; pin;"), "{csv}");
+        let md = to_markdown(&report);
+        assert!(md.contains("## Joint load (estimated)"), "{md}");
+        assert!(md.contains("| 1 | Left arm joint | 3001 #1 Brick 1, \"red\" · 3002 #2 Brick 2, \"red\" | clip_on_bar | 9.00 | 6.0 | 150% |"), "{md}");
+        assert!(md.contains(JOINT_LOAD_NOTE));
+        assert!(md.contains("Turning freely, held by something the rig does not see"), "{md}");
+        assert!(md.contains("| Left arm joint | 3001 #1 Brick 1, \"red\" · 3002 #2 Brick 2, \"red\" | pin | 4.25 |"), "{md}");
+
+        // Left out when not asked for; said to be missing when there is no rig.
+        let without = build(&input(&analysis, None, None, &coverage), Sections::ALL, name);
+        assert!(without.joint_load.is_none());
+        assert!(without.missing.iter().any(|m| m == "Joint load: the rig has no joints"));
+        let not_asked = Sections { joint_load: false, ..Sections::ALL };
+        assert!(build(&with, not_asked, name).joint_load.is_none());
     }
 }

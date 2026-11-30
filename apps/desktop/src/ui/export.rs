@@ -634,6 +634,7 @@ fn analysis_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
             kit::checkbox(ui, &mut s.support, t("Unsupported and contact-held parts"));
             kit::checkbox(ui, &mut s.balance, t("Balance"));
             kit::checkbox(ui, &mut s.coverage, t("Connector coverage"));
+            kit::checkbox(ui, &mut s.joint_load, t("Joint load (estimated)"));
         });
     });
     field_row(ui, t("State"), |ui| {

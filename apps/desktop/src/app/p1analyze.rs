@@ -8,14 +8,18 @@
 //! **Only what the engine works out.** Weight, centre of mass, ground contact
 //! and balance are measured on the posed model; connections and collisions are
 //! the engine's own; the weight data says which weights are listed, which are
-//! estimated and which are missing. Joint load is not worked out by anything
-//! yet, so it says so rather than showing a number.
+//! estimated and which are missing. Joint load is measured against how hard
+//! each kind of joint is **estimated** to hold (`litor_build::load`), and says
+//! so wherever it is shown: it puts joints in order, it does not rate them.
+//! Joints made to turn freely are not in that order: they are listed apart,
+//! by their moment, as held by something the rig does not see.
 
 use std::collections::HashSet;
 
 use glam::{Mat4, Vec3, Vec4};
 use litor_build::Balance;
-use litor_build::rig::LinkVerdict;
+use litor_build::load::{Carried, JointLoad};
+use litor_build::rig::{JointId, LinkVerdict};
 use litor_model::PartInstanceId;
 use litor_parts::DataGrade;
 use litor_render::LineVertex;
@@ -27,7 +31,7 @@ use crate::i18n::{lower, plural, t, tf};
 use crate::theme;
 use crate::ui::analyze::{
     self as view, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, ListRow, Measure,
-    NavRow, PartList, PoseLine, Ready, ResultAction, Tone, Value,
+    Meter, NavRow, PartList, PoseLine, Ready, ResultAction, Tone, Value,
 };
 use crate::ui::thousands;
 
@@ -38,6 +42,8 @@ const KNOWN_ENOUGH: f32 = 0.95;
 const REVISIONS_LISTED: usize = 12;
 /// How many parts or pairs a result lists, each with Go to.
 const LISTED: usize = 30;
+/// How many joints POSE's review lists by their load.
+const LOADS_REVIEWED: usize = 5;
 
 /// Where the model's weights come from, counted once per revision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -421,6 +427,100 @@ impl LitorApp {
         })
     }
 
+    // -- joint load ----------------------------------------------------------
+
+    /// A joint's load as a row: its name, a bar for how much of what it is
+    /// estimated to hold it is holding, and what it holds up.
+    fn load_row(&self, load: &JointLoad) -> ListRow {
+        let units = self.settings.analyze;
+        let title = self.rig.joint(load.joint).map_or_else(String::new, |j| crate::ui::pose::joint_name(&self.rig, j));
+        let mut kind = load.grips.first().map_or_else(String::new, |g| t(g.label()).to_owned());
+        if load.grips.len() > 1 {
+            kind = format!("{kind} ×{}", load.grips.len());
+        }
+        let n = thousands(load.carried_parts as u64);
+        let weight = view::weight(load.carried_g, units.weight);
+        let holds = match load.carried {
+            Carried::Child => tf("carries {n} parts, {weight}", &[("n", &n), ("weight", &weight)]),
+            Carried::Rest => tf("holds up the rest, {n} parts, {weight}", &[("n", &n), ("weight", &weight)]),
+            Carried::Shared => tf("shares {n} parts, {weight} with the floor", &[("n", &n), ("weight", &weight)]),
+        };
+        let moment = format!("{:.1}", load.moment_nmm);
+        let mut detail = if load.turns_freely {
+            tf("{moment} N·mm · {kind} · {holds}", &[("moment", &moment), ("kind", &kind), ("holds", &holds)])
+        } else {
+            tf(
+                "{moment} of est. {capacity} N·mm · {kind} · {holds}",
+                &[
+                    ("moment", &moment),
+                    ("capacity", &format!("{:.1}", load.capacity_nmm)),
+                    ("kind", &kind),
+                    ("holds", &holds),
+                ],
+            )
+        };
+        if load.unweighed > 0 {
+            detail.push_str(" · ");
+            detail.push_str(&tf("{n} with no weight", &[("n", &thousands(load.unweighed as u64))]));
+        }
+        // A joint made to turn has no ratio to draw.
+        let meter = (!load.turns_freely).then_some(Meter { ratio: load.ratio });
+        ListRow { title, detail, meter }
+    }
+
+    /// The joints made to turn freely, largest moment first: not ranked,
+    /// since what holds them is not their grip.
+    fn free_list(&self) -> Option<PartList> {
+        let free = &self.loads.free;
+        (!free.is_empty()).then(|| PartList {
+            title: t("Turns freely · held by something the rig does not see").to_owned(),
+            rows: free.iter().take(LISTED).map(|l| self.load_row(l)).collect(),
+            more: free.len().saturating_sub(LISTED),
+        })
+    }
+
+    /// The joint row `row` of the Joint load result is about: the ranked
+    /// rows first, then the ones that turn freely.
+    fn load_at(&self, row: usize) -> Option<JointId> {
+        let ranked = self.loads.joints.len().min(LISTED);
+        if row < ranked {
+            self.loads.joints.get(row).map(|l| l.joint)
+        } else {
+            self.loads.free.get(row - ranked).map(|l| l.joint)
+        }
+    }
+
+    /// The joints most at risk, as a list with Go to on each.
+    pub(super) fn load_list(&self, take: usize) -> PartList {
+        PartList {
+            title: t("Most at risk first · estimated").to_owned(),
+            rows: self.loads.joints.iter().take(take).map(|l| self.load_row(l)).collect(),
+            more: self.loads.joints.len().saturating_sub(take),
+        }
+    }
+
+    /// POSE's review of joint load: the joints most at risk in the pose
+    /// shown, or `None` while the rig has no joints.
+    pub(super) fn load_review(&self) -> Option<crate::ui::pose::joint::LoadReview> {
+        if self.loads.joints.is_empty() {
+            return None;
+        }
+        Some(crate::ui::pose::joint::LoadReview {
+            list: self.load_list(LOADS_REVIEWED),
+            joints: self.loads.joints.iter().take(LOADS_REVIEWED).map(|l| l.joint).collect(),
+            free: self.loads.free.len(),
+        })
+    }
+
+    /// Select a joint's two parts and frame them, and make it the joint in
+    /// hand in POSE.
+    pub(super) fn go_to_joint_load(&mut self, joint: JointId) {
+        let Some(j) = self.rig.joint(joint).copied() else { return };
+        self.pose_draft.selected = Some(joint);
+        self.select_and_frame(&[j.parts.0, j.parts.1]);
+        self.status = tf("Selected the parts of {joint}.", &[("joint", &crate::ui::pose::joint_name(&self.rig, &j))]);
+    }
+
     /// Go to what a result is about: its parts selected and framed, and the
     /// result drawn over the model.
     pub(super) fn analyze_go(&mut self, kind: Kind) {
@@ -456,6 +556,11 @@ impl LitorApp {
                     ids = a.held_by_contact.clone();
                 }
                 self.select_and_frame(&ids);
+            }
+            Kind::JointLoad => {
+                if let Some(first) = self.load_at(0) {
+                    self.go_to_joint_load(first);
+                }
             }
             _ => {
                 self.analyze.overlay = true;
@@ -608,7 +713,7 @@ impl LitorApp {
             .iter()
             .map(|&kind| {
                 let (value, tone) = match kind {
-                    _ if empty && kind != Kind::JointLoad => (not("Nothing built yet"), Tone::Neutral),
+                    _ if empty => (not("Nothing built yet"), Tone::Neutral),
                     Kind::Connections => {
                         let joined = thousands(a.connections.len() as u64);
                         let value = if review > 0 {
@@ -652,7 +757,14 @@ impl LitorApp {
                         (not("Insufficient data"), Tone::Warn)
                     }
                     Kind::Stability => (t(a.balance.label()).to_owned(), balance_tone(a.balance)),
-                    Kind::JointLoad => (not("Not analyzed"), Tone::Neutral),
+                    Kind::JointLoad => match self.loads.joints.first() {
+                        None if !self.loads.free.is_empty() => (not("Every joint turns freely"), Tone::Neutral),
+                        None => (not("No joints"), Tone::Neutral),
+                        Some(top) => {
+                            let m = Meter { ratio: top.ratio };
+                            (tf("{percent} at most · est.", &[("percent", &m.percent())]), m.tone())
+                        }
+                    },
                 };
                 NavRow { kind, value, tone }
             })
@@ -721,14 +833,78 @@ impl LitorApp {
         };
 
         let body = match kind {
-            Kind::JointLoad => Body::NotAnalyzed {
-                why: t(
-                    "Joint load needs how hard each joint grips, and no part library records that yet, so there is nothing to run.",
-                )
-                .to_owned(),
+            _ if a.part_count == 0 => nothing,
+            Kind::JointLoad if self.loads.joints.is_empty() && self.loads.free.is_empty() => Body::NotAnalyzed {
+                why: t("The rig has no joints, so there is nothing to load. A model in one piece has none; Pose shows what auto rig found.")
+                    .to_owned(),
                 run: false,
             },
-            _ if a.part_count == 0 => nothing,
+            Kind::JointLoad => {
+                let loads = &self.loads;
+                let top = loads.joints.first().map(|l| Meter { ratio: l.ratio });
+                let heaviest = loads.joints.iter().map(|l| l.moment_nmm).fold(0.0_f32, f32::max);
+                let high = loads.joints.iter().filter(|l| l.ratio >= Meter::HIGH).count();
+                let mut measured = vec![
+                    Measure::text(t("Joints"), thousands((loads.joints.len() + loads.free.len()) as u64)),
+                    Measure::text(t("At or over 100%"), thousands(loads.over() as u64)),
+                    Measure::text(t("At or over 50%"), thousands(high as u64)),
+                    Measure::text(t("Largest moment"), format!("{heaviest:.1} N·mm")),
+                ];
+                if !loads.free.is_empty() {
+                    measured.push(Measure::text(t("Turning freely"), thousands(loads.free.len() as u64)));
+                }
+                if loads.unweighed > 0 {
+                    measured.push(Measure::text(t("Parts with no weight"), thousands(loads.unweighed as u64)));
+                }
+                measured.push(Measure::text(t("Holding table"), litor_build::load::TABLE_VERSION));
+                let mut based_on = vec![Basis::new(
+                    BasisKind::Estimated,
+                    t("How hard each kind of joint holds is an estimate, not a measurement"),
+                )];
+                if loads.unweighed > 0 {
+                    based_on.push(Basis::new(
+                        BasisKind::Missing,
+                        tf("{n} parts with no weight data · in no load", &[("n", &thousands(loads.unweighed as u64))]),
+                    ));
+                }
+                based_on.push(Basis::new(BasisKind::Assumption, tf("Gravity only, standing still, in {pose}", &[("pose", &pose)])));
+                based_on.push(Basis::new(
+                    BasisKind::Assumption,
+                    if loads.hung {
+                        t("Nothing rests on the floor, so each piece hangs from the body that holds still")
+                    } else {
+                        t("The floor holds up what rests on it; a joint holds what is beyond it")
+                    },
+                ));
+                based_on.push(Basis::new(
+                    BasisKind::Assumption,
+                    t("A hinge, pin or clip is pulled round only about its own axis; a ball every way"),
+                ));
+                if !loads.free.is_empty() {
+                    based_on.push(Basis::new(
+                        BasisKind::Assumption,
+                        t("A plain pin, an axle in a round hole or a turntable is made to turn; it is listed apart, with no ratio"),
+                    ));
+                }
+                based_on.extend(weights.basis());
+                Body::Ready(Ready {
+                    verdict: Value::Text(match top {
+                        Some(m) => tf("{percent} at most", &[("percent", &m.percent())]),
+                        None => t("Every joint turns freely").to_owned(),
+                    }),
+                    tone: top.map_or(Tone::Neutral, Meter::tone),
+                    confidence: Some(t("Estimated").to_owned()),
+                    measured,
+                    based_on,
+                    note: Some(
+                        t("Estimates for comparing joints with each other, not engineering figures. Over 100% means a joint may not hold, not that it will break.")
+                            .to_owned(),
+                    ),
+                    shown: false,
+                    list: Some(self.load_list(LISTED)),
+                    also: self.free_list(),
+                })
+            }
             Kind::Connections => {
                 let review = self.rig.review().review;
                 let engaged: u32 = a.connections.iter().map(|c| c.count).sum();
@@ -790,6 +966,7 @@ impl LitorApp {
                         .map(|(id, floating)| ListRow {
                             title: self.part_name(*id),
                             detail: if *floating { t("Nothing under it") } else { t("Touching the model only") }.to_owned(),
+                            meter: None,
                         })
                         .collect(),
                     more: unjoined.len().saturating_sub(LISTED),
@@ -826,6 +1003,7 @@ impl LitorApp {
                     note,
                     shown: false,
                     list,
+                    also: None,
                 })
             }
             Kind::Collision => match collisions {
@@ -876,6 +1054,7 @@ impl LitorApp {
                                 } else {
                                     tf("By {depth}", &[("depth", &view::length(c.depth, units.length))])
                                 },
+                                meter: None,
                             })
                             .collect(),
                         more: found.len().saturating_sub(LISTED),
@@ -901,6 +1080,7 @@ impl LitorApp {
                             .then(|| t("Overlapping parts do not hold each other; they could not be built this way.").to_owned()),
                         shown: self.settings.viewport.show_collisions,
                         list,
+                        also: None,
                     })
                 }
             },
@@ -935,6 +1115,7 @@ impl LitorApp {
                     note,
                     shown: self.heatmap,
                     list: None,
+                    also: None,
                 })
             }
             Kind::CentreOfMass if !known => insufficient(),
@@ -968,6 +1149,7 @@ impl LitorApp {
                     note: Some(t("Where the model's weight balances. Shown over the model with its plumb line.").to_owned()),
                     shown: self.analyze.overlay,
                     list: None,
+                    also: None,
                 })
             }
             Kind::GroundContact => {
@@ -996,6 +1178,7 @@ impl LitorApp {
                     }),
                     shown: self.analyze.overlay,
                     list: None,
+                    also: None,
                 })
             }
             Kind::Stability if a.balance == Balance::Indeterminate => Body::Insufficient {
@@ -1059,6 +1242,7 @@ impl LitorApp {
                     note: Some(note),
                     shown: self.analyze.overlay,
                     list: None,
+                    also: None,
                 })
             }
         };
@@ -1119,6 +1303,11 @@ impl LitorApp {
                 self.select_and_frame(&[id]);
                 self.status = tf("Selected {a}.", &[("a", &self.part_name(id))]);
             }
+            Kind::JointLoad => {
+                if let Some(joint) = self.load_at(row) {
+                    self.go_to_joint_load(joint);
+                }
+            }
             _ => {}
         }
     }
@@ -1126,6 +1315,9 @@ impl LitorApp {
     /// Draw a result over the model, and frame it.
     fn analyze_show(&mut self, kind: Kind) {
         match kind {
+            // The most loaded joint, selected and framed: the whole model
+            // framed says nothing about a joint.
+            Kind::JointLoad => return self.analyze_go(Kind::JointLoad),
             Kind::Collision => self.settings.viewport.show_collisions = true,
             Kind::Weight => {
                 self.heatmap = !self.heatmap;
@@ -1261,6 +1453,22 @@ impl LitorApp {
                 Go::Result(Kind::Stability),
             ));
         }
+        if let Some(top) = self.loads.joints.first().filter(|l| l.ratio >= 1.0) {
+            let over = self.loads.over();
+            let name = self.load_row(top).title;
+            rows.push((
+                FindingRow {
+                    tone: Tone::Warn,
+                    title: plural(over, "{n} joint may not hold · estimated", "{n} joints may not hold · estimated"),
+                    detail: tf(
+                        "Most at risk: {joint}, at {percent} of what it is estimated to hold",
+                        &[("joint", &name), ("percent", &Meter { ratio: top.ratio }.percent())],
+                    ),
+                    action: t("Go to"),
+                },
+                Go::Result(Kind::JointLoad),
+            ));
+        }
         if weights.missing > 0 {
             rows.push((
                 FindingRow {
@@ -1348,7 +1556,7 @@ impl LitorApp {
                     crate::ui::analyze::quiet(
                         ui,
                         &tf(
-                            "{rev} · compared {ago} · joint load is not worked out yet",
+                            "{rev} · compared {ago}",
                             &[("rev", &rev), ("ago", &crate::ui::home::ago(unix_now(), self.analyze.compared))],
                         ),
                     );

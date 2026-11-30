@@ -413,6 +413,7 @@ fn the_analysis_results_pick_a_format_and_results_and_say_they_stay_here() {
         "Unsupported and contact-held parts",
         "Balance",
         "Connector coverage",
+        "Joint load (estimated)",
         "State",
         "Takeoff",
         "Nothing is sent to LEFA",
@@ -427,7 +428,7 @@ fn the_analysis_results_pick_a_format_and_results_and_say_they_stay_here() {
     assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.md", "the extension follows the format");
 
     // With nothing ticked there is nothing to write.
-    for label in ["Collisions", "Unsupported and contact-held parts", "Balance", "Connector coverage"] {
+    for label in ["Collisions", "Unsupported and contact-held parts", "Balance", "Connector coverage", "Joint load (estimated)"] {
         harness.get_by_label(label).click();
         harness.run();
     }

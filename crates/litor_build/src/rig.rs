@@ -668,6 +668,17 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// A rig put together by hand, for a test that needs one exact shape.
+    #[cfg(test)]
+    pub(crate) fn assembled(segments: Vec<Segment>, joints: Vec<Joint>, roots: Vec<SegmentId>) -> Self {
+        let mut children: HashMap<SegmentId, Vec<JointId>> = HashMap::new();
+        for j in &joints {
+            children.entry(j.parent).or_default().push(j.id);
+        }
+        let of_part = segments.iter().flat_map(|s| s.parts.iter().map(move |p| (*p, s.id))).collect();
+        Self { segments, joints, roots, children, of_part, ..Self::default() }
+    }
+
     pub fn segment(&self, id: SegmentId) -> Option<&Segment> {
         self.segments.iter().find(|s| s.id == id)
     }
@@ -3007,9 +3018,41 @@ pub fn pose_transforms(
     if pose.is_empty() {
         return out;
     }
+    for (segment, matrix) in segment_matrices(rig, pose) {
+        if matrix == glam::Mat4::IDENTITY {
+            continue;
+        }
+        let Some(segment) = rig.segment(segment) else { continue };
+        for part in &segment.parts {
+            let Some(inst) = model.get(*part) else { continue };
+            let placed = glam::Mat4::from_cols_array(&inst.transform().to_mat4());
+            let posed = matrix * placed;
+            out.insert(
+                *part,
+                litor_model::Transform {
+                    cols: [
+                        posed.x_axis.truncate().to_array(),
+                        posed.y_axis.truncate().to_array(),
+                        posed.z_axis.truncate().to_array(),
+                        posed.w_axis.truncate().to_array(),
+                    ],
+                },
+            );
+        }
+    }
+    out
+}
 
+/// How a pose moves each segment, in tree order: the world transform from
+/// where the segment was built to where the pose puts it. A segment the pose
+/// leaves alone gets the identity.
+///
+/// Pulled out of [`pose_transforms`] so that what measures a pose — the load
+/// on a joint, say — moves a pivot with the same matrix that moves the parts.
+pub fn segment_matrices(rig: &Rig, pose: &Pose) -> Vec<(SegmentId, glam::Mat4)> {
     // Accumulated world rotation for each segment, parent before child.
     let mut accumulated: HashMap<SegmentId, glam::Mat4> = HashMap::new();
+    let mut out = Vec::with_capacity(rig.segments.len());
     for (segment, _, via) in rig.tree() {
         let parent_matrix = via
             .and_then(|j| rig.joint(j))
@@ -3056,27 +3099,7 @@ pub fn pose_transforms(
             None => parent_matrix,
         };
         accumulated.insert(segment, matrix);
-
-        if matrix == glam::Mat4::IDENTITY {
-            continue;
-        }
-        let Some(segment) = rig.segment(segment) else { continue };
-        for part in &segment.parts {
-            let Some(inst) = model.get(*part) else { continue };
-            let placed = glam::Mat4::from_cols_array(&inst.transform().to_mat4());
-            let posed = matrix * placed;
-            out.insert(
-                *part,
-                litor_model::Transform {
-                    cols: [
-                        posed.x_axis.truncate().to_array(),
-                        posed.y_axis.truncate().to_array(),
-                        posed.z_axis.truncate().to_array(),
-                        posed.w_axis.truncate().to_array(),
-                    ],
-                },
-            );
-        }
+        out.push((segment, matrix));
     }
     out
 }

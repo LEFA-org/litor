@@ -73,6 +73,8 @@ pub enum PoseAction {
     SeatLoose,
     /// Select the parts that run into each other in the pose, and frame them.
     ShowCollisions,
+    /// Select the two parts of a joint whose load is listed, and frame them.
+    ShowJointLoad(JointId),
     /// This pair does not move: weld it, from the WHY list.
     WeldPair(litor_build::rig::PartPair),
     /// This pair does move: cut it, from the WHY list.

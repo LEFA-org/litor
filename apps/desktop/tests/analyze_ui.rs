@@ -114,6 +114,7 @@ fn marginal() -> Body {
         note: Some("The centre of mass is within 3.1 mm of the support edge; a small push tips it.".into()),
         shown: false,
         list: None,
+        also: None,
     })
 }
 
@@ -130,8 +131,8 @@ fn overlaps() -> Body {
         list: Some(PartList {
             title: "Overlapping pairs".into(),
             rows: vec![
-                ListRow { title: "Brick 2 x 4 · Plate 1 x 2".into(), detail: "By 3.2 mm · new in this pose".into() },
-                ListRow { title: "Tile 1 x 1 · Hinge Brick 1 x 4 Top".into(), detail: "By 0.8 mm".into() },
+                ListRow { title: "Brick 2 x 4 · Plate 1 x 2".into(), detail: "By 3.2 mm · new in this pose".into(), ..Default::default() },
+                ListRow { title: "Tile 1 x 1 · Hinge Brick 1 x 4 Top".into(), detail: "By 0.8 mm".into(), ..Default::default() },
             ],
             more: 3,
         }),

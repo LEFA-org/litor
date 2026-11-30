@@ -12,6 +12,13 @@
 "turntable" = "턴테이블"
 "pin" = "핀"
 
+# --- what holds a joint (litor_build::load::Grip::label, shown through t()) -
+"stud clutch" = "스터드 결합"
+"friction pin" = "마찰 핀"
+"axle" = "축"
+"clip on bar" = "바에 끼운 클립"
+"ball and socket" = "볼과 소켓"
+
 # --- what a relation was found from, and the verdict (ui/pose.rs, WHY) ----
 "studs / axle" = "스터드 / 축"
 "stud inside (measured)" = "안쪽 스터드 (측정)"
@@ -156,6 +163,8 @@
 "{name} · {kind} · locked" = "{name} · {kind} · 잠김"
 "Auto rig is unsure of this joint · see Review" = "자동 리그가 이 관절을 확신하지 못해요 · 검토를 보세요"
 "Locked at its built angle" = "만든 각도로 잠겨 있어요"
+"{n} joints made to turn freely are held by something the rig does not see, and are listed in Analyze" = "자유롭게 돌도록 만든 관절 {n}개는 리그가 보지 못하는 무언가가 잡고 있어요. 분석에서 볼 수 있어요"
+"Estimates for comparing joints with each other. Over 100% means a joint may not hold, not that it will break." = "관절끼리 비교하기 위한 추정값이에요. 100%를 넘으면 버티지 못할 수도 있다는 뜻이지, 부러진다는 뜻은 아니에요."
 
 # --- the Joint dock (ui/pose/joint.rs) ------------------------------------
 "Joint" = "관절"

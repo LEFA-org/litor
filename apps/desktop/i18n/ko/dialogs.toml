@@ -406,6 +406,7 @@
 "Collisions" = "충돌"
 "Unsupported and contact-held parts" = "받침 없는 부품과 접촉으로만 붙은 부품"
 "Connector coverage" = "커넥터 범위"
+"Joint load (estimated)" = "관절 하중 (추정)"
 "State" = "상태"
 "The pose shown when you export, or the model as built when none is" = "내보낼 때 보이는 포즈, 포즈가 없으면 만든 그대로의 모델"
 "Nothing is sent to LEFA" = "LEFA로 보내는 것은 없어요"

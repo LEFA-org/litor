@@ -192,7 +192,7 @@ fn group_label(ui: &mut Ui, text: &str) {
 
 /// A small tag: a dot and a word on the slot grey. Amber or red only for a
 /// state that wants a look.
-fn tag(ui: &mut Ui, text: &str, tone: Tone, dot: bool) -> Response {
+pub fn tag(ui: &mut Ui, text: &str, tone: Tone, dot: bool) -> Response {
     let font = egui::FontId::proportional(theme::text::LABEL);
     let ink = tone.colour(theme::INK_MUTED);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
@@ -534,6 +534,9 @@ pub struct Ready {
     pub shown: bool,
     /// The parts it is about, one row each with the way to them.
     pub list: Option<PartList>,
+    /// A second list under the first, its rows numbered on from the first's
+    /// for [`ResultAction::GoTo`].
+    pub also: Option<PartList>,
 }
 
 /// The parts a result is about: a heading, a row each, and how many more
@@ -550,6 +553,62 @@ pub struct PartList {
 pub struct ListRow {
     pub title: String,
     pub detail: String,
+    /// A share drawn as a bar under the title, with its percentage.
+    pub meter: Option<Meter>,
+}
+
+/// A share of something, as a bar: how much of what a joint is estimated to
+/// hold it is holding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Meter {
+    /// 1 is all of it. More is drawn as a full bar, and the number says by
+    /// how much.
+    pub ratio: f32,
+}
+
+impl Meter {
+    /// Half of it and more wants a look; all of it and more may not hold.
+    pub const HIGH: f32 = 0.5;
+
+    pub fn tone(self) -> Tone {
+        if self.ratio >= 1.0 {
+            Tone::Bad
+        } else if self.ratio >= Self::HIGH {
+            Tone::Warn
+        } else {
+            Tone::Neutral
+        }
+    }
+
+    /// "62%".
+    pub fn percent(self) -> String {
+        format!("{:.0}%", (self.ratio * 100.0).max(0.0))
+    }
+
+    /// The bar's colour: green while it is low, amber when high, red over.
+    pub fn colour(self) -> Color32 {
+        self.tone().colour(theme::GOOD)
+    }
+}
+
+/// A meter: the bar, and the percentage at its right in the bar's colour.
+pub fn meter(ui: &mut Ui, m: Meter) -> Response {
+    let font = egui::FontId::proportional(theme::text::LABEL);
+    let text = m.percent();
+    let galley = ui.painter().layout_no_wrap(text.clone(), font, m.colour());
+    let width = ui.available_width().max(galley.size().x + 40.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::hover());
+    let label_w = galley.size().x + theme::space::SM;
+    let track = Rect::from_min_max(
+        pos2(rect.left(), rect.center().y - 2.0),
+        pos2((rect.right() - label_w).max(rect.left()), rect.center().y + 2.0),
+    );
+    ui.painter().rect_filled(track, theme::radius::PILL, theme::SLOT);
+    let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * m.ratio.clamp(0.0, 1.0), track.bottom()));
+    ui.painter().rect_filled(filled, theme::radius::PILL, m.colour());
+    ui.painter().galley(pos2(rect.right() - galley.size().x, rect.top()), galley, m.colour());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text));
+    response
 }
 
 impl Default for Value {
@@ -713,6 +772,12 @@ fn part_list(ui: &mut Ui, list: &PartList) -> Option<usize> {
         return None;
     }
     group_label(ui, &list.title);
+    list_rows(ui, list)
+}
+
+/// The rows of a list without its heading, each with Go to. Returns the row
+/// whose Go to was clicked.
+pub fn list_rows(ui: &mut Ui, list: &PartList) -> Option<usize> {
     let mut picked = None;
     for (index, row) in list.rows.iter().enumerate() {
         ui.push_id(("litor.analyze.list", index), |ui| {
@@ -722,6 +787,10 @@ fn part_list(ui: &mut Ui, list: &PartList) -> Option<usize> {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::LABEL).color(theme::INK)).truncate());
+                        if let Some(m) = row.meter {
+                            ui.add_space(theme::space::XXS);
+                            meter(ui, m);
+                        }
                         if !row.detail.is_empty() {
                             ui.add(
                                 egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::INK_MUTED))
@@ -910,6 +979,12 @@ pub fn result_dock(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate:
                             && let Some(row) = part_list(ui, list)
                         {
                             action = Some(ResultAction::GoTo(row));
+                        }
+                        if let Some(also) = &ready.also
+                            && let Some(row) = part_list(ui, also)
+                        {
+                            let before = ready.list.as_ref().map_or(0, |l| l.rows.len());
+                            action = Some(ResultAction::GoTo(before + row));
                         }
                         if let Some(text) = &ready.note {
                             note(ui, text, ready.tone);

@@ -7,7 +7,8 @@
 //!   where it turns, how far, and whether it is locked; a one-line check, and
 //!   Reset and Mirror pinned at the foot.
 //! * **Review** — each joint auto rig is unsure of, why, and what to do about
-//!   it; then merging and splitting bodies by hand, and the rig's own check.
+//!   it; then merging and splitting bodies by hand, the joints most loaded in
+//!   the pose shown, and the rig's own check.
 //!
 //! The angle sliders fill grey, not orange: orange is for the selected thing,
 //! and a slider is not one. A control at its limit says so with a small amber
@@ -150,6 +151,16 @@ impl HandEdit {
     }
 }
 
+/// The joints most at risk by their load, for the Review tab: the rows, and
+/// the joint each is about.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LoadReview {
+    pub list: crate::ui::analyze::PartList,
+    pub joints: Vec<JointId>,
+    /// How many joints turn freely and are left out of the ranking.
+    pub free: usize,
+}
+
 /// Everything the dock shows.
 pub struct JointDock<'a> {
     pub joint: Option<&'a JointView>,
@@ -158,6 +169,8 @@ pub struct JointDock<'a> {
     pub confident: &'a [(JointId, String, String)],
     pub hand: HandEdit,
     pub check: &'a [CheckLine],
+    /// The joints most loaded in the pose shown, when the rig has any.
+    pub load: Option<&'a LoadReview>,
     /// The viewport's selection revision, so Pick on model can tell a new
     /// click from the selection it started with.
     pub selection_revision: u64,
@@ -728,6 +741,12 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
         });
     }
 
+    if let Some(load) = data.load
+        && let Some(done) = load_review(ui, load)
+    {
+        action = Some(done);
+    }
+
     if !data.check.is_empty() {
         dock::group_label(ui, t("Rig check"));
         for line in data.check {
@@ -751,6 +770,32 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
         });
     }
     action
+}
+
+/// The joints most loaded in the pose shown, each a bar of how much of what
+/// it is estimated to hold, with Go to. Said to be an estimate twice: in the
+/// tag by the heading, and in the line under it.
+fn load_review(ui: &mut Ui, load: &LoadReview) -> Option<PoseAction> {
+    dock::group_label(ui, t("Joint load"));
+    ui.horizontal(|ui| {
+        crate::ui::analyze::tag(ui, t("Estimated"), crate::ui::analyze::Tone::Neutral, false);
+    });
+    ui.add_space(theme::space::XS);
+    quiet(ui, t("Estimates for comparing joints with each other. Over 100% means a joint may not hold, not that it will break."));
+    ui.add_space(theme::space::XS);
+    let row = ui.push_id("litor.pose.load", |ui| crate::ui::analyze::list_rows(ui, &load.list)).inner;
+    if load.free > 0 {
+        ui.add_space(theme::space::XS);
+        quiet(
+            ui,
+            &tf(
+                "{n} joints made to turn freely are held by something the rig does not see, and are listed in Analyze",
+                &[("n", &load.free)],
+            ),
+        );
+    }
+    let row = row?;
+    load.joints.get(row).map(|j| PoseAction::ShowJointLoad(*j))
 }
 
 /// One joint to look at: what it is, why it is in doubt, what to try, and

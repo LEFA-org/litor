@@ -110,6 +110,7 @@ impl LitorApp {
             built: if posed { built.as_deref() } else { None },
             coverage: &coverage,
             weights,
+            joint_load: (!self.loads.joints.is_empty()).then_some((&self.loads, &self.rig)),
         };
         let model = self.workspace.model();
         let catalog = &self.catalog;

@@ -81,6 +81,10 @@ pub struct Analysis {
     /// dead end is easier to act on when it says so.
     pub ground_contacts: usize,
     pub support_area_mm2: f32,
+    /// The parts it rests on, by id: those resting on the plate, or once it
+    /// has settled ([`crate::settle`]), those whose faces the floor holds.
+    /// What the floor pushes up through, for [`crate::load`].
+    pub support_parts: Vec<PartInstanceId>,
     /// Parts with neither ground contact nor a stud beneath them.
     ///
     /// Only parts on the grid are ever listed here. Support is found by
@@ -133,6 +137,7 @@ impl Analysis {
             groups: Vec::new(),
             ground_contacts: 0,
             support_area_mm2: 0.0,
+            support_parts: Vec::new(),
             floating: Vec::new(),
             held_by_contact: Vec::new(),
             free_parts: 0,
@@ -161,6 +166,11 @@ pub trait PartMetrics {
     /// way off their footprint's middle.
     fn centre(&self, _part: PartId) -> Option<[f32; 3]> {
         None
+    }
+    /// What the library calls the part. Joint load reads a friction pin off
+    /// it ([`crate::load::grip_of`]); nothing else here needs it.
+    fn description(&self, _part: PartId) -> &str {
+        ""
     }
 }
 
@@ -483,8 +493,9 @@ pub fn analyze_with(
         contact.push([b.min[0], b.max[2]]);
     }
 
-    let ground_contacts =
-        model.iter().filter(|i| on_the_plate(i, parts.extent(i.part))).count();
+    let support_parts: Vec<PartInstanceId> =
+        model.iter().filter(|i| on_the_plate(i, parts.extent(i.part))).map(|i| i.id).collect();
+    let ground_contacts = support_parts.len();
     let support_polygon = convex_hull(&mut contact);
     let support_area_mm2 = polygon_area(&support_polygon) * MM_PER_LDU * MM_PER_LDU;
     // A model that is mostly imported is measured by a rule that does not
@@ -507,6 +518,7 @@ pub fn analyze_with(
         groups: Vec::new(),
         ground_contacts,
         support_area_mm2,
+        support_parts,
         free_parts,
         posed_parts,
         support_polygon,

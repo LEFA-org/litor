@@ -210,7 +210,9 @@ impl LitorApp {
             marked: self.pose_draft.marked.map(part_name),
             selected: self.selection.single().map(part_name),
         };
+        let load = self.load_review();
         let data = JointDock {
+            load: load.as_ref(),
             joint: view.as_ref(),
             review: &review,
             confident: &confident,

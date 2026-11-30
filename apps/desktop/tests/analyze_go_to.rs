@@ -153,3 +153,47 @@ fn the_results_export_writes_what_analyze_shows_with_its_revision() {
     assert!(json["local_only"].as_str().unwrap().contains("Nothing is sent to LEFA"));
     assert!(json["revision"].as_u64().is_some());
 }
+
+#[test]
+fn joint_load_says_it_is_estimated_lists_the_joints_and_goes_to_each() {
+    let Some(mut harness) = support::app(SIZE) else { return };
+    harness.state_mut().headless_load_sample();
+    harness.state_mut().headless_command(Command::Mode(Tab::Analyze));
+    harness.state_mut().headless_analyze_result(Kind::JointLoad);
+    harness.run_steps(4);
+    // Without the LDraw library the sample is a tower, and nothing in it turns.
+    if harness.state().headless_joint_loads().is_empty() {
+        return litor_parts::skip::no_library();
+    }
+    let dock = |h: &egui_kittest::Harness<'_, LitorApp>| h.state().headless_layout().right_dock;
+    until(&mut harness, |h| !h.state().headless_joint_loads().is_empty() && !go_tos_in(h, dock(h)).is_empty());
+
+    let panel = dock(&harness).expect("the result dock");
+    assert!(harness.query_by_label("Estimated").is_some(), "the result says it is an estimate");
+    assert!(harness.query_all_by_label_contains("Estimates for comparing joints").next().is_some());
+    let in_dock = |label: &str| {
+        harness.query_all_by_label_contains(label).filter(|n| {
+            n.accesskit_node().bounding_box().is_some_and(|r| panel.contains(egui::pos2(r.x0 as f32 + 1.0, r.y0 as f32 + 1.0)))
+        }).count()
+    };
+    assert!(in_dock(" joint") >= 2, "joints are listed by name");
+    assert!(in_dock("%") >= 2, "with how loaded each is");
+    assert!(
+        harness.query_all_by_label_contains("Turns freely · held by something the rig does not see").next().is_some(),
+        "the joints made to turn are listed apart"
+    );
+
+    let loads = harness.state().headless_joint_loads();
+    let rows = go_tos_in(&harness, Some(panel));
+    click(&harness, &rows[1]);
+    harness.run_steps(3);
+    let mut selected = harness.state().headless_selection();
+    selected.sort_unstable();
+    let mut parts = loads[1].1.to_vec();
+    parts.sort_unstable();
+    assert_eq!(selected, parts, "the second joint's two parts, and only them");
+    let (alo, ahi) = harness.state().headless_shown_box(parts[0]).expect("shown");
+    let (blo, bhi) = harness.state().headless_shown_box(parts[1]).expect("shown");
+    let target = harness.state().headless_camera_target();
+    assert!(target.distance((alo.min(blo) + ahi.max(bhi)) * 0.5) < 1.0, "framed on the joint");
+}

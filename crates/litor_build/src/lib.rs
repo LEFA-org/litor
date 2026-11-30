@@ -21,6 +21,7 @@ pub mod import;
 pub mod inspect;
 pub mod instructions;
 mod link;
+pub mod load;
 mod lock;
 pub mod occupancy;
 pub mod pivot;
@@ -62,6 +63,9 @@ impl PartMetrics for Catalog {
     fn centre(&self, part: PartId) -> Option<[f32; 3]> {
         let (lo, hi) = self.mesh(part).bounds();
         Some([0, 1, 2].map(|k| (lo[k] + hi[k]) * 0.5))
+    }
+    fn description(&self, part: PartId) -> &str {
+        Catalog::description(self, part)
     }
 }
 
@@ -2680,6 +2684,9 @@ impl Workspace {
         let Some(settled) = settled else { return };
         out.support_area_mm2 = analyze::polygon_area(&settled.polygon) * analyze::MM_PER_LDU * analyze::MM_PER_LDU;
         out.ground_contacts = settled.owners.len();
+        // The owners are indices into the model, in its own order.
+        let ids: Vec<PartInstanceId> = model.iter().map(|i| i.id).collect();
+        out.support_parts = settled.owners.iter().filter_map(|i| ids.get(*i).copied()).collect();
         out.support_polygon = settled.polygon;
         out.lean_deg = settled.lean_deg;
         // Where the floor holds the model is geometry and is always worth

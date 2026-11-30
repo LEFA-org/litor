@@ -662,6 +662,9 @@ pub struct LitorApp {
     references: crate::reference::References,
     /// Weight by rigid body, refreshed with the analysis.
     bodies: Vec<litor_build::stability::BodyMass>,
+    /// The load on every joint, refreshed with the analysis. See
+    /// `app/p1analyze.rs`.
+    loads: litor_build::load::Loads,
     /// The last "compare poses", and the revision it was worked out at.
     pose_reports: Option<(u64, Vec<litor_build::stability::PoseReport>)>,
     /// Paint each body by its share of the weight, in ANALYZE.
@@ -920,6 +923,7 @@ impl LitorApp {
             pose_thumbs: HashMap::new(),
             references: crate::reference::References::default(),
             bodies: Vec::new(),
+            loads: Default::default(),
             pose_reports: None,
             heatmap: false,
             analyze: p1analyze::AnalyzeView::default(),
@@ -3158,6 +3162,7 @@ impl LitorApp {
                 self.status = tf("Cut a {kind} joint — {rig}.", &[("kind", &t(port.label())), ("rig", &self.rig_summary())]);
             }
             PoseAction::ShowCollisions => self.analyze_go(crate::ui::analyze::Kind::Collision),
+            PoseAction::ShowJointLoad(joint) => self.go_to_joint_load(joint),
             PoseAction::SeatLoose => {
                 let moved = self.workspace.seat_loose(&self.catalog, &self.rig_edits.connections);
                 self.rebuild_rig();
@@ -3204,7 +3209,7 @@ impl LitorApp {
         Some(match action {
             PoseAction::Select(_) | PoseAction::MarkPart | PoseAction::ClearMark => return None,
             // Seating moves parts: that is a model edit and undoes as one.
-            PoseAction::SeatLoose | PoseAction::ShowCollisions => return None,
+            PoseAction::SeatLoose | PoseAction::ShowCollisions | PoseAction::ShowJointLoad(_) => return None,
             PoseAction::Rebuild => ("auto rig", 0),
             PoseAction::HoldSelected | PoseAction::ReleaseHold => ("hold part", 0),
             PoseAction::Turn(j, _) => ("turn joint", key(j)),
@@ -3432,6 +3437,21 @@ impl LitorApp {
                 // Weight by body, from the same posed model.
                 self.bodies = litor_build::stability::bodies(&view.model, &self.rig, &*self.catalog);
                 self.diag.timings.record("analysis", started.elapsed());
+                // The load on each joint, in the same state, standing on what
+                // the analysis found the model stands on. Under a millisecond
+                // on the sample, so it is worked out whole every time.
+                // A saved pose under the pointer is what is shown, and so
+                // what is measured.
+                let started = std::time::Instant::now();
+                let previewed = self.pose_preview.and_then(|i| self.poses.load(i, &self.rig)).map(|(pose, _)| pose);
+                self.loads = litor_build::load::joint_loads(
+                    self.workspace.model(),
+                    &self.rig,
+                    previewed.as_ref().unwrap_or(&self.pose),
+                    &*self.catalog,
+                    &self.analysis.support_parts,
+                );
+                self.diag.timings.record("joint load", started.elapsed());
             }
 
             let mut bounds: Option<litor_model::Aabb> = None;

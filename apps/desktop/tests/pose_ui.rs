@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use glam::Vec3;
 use litor_build::rig::JointId;
-use litor_desktop::ui::pose::joint::{self, Control, HandEdit, JointDock, JointView, NoWorkings, ReviewItem, Standing, Suggestion};
+use litor_desktop::ui::pose::joint::{self, Control, HandEdit, JointDock, JointView, LoadReview, NoWorkings, ReviewItem, Standing, Suggestion};
 use litor_desktop::ui::pose::library::{self, Bar, Comparison, LibraryAction, PoseCard};
 use litor_desktop::ui::pose::rig::{self, RigMenu, RigRow, RigSummary, RowKind};
 use litor_desktop::ui::pose::{Draft, JointTab, PoseAction, RigFilter};
@@ -182,6 +182,7 @@ struct JointState {
     draft: Draft,
     joint: Option<JointView>,
     review: Vec<ReviewItem>,
+    load: Option<LoadReview>,
     action: Option<PoseAction>,
 }
 
@@ -195,6 +196,7 @@ fn joint_harness(joint: Option<JointView>, review: Vec<ReviewItem>) -> Harness<'
                 confident: &confident,
                 hand: HandEdit::default(),
                 check: &[],
+                load: state.load.as_ref(),
                 selection_revision: 0,
                 has_selection: false,
             };
@@ -202,7 +204,7 @@ fn joint_harness(joint: Option<JointView>, review: Vec<ReviewItem>) -> Harness<'
                 state.action = Some(action);
             }
         },
-        JointState { draft: Draft::default(), joint, review, action: None },
+        JointState { draft: Draft::default(), joint, review, load: None, action: None },
     );
     harness.run();
     harness
@@ -318,6 +320,28 @@ fn the_review_tab_lists_each_joint_with_a_reason_and_a_way_out() {
     harness.run();
     assert_eq!(harness.state().draft.selected, Some(JointId(4)));
     assert_eq!(harness.state().draft.joint_tab, JointTab::Joint, "Edit opens it in the Joint tab");
+}
+
+#[test]
+fn the_review_tab_ranks_joints_by_estimated_load_and_goes_to_each() {
+    use litor_desktop::ui::analyze::{ListRow, Meter, PartList};
+    let mut harness = joint_harness(None, Vec::new());
+    let row = |title: &str, ratio: f32| ListRow { title: title.into(), detail: "carries 12 parts, 9.0 g".into(), meter: Some(Meter { ratio }) };
+    harness.state_mut().load = Some(LoadReview {
+        list: PartList { title: String::new(), rows: vec![row("Left arm joint", 1.4), row("Tail joint", 0.2)], more: 0 },
+        joints: vec![JointId(7), JointId(3)],
+        free: 2,
+    });
+    harness.get_by_label("Review").click();
+    harness.run();
+    for label in ["Joint load", "Estimated", "Left arm joint", "Tail joint", "140%", "20%"] {
+        assert!(has(&harness, label), "{label} is missing");
+    }
+    assert!(harness.query_all_by_label_contains("Estimates for comparing joints").next().is_some());
+    assert!(harness.query_all_by_label_contains("2 joints made to turn freely").next().is_some(), "the free ones are counted, not ranked");
+    harness.query_all_by_label("Go to").nth(1).expect("a Go to per joint").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(PoseAction::ShowJointLoad(JointId(3))));
 }
 
 #[test]

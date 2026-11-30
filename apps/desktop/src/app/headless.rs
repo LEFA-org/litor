@@ -440,6 +440,17 @@ impl LitorApp {
         ))
     }
 
+    /// The joints by their load, most at risk first and then those that
+    /// turn freely, each with its two parts: what ANALYZE's Joint load lists.
+    pub fn headless_joint_loads(&self) -> Vec<(litor_build::rig::JointId, [litor_model::PartInstanceId; 2])> {
+        self.loads
+            .joints
+            .iter()
+            .chain(&self.loads.free)
+            .filter_map(|l| self.rig.joint(l.joint).map(|j| (l.joint, [j.parts.0, j.parts.1])))
+            .collect()
+    }
+
     /// The document as built, for a scenario to check what joins what.
     pub fn headless_workspace(&self) -> &litor_build::Workspace {
         &self.workspace

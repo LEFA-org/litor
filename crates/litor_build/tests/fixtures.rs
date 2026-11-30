@@ -6,11 +6,12 @@
 //! written once and are kept as they are, so they prove the other thing: a
 //! file saved by an older Litor still opens, and saving it again loses
 //! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
-//! poses, the scene and its shots, the manual, the weights, the link, and
-//! the part files, textures and images a model carries.
+//! poses, the scene and its shots, the manual — its sub-build frames and
+//! parts pages too — the weights, the link, and the part files, textures
+//! and images a model carries.
 //!
 //! They are made from the procedural catalog, so no library is needed:
-//! `v14` is the procedural tower with one of everything a project holds
+//! `v15` is the procedural tower with one of everything a project holds
 //! (and one part no catalog has, which has to be carried, with its part
 //! file), and each older one is the newer without what its version added. `v3-steps` is steps and
 //! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
@@ -118,8 +119,8 @@ fn survives(name: &str) -> (Catalog, Loaded) {
     (catalog, first)
 }
 
-const FIXTURES: [&str; 7] =
-    ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor", "v14.litor"];
+const FIXTURES: [&str; 8] =
+    ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor", "v14.litor", "v15.litor"];
 
 #[test]
 fn every_fixture_is_there() {
@@ -246,15 +247,74 @@ fn a_version_fourteen_project_keeps_its_part_files_textures_and_images() {
     for key in ["part_files", "textures", "images"] {
         assert_eq!(saved[key], file[key], "{key} written back as the file had it");
     }
-    // Nothing older pretends to read it: this build reads 14 and no more.
-    assert_eq!(project::SCHEMA_VERSION, 14);
+    // Its manual was laid out before there were sub-builds, and stays so.
+    assert!(!loaded.instructions[0].sub_builds);
+}
+
+#[test]
+fn a_version_fifteen_project_keeps_its_sub_build_frame_and_parts_pages() {
+    use litor_build::instructions::{BlockKind, PageLayout};
+    let (catalog, loaded) = survives("v15.litor");
+    assert_eq!(loaded.model.len(), 18);
+    let doc = &loaded.instructions[0];
+    assert!(doc.sub_builds);
+    let frames: Vec<&BlockKind> =
+        doc.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.kind).filter(|k| matches!(k, BlockKind::SubBuild { .. })).collect();
+    let [BlockKind::SubBuild { steps, copies, placed, first }] = frames.as_slice() else { panic!("one frame: {frames:?}") };
+    let cap = loaded.model.submodels().iter().find(|s| s.name == "Cap").expect("the cap").id;
+    assert_eq!(copies, &vec![cap.0]);
+    assert_eq!((steps.as_slice(), *placed, *first), (&[*placed][..], loaded.model.steps()[9].id, 1));
+    assert_eq!(doc.numbers(&loaded.model).sub.get(placed), Some(&1), "numbered in its frame");
+    // Two parts pages, the second going on from the fourth line.
+    let froms: Vec<u32> = doc
+        .pages
+        .iter()
+        .filter(|p| p.layout == PageLayout::PartsList)
+        .flat_map(|p| &p.blocks)
+        .filter_map(|b| match b.kind {
+            BlockKind::PartsList { step: None, from } => Some(from),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(froms, vec![0, 4]);
+    let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v15.litor")).unwrap();
+    assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
+    // Nothing older pretends to read it: this build reads 15 and no more.
+    assert_eq!(project::SCHEMA_VERSION, 15);
 }
 
 // ---------------------------------------------------------------------------
 // how they were made
 // ---------------------------------------------------------------------------
 
-/// The richest document: version 13's, with the part files of the part no
+/// The richest document: version 14's, with its manual framing sub-builds,
+/// a frame round the cap's step, and the parts list going on over a second
+/// page from its fourth line.
+fn version_15(catalog: &Catalog) -> serde_json::Value {
+    use litor_build::instructions::{
+        BlockKind, BlockStyle, InstructionDocument, InstructionPage, PageBlock, PageId, PageLayout, RectMm,
+    };
+    let mut value = version_14(catalog);
+    value["schema_version"] = 15.into();
+    let mut doc: InstructionDocument = serde_json::from_value(value["instructions"][0].clone()).unwrap();
+    doc.sub_builds = true;
+    let steps: Vec<u32> = value["steps"].as_array().unwrap().iter().map(|s| s["id"].as_u64().unwrap() as u32).collect();
+    let cap = value["submodels"].as_array().unwrap().iter().find(|s| s["name"] == "Cap").unwrap()["id"].as_u64().unwrap() as u32;
+    let last = litor_model::StepId(steps[9]);
+    let page = doc.pages.iter().rev().find(|p| p.steps().any(|s| s == last)).unwrap().id;
+    let frame = BlockKind::SubBuild { steps: vec![last], copies: vec![cap], placed: last, first: 1 };
+    doc.add_block(page, frame, RectMm::new(20.0, 120.0, 80.0, 60.0)).unwrap();
+    let list = doc.pages[1].blocks[1].rect;
+    let (id, block) = (PageId(doc.next_id), litor_build::instructions::BlockId(doc.next_id + 1));
+    doc.next_id += 2;
+    let more = PageBlock { id: block, kind: BlockKind::PartsList { step: None, from: 4 }, rect: list, style: BlockStyle::default() };
+    doc.pages.insert(2, InstructionPage { id, layout: PageLayout::PartsList, blocks: vec![more] });
+    value["instructions"][0] = serde_json::to_value(&doc).unwrap();
+    value
+}
+
+/// Version 14's document: version 13's, with the part files of the part no
 /// catalog has, a texture on a cap tile and the image it uses.
 fn version_14(catalog: &Catalog) -> serde_json::Value {
     let mut value = version_13(catalog);
@@ -313,6 +373,8 @@ fn version_13(catalog: &Catalog) -> serde_json::Value {
     let manual = {
         let mut doc = litor_build::instructions::create_from_steps(&model, litor_build::instructions::Template::TwoPerPage);
         doc.title = "Tower manual".into();
+        // Laid out as a build before sub-builds laid it out.
+        doc.sub_builds = false;
         doc
     };
     let link = litor_model::lefa::LefaLink {
@@ -403,7 +465,9 @@ fn write(name: &str, value: &serde_json::Value) {
 #[ignore = "writes the fixtures; only for adding one"]
 fn write_fixtures() {
     let catalog = Catalog::new();
+    write("v15.litor", &version_15(&catalog));
     let mut v = version_14(&catalog);
+    v["instructions"][0].as_object_mut().unwrap().remove("sub_builds");
     write("v14.litor", &v);
     v["schema_version"] = 13.into();
     for key in ["part_files", "textures", "images"] {

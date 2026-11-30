@@ -135,18 +135,18 @@ pub fn mates(index: &Index) -> Vec<Mate> {
     // rod into one hole per half; an axle through as many as it is long.
     let mut capacity: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
 
-    // Studs: a point on a point.
+    // Studs, balls and hinge fingers: a point on a point.
     for (id, socket) in index.iter() {
-        if socket.kind != ConnectorKind::Stud {
+        if !is_point(socket.kind) {
             continue;
         }
         for (other_id, other) in index.near(socket.pos, TOLERANCE_LDU) {
-            if let Some(mate) = stud_mate(socket, other) {
+            if let Some(mate) = point_mate(socket, other) {
                 out.push(Candidate { male: id, female: other_id, mate });
             }
         }
     }
-    // Pins and axles: a line through a hole.
+    // Pins, axles and bars: a line through a hole, or a clip.
     for rod in rods(index.iter()) {
         capacity.insert(rod.first, rod.capacity());
         for (other_id, other) in rod.near(index) {
@@ -209,6 +209,45 @@ pub(crate) fn assign(ranked: &mut [Candidate], capacity: impl Fn(u32) -> usize) 
     }
 }
 
+/// Whether a male connector of this kind meets its mate at a point, rather
+/// than anywhere along a line.
+pub(crate) fn is_point(kind: ConnectorKind) -> bool {
+    matches!(kind, ConnectorKind::Stud | ConnectorKind::Ball | ConnectorKind::HingeFinger)
+}
+
+/// A point on a point: `socket` is the male half — a stud, a ball, a hinge's
+/// single finger — and `other` anything near it.
+///
+/// A stud meets its tube face to face. A ball sits in its socket centre on
+/// centre, and has no direction to agree on. A hinge's finger sits between
+/// the fork's two at the middle of the hinge line, and the two lines must be
+/// one.
+pub(crate) fn point_mate(socket: &Socket, other: &Socket) -> Option<Mate> {
+    match socket.kind {
+        ConnectorKind::Stud => stud_mate(socket, other),
+        ConnectorKind::Ball | ConnectorKind::HingeFinger => {
+            if other.owner == socket.owner {
+                return None;
+            }
+            let rule = litor_snap::mating::mating(socket.kind, other.kind)?;
+            let alignment = if socket.kind == ConnectorKind::Ball { 1.0 } else { socket.axis.dot(other.axis).abs() };
+            Some(Mate {
+                male: (socket.owner, socket.kind),
+                female: (other.owner, other.kind),
+                freedom: rule.freedom,
+                distance: socket.pos.distance(other.pos),
+                along: 0.0,
+                alignment,
+                pos: (socket.pos + other.pos) * 0.5,
+                male_pos: socket.pos,
+                axis: socket.axis,
+                verdict: if alignment >= MIN_ALIGNMENT { Verdict::Confirmed } else { Verdict::Misaligned },
+            })
+        }
+        _ => None,
+    }
+}
+
 /// A stud on a point: `socket` is the stud, `other` anything near it.
 pub(crate) fn stud_mate(socket: &Socket, other: &Socket) -> Option<Mate> {
     if other.owner == socket.owner {
@@ -262,7 +301,7 @@ pub(crate) struct Rod {
 pub(crate) fn rods<'a>(sockets: impl Iterator<Item = (u32, &'a Socket)>) -> Vec<Rod> {
     let mut rods: Vec<Rod> = Vec::new();
     for (id, socket) in sockets {
-        if !matches!(socket.kind, ConnectorKind::Pin | ConnectorKind::Axle) {
+        if !matches!(socket.kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar) {
             continue;
         }
         let found = rods.iter_mut().find(|r| {
@@ -296,7 +335,7 @@ pub(crate) fn rods<'a>(sockets: impl Iterator<Item = (u32, &'a Socket)>) -> Vec<
 
 impl Rod {
     /// How many holes it may go through: one per half of a pin, any number
-    /// for an axle.
+    /// for an axle or a bar.
     pub fn capacity(&self) -> usize {
         if self.kind == ConnectorKind::Pin { self.ends } else { usize::MAX }
     }
@@ -511,7 +550,7 @@ pub fn welded_pairs(index: &Index) -> Vec<(PartInstanceId, PartInstanceId)> {
 pub fn welded_pairs_of(mates: &[Mate]) -> Vec<(PartInstanceId, PartInstanceId)> {
     let mut out: Vec<(PartInstanceId, PartInstanceId)> = mates
         .iter()
-        .filter(|m| m.verdict == Verdict::Confirmed && !m.freedom.rotates())
+        .filter(|m| m.verdict == Verdict::Confirmed && !m.freedom.rotates() && m.male.1.is_declared())
         .map(|m| {
             let (a, b) = (m.male.0, m.female.0);
             if a < b { (a, b) } else { (b, a) }
@@ -526,6 +565,12 @@ pub fn welded_pairs_of(mates: &[Mate]) -> Vec<(PartInstanceId, PartInstanceId)> 
 ///
 /// The position and the axis are the connector's own, measured from the
 /// part's geometry rather than inferred from a box.
+///
+/// **Declared connectors only**, here and in [`welded_pairs_of`]. A clip on
+/// a bar, a ball in its socket and a click hinge are joints the rig already
+/// finds and shapes on its own terms ([`crate::rig`]); handing it the same
+/// joints a second way would give it two answers to reconcile. They join
+/// the connection graph, which is what they were read for.
 pub fn turning_pairs(index: &Index) -> Vec<TurningPair> {
     turning_pairs_of(&mates(index))
 }
@@ -534,7 +579,7 @@ pub fn turning_pairs(index: &Index) -> Vec<TurningPair> {
 pub fn turning_pairs_of(mates: &[Mate]) -> Vec<TurningPair> {
     let mut out: Vec<TurningPair> = mates
         .iter()
-        .filter(|m| m.verdict == Verdict::Confirmed && m.freedom.rotates())
+        .filter(|m| m.verdict == Verdict::Confirmed && m.freedom.rotates() && m.male.1.is_declared())
         .map(|m| TurningPair {
             // The male half is the one that moves, as everywhere else.
             held: m.female.0,
@@ -597,6 +642,11 @@ pub fn seatings_except(index: &Index, decisions: &crate::decisions::Decisions) -
     let mut moves: HashMap<PartInstanceId, Vec<(glam::Vec3, PartInstanceId)>> = HashMap::new();
     for (_, socket) in index.iter() {
         if confirmed.contains(&socket.owner) {
+            continue;
+        }
+        // Offered only for what BUILD seats: a part is moved along a stud,
+        // a pin or an axle, not along the round shapes a bar is read from.
+        if !socket.kind.is_declared() {
             continue;
         }
         for (_, other) in index.near(socket.pos, SEAT_REACH) {
@@ -879,7 +929,7 @@ pub struct TurningPair {
 ///
 /// The mating table's own tolerance. An imported part sits a fraction of an
 /// LDU off the lattice, and a join that a builder made is still a join.
-pub(crate) const TOLERANCE_LDU: f32 = 2.0;
+pub const TOLERANCE_LDU: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {

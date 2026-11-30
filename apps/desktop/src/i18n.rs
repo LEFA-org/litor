@@ -929,7 +929,7 @@ mod tests {
                     if after[..q].contains(')') {
                         continue;
                     }
-                    out.extend(string_literals(&after[q..after.len().min(q + 240)]).into_iter().take(2));
+                    out.extend(string_literals(&after[q..after.floor_char_boundary(q + 240)]).into_iter().take(2));
                 } else if after.starts_with('"') {
                     out.extend(string_literals(&after[..after.floor_char_boundary(400)]).into_iter().take(1));
                 }

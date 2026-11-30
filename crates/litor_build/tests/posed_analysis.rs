@@ -157,11 +157,10 @@ fn an_empty_pose_analyses_exactly_as_the_model_does() {
 
 #[test]
 fn the_rigs_pairs_join_up_what_the_connector_index_cannot_see() {
-    // The measured answer to "promote clips and balls to connectors". The
-    // promotion itself was refused — see `examples/port_geometry` — because
-    // no rule for *where* a clip is on its part is within the two LDU a
-    // connector has to hit. The rig finds them anyway by measuring pairs, and
-    // this is what handing that to the connection graph is worth.
+    // What handing the rig's pairs to the connection graph is worth. Clips,
+    // bars and balls drawn with the library's round primitives are
+    // connectors now (`litor_ldraw::shapes`); the rig finds the ones drawn by
+    // hand by measuring pairs, which no rule about a part on its own can.
     let catalog = litor_parts::Catalog::shared();
     if !catalog.has_ldraw() {
         litor_parts::skip::no_library();
@@ -238,10 +237,12 @@ fn the_sample_stands_and_nothing_floats() {
     let a = workspace.analyze_posed_with(&catalog, &view, &joined);
 
     // Every part the connectors and the rig leave unjoined touches the model:
-    // clips on bars, round plates on bar ends, pins through holes the library
-    // does not mark. None of them is in the air.
+    // pins through holes the library does not mark, a clip drawn flat, tiles
+    // a little off their studs. None of them is in the air. It was 29 before
+    // bars, clips and bar holes were read off the parts' round shapes; the
+    // round plates on bar ends and the handles in clips are joined now.
     assert!(a.floating.is_empty(), "{:?}", a.floating);
-    assert_eq!(a.held_by_contact.len(), 29);
+    assert_eq!(a.held_by_contact.len(), 16);
 
     // It lands on its two inverted tiles — the lowest faces, the feet are
     // built at a slight angle — and rocks back about a degree onto the
@@ -251,4 +252,79 @@ fn the_sample_stands_and_nothing_floats() {
     assert_eq!(a.ground_contacts, 6);
     assert!(a.lean_deg > 1.0 && a.lean_deg < 1.3, "{}", a.lean_deg);
     assert!(a.balance_margin_mm > 35.0 && a.balance_margin_mm < 45.0, "{}", a.balance_margin_mm);
+}
+
+/// The sample, its rig and the pairs the rig exempts from the collision
+/// check, as the editor asks.
+fn rigged() -> Option<(litor_build::demo::Sample, litor_build::rig::Rig, std::collections::HashSet<litor_build::rig::PartPair>)> {
+    let catalog = litor_parts::Catalog::shared();
+    if !catalog.has_ldraw() {
+        litor_parts::skip::no_library();
+        return None;
+    }
+    let sample = litor_build::demo::sample(catalog);
+    let rig = sample.workspace.rig(sample.catalog.as_ref().unwrap_or(catalog));
+    let exempt = rig
+        .links
+        .iter()
+        .filter(|l| litor_build::select::is_confirmed(l.verdict))
+        .map(|l| litor_build::rig::pair(l.parts.0, l.parts.1))
+        .collect();
+    Some((sample, rig, exempt))
+}
+
+fn pairs(found: &[litor_build::Collision]) -> Vec<litor_build::rig::PartPair> {
+    let mut out: Vec<_> = found.iter().map(|c| c.parts).collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn as_built_the_posed_collisions_are_the_assembled_ones() {
+    let Some((sample, _, exempt)) = rigged() else { return };
+    let catalog = sample.catalog.as_ref().unwrap_or(litor_parts::Catalog::shared());
+    let workspace = &sample.workspace;
+    let assembled = workspace.collisions(catalog, &exempt);
+    let view = posed::View::of(catalog, workspace.model(), &HashMap::new(), None);
+    let mut shapes = Default::default();
+    let posed = posed::collisions(catalog, workspace.model(), &view, &assembled, &exempt, &mut shapes);
+    assert_eq!(pairs(&posed.collisions), pairs(&assembled));
+    assert_eq!((posed.tested, posed.kept), (0, assembled.len()), "nothing moved, nothing looked at again");
+}
+
+/// Checking only what a pose moved against what it did not must find what
+/// checking the whole baked model finds — on every joint the sample has
+/// turned well past where it was built, where arms go into bodies.
+#[test]
+fn a_pose_is_checked_where_it_moved_and_agrees_with_checking_it_all() {
+    let Some((sample, rig, exempt)) = rigged() else { return };
+    let catalog = sample.catalog.as_ref().unwrap_or(litor_parts::Catalog::shared());
+    let workspace = &sample.workspace;
+    let assembled = workspace.collisions(catalog, &exempt);
+    let mut shapes = Default::default();
+    let mut joints: Vec<_> = rig.joints.iter().filter(|j| !j.port.is_ball()).copied().collect();
+    joints.sort_by_key(|j| std::cmp::Reverse(rig.moved_by(j.id).len()));
+    let mut posed_into_something = 0;
+    for joint in joints.iter().take(4) {
+        let mut pose = litor_build::rig::Pose::default();
+        pose.set(joint, [1.6, 0.0, 0.0]);
+        let moved = litor_build::rig::pose_transforms(workspace.model(), &rig, &pose);
+        if moved.is_empty() {
+            continue;
+        }
+        let view = posed::View::of(catalog, workspace.model(), &moved, None);
+        let posed = posed::collisions(catalog, workspace.model(), &view, &assembled, &exempt, &mut shapes);
+
+        let mut baked = litor_build::Workspace::new();
+        baked.load_model(catalog, view.model.clone());
+        let whole = baked.collisions(catalog, &exempt);
+        assert_eq!(pairs(&posed.collisions), pairs(&whole), "turning {} parts", moved.len());
+        let all = baked.occupancy().overlapping_pairs().len();
+        assert!(posed.tested * 4 < all, "only what moved is looked at again: {} of {all} pairs", posed.tested);
+        // What the pose made is between a part it moved and one it did not.
+        let new: Vec<_> = pairs(&posed.collisions).into_iter().filter(|p| !pairs(&assembled).contains(p)).collect();
+        assert!(new.iter().all(|(a, b)| moved.contains_key(a) != moved.contains_key(b)), "{new:?}");
+        posed_into_something += usize::from(!new.is_empty());
+    }
+    assert!(posed_into_something > 0, "turned that far, some limb runs into the model");
 }

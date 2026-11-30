@@ -20,13 +20,14 @@ use litor_model::PartInstanceId;
 use litor_parts::DataGrade;
 use litor_render::LineVertex;
 
+use super::p1build::CollisionState;
 use super::shell::{Finding, Look};
 use super::{LitorApp, Tab};
 use crate::i18n::{lower, plural, t, tf};
 use crate::theme;
 use crate::ui::analyze::{
-    self as view, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, Measure, NavRow,
-    PoseLine, Ready, ResultAction, Tone, Value,
+    self as view, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, ListRow, Measure,
+    NavRow, PartList, PoseLine, Ready, ResultAction, Tone, Value,
 };
 use crate::ui::thousands;
 
@@ -35,6 +36,8 @@ use crate::ui::thousands;
 const KNOWN_ENOUGH: f32 = 0.95;
 /// How many saved revisions the Model select lists.
 const REVISIONS_LISTED: usize = 12;
+/// How many parts or pairs a result lists, each with Go to.
+const LISTED: usize = 30;
 
 /// Where the model's weights come from, counted once per revision.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -140,6 +143,8 @@ pub struct AnalyzeView {
     weights: Option<((u64, usize, usize), Weights)>,
     /// The pose's name and saved index, by what it was worked out from.
     pose: std::cell::RefCell<Option<(PoseKey, String, Option<usize>)>>,
+    /// Which parts have connectors to read, by (revision, catalog).
+    coverage: Option<((u64, usize), litor_build::coverage::Coverage)>,
 }
 
 /// What the current pose's name depends on: the revision, how many joints
@@ -156,6 +161,7 @@ impl Default for AnalyzeView {
             compared: 0,
             weights: None,
             pose: std::cell::RefCell::new(None),
+            coverage: None,
         }
     }
 }
@@ -177,8 +183,8 @@ fn balance_tone(balance: Balance) -> Tone {
 
 impl LitorApp {
     /// What the rig measured, for the connection graph. Clips, bars, balls
-    /// and sockets are not connectors and cannot honestly be made into them,
-    /// so this is how ANALYZE comes to know about them at all.
+    /// and sockets are connectors only where a part draws them with the
+    /// library's round primitives; this is how ANALYZE knows about the rest.
     pub(super) fn joined_links(&self) -> Vec<litor_build::analyze::Joined> {
         self.rig
             .links
@@ -237,7 +243,7 @@ impl LitorApp {
     ///
     /// A saved pose is recognised by loading each and comparing, so the
     /// answer is kept until the pose, the rig or the saved poses change.
-    fn analyze_pose(&self) -> (String, Option<usize>) {
+    pub(super) fn analyze_pose(&self) -> (String, Option<usize>) {
         if self.pose.is_empty() {
             return (t("As built").to_owned(), None);
         }
@@ -268,7 +274,7 @@ impl LitorApp {
     }
 
     /// Where the weights come from, counted once per revision.
-    fn analyze_weights(&mut self) -> Weights {
+    pub(super) fn analyze_weights(&mut self) -> Weights {
         let key = (self.workspace.revision(), self.catalog.len(), self.missing_parts.len());
         if let Some((at, weights)) = self.analyze.weights
             && at == key
@@ -331,7 +337,7 @@ impl LitorApp {
     }
 
     /// The collisions worked out for this revision, if they have been.
-    fn collisions_now(&mut self) -> Option<Vec<litor_build::Collision>> {
+    pub(super) fn collisions_now(&mut self) -> Option<Vec<litor_build::Collision>> {
         let revision = self.workspace.revision();
         let (at, inspection) = self.inspection.as_ref()?;
         if *at != revision {
@@ -341,6 +347,121 @@ impl LitorApp {
             self.analyze.collided = Some((revision, unix_now()));
         }
         Some(inspection.collisions.clone())
+    }
+
+    /// The collisions the docks show, deepest first, and whether they are
+    /// the model's as built or the pose's. See [`LitorApp::collisions_shown`].
+    pub(super) fn collision_list(&mut self) -> Option<(CollisionState, Vec<litor_build::Collision>)> {
+        self.collisions_now()?;
+        let (state, mut found) = self.collisions_shown()?;
+        found.sort_by(|x, y| y.depth.total_cmp(&x.depth).then(x.parts.cmp(&y.parts)));
+        Some((state, found))
+    }
+
+    /// The parts the Connections result lists: those with nothing under
+    /// them, then those only touching.
+    fn unjoined(&self) -> Vec<(PartInstanceId, bool)> {
+        let a = &self.analysis;
+        a.floating.iter().map(|id| (*id, true)).chain(a.held_by_contact.iter().map(|id| (*id, false))).collect()
+    }
+
+    /// Which of the model's parts have connectors to read, counted once per
+    /// revision.
+    pub(super) fn analyze_coverage(&mut self) -> litor_build::coverage::Coverage {
+        let key = (self.workspace.revision(), std::sync::Arc::as_ptr(&self.catalog) as usize);
+        if let Some((at, coverage)) = &self.analyze.coverage
+            && *at == key
+        {
+            return coverage.clone();
+        }
+        let coverage = litor_build::coverage::of_model(&self.catalog, self.workspace.model());
+        self.analyze.coverage = Some((key, coverage.clone()));
+        coverage
+    }
+
+    /// Select these parts and frame them where they are shown — where the
+    /// pose puts them, while one is shown.
+    pub(super) fn select_and_frame(&mut self, ids: &[PartInstanceId]) {
+        if ids.is_empty() {
+            return;
+        }
+        self.selection.clear();
+        self.selection.extend(ids.iter().copied());
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        let boxes: Vec<(Vec3, Vec3)> = ids.iter().filter_map(|id| self.shown_box(*id)).collect();
+        let aspect = {
+            let (w, h) = self.renderer.size();
+            w as f32 / h.max(1) as f32
+        };
+        self.camera.frame_boxes(&boxes, aspect);
+    }
+
+    /// POSE's line on what the pose runs into: how many pairs of parts are
+    /// in each other in it, beside how many as built, and the way to them.
+    /// Nothing while no pose is shown or the check as built has not run.
+    pub(super) fn posed_collision_line(&mut self) -> Option<crate::ui::pose::CheckLine> {
+        if self.posed.is_empty() {
+            return None;
+        }
+        let built = self.collisions_now()?.len();
+        let (CollisionState::Posed, found) = self.collisions_shown()? else { return None };
+        let text = tf(
+            "In this pose {n} pairs of parts run into each other · {built} as built",
+            &[("n", &thousands(found.len() as u64)), ("built", &thousands(built as u64))],
+        );
+        Some(crate::ui::pose::CheckLine {
+            warn: found.len() > built,
+            text,
+            action: (!found.is_empty()).then(|| {
+                (t("Go to"), t("Select the parts that run into each other and frame them"), crate::ui::pose::PoseAction::ShowCollisions)
+            }),
+        })
+    }
+
+    /// Go to what a result is about: its parts selected and framed, and the
+    /// result drawn over the model.
+    pub(super) fn analyze_go(&mut self, kind: Kind) {
+        match kind {
+            Kind::Collision => {
+                self.settings.viewport.show_collisions = true;
+                if let Some((_, found)) = self.collision_list() {
+                    let mut ids: Vec<PartInstanceId> = found.iter().flat_map(|c| [c.parts.0, c.parts.1]).collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    self.select_and_frame(&ids);
+                    self.status = plural(
+                        found.len(),
+                        "Selected the {n} overlapping pair.",
+                        "Selected the parts of {n} overlapping pairs.",
+                    );
+                }
+            }
+            Kind::Weight => {
+                let model = self.workspace.model();
+                let ids: Vec<PartInstanceId> = model
+                    .iter()
+                    .filter(|i| model.weight_override(i.part).is_none() && self.catalog.part(i.part).weight_g <= 0.0)
+                    .map(|i| i.id)
+                    .collect();
+                self.select_and_frame(&ids);
+            }
+            Kind::Connections => {
+                let a = &self.analysis;
+                let mut ids: Vec<PartInstanceId> =
+                    a.floating.iter().copied().chain(a.groups.iter().skip(1).flatten().copied()).collect();
+                if ids.is_empty() {
+                    ids = a.held_by_contact.clone();
+                }
+                self.select_and_frame(&ids);
+            }
+            _ => {
+                self.analyze.overlay = true;
+                self.frame_model();
+            }
+        }
     }
 
     /// The pose comparison, if it was made for this revision; `Err` with the
@@ -387,6 +508,7 @@ impl LitorApp {
         let footer = ui.data(|d| d.get_temp::<f32>(footer_id)).unwrap_or(76.0);
         let height = (ui.available_height() - footer).max(0.0);
         let mut picked = None;
+        let mut export = false;
         egui::ScrollArea::vertical()
             .id_salt("litor.analyze.nav")
             .max_height(height)
@@ -403,10 +525,23 @@ impl LitorApp {
                                 .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, 0))
                                 .show(ui, |ui| view::quiet(ui, line));
                         }
+                        ui.add_space(theme::space::MD);
+                        export = ui
+                            .add(
+                                ultima_egui::Button::new(t("Export results…"))
+                                    .ghost()
+                                    .size(ultima_egui::Size::Sm)
+                                    .leading_icon(ultima_egui::icons::DOWNLOAD),
+                            )
+                            .on_hover_text(t("Write these results to a JSON, CSV or Markdown file on this Mac"))
+                            .clicked();
                     });
             });
         if let Some(kind) = picked {
             self.analyze.selected = kind;
+        }
+        if export {
+            self.open_export_results();
         }
         let top = ui.cursor().top();
         theme::hairline(ui);
@@ -462,7 +597,7 @@ impl LitorApp {
     /// One row per result, with its one-line value.
     fn analyze_rows(&mut self) -> Vec<NavRow> {
         let weights = self.analyze_weights();
-        let collisions = self.collisions_now();
+        let collisions = self.collision_list();
         let units = self.settings.analyze;
         let a = &self.analysis;
         let empty = a.part_count == 0;
@@ -493,8 +628,12 @@ impl LitorApp {
                     }
                     Kind::Collision => match &collisions {
                         None => (not("Checking…"), Tone::Neutral),
-                        Some(c) if c.is_empty() => (not("No overlaps"), Tone::Neutral),
-                        Some(c) => (plural(c.len(), "{n} overlap", "{n} overlaps"), Tone::Bad),
+                        Some((CollisionState::Posed, c)) if c.is_empty() => (not("No overlaps in this pose"), Tone::Neutral),
+                        Some((_, c)) if c.is_empty() => (not("No overlaps"), Tone::Neutral),
+                        Some((CollisionState::Posed, c)) => {
+                            (plural(c.len(), "{n} overlap in this pose", "{n} overlaps in this pose"), Tone::Bad)
+                        }
+                        Some((_, c)) => (plural(c.len(), "{n} overlap", "{n} overlaps"), Tone::Bad),
                     },
                     Kind::Weight => {
                         let mut value = view::weight(a.total_weight_g, units.weight);
@@ -540,7 +679,10 @@ impl LitorApp {
     fn analyze_body(&mut self, kind: Kind) -> (Header, Body) {
         let computed = self.analyze_observe();
         let weights = self.analyze_weights();
-        let collisions = self.collisions_now();
+        let collisions = self.collision_list();
+        let built = self.collisions_now().unwrap_or_default();
+        let coverage = self.analyze_coverage();
+        let unjoined = self.unjoined();
         let rev = self.analyze_rev();
         let (pose, _) = self.analyze_pose();
         let now = unix_now();
@@ -619,6 +761,39 @@ impl LitorApp {
                         tf("{n} parts moved by the pose", &[("n", &thousands(a.posed_parts as u64))]),
                     ));
                 }
+                measured.push(Measure::text(
+                    t("Parts with connectors read"),
+                    tf(
+                        "{n} of {all}",
+                        &[("n", &thousands(coverage.with_any() as u64)), ("all", &thousands(coverage.instances as u64))],
+                    ),
+                ));
+                based_on.push(Basis::new(
+                    BasisKind::Assumption,
+                    t("Bars, clips, balls and click hinges are read off the parts' round shapes; turntables are not read"),
+                ));
+                if !coverage.without.is_empty() {
+                    let placed: usize = coverage.without.iter().map(|u| u.count).sum();
+                    based_on.push(Basis::new(
+                        BasisKind::Missing,
+                        tf(
+                            "{kinds} kinds of part with no connector read · {n} in the model",
+                            &[("kinds", &coverage.without.len()), ("n", &thousands(placed as u64))],
+                        ),
+                    ));
+                }
+                let list = (!unjoined.is_empty()).then(|| PartList {
+                    title: t("Joined by nothing Litor reads").to_owned(),
+                    rows: unjoined
+                        .iter()
+                        .take(LISTED)
+                        .map(|(id, floating)| ListRow {
+                            title: self.part_name(*id),
+                            detail: if *floating { t("Nothing under it") } else { t("Touching the model only") }.to_owned(),
+                        })
+                        .collect(),
+                    more: unjoined.len().saturating_sub(LISTED),
+                });
                 let problem = groups > 1 || !a.floating.is_empty();
                 let note = if groups > 1 {
                     Some(tf(
@@ -650,6 +825,7 @@ impl LitorApp {
                     based_on,
                     note,
                     shown: false,
+                    list,
                 })
             }
             Kind::Collision => match collisions {
@@ -665,28 +841,51 @@ impl LitorApp {
                         cancel: false,
                     },
                 },
-                Some(found) => {
+                Some((state, found)) => {
                     let at = self.analyze.collided.map_or(now, |(_, at)| at);
-                    meta = format!("{rev} · {} · {}", t("As built"), when(at));
+                    let posed = state == CollisionState::Posed;
+                    meta = format!("{rev} · {} · {}", if posed { pose.as_str() } else { t("As built") }, when(at));
                     let deepest = found.iter().map(|c| c.depth).fold(0.0_f32, f32::max);
                     let mut measured = vec![Measure::text(t("Overlapping pairs"), thousands(found.len() as u64))];
                     if !found.is_empty() {
                         measured.push(Measure::length(t("Deepest overlap"), deepest, ""));
                     }
-                    let mut sorted = found.clone();
-                    sorted.sort_by(|x, y| y.depth.total_cmp(&x.depth));
-                    for c in sorted.iter().take(3) {
-                        measured.push(Measure::length(
-                            format!("{} · {}", self.part_name(c.parts.0), self.part_name(c.parts.1)),
-                            c.depth,
-                            "",
-                        ));
+                    let new = |c: &litor_build::Collision| posed && !built.iter().any(|b| b.parts == c.parts);
+                    if posed {
+                        measured.push(Measure::text(t("As built"), thousands(built.len() as u64)));
+                        let made = found.iter().filter(|c| new(c)).count();
+                        measured.push(Measure::text(t("New in this pose"), thousands(made as u64)));
                     }
+                    let state_line = if posed {
+                        tf(
+                            "In {pose}: pairs the pose moves against each other are checked again, the rest as built",
+                            &[("pose", &pose)],
+                        )
+                    } else {
+                        t("The model as built, before the pose").to_owned()
+                    };
+                    let list = (!found.is_empty()).then(|| PartList {
+                        title: t("Overlapping pairs").to_owned(),
+                        rows: found
+                            .iter()
+                            .take(LISTED)
+                            .map(|c| ListRow {
+                                title: format!("{} · {}", self.part_name(c.parts.0), self.part_name(c.parts.1)),
+                                detail: if new(c) {
+                                    tf("By {depth} · new in this pose", &[("depth", &view::length(c.depth, units.length))])
+                                } else {
+                                    tf("By {depth}", &[("depth", &view::length(c.depth, units.length))])
+                                },
+                            })
+                            .collect(),
+                        more: found.len().saturating_sub(LISTED),
+                    });
                     Body::Ready(Ready {
-                        verdict: Value::Text(if found.is_empty() {
-                            t("No overlaps").to_owned()
-                        } else {
-                            plural(found.len(), "{n} overlap", "{n} overlaps")
+                        verdict: Value::Text(match (found.is_empty(), posed) {
+                            (true, true) => t("No overlaps in this pose").to_owned(),
+                            (true, false) => t("No overlaps").to_owned(),
+                            (false, true) => plural(found.len(), "{n} overlap in this pose", "{n} overlaps in this pose"),
+                            (false, false) => plural(found.len(), "{n} overlap", "{n} overlaps"),
                         }),
                         tone: if found.is_empty() { Tone::Neutral } else { Tone::Bad },
                         confidence: None,
@@ -696,11 +895,12 @@ impl LitorApp {
                                 BasisKind::Assumption,
                                 t("Checked on simplified shapes; treat small overlaps as approximate"),
                             ),
-                            Basis::new(BasisKind::Assumption, t("The model as built, before the pose")),
+                            Basis::new(BasisKind::Assumption, state_line),
                         ],
                         note: (!found.is_empty())
                             .then(|| t("Overlapping parts do not hold each other; they could not be built this way.").to_owned()),
                         shown: self.settings.viewport.show_collisions,
+                        list,
                     })
                 }
             },
@@ -734,6 +934,7 @@ impl LitorApp {
                     based_on: weights.basis(),
                     note,
                     shown: self.heatmap,
+                    list: None,
                 })
             }
             Kind::CentreOfMass if !known => insufficient(),
@@ -766,6 +967,7 @@ impl LitorApp {
                     based_on,
                     note: Some(t("Where the model's weight balances. Shown over the model with its plumb line.").to_owned()),
                     shown: self.analyze.overlay,
+                    list: None,
                 })
             }
             Kind::GroundContact => {
@@ -793,6 +995,7 @@ impl LitorApp {
                         t("The support area is the outline around everything resting on the plate.").to_owned()
                     }),
                     shown: self.analyze.overlay,
+                    list: None,
                 })
             }
             Kind::Stability if a.balance == Balance::Indeterminate => Body::Insufficient {
@@ -855,6 +1058,7 @@ impl LitorApp {
                     based_on,
                     note: Some(note),
                     shown: self.analyze.overlay,
+                    list: None,
                 })
             }
         };
@@ -894,6 +1098,28 @@ impl LitorApp {
             }
             // No way round missing weights exists yet.
             ResultAction::Offer(_) => {}
+            ResultAction::GoTo(row) => self.analyze_go_row(kind, row),
+        }
+    }
+
+    /// Go to one row of a result's list: both parts of an overlapping pair,
+    /// or the one part joined by nothing.
+    fn analyze_go_row(&mut self, kind: Kind, row: usize) {
+        match kind {
+            Kind::Collision => {
+                let Some((_, found)) = self.collision_list() else { return };
+                let Some(c) = found.get(row) else { return };
+                let (a, b) = c.parts;
+                self.settings.viewport.show_collisions = true;
+                self.select_and_frame(&[a, b]);
+                self.status = tf("Selected {a} and {b}.", &[("a", &self.part_name(a)), ("b", &self.part_name(b))]);
+            }
+            Kind::Connections => {
+                let Some((id, _)) = self.unjoined().get(row).copied() else { return };
+                self.select_and_frame(&[id]);
+                self.status = tf("Selected {a}.", &[("a", &self.part_name(id))]);
+            }
+            _ => {}
         }
     }
 
@@ -936,7 +1162,7 @@ impl LitorApp {
         let weights = self.analyze_weights();
         let (pose, _) = self.analyze_pose();
         let units = self.settings.analyze;
-        let collisions = self.collisions_now().unwrap_or_default();
+        let collisions = self.collision_list().map(|(_, c)| c).unwrap_or_default();
         let margin = view::length(view::ldu_of_mm(self.analysis.balance_margin_mm).abs(), units.length);
         // What a row's action does: a result to open here, or the shell's.
         enum Go {
@@ -1060,9 +1286,7 @@ impl LitorApp {
         match rows.swap_remove(picked).1 {
             Go::Result(kind) => {
                 self.analyze.selected = kind;
-                if kind == Kind::Collision {
-                    self.settings.viewport.show_collisions = true;
-                }
+                self.analyze_go(kind);
                 None
             }
             Go::Shell(finding) => Some(finding),

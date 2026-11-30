@@ -196,7 +196,10 @@ impl LitorApp {
 
         let view = self.pose_draft.selected.and_then(|id| self.joint_view(id));
         let (review, confident) = self.review_items();
-        let check = pose::check_lines(&self.rig, self.workspace.seatings_with(&self.rig_edits.connections).len(), &self.missing_parts);
+        let mut check = pose::check_lines(&self.rig, self.workspace.seatings_with(&self.rig_edits.connections).len(), &self.missing_parts);
+        if let Some(line) = self.posed_collision_line() {
+            check.insert(0, line);
+        }
         let part_name = |id: PartInstanceId| {
             self.workspace.model().get(id).map_or_else(
                 || "?".to_owned(),

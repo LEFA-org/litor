@@ -77,6 +77,17 @@ pub struct Inspection {
     pub collisions: Vec<litor_build::Collision>,
 }
 
+/// What the collisions in a pose were worked out from: the revision, the
+/// revision the collisions as built belong to, and the pose's transforms.
+pub type PoseKey = (u64, u64, u64);
+
+/// Which state a collision list describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionState {
+    AsBuilt,
+    Posed,
+}
+
 impl LitorApp {
     /// Bring the inspection up to date, unless a drag is under way — a drag
     /// changes the model every frame, and what it shows mid-drag is not worth
@@ -114,17 +125,85 @@ impl LitorApp {
         self.inspection = Some((revision, inspection));
     }
 
-    /// Outlines of every colliding pair, for the overlay.
-    pub(super) fn collision_lines(&self) -> Vec<litor_render::LineVertex> {
-        let Some((_, inspection)) = &self.inspection else { return Vec::new() };
-        let model = self.workspace.model();
+    /// The pose's transforms, folded into one number that changes when any
+    /// of them does, whatever order they are kept in.
+    fn pose_print(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        self.posed.iter().fold(self.posed.len() as u64, |acc, (id, t)| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            id.hash(&mut h);
+            for v in t.cols.iter().flatten() {
+                v.to_bits().hash(&mut h);
+            }
+            acc.wrapping_add(h.finish())
+        })
+    }
+
+    /// The collisions the docks show: in the pose while one is shown, as
+    /// built otherwise — and which of the two it is. `None` until the check
+    /// as built has run for this revision.
+    ///
+    /// The pose's are worked out from the ones as built, checking only the
+    /// pairs the pose moved against each other (`litor_build::posed`), and
+    /// kept until the pose or the model changes. Not while a part or a
+    /// joint is being dragged: the last answer stands until it is let go.
+    pub(super) fn collisions_shown(&mut self) -> Option<(CollisionState, Vec<litor_build::Collision>)> {
+        let revision = self.workspace.revision();
+        let (at, inspection) = self.inspection.as_ref()?;
+        if *at != revision {
+            return None;
+        }
+        if self.posed.is_empty() {
+            return Some((CollisionState::AsBuilt, inspection.collisions.clone()));
+        }
+        let key = (revision, *at, self.pose_print());
+        let fresh = self.posed_collisions.as_ref().is_some_and(|(k, _)| *k == key);
+        let dragging = self.gizmo_drag.is_some() || self.ik_drag.is_some();
+        let held = dragging && self.posed_collisions.as_ref().is_some_and(|(k, _)| k.0 == revision);
+        if !fresh && !held {
+            let started = std::time::Instant::now();
+            let exempt: std::collections::HashSet<(PartInstanceId, PartInstanceId)> = self
+                .rig
+                .links
+                .iter()
+                .filter(|l| select::is_confirmed(l.verdict))
+                .map(|l| litor_build::rig::pair(l.parts.0, l.parts.1))
+                .collect();
+            let shown = litor_build::posed::posed_model(self.workspace.model(), &self.posed);
+            let view = litor_build::posed::View::of_posed(&self.catalog, &shown, self.posed.keys().copied().collect(), None);
+            let found = litor_build::posed::collisions(
+                &self.catalog,
+                self.workspace.model(),
+                &view,
+                &inspection.collisions,
+                &exempt,
+                &mut self.posed_shapes,
+            );
+            self.diag.timings.record("collisions in the pose", started.elapsed());
+            self.posed_collisions = Some((key, found));
+        }
+        self.posed_collisions.as_ref().map(|(_, p)| (CollisionState::Posed, p.collisions.clone()))
+    }
+
+    /// A part's box where it is shown: where the pose puts it, if it does.
+    pub(super) fn shown_box(&self, id: PartInstanceId) -> Option<(glam::Vec3, glam::Vec3)> {
+        let mut inst = self.workspace.model().get(id)?.clone();
+        if let Some(t) = self.posed.get(&id) {
+            inst.placement = litor_model::Placement::Free(*t);
+        }
+        let b = inst.aabb(self.catalog.size(inst.part).extent());
+        Some((glam::Vec3::from(b.min), glam::Vec3::from(b.max)))
+    }
+
+    /// Outlines of every colliding pair, for the overlay: in the pose, where
+    /// the pose puts the parts, while one is shown.
+    pub(super) fn collision_lines(&mut self) -> Vec<litor_render::LineVertex> {
+        let Some((_, collisions)) = self.collisions_shown() else { return Vec::new() };
         let mut lines = Vec::new();
         let color = crate::theme::line(crate::theme::BAD, 1.0);
-        for c in &inspection.collisions {
+        for c in &collisions {
             for id in [c.parts.0, c.parts.1] {
-                let Some(inst) = model.get(id) else { continue };
-                let b = inst.aabb(self.catalog.size(inst.part).extent());
-                let (lo, hi) = (glam::Vec3::from(b.min), glam::Vec3::from(b.max));
+                let Some((lo, hi)) = self.shown_box(id) else { continue };
                 let corner = |i: usize| {
                     glam::Vec3::new(
                         if i & 1 == 0 { lo.x } else { hi.x },

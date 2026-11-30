@@ -30,6 +30,7 @@ pub mod receptacles;
 pub mod parse;
 pub mod release;
 mod scan_cache;
+pub mod shapes;
 pub mod skip;
 
 pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
@@ -237,6 +238,14 @@ struct Ctx {
     depth: u32,
     /// Which part of the brick we are inside.
     detail: Detail,
+    /// Faces point inward: an odd number of `INVERTNEXT`s above. Not the
+    /// winding flag above, which mirrors fold into as well.
+    inward: bool,
+    /// Which named primitive, if any, this is inside. See [`shapes::Within`].
+    within: shapes::Within,
+    /// Inside a round primitive already recorded: `4-4cylo.dat` is
+    /// `4-4cyli.dat` and its edges, and counting both doubles the turn.
+    in_round: bool,
 }
 
 /// An opened LDraw parts library.
@@ -653,18 +662,22 @@ impl Library {
             .is_some_and(|path| path.starts_with(self.root.join("p")))
     }
 
-    /// Classify a referenced file as a connector, if it is one.
-    fn connector_kind(&self, key: &str) -> Option<ConnectorKind> {
+    /// Classify a referenced file as a connector, if it is one, and as a
+    /// click hinge half, if it is one of those.
+    fn primitive_kind(&self, key: &str) -> (Option<ConnectorKind>, Option<bool>) {
         if !self.is_primitive(key) {
-            return None;
+            return (None, None);
         }
-        connectors::classify(self.file(key).ok()?.description.as_deref()?)
+        let Some(file) = self.file(key).ok() else { return (None, None) };
+        let Some(description) = file.description.as_deref() else { return (None, None) };
+        (connectors::classify(description), shapes::hinge_of(description))
     }
 
     /// Flatten a part into triangles and connector candidates.
     pub fn load(&self, name: &str) -> Result<(RawMesh, Vec<Connector>), Error> {
         let mut mesh = RawMesh::default();
         let mut found = Vec::new();
+        let mut pieces = Vec::new();
         let ctx = Ctx {
             transform: LDRAW_TO_LITOR,
             // Seed from the root transform so the Y flip reverses winding once,
@@ -673,8 +686,13 @@ impl Library {
             color: parse::COLOR_INHERIT,
             depth: 0,
             detail: Detail::Body,
+            inward: false,
+            within: shapes::Within::Body,
+            in_round: false,
         };
-        self.flatten(name, ctx, &mut mesh, &mut found)?;
+        self.flatten(name, ctx, &mut mesh, &mut found, &mut pieces)?;
+        // The named connectors, then the ones read off the round shapes.
+        found.extend(shapes::derive(&pieces));
         Ok((mesh, found))
     }
 
@@ -684,6 +702,7 @@ impl Library {
         ctx: Ctx,
         mesh: &mut RawMesh,
         found: &mut Vec<Connector>,
+        pieces: &mut Vec<shapes::Piece>,
     ) -> Result<(), Error> {
         if ctx.depth >= MAX_DEPTH {
             return Ok(());
@@ -728,9 +747,26 @@ impl Library {
                     let child_name = parse::normalize_name(child);
                     let accumulated = ctx.transform * *transform;
 
-                    let kind = self.connector_kind(&child_name);
+                    let (kind, hinge) = self.primitive_kind(&child_name);
                     if let Some(kind) = kind {
                         found.push(connectors::place(kind, accumulated));
+                    }
+                    let inward = ctx.inward ^ invert_next;
+                    // The outermost named primitive decides what the round
+                    // shapes under it may be.
+                    let within = match (ctx.within, kind, hinge) {
+                        (shapes::Within::Body | shapes::Within::Stud, Some(ConnectorKind::Stud), _) => shapes::Within::Stud,
+                        (shapes::Within::Body | shapes::Within::Stud, Some(_), _) => shapes::Within::Connector,
+                        (shapes::Within::Body, None, Some(fork)) => shapes::Within::Hinge(fork),
+                        (inherited, ..) => inherited,
+                    };
+                    let round = if ctx.in_round || !self.is_primitive(&child_name) {
+                        None
+                    } else {
+                        shapes::round_of(&child_name)
+                    };
+                    if let Some((round, fraction)) = round {
+                        pieces.push(shapes::Piece { round, fraction, transform: accumulated, inward, within: ctx.within });
                     }
 
                     // Once inside a stud or a tube, everything below is too.
@@ -749,11 +785,14 @@ impl Library {
                         color: resolve_color(*color, ctx.color),
                         depth: ctx.depth + 1,
                         detail,
+                        inward,
+                        within,
+                        in_round: ctx.in_round || round.is_some(),
                     };
                     invert_next = false;
 
                     // A missing subfile costs us one detail, not the part.
-                    match self.flatten(&child_name, child, mesh, found) {
+                    match self.flatten(&child_name, child, mesh, found, pieces) {
                         Ok(()) | Err(Error::Missing(_)) => {}
                         Err(e) => return Err(e),
                     }

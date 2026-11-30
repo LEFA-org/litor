@@ -361,6 +361,43 @@ impl LitorApp {
     pub fn headless_export_now(&mut self) -> crate::ui::export::Progress {
         self.headless_export_press()
     }
+
+    /// Make `model` the document, as opening a file that holds it does.
+    pub fn headless_use_model(&mut self, model: litor_model::Model) {
+        self.workspace.load_model(&self.catalog, model);
+        self.undo_log.clear(&self.workspace);
+        self.selection.clear();
+        self.inspection = None;
+        self.uploaded = None;
+        self.rebuild_rig_quietly();
+        self.frame_loaded();
+        self.leave_home();
+    }
+
+    /// A part of the library by its number, for a scenario to build with.
+    pub fn headless_find_part(&self, designation: &str) -> Option<litor_model::PartId> {
+        self.catalog.find(designation)
+    }
+
+    /// Open ANALYZE's right dock on one result.
+    pub fn headless_analyze_result(&mut self, kind: crate::ui::analyze::Kind) {
+        self.analyze.selected = kind;
+    }
+
+    /// What is selected, in the order it was.
+    pub fn headless_selection(&self) -> Vec<litor_model::PartInstanceId> {
+        self.selection.ids().to_vec()
+    }
+
+    /// The point the camera looks at, world LDU.
+    pub fn headless_camera_target(&self) -> glam::Vec3 {
+        self.camera.target
+    }
+
+    /// A part's box where it is shown, world LDU.
+    pub fn headless_shown_box(&self, id: litor_model::PartInstanceId) -> Option<(glam::Vec3, glam::Vec3)> {
+        self.shown_box(id)
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

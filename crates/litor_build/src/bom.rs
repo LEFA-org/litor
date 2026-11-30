@@ -196,7 +196,7 @@ pub const MISSING_MARK: &str = "[not in the parts library]";
 /// A text field that would start with `=`, `+`, `-` or `@` gets a leading
 /// `'` first. A spreadsheet reads such a cell as a formula, and a custom
 /// part's description comes from whatever file the model was opened from.
-fn csv_field(text: &str, is_text: bool) -> String {
+pub(crate) fn csv_field(text: &str, is_text: bool) -> String {
     let guarded;
     let text = if is_text && text.starts_with(['=', '+', '-', '@']) {
         guarded = format!("'{text}");

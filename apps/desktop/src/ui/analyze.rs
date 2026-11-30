@@ -532,6 +532,24 @@ pub struct Ready {
     pub note: Option<String>,
     /// Whether the viewport is showing it now.
     pub shown: bool,
+    /// The parts it is about, one row each with the way to them.
+    pub list: Option<PartList>,
+}
+
+/// The parts a result is about: a heading, a row each, and how many more
+/// there are than are listed.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PartList {
+    pub title: String,
+    pub rows: Vec<ListRow>,
+    pub more: usize,
+}
+
+/// One row: what it is, and a quiet line about it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ListRow {
+    pub title: String,
+    pub detail: String,
 }
 
 impl Default for Value {
@@ -576,6 +594,8 @@ pub enum ResultAction {
     Recompute,
     ShowInViewport,
     Offer(Offer),
+    /// Select what row `n` of the list is about, and frame it.
+    GoTo(usize),
 }
 
 /// The dock's title and the line under it.
@@ -685,6 +705,46 @@ fn basis_line(ui: &mut Ui, row: &Basis) {
         glyph(ui, mark, colour);
         ui.add(egui::Label::new(RichText::new(&row.text).size(theme::text::LABEL).color(theme::INK)).wrap());
     });
+}
+
+/// The parts a result is about, each with Go to.
+fn part_list(ui: &mut Ui, list: &PartList) -> Option<usize> {
+    if list.rows.is_empty() {
+        return None;
+    }
+    group_label(ui, &list.title);
+    let mut picked = None;
+    for (index, row) in list.rows.iter().enumerate() {
+        ui.push_id(("litor.analyze.list", index), |ui| {
+            egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::LABEL).color(theme::INK)).truncate());
+                        if !row.detail.is_empty() {
+                            ui.add(
+                                egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::INK_MUTED))
+                                    .truncate(),
+                            );
+                        }
+                    });
+                },
+                |ui| {
+                    let go = ui
+                        .add(ultima_egui::Button::new(t("Go to")).ghost().size(ultima_egui::Size::Sm))
+                        .tip(t("Select these parts and frame them"));
+                    if go.clicked() {
+                        picked = Some(index);
+                    }
+                },
+            );
+        });
+    }
+    if list.more > 0 {
+        quiet(ui, &tf("and {n} more", &[("n", &list.more)]));
+    }
+    picked
 }
 
 /// One quiet line instead of a banner: a mark when it wants a look, and the
@@ -846,6 +906,11 @@ pub fn result_dock(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate:
                             measured(ui, &ready.measured, &mut units.length);
                         }
                         based_on(ui, &ready.based_on);
+                        if let Some(list) = &ready.list
+                            && let Some(row) = part_list(ui, list)
+                        {
+                            action = Some(ResultAction::GoTo(row));
+                        }
                         if let Some(text) = &ready.note {
                             note(ui, text, ready.tone);
                         }

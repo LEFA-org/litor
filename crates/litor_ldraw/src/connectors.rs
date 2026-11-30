@@ -27,6 +27,22 @@ pub enum ConnectorKind {
     Pin,
     /// Male Technic axle.
     Axle,
+    /// A 3.2 mm bar: what a clip grips and a bar hole takes. Read off the
+    /// part's round shapes, not its names — see [`crate::shapes`].
+    Bar,
+    /// A round hole a bar goes into: an open stud, a hollow round plate, a
+    /// minifig hand's grip.
+    BarHole,
+    /// A C- or U-clip, which grips a bar.
+    Clip,
+    /// A ball: Joint-8, towball, Technic ball joint.
+    Ball,
+    /// The cup a ball sits in.
+    Socket,
+    /// The single finger of a click hinge.
+    HingeFinger,
+    /// The two fingers of a click hinge a single one goes between.
+    HingeFork,
 }
 
 impl ConnectorKind {
@@ -38,12 +54,43 @@ impl ConnectorKind {
             Self::AxleHole => "Axle hole",
             Self::Pin => "Pin",
             Self::Axle => "Axle",
+            Self::Bar => "Bar",
+            Self::BarHole => "Bar hole",
+            Self::Clip => "Clip",
+            Self::Ball => "Ball",
+            Self::Socket => "Ball socket",
+            Self::HingeFinger => "Hinge finger",
+            Self::HingeFork => "Hinge fork",
         }
     }
 
+    /// Every kind, in declaration order, for a report that must not miss one.
+    pub const ALL: [Self; 13] = [
+        Self::Stud,
+        Self::StudTube,
+        Self::PinHole,
+        Self::AxleHole,
+        Self::Pin,
+        Self::Axle,
+        Self::Bar,
+        Self::BarHole,
+        Self::Clip,
+        Self::Ball,
+        Self::Socket,
+        Self::HingeFinger,
+        Self::HingeFork,
+    ];
+
     /// Whether this connector protrudes (male) or receives (female).
     pub fn is_male(self) -> bool {
-        matches!(self, Self::Stud | Self::Pin | Self::Axle)
+        matches!(self, Self::Stud | Self::Pin | Self::Axle | Self::Bar | Self::Ball | Self::HingeFinger)
+    }
+
+    /// Whether the library names it: the six kinds read off a primitive's
+    /// description, which BUILD's snapping seats. The rest are read off the
+    /// part's round shapes and, for now, only say what is joined.
+    pub fn is_declared(self) -> bool {
+        matches!(self, Self::Stud | Self::StudTube | Self::PinHole | Self::AxleHole | Self::Pin | Self::Axle)
     }
 
     /// The kind this one mates with.
@@ -55,6 +102,15 @@ impl ConnectorKind {
             Self::Pin => Self::PinHole,
             Self::AxleHole => Self::Axle,
             Self::Axle => Self::AxleHole,
+            Self::Bar => Self::BarHole,
+            Self::BarHole => Self::Bar,
+            // A clip takes a bar as a hole does; the bar's own mate is the
+            // hole, which is the one that names the pair.
+            Self::Clip => Self::Bar,
+            Self::Ball => Self::Socket,
+            Self::Socket => Self::Ball,
+            Self::HingeFinger => Self::HingeFork,
+            Self::HingeFork => Self::HingeFinger,
         }
     }
 
@@ -75,12 +131,17 @@ impl ConnectorKind {
         match self {
             Self::Stud | Self::StudTube | Self::Pin | Self::Axle => Vec3::NEG_Y,
             Self::PinHole | Self::AxleHole => Vec3::Y,
+            // Placed from their shapes, never through here.
+            _ => Vec3::Y,
         }
     }
 
     /// Whether [`Connector::axis`] is a direction or merely a line.
+    ///
+    /// Everything read off a round shape is a line: a bar, a hole, a clip and
+    /// a hinge turn about one, and a ball has no direction at all.
     pub fn axis_is_directional(self) -> bool {
-        !matches!(self, Self::PinHole | Self::AxleHole)
+        matches!(self, Self::Stud | Self::StudTube | Self::Pin | Self::Axle)
     }
 }
 
@@ -192,7 +253,9 @@ pub fn merge_holes(connectors: Vec<Connector>, tolerance: f32) -> Vec<Connector>
     let mut rest = Vec::new();
 
     for c in connectors {
-        if c.kind.axis_is_directional() {
+        // Only the declared holes: two clips side by side on one line are two
+        // clips, and the shapes a bar hole is read from are joined already.
+        if c.kind.axis_is_directional() || !c.kind.is_declared() {
             rest.push(c);
             continue;
         }
@@ -384,17 +447,19 @@ mod tests {
 
     #[test]
     fn mates_are_symmetric() {
-        for k in [
-            ConnectorKind::Stud,
-            ConnectorKind::StudTube,
-            ConnectorKind::Pin,
-            ConnectorKind::PinHole,
-            ConnectorKind::Axle,
-            ConnectorKind::AxleHole,
-        ] {
-            assert_eq!(k.mate().mate(), k);
-            assert_ne!(k.is_male(), k.mate().is_male());
+        for k in ConnectorKind::ALL {
+            if k != ConnectorKind::Clip {
+                assert_eq!(k.mate().mate(), k, "{k:?}");
+            }
+            assert_ne!(k.is_male(), k.mate().is_male(), "{k:?}");
         }
+    }
+
+    #[test]
+    fn every_kind_is_listed_once() {
+        let mut seen: Vec<u8> = ConnectorKind::ALL.iter().map(|k| *k as u8).collect();
+        seen.dedup();
+        assert_eq!(seen, (0..ConnectorKind::ALL.len() as u8).collect::<Vec<_>>());
     }
 
     #[test]

@@ -603,6 +603,11 @@ pub struct LitorApp {
     /// what it changed rather than the whole model. Shared with the worker
     /// that does it on a large model (`background.rs`).
     inspect_cache: std::sync::Arc<std::sync::Mutex<litor_build::inspect::Inspector>>,
+    /// Collisions in the pose being shown, and what they were worked out
+    /// from. See `p1build.rs`.
+    posed_collisions: Option<(p1build::PoseKey, litor_build::posed::PosedCollisions)>,
+    /// The parts' faces for that check, kept between poses.
+    posed_shapes: litor_build::inspect::Shapes,
     /// BUILD's right dock: its tabs, and what it worked out.
     inspector: inspector::Inspector,
     /// The saved pose being shown because the pointer is over it.
@@ -881,6 +886,8 @@ impl LitorApp {
             replace: p1build::ReplaceDialog::default(),
             inspection: None,
             inspect_cache: Default::default(),
+            posed_collisions: None,
+            posed_shapes: Default::default(),
             inspector: inspector::Inspector::default(),
             pose_preview: None,
             ik_drag: None,
@@ -3125,6 +3132,7 @@ impl LitorApp {
                 self.rebuild_rig();
                 self.status = tf("Cut a {kind} joint — {rig}.", &[("kind", &t(port.label())), ("rig", &self.rig_summary())]);
             }
+            PoseAction::ShowCollisions => self.analyze_go(crate::ui::analyze::Kind::Collision),
             PoseAction::SeatLoose => {
                 let moved = self.workspace.seat_loose(&self.catalog, &self.rig_edits.connections);
                 self.rebuild_rig();
@@ -3171,7 +3179,7 @@ impl LitorApp {
         Some(match action {
             PoseAction::Select(_) | PoseAction::MarkPart | PoseAction::ClearMark => return None,
             // Seating moves parts: that is a model edit and undoes as one.
-            PoseAction::SeatLoose => return None,
+            PoseAction::SeatLoose | PoseAction::ShowCollisions => return None,
             PoseAction::Rebuild => ("auto rig", 0),
             PoseAction::HoldSelected | PoseAction::ReleaseHold => ("hold part", 0),
             PoseAction::Turn(j, _) => ("turn joint", key(j)),

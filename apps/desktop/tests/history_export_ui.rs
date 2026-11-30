@@ -219,6 +219,7 @@ fn export_with(shots: usize, placeholders: usize, kind: Kind, list: Option<ListS
             scopes: state.scopes.clone(),
             list: state.list.clone(),
             has_model: true,
+            analysis_state: "Takeoff",
             progress: &progress,
         };
         if let Some(action) = export::export_center(ui.ctx(), &mut state.form, &view) {
@@ -391,4 +392,45 @@ fn shots_go_to_photos_queue_and_need_a_shot() {
     assert!(has(&harness, "No saved shots yet. Frame a picture in PHOTO and capture it first."));
     assert!(harness.get_by_label("Send to render queue").accesskit_node().is_disabled());
     assert!(!has(&harness, "Save to"), "PHOTO's Output says where");
+}
+
+#[test]
+fn the_analysis_results_pick_a_format_and_results_and_say_they_stay_here() {
+    let mut harness = export(0, 0);
+    harness.get_by_label("Analysis results").click();
+    harness.run();
+    assert_eq!(harness.state().form.kind, Kind::Analysis);
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.json", "JSON first");
+    harness.run();
+    for label in [
+        "Analysis",
+        "Format",
+        "JSON",
+        "CSV",
+        "Markdown",
+        "Include",
+        "Collisions",
+        "Unsupported and contact-held parts",
+        "Balance",
+        "Connector coverage",
+        "State",
+        "Takeoff",
+        "Nothing is sent to LEFA",
+        "The file is written on this Mac and goes nowhere else. What LEFA would take from an analysis, and in what shape, is not decided yet.",
+    ] {
+        assert!(has(&harness, label), "{label} is missing");
+    }
+    assert!(!has(&harness, "Submodels"), "no LDraw options for results");
+
+    harness.get_by_label("Markdown").click();
+    harness.run();
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.md", "the extension follows the format");
+
+    // With nothing ticked there is nothing to write.
+    for label in ["Collisions", "Unsupported and contact-held parts", "Balance", "Connector coverage"] {
+        harness.get_by_label(label).click();
+        harness.run();
+    }
+    assert!(!harness.state().form.sections.any());
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").accesskit_node().is_disabled());
 }

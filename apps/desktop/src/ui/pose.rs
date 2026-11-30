@@ -71,6 +71,8 @@ pub enum PoseAction {
     ForgetAll,
     /// Move the parts that sit just short of a connection into it.
     SeatLoose,
+    /// Select the parts that run into each other in the pose, and frame them.
+    ShowCollisions,
     /// This pair does not move: weld it, from the WHY list.
     WeldPair(litor_build::rig::PartPair),
     /// This pair does move: cut it, from the WHY list.

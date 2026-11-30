@@ -317,3 +317,5 @@
 "; {n} pin could not hold" = "; 고정 {n}개가 밀려났어요"
 "; {n} pins could not hold" = "; 고정 {n}개가 밀려났어요"
 "Nothing there to reach for." = "뻗을 곳이 없어요."
+"In this pose {n} pairs of parts run into each other · {built} as built" = "이 포즈에서 부품 {n}쌍이 서로 파고들어요 · 만든 그대로는 {built}쌍"
+"Select the parts that run into each other and frame them" = "서로 파고드는 부품을 선택하고 화면에 맞춰요"

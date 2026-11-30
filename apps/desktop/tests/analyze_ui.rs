@@ -9,8 +9,8 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::settings::{Analyze, Length};
 use litor_desktop::ui::analyze::{
-    self, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, Measure, NavRow, Offer,
-    PoseLine, Ready, ResultAction, Tone, Value,
+    self, Basis, BasisKind, Body, Choice, Context, ContextPick, FindingRow, Header, Kind, ListRow, Measure, NavRow,
+    Offer, PartList, PoseLine, Ready, ResultAction, Tone, Value,
 };
 
 fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
@@ -113,6 +113,29 @@ fn marginal() -> Body {
         ],
         note: Some("The centre of mass is within 3.1 mm of the support edge; a small push tips it.".into()),
         shown: false,
+        list: None,
+    })
+}
+
+/// Two parts in each other in a pose, and one more pair as built.
+fn overlaps() -> Body {
+    Body::Ready(Ready {
+        verdict: Value::Text("2 overlaps in this pose".into()),
+        tone: Tone::Bad,
+        measured: vec![Measure::text("Overlapping pairs", "2"), Measure::text("As built", "1")],
+        based_on: vec![Basis::new(
+            BasisKind::Assumption,
+            "In Takeoff: pairs the pose moves against each other are checked again, the rest as built",
+        )],
+        list: Some(PartList {
+            title: "Overlapping pairs".into(),
+            rows: vec![
+                ListRow { title: "Brick 2 x 4 · Plate 1 x 2".into(), detail: "By 3.2 mm · new in this pose".into() },
+                ListRow { title: "Tile 1 x 1 · Hinge Brick 1 x 4 Top".into(), detail: "By 0.8 mm".into() },
+            ],
+            more: 3,
+        }),
+        ..Ready::default()
     })
 }
 
@@ -171,6 +194,26 @@ fn a_ready_result_is_a_verdict_what_was_measured_and_what_it_rests_on() {
     harness.get_by_label("Show in viewport").click();
     harness.run();
     assert_eq!(harness.state().1, Some(ResultAction::ShowInViewport));
+}
+
+#[test]
+fn a_result_lists_its_pairs_and_each_goes_to_its_own() {
+    let mut harness = dock(overlaps());
+    for label in [
+        "2 overlaps in this pose",
+        "In Takeoff: pairs the pose moves against each other are checked again, the rest as built",
+        "Brick 2 x 4 · Plate 1 x 2",
+        "By 3.2 mm · new in this pose",
+        "and 3 more",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label} is missing");
+    }
+    assert_eq!(harness.query_all_by_label("Overlapping pairs").count(), 2, "the count, and the list's heading");
+    let go: Vec<_> = harness.query_all_by_label("Go to").collect();
+    assert_eq!(go.len(), 2, "one Go to a row");
+    go[1].click();
+    harness.run();
+    assert_eq!(harness.state().1, Some(ResultAction::GoTo(1)), "the second row's own");
 }
 
 #[test]

@@ -214,14 +214,16 @@ pub fn analyze(model: &Model, occ: &Occupancy, parts: &impl PartMetrics) -> Anal
 /// unexamined parts.
 /// A pair of parts something other than the connector index says are joined.
 ///
-/// **Why this exists.** Balls, sockets, clips and bars are not connectors: the
-/// library does not draw them as primitives, and deriving their position from
-/// part geometry was measured and refused — every candidate rule landed 4 to
-/// 27 LDU from where the joint actually is, with a spread inside one part type
-/// larger than the 2 LDU a connector has to hit. See `examples/port_geometry`
-/// and `litor_snap::mating`'s own note.
+/// **Why this exists.** Balls, sockets, clips and bars were not connectors for
+/// a long time: the library does not name them as primitives, and deriving
+/// their position from a part's box was measured and refused — every
+/// candidate rule landed 4 to 27 LDU from where the joint actually is (see
+/// `examples/port_geometry`). They are read now from the parts' round shapes
+/// ([`litor_ldraw::shapes`]), which are where the joint is, but only where a
+/// part draws them with the library's primitives: a socket modelled by hand,
+/// a clip drawn flat, a turntable, have none.
 ///
-/// What *is* reliable is the rig, because it asks a different question. A
+/// What covers those is the rig, because it asks a different question. A
 /// connector is a fact about a **part** — a position in part space, cached
 /// once per part number — while the rig measures a **pair of placed parts** in
 /// the world, which is why it can find a clip on a bar without knowing where

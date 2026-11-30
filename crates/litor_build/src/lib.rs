@@ -9,6 +9,7 @@ pub mod bom;
 pub mod carry;
 pub mod clip;
 pub mod connect;
+pub mod coverage;
 pub mod decisions;
 pub mod demo;
 pub mod rig;
@@ -28,6 +29,7 @@ pub mod posed;
 pub mod project;
 pub mod mirror;
 pub mod replace;
+pub mod report;
 pub mod revision;
 pub mod select;
 pub mod settle;
@@ -649,10 +651,11 @@ impl Workspace {
 
     /// The same, plus what the rig knows.
     ///
-    /// Balls, clips, bars and sockets are not connectors and cannot honestly
-    /// be made into them — see [`analyze::Joined`]. The rig finds them anyway,
-    /// by measuring pairs rather than parts, so a caller that already has a
-    /// rig hands the pairs in and the connection graph is the better for it.
+    /// Balls, clips, bars and sockets are connectors only where a part draws
+    /// them with the library's round primitives — see [`analyze::Joined`].
+    /// The rig finds the rest by measuring pairs rather than parts, so a
+    /// caller that already has a rig hands the pairs in and the connection
+    /// graph is the better for it.
     pub fn analyze_posed_with(
         &self,
         catalog: &Catalog,

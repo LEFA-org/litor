@@ -38,7 +38,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use glam::IVec3;
 use litor_model::{Model, PartId, PartInstance, PartInstanceId, Placement, StepId};
 use litor_parts::Catalog;
-use litor_ldraw::ConnectorKind;
 use litor_snap::Index;
 
 use crate::connect::{self, Candidate, Mate, Relation, RelationState, Rod, Verdict};
@@ -367,11 +366,11 @@ impl Inspector {
     /// pass finds for this part.
     fn candidates_as_male(&self, id: PartInstanceId, out: &mut Vec<Candidate>) {
         for (sid, socket) in self.sockets.of_owner(id) {
-            if socket.kind != ConnectorKind::Stud {
+            if !connect::is_point(socket.kind) {
                 continue;
             }
             for (other_id, other) in self.sockets.near(socket.pos, connect::TOLERANCE_LDU) {
-                if let Some(mate) = connect::stud_mate(socket, other) {
+                if let Some(mate) = connect::point_mate(socket, other) {
                     out.push(Candidate { male: sid, female: other_id, mate });
                 }
             }
@@ -393,10 +392,10 @@ impl Inspector {
             // A stud reaches a connector exactly when the connector reaches
             // it: distance does not care which end it is measured from.
             for (sid, stud) in self.sockets.near(other.pos, connect::TOLERANCE_LDU) {
-                if stud.kind != ConnectorKind::Stud || changed.contains(&stud.owner) {
+                if !connect::is_point(stud.kind) || changed.contains(&stud.owner) {
                     continue;
                 }
-                if let Some(mate) = connect::stud_mate(stud, other) {
+                if let Some(mate) = connect::point_mate(stud, other) {
                     out.push(Candidate { male: sid, female: oid, mate });
                 }
             }

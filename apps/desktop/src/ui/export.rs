@@ -26,15 +26,18 @@ pub enum Kind {
     Shots,
     PartsCsv,
     BrickLinkXml,
+    /// What ANALYZE worked out, with what it rests on.
+    Analysis,
     ViewerPackage,
 }
 
 impl Kind {
     /// The groups of the list, each with its kinds.
-    pub const GROUPS: [(&'static str, &'static [Kind]); 4] = [
+    pub const GROUPS: [(&'static str, &'static [Kind]); 5] = [
         ("Model", &[Kind::Ldr, Kind::Mpd, Kind::LitorCopy]),
         ("Media", &[Kind::Shots]),
         ("Lists", &[Kind::PartsCsv, Kind::BrickLinkXml]),
+        ("Analysis", &[Kind::Analysis]),
         ("For the web", &[Kind::ViewerPackage]),
     ];
 
@@ -46,6 +49,7 @@ impl Kind {
             Self::Shots => t("Shots · PNG / WebP"),
             Self::PartsCsv => t("Parts list CSV"),
             Self::BrickLinkXml => "BrickLink XML",
+            Self::Analysis => t("Analysis results"),
             Self::ViewerPackage => t("Viewer package · later"),
         }
     }
@@ -69,6 +73,7 @@ impl Kind {
             Self::Shots => t("Shots · PNG / WebP"),
             Self::PartsCsv => t("Parts list CSV"),
             Self::BrickLinkXml => "BrickLink XML",
+            Self::Analysis => t("Analysis results"),
             Self::ViewerPackage => t("Viewer package"),
         }
     }
@@ -94,6 +99,9 @@ impl Kind {
             Self::BrickLinkXml => t(
                 "A Wanted List to upload on BrickLink: each part and colour with how many, under BrickLink's numbers where Litor can tell them.",
             ),
+            Self::Analysis => t(
+                "The results ANALYZE worked out, with the model revision, whether they are of the model as built or of a pose, the tolerances they assume and the data that was missing.",
+            ),
             Self::ViewerPackage => t("Not built yet."),
         }
     }
@@ -106,6 +114,7 @@ impl Kind {
             Self::LitorCopy => Some("litor"),
             Self::PartsCsv => Some("csv"),
             Self::BrickLinkXml => Some("xml"),
+            Self::Analysis => Some("json"),
             _ => None,
         }
     }
@@ -135,8 +144,22 @@ pub struct ExportForm {
     pub leave_out_placeholders: bool,
     /// For a parts list: which parts, as Get parts on LEFA asks.
     pub scope: Scope,
+    /// For the analysis results: the file format, and which results.
+    pub analysis_format: litor_build::report::Format,
+    pub sections: litor_build::report::Sections,
     /// Where it goes, as typed or picked.
     pub path: String,
+}
+
+impl ExportForm {
+    /// The extension the file gets: the kind's, or for the analysis results
+    /// the chosen format's.
+    pub fn extension(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::Analysis => Some(self.analysis_format.extension()),
+            kind => kind.extension(),
+        }
+    }
 }
 
 impl Default for ExportForm {
@@ -147,6 +170,8 @@ impl Default for ExportForm {
             steps: true,
             leave_out_placeholders: false,
             scope: Scope::All,
+            analysis_format: litor_build::report::Format::Json,
+            sections: litor_build::report::Sections::ALL,
             path: String::new(),
         }
     }
@@ -198,6 +223,9 @@ pub struct ExportView<'a> {
     pub list: Option<ListSummary>,
     /// Whether there is anything to export.
     pub has_model: bool,
+    /// For the analysis results: the state they are of, "As built" or the
+    /// pose's name.
+    pub analysis_state: &'a str,
     pub progress: &'a Progress,
 }
 
@@ -229,6 +257,7 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
     // answers for the kind the body was drawn with, and the next frame
     // catches up.
     let kind = form.kind;
+    let drawn = form.clone();
     let shown = dialogs::modal(
         ctx,
         Frame {
@@ -260,13 +289,13 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
             asked
         },
         |ui| {
-            let enabled = can_export(kind, view);
+            let enabled = can_export(kind, &drawn, view);
             let label = if kind == Kind::Shots { t("Send to render queue") } else { t("Export") };
             let button = ultima_egui::Button::new(label)
                 .primary()
                 .leading_icon(lucide::DOWNLOAD)
                 .size(ultima_egui::Size::Sm);
-            if ui.add_enabled(enabled, button).disabled_tip(blocked_reason(kind, view)).clicked() {
+            if ui.add_enabled(enabled, button).disabled_tip(blocked_reason(kind, &drawn, view)).clicked() {
                 action = Some(ExportAction::Export);
             }
             if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
@@ -285,18 +314,21 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
 }
 
 /// Whether Export can run for this kind now.
-pub fn can_export(kind: Kind, view: &ExportView<'_>) -> bool {
+pub fn can_export(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> bool {
     match kind {
         Kind::Ldr | Kind::Mpd | Kind::LitorCopy => view.has_model,
+        Kind::Analysis => view.has_model && form.sections.any(),
         Kind::Shots => view.shots > 0,
         Kind::PartsCsv | Kind::BrickLinkXml => view.list.as_ref().is_some_and(|l| l.parts > 0),
         Kind::ViewerPackage => false,
     }
 }
 
-fn blocked_reason(kind: Kind, view: &ExportView<'_>) -> &'static str {
+fn blocked_reason(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> &'static str {
     match kind {
         Kind::Shots if view.shots == 0 => t("Save a shot in PHOTO first"),
+        Kind::Analysis if view.has_model && !form.sections.any() => t("Tick at least one result"),
+        Kind::Analysis => t("There are no parts to export"),
         Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml => {
             t("There are no parts to export")
         }
@@ -335,7 +367,7 @@ fn kind_list(ui: &mut Ui, form: &mut ExportForm) {
 
 /// Keep the path's folder and name, and give it the new kind's extension.
 fn swap_extension(form: &mut ExportForm) {
-    let Some(ext) = form.kind.extension() else { return };
+    let Some(ext) = form.extension() else { return };
     if form.path.is_empty() {
         return;
     }
@@ -354,7 +386,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     ui.add_space(theme::space::XS);
 
     match form.kind {
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml => {}
+        Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml | Kind::Analysis => {}
         Kind::Shots => {
             shots(ui, view);
             return;
@@ -406,11 +438,15 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
             });
         });
         field_row(ui, t("Coordinates"), |ui| {
-            static_field(ui, t("LDraw (-Y up, LDU) · as the format expects"));
+            static_field(ui, t("LDraw (-Y up, LDU) · as the format expects"))
+                .on_hover_text(t("LDraw has one coordinate system; Litor converts to it on the way out."));
         });
         if view.placeholders > 0 {
             placeholder_note(ui, form, view.placeholders);
         }
+    }
+    if form.kind == Kind::Analysis {
+        analysis_options(ui, form, view);
     }
     if form.kind.is_list() {
         field_row(ui, t("Parts"), |ui| {
@@ -571,14 +607,58 @@ fn path_field(ui: &mut Ui, width: f32, path: &str) {
     ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
 }
 
+/// The analysis results: which format, which results, and the state they
+/// are of — and that the file stays on this Mac.
+fn analysis_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
+    use litor_build::report::Format;
+    field_row(ui, t("Format"), |ui| {
+        ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
+            ui.push_id("litor.export.format", |ui| {
+                let before = form.analysis_format;
+                theme::segmented(ui, &mut form.analysis_format, &Format::ALL, |f| match f {
+                    Format::Json => "JSON",
+                    Format::Csv => "CSV",
+                    Format::Markdown => "Markdown",
+                });
+                if form.analysis_format != before {
+                    swap_extension(form);
+                }
+            });
+        });
+    });
+    field_row(ui, t("Include"), |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::SM;
+            let s = &mut form.sections;
+            kit::checkbox(ui, &mut s.collisions, t("Collisions"));
+            kit::checkbox(ui, &mut s.support, t("Unsupported and contact-held parts"));
+            kit::checkbox(ui, &mut s.balance, t("Balance"));
+            kit::checkbox(ui, &mut s.coverage, t("Connector coverage"));
+        });
+    });
+    field_row(ui, t("State"), |ui| {
+        static_field(ui, view.analysis_state)
+            .on_hover_text(t("The pose shown when you export, or the model as built when none is"));
+    });
+    note_block(
+        ui,
+        lucide::INFO,
+        theme::INK_MUTED,
+        t("Nothing is sent to LEFA"),
+        t(
+            "The file is written on this Mac and goes nowhere else. What LEFA would take from an analysis, and in what shape, is not decided yet.",
+        ),
+    );
+}
+
 /// A field that shows its one value: there is nothing else to choose.
-fn static_field(ui: &mut Ui, text: &str) {
+fn static_field(ui: &mut Ui, text: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
     let galley = theme::fitted(ui, text, rect.width() - 2.0 * theme::space::XL, theme::INK);
     ui.painter().galley(egui::pos2(rect.left() + theme::space::XL, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
-    response.on_hover_text(t("LDraw has one coordinate system; Litor converts to it on the way out."));
+    response
 }
 
 /// The parts no library here has: written by number, or left out.
@@ -681,6 +761,13 @@ mod tests {
         form.kind = Kind::BrickLinkXml;
         swap_extension(&mut form);
         assert_eq!(form.path, "/Models/Export/Voltron.xml");
+        // The analysis results take their format's.
+        form.kind = Kind::Analysis;
+        swap_extension(&mut form);
+        assert_eq!(form.path, "/Models/Export/Voltron.json");
+        form.analysis_format = litor_build::report::Format::Markdown;
+        swap_extension(&mut form);
+        assert_eq!(form.path, "/Models/Export/Voltron.md");
     }
 
     #[test]

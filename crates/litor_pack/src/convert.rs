@@ -414,6 +414,14 @@ pub fn convert(
                 litor_ldraw::ConnectorKind::Axle | litor_ldraw::ConnectorKind::AxleHole => {
                     ConnectionKind::Axle
                 }
+                litor_ldraw::ConnectorKind::Bar
+                | litor_ldraw::ConnectorKind::BarHole
+                | litor_ldraw::ConnectorKind::Clip => ConnectionKind::Clip,
+                litor_ldraw::ConnectorKind::Ball | litor_ldraw::ConnectorKind::Socket => {
+                    ConnectionKind::Ball
+                }
+                litor_ldraw::ConnectorKind::HingeFinger
+                | litor_ldraw::ConnectorKind::HingeFork => ConnectionKind::Hinge,
             })
             .unwrap_or(ConnectionKind::Other);
         let (a, b) = (

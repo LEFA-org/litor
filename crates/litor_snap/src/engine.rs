@@ -161,6 +161,11 @@ pub fn candidates(
 
         for (i, socket) in local.iter().enumerate() {
             let (pos, axis) = turned[i];
+            // Only the declared kinds seat a part: a bar or a clip read off
+            // its shape says what is joined, not how a part goes on.
+            if !socket.kind.is_declared() {
+                continue;
+            }
             for (target_id, target) in &nearby {
                 let Some(rule) = mating(socket.kind, target.kind) else { continue };
                 if !axes_meet(socket, axis, target, params.axis_tolerance) {
@@ -214,7 +219,8 @@ fn seated(
         .iter()
         .zip(turned)
         .filter(|(socket, (pos, axis))| {
-            index
+            socket.kind.is_declared()
+                && index
                 .near(*pos + *translation, params.seat_tolerance)
                 .iter()
                 .any(|(_, other)| {

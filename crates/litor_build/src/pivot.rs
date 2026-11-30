@@ -128,15 +128,19 @@ impl PivotKind {
         }
     }
 
-    fn of_connector(kind: ConnectorKind) -> Self {
-        match kind {
+    /// The declared kinds only. Bars, clips, balls and hinges read off a
+    /// part's round shapes are offered by the joints the part is fitted into
+    /// instead, which also say which way the part turns about them.
+    fn of_connector(kind: ConnectorKind) -> Option<Self> {
+        Some(match kind {
             ConnectorKind::Stud => Self::Stud,
             ConnectorKind::StudTube => Self::Tube,
             ConnectorKind::Pin => Self::Pin,
             ConnectorKind::PinHole => Self::PinHole,
             ConnectorKind::Axle => Self::Axle,
             ConnectorKind::AxleHole => Self::AxleHole,
-        }
+            _ => return None,
+        })
     }
 
     /// The kind an articulated joint turns as. `clicks` is whether the part
@@ -212,7 +216,9 @@ pub fn connectors_of(model: &Model, catalog: &Catalog, id: PartInstanceId) -> Ve
     };
     let local: Vec<litor_snap::LocalSocket> = <Catalog as crate::connect::PartConnectors>::connectors(catalog, inst.part);
     for socket in crate::connect::world_sockets(inst, &local) {
-        push(PivotKind::of_connector(socket.kind), socket.pos, socket.axis);
+        if let Some(kind) = PivotKind::of_connector(socket.kind) {
+            push(kind, socket.pos, socket.axis);
+        }
     }
     let clicks = catalog.description(inst.part).to_ascii_lowercase().contains("locking");
     for joint in crate::rig::articulations_of(model, catalog, id) {

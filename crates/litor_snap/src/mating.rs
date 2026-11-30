@@ -3,20 +3,24 @@
 //! Checklist §4 asks for nine connector types. Six of them — studs, anti-studs,
 //! pins, pin holes, axles and axle holes — are *declared* by the LDraw
 //! primitives a part is built from, and the extractor reads them straight off
-//! the description line. The other three are not:
+//! the description line. The rest are not, and were left out for a while
+//! rather than guessed:
 //!
-//! | asked for | declared in the library? | measured |
+//! | asked for | declared in the library? | read from |
 //! |---|---|---|
-//! | Bar | no | the only "Bar …" primitives are the female handle attachments; a bar is a plain cylinder |
-//! | Clip | partly | 11 clip primitives exist, but only 44 of 247 clip parts (17%) reference one |
-//! | Hinge | barely | 5 hinge primitives; 31 of 327 hinge parts (9%) |
-//! | Turntable | no | none |
+//! | Bar | no | a radius-4 cylinder, faces out |
+//! | Clip | partly: 44 of 247 clip parts | the same radius, faces in, part of a turn |
+//! | Bar hole | no | the same radius, faces in, all the way round |
+//! | Ball, socket | 5 and 6 parts | a sphere a ball joint's size, out or in |
+//! | Hinge | 84 click hinge parts | the `Click Lock Hinge` primitives' pivot circles |
+//! | Turntable | no | not read |
 //!
-//! Geometry does not rescue them either: the 84 parts named "Bar …" contain
-//! 1,025 cylinders of radius 4 between them, and so do the hinge parts. Radius
-//! is not a discriminator, so a rule keyed on it would be a guess wearing a
-//! measurement's clothes. Those four kinds are therefore *absent* here rather
-//! than approximated; see `docs/litor_architecture_v0.2.md` 부록 B.4.
+//! Radius alone is not a discriminator — the bar parts and the hinge parts
+//! carry a thousand radius-4 cylinders between them — and that is why the
+//! first attempt stopped. Which way the faces point and how far round they go
+//! is what tells a bar from a clip from a fillet; see `litor_ldraw::shapes`.
+//! The read kinds join here so the connection graph sees them; BUILD's
+//! snapping still seats only the declared six (see `engine`).
 
 use litor_ldraw::ConnectorKind;
 
@@ -99,6 +103,14 @@ pub fn mating(a: ConnectorKind, b: ConnectorKind) -> Option<Mating> {
         // first table on the reasoning that a round hole cannot hold a
         // cross-section — true, and beside the point: it is not meant to.
         (Axle, PinHole) | (PinHole, Axle) => rule(Freedom::SlideRotate, Grip::Friction),
+        // A bar in a round hole and a clip on a bar both turn about it and
+        // slide along it, held by friction.
+        (Bar, BarHole) | (BarHole, Bar) | (Bar, Clip) | (Clip, Bar) => {
+            rule(Freedom::SlideRotate, Grip::Friction)
+        }
+        // A ball turns every way; `Rotate` is the nearest this has.
+        (Ball, Socket) | (Socket, Ball) => rule(Freedom::Rotate, Grip::Friction),
+        (HingeFinger, HingeFork) | (HingeFork, HingeFinger) => rule(Freedom::Rotate, Grip::Friction),
         _ => None,
     }
 }
@@ -115,9 +127,8 @@ mod tests {
 
     #[test]
     fn the_table_is_symmetric() {
-        let kinds = [Stud, StudTube, Pin, PinHole, Axle, AxleHole];
-        for a in kinds {
-            for b in kinds {
+        for a in ConnectorKind::ALL {
+            for b in ConnectorKind::ALL {
                 assert_eq!(mating(a, b), mating(b, a), "{a:?}/{b:?} disagree by order");
             }
         }
@@ -127,9 +138,23 @@ mod tests {
     fn like_never_mates_with_like() {
         // Two studs do not join, and neither do two tubes. The male/female
         // split is the whole grammar.
-        for kind in [Stud, StudTube, Pin, PinHole, Axle, AxleHole] {
+        for kind in ConnectorKind::ALL {
             assert!(!compatible(kind, kind), "{kind:?} mates with itself");
         }
+    }
+
+    #[test]
+    fn every_kind_mates_with_its_own_mate() {
+        for kind in ConnectorKind::ALL {
+            assert!(compatible(kind, kind.mate()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_clip_and_a_hole_take_a_bar_and_nothing_else() {
+        assert!(compatible(Bar, Clip) && compatible(Bar, BarHole));
+        assert!(!compatible(Pin, Clip) && !compatible(Stud, BarHole) && !compatible(Axle, Clip));
+        assert!(mating(Bar, Clip).unwrap().freedom.rotates());
     }
 
     #[test]

@@ -556,6 +556,52 @@ const LINE_LDU: f32 = 1.0;
 const PIN_HALF: f32 = 11.0;
 const LATTICE_LDU: f32 = 20.0;
 
+/// Every confirmed join between one part's connectors — `sockets`, where it
+/// is or where it would go — and the other parts in `index`, by the rules
+/// [`mates`] judges with. Taken one candidate at a time, so a stud nearer
+/// another tube is not turned away as [`Verdict::Occupied`]: this answers
+/// "what would this part be joined to", not "which of two studs is in".
+pub fn joins(index: &Index, sockets: &[Socket]) -> Vec<Mate> {
+    let confirmed = |m: Option<Mate>| m.filter(|m| m.verdict == Verdict::Confirmed);
+    let mut out = Vec::new();
+    for socket in sockets {
+        if is_point(socket.kind) {
+            for (_, other) in index.near(socket.pos, TOLERANCE_LDU) {
+                out.extend(confirmed(point_mate(socket, other)));
+            }
+        } else if !socket.kind.is_male() {
+            // The female half of a point: a tube, a socket, a fork.
+            for (_, other) in index.near(socket.pos, TOLERANCE_LDU) {
+                if is_point(other.kind) {
+                    out.extend(confirmed(point_mate(other, socket)));
+                }
+            }
+            // Of a line: a hole or a clip, with another part's pin, axle or
+            // bar through it, whose ends may be well away along it.
+            let mut owners: Vec<PartInstanceId> = index
+                .near(socket.pos, litor_snap::engine::BAR_REACH)
+                .into_iter()
+                .filter(|(_, s)| matches!(s.kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar))
+                .map(|(_, s)| s.owner)
+                .filter(|o| *o != socket.owner)
+                .collect();
+            owners.sort_unstable();
+            owners.dedup();
+            for owner in owners {
+                for rod in rods(index.of_owner(owner)) {
+                    out.extend(confirmed(rod.mate(socket)));
+                }
+            }
+        }
+    }
+    for rod in rods(sockets.iter().enumerate().map(|(i, s)| (i as u32, s))) {
+        for (_, other) in rod.near(index) {
+            out.extend(confirmed(rod.mate(other)));
+        }
+    }
+    out
+}
+
 /// Part pairs held together by a confirmed connection that does not turn.
 ///
 /// Studs in tubes, and axles in axle holes: an axle slides, but it holds its

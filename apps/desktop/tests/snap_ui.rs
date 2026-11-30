@@ -38,10 +38,9 @@ fn a_tile_with_a_clip_clicked_onto_a_handle_grips_it_and_comes_off_in_one_undo()
     let Some(model) = handle_plate(harness.state()) else { return litor_parts::skip::no_library() };
     harness.state_mut().headless_use_model(model);
     harness.state_mut().headless_command(Command::Mode(Tab::Build));
-    // A clip's box takes in the bar it grips, and the boxes are all the
-    // collision policy sees; Prevent would refuse it, as it does a pin in a
-    // beam's hole.
-    harness.state_mut().headless_collision(litor_desktop::settings::Collision::Allow);
+    // Collisions prevented, as they are by default: a clip's box takes in the
+    // bar it grips, and what it is joined to is not in its way.
+    assert_eq!(harness.state().headless_collision(), litor_desktop::settings::Collision::Prevent);
     assert!(harness.state_mut().headless_arm_part("15712"), "Tile 1 x 1 with Clip");
     // Until the camera has framed the model in the viewport it has.
     harness.run_steps(20);

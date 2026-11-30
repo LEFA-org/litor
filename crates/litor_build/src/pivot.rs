@@ -259,58 +259,19 @@ pub fn connectors_of(model: &Model, catalog: &Catalog, index: &litor_snap::Index
 /// about its hinge line. Confirmed by the connection graph's own rules
 /// ([`crate::connect`]), which is what makes it held.
 fn held_by(index: &litor_snap::Index, id: PartInstanceId) -> Vec<(PivotKind, Vec3, Vec3)> {
-    use crate::connect::{self, Mate, Verdict};
-    let kind_of = |k: ConnectorKind| match k {
-        ConnectorKind::Ball | ConnectorKind::Socket => PivotKind::Ball,
-        ConnectorKind::HingeFinger | ConnectorKind::HingeFork => PivotKind::ClickHinge,
-        _ => PivotKind::Clip,
-    };
-    let mut out = Vec::new();
-    let mut keep = |kind: ConnectorKind, mate: Option<Mate>| {
-        if let Some(m) = mate.filter(|m| m.verdict == Verdict::Confirmed) {
-            out.push((kind_of(kind), m.pos, m.axis));
-        }
-    };
-    for (_, socket) in index.of_owner(id) {
-        match socket.kind {
-            ConnectorKind::Ball | ConnectorKind::HingeFinger => {
-                for (_, other) in index.near(socket.pos, connect::TOLERANCE_LDU) {
-                    keep(socket.kind, connect::point_mate(socket, other));
-                }
-            }
-            ConnectorKind::Socket | ConnectorKind::HingeFork => {
-                for (_, other) in index.near(socket.pos, connect::TOLERANCE_LDU) {
-                    if matches!(other.kind, ConnectorKind::Ball | ConnectorKind::HingeFinger) {
-                        keep(socket.kind, connect::point_mate(other, socket));
-                    }
-                }
-            }
-            ConnectorKind::Clip | ConnectorKind::BarHole => {
-                // Another part's bar through it; the bar's ends may be well
-                // away along it.
-                let mut owners: Vec<PartInstanceId> = index
-                    .near(socket.pos, litor_snap::engine::BAR_REACH)
-                    .into_iter()
-                    .filter(|(_, s)| s.kind == ConnectorKind::Bar && s.owner != id)
-                    .map(|(_, s)| s.owner)
-                    .collect();
-                owners.sort_unstable();
-                owners.dedup();
-                for owner in owners {
-                    for rod in connect::rods(index.of_owner(owner)).into_iter().filter(|r| r.kind == ConnectorKind::Bar) {
-                        keep(socket.kind, rod.mate(socket));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    for rod in connect::rods(index.of_owner(id)).into_iter().filter(|r| r.kind == ConnectorKind::Bar) {
-        for (_, other) in rod.near(index) {
-            keep(ConnectorKind::Bar, rod.mate(other));
-        }
-    }
-    out
+    let own: Vec<litor_snap::Socket> = index.of_owner(id).map(|(_, s)| *s).collect();
+    crate::connect::joins(index, &own)
+        .into_iter()
+        .filter(|m| !m.male.1.is_declared())
+        .map(|m| {
+            let kind = match m.male.1 {
+                ConnectorKind::Ball => PivotKind::Ball,
+                ConnectorKind::HingeFinger => PivotKind::ClickHinge,
+                _ => PivotKind::Clip,
+            };
+            (kind, m.pos, m.axis)
+        })
+        .collect()
 }
 
 /// The connector nearest a ray, if one is within `tolerance` LDU of it.

@@ -334,7 +334,8 @@ impl Workspace {
         self.allow_overlap = allow;
     }
 
-    /// What a placement would run into, without attempting it.
+    /// What a placement would run into, without attempting it. A part it
+    /// would be joined to is not in the way: see [`Workspace::joined_at`].
     pub fn blockers(
         &self,
         catalog: &Catalog,
@@ -344,7 +345,39 @@ impl Workspace {
     ) -> Vec<PartInstanceId> {
         let probe =
             PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, pos, orient, StepId::FIRST);
-        self.occ.blockers(&probe, catalog.size(part).extent())
+        self.blockers_of(catalog, &probe)
+    }
+
+    /// What `inst` would run into where it is, leaving out what it would be
+    /// joined to.
+    fn blockers_of(&self, catalog: &Catalog, inst: &PartInstance) -> Vec<PartInstanceId> {
+        let mut blockers = self.occ.blockers(inst, catalog.size(inst.part).extent());
+        if !blockers.is_empty() {
+            let joined = self.joined_at(catalog, inst);
+            blockers.retain(|b| !joined.contains(b));
+        }
+        blockers
+    }
+
+    /// The parts `inst` would be joined to by a connector, where it is: a
+    /// clip on a bar, a pin in a beam's hole, a brick on studs.
+    ///
+    /// **Joined is not in the way.** A clip's box takes in the bar it grips
+    /// and a pin's the beam it is in, and boxes are all occupancy sees; a
+    /// placement the snap seated used to be refused for the joint it made.
+    /// The pair is exempt as [`Workspace::collisions`] exempts a confirmed
+    /// relation, and anything else the part runs into still counts.
+    pub fn joined_at(&self, catalog: &Catalog, inst: &PartInstance) -> Vec<PartInstanceId> {
+        let local = connect::PartConnectors::connectors(catalog, inst.part);
+        let sockets = connect::world_sockets(inst, &local);
+        let mut out: Vec<PartInstanceId> = connect::joins(&self.sockets, &sockets)
+            .into_iter()
+            .flat_map(|m| [m.male.0, m.female.0])
+            .filter(|id| *id != inst.id)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Where a part would go if it were snapped onto what is already there.
@@ -402,10 +435,14 @@ impl Workspace {
                     span(lo.x, hi.x, olo.x, ohi.x) * span(lo.y, hi.y, olo.y, ohi.y) * span(lo.z, hi.z, olo.z, ohi.z)
                 })
                 .sum();
+            // Valid when all it runs into is what it is joined to; the
+            // volume above still counts that, which is what tells a hinge
+            // folded into its fork from one laid out flat.
+            let valid = blockers.is_empty() || self.blockers_of(catalog, &probe).is_empty();
             let placement = SnapPlacement {
                 pos,
                 orient: snap.orientation,
-                valid: blockers.is_empty(),
+                valid,
                 joints: snap.joints,
                 freedom: snap.freedom,
             };
@@ -756,9 +793,8 @@ impl Workspace {
         {
             inst.submodel = into;
         }
-        let extent = catalog.size(part).extent();
-
-        let blockers = self.occ.blockers(&inst, extent);
+        // What it is joined to by a connector is not in its way.
+        let blockers = self.blockers_of(catalog, &inst);
         if !blockers.is_empty() && !self.allow_overlap {
             return Err(BuildError::Collision(blockers));
         }
@@ -2270,12 +2306,12 @@ mod snap_tests {
         assert_ne!(snap.orient, Orientation::IDENTITY, "the pin had to be turned to fit");
     }
 
-    /// Place what `resolve_snap` proposed, overlapping or not — a clip's box
-    /// takes in the bar it grips — and say what joins it to `to`.
+    /// Place what `resolve_snap` proposed, collisions prevented as they are
+    /// by default — a clip's box takes in the bar it grips, and that is not
+    /// in its way — and say what joins it to `to`.
     fn seat(w: &mut Workspace, catalog: &Catalog, part: PartId, snap: &SnapPlacement, to: PartInstanceId) -> (PartInstanceId, connect::Relation) {
-        w.set_allow_overlap(true);
-        let id = w.add_part(catalog, part, 1, snap.pos, snap.orient, first()).expect("placed");
-        w.set_allow_overlap(false);
+        assert!(snap.valid, "it runs into nothing but what it is joined to");
+        let id = w.add_part(catalog, part, 1, snap.pos, snap.orient, first()).expect("placed under Prevent");
         let pair = if id < to { (id, to) } else { (to, id) };
         let relation = w.relations().into_iter().find(|r| r.parts == pair).expect("the two are related");
         (id, relation)
@@ -2311,6 +2347,50 @@ mod snap_tests {
         // And it comes off again in one undo.
         assert!(w.undo(&catalog));
         assert!(w.model().get(id).is_none());
+    }
+
+    #[test]
+    fn a_clip_that_also_runs_into_a_third_part_is_still_refused() {
+        let Some(catalog) = library_catalog() else { return };
+        let handle = catalog.find("60478").expect("Plate 1 x 2 with Handle on End");
+        let tile = catalog.find("15712").expect("Tile 1 x 1 with Clip");
+        let brick = catalog.find("3005").expect("Brick 1 x 1");
+        let mut w = Workspace::new();
+        w.add_part(&catalog, handle, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        let ray = down_ray(22.0, 0.0);
+        let held = Allowed::Only(Orientation::IDENTITY);
+        let snap = w.resolve_snap(&catalog, &ray, tile, held).expect("the clip finds the handle");
+        assert_eq!(snap.freedom, litor_snap::Freedom::SlideRotate);
+        assert!(snap.valid, "alone, the handle it grips is not in its way");
+        let at = snap.pos;
+
+        // A brick where the tile would hang, joined to nothing of it.
+        w.set_allow_overlap(true);
+        let wall = w.add_part(&catalog, brick, 1, Pos::new(at.x + 10, at.y - 16, at.z), Orientation::IDENTITY, first()).unwrap();
+        w.set_allow_overlap(false);
+        let again = w.resolve_snap(&catalog, &ray, tile, held).expect("still the handle");
+        assert_eq!(again.pos, at);
+        assert!(!again.valid, "the brick is in the way");
+        match w.add_part(&catalog, tile, 1, again.pos, again.orient, first()) {
+            Err(BuildError::Collision(blockers)) => assert_eq!(blockers, vec![wall], "the brick, not the handle"),
+            other => panic!("refused for the brick, got {other:?}"),
+        }
+        assert_eq!(w.blockers(&catalog, tile, again.pos, again.orient), vec![wall], "and only it is warned of");
+    }
+
+    #[test]
+    fn a_pin_goes_into_a_beam_s_hole_with_collisions_prevented() {
+        let Some(catalog) = library_catalog() else { return };
+        let beam = catalog.find("3894").expect("Technic Brick 1 x 6 with Holes");
+        let pin = catalog.find("3673").expect("Technic Pin");
+        let mut w = Workspace::new();
+        let held = w.add_part(&catalog, beam, 71, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        let ray = pick::Ray { origin: glam::Vec3::new(0.0, 14.0, 400.0), dir: -glam::Vec3::Z };
+        let snap = w.resolve_snap(&catalog, &ray, pin, Allowed::Any).expect("a pin finds a hole");
+        let probe = PartInstance::on_grid(PartInstanceId(u64::MAX), pin, 0, snap.pos, snap.orient, first());
+        assert_eq!(w.occ.blockers(&probe, catalog.size(pin).extent()), vec![held], "its box is in the beam's");
+        let (_, joined) = seat(&mut w, &catalog, pin, &snap, held);
+        assert_eq!(joined.state, connect::RelationState::Confirmed, "{}", joined.explain());
     }
 
     #[test]

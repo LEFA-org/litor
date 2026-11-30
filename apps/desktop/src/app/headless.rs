@@ -420,9 +420,9 @@ impl LitorApp {
         true
     }
 
-    /// Set Settings ▸ Build's collision policy.
-    pub fn headless_collision(&mut self, policy: crate::settings::Collision) {
-        self.settings.build.collision = policy;
+    /// Settings ▸ Build's collision policy.
+    pub fn headless_collision(&self) -> crate::settings::Collision {
+        self.settings.build.collision
     }
 
     /// Where a world point is drawn in the viewport the last frame laid

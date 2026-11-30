@@ -20,7 +20,8 @@
 //! poses.json         saved poses, keyed by joint        (when it has poses)
 //! shots.json         camera shots and the guided tour   (when it has shots)
 //! revision.json      what changed since the previous version
-//! analysis.json      weight, centre of mass, balance — a simulation estimate
+//! analysis.json      weight, centre of mass, balance, how visible each part is
+//!                    — simulation estimates
 //! poster.webp        the still the feed shows before anyone opens 3D
 //! ```
 //!
@@ -40,6 +41,7 @@ pub mod convert;
 pub mod diff;
 pub mod format;
 pub mod glb;
+pub mod visibility;
 
 pub use convert::{Failure, Options, convert};
 pub use format::*;

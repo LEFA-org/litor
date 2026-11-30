@@ -38,6 +38,7 @@ mod undo;
 mod p1build;
 mod p1pose;
 mod p1photo;
+mod p1render;
 mod p1history;
 mod history_drawer;
 mod export_center;
@@ -631,6 +632,10 @@ pub struct LitorApp {
     /// What PHOTO keeps beside the shots: when each image was made, the
     /// thumbnails, the renders that finished.
     photo: p1photo::PhotoState,
+    /// The device photographs are rendered on, apart from the window's, and
+    /// the one being rendered now. See `app/p1render.rs`.
+    export_gpu: litor_render::export::ExportDevice,
+    photo_render: Option<p1render::Running>,
     /// The rig, poses and shots as JSON at the last save, to tell whether
     /// the next one changed them.
     last_side_digest: Option<(String, String, String)>,
@@ -891,6 +896,8 @@ impl LitorApp {
             uploaded_tab: None,
             batch: None,
             photo: p1photo::PhotoState::default(),
+            export_gpu: litor_render::export::ExportDevice::new(rs.adapter.clone()),
+            photo_render: None,
             last_side_digest: None,
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
@@ -1054,6 +1061,12 @@ impl LitorApp {
     }
 
     fn take_photo(&mut self) {
+        // One render at a time, and one that fits: refused before asking
+        // where it goes.
+        if let Err(refused) = self.can_take_photo() {
+            self.export_status = refused;
+            return;
+        }
         // Where photographs go is a preference, and its default is a folder a
         // person would look in. They used to land in the project's own
         // scratch directory, which is a developer's folder.
@@ -1096,19 +1109,9 @@ impl LitorApp {
         // reviewed, so "render up to step 8" is the same gesture as looking
         // at step 8.
         let subject = self.photo_instances(&self.stage);
-        self.export_status = match photo::export(
-            &self.device,
-            &self.queue,
-            &self.catalog,
-            &subject,
-            &self.scene,
-            &self.camera,
-            &path,
-            self.env_image.as_ref(),
-        ) {
-            Ok((w, h)) => tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &path.display())]),
-            Err(e) => tf("Export failed — {e}", &[("e", &e)]),
-        };
+        // On a worker, with Cancel: see `app/p1render.rs`.
+        let (scene, camera) = (self.scene, self.camera);
+        self.start_photo_render(subject, &scene, &camera, &path, None);
     }
 
     fn report(&mut self, result: Result<(), BuildError>, ok: &str) {
@@ -1462,8 +1465,10 @@ impl LitorApp {
                 if let Some(shot) = self.shots.get(index) {
                     let mut copy = shot.clone();
                     copy.name = tf("{name} copy", &[("name", &shot.name)]);
-                    // A copy has no image of its own yet.
+                    // A copy has no image of its own yet, and the project
+                    // still has the one hero shot.
                     copy.taken = None;
+                    copy.hero = false;
                     self.shots.insert(index + 1, copy);
                     self.touched();
                 }
@@ -1475,6 +1480,7 @@ impl LitorApp {
                     let mut copy = shot.clone();
                     copy.name = tf("{name} variant", &[("name", &shot.name)]);
                     copy.taken = None;
+                    copy.hero = false;
                     let mut stage = copy.stage.take().unwrap_or_else(|| self.stage.clone());
                     stage.camera_locked = true;
                     copy.stage = Some(stage);
@@ -1489,6 +1495,17 @@ impl LitorApp {
                     self.touched();
                     self.status = tf("Deleted {name}.", &[("name", &gone.name)]);
                 }
+            }
+            ShotAction::Hero(index) => {
+                let Some(shot) = self.shots.get(index) else { return };
+                let (name, was) = (shot.name.clone(), shot.hero);
+                litor_photo::set_hero(&mut self.shots, (!was).then_some(index));
+                self.touched();
+                self.status = if was {
+                    tf("{name} is no longer the hero shot.", &[("name", &name)])
+                } else {
+                    tf("{name} is the hero shot.", &[("name", &name)])
+                };
             }
             ShotAction::Apply(index) => {
                 let Some(shot) = self.shots.get(index).cloned() else { return };
@@ -1551,6 +1568,7 @@ impl LitorApp {
             },
             stage: (!self.stage.is_plain() || self.stage.camera_locked).then(|| self.stage.clone()),
             taken: None,
+            hero: false,
         }
         .sorted()
     }
@@ -4101,6 +4119,7 @@ impl LitorApp {
         self.photo_sync(ui.ctx());
         let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
         let status = self.export_status.clone();
+        let rendering = self.photo_rendering();
         let action = photo::inspector(
             ui,
             &mut photo::Docks {
@@ -4111,6 +4130,7 @@ impl LitorApp {
                 shots: &self.shots,
                 poses: &poses,
                 status: &status,
+                rendering,
             },
         );
         self.photo_action(action);
@@ -4121,6 +4141,7 @@ impl LitorApp {
         self.photo_sync(ui.ctx());
         let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
         let status = self.export_status.clone();
+        let rendering = self.photo_rendering();
         let action = photo::context(
             ui,
             &mut photo::Docks {
@@ -4131,6 +4152,7 @@ impl LitorApp {
                 shots: &self.shots,
                 poses: &poses,
                 status: &status,
+                rendering,
             },
         );
         self.photo_action(action);
@@ -4170,6 +4192,9 @@ impl LitorApp {
         }
         if action.export {
             self.take_shot_photo();
+        }
+        if action.cancel_render {
+            self.cancel_photo_render();
         }
         if action.update_shot {
             self.update_shot();
@@ -4332,6 +4357,7 @@ impl LitorApp {
             self.batch_step();
             ui.ctx().request_repaint();
         }
+        self.poll_photo_render(ui.ctx());
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
         self.session_window(ui.ctx());

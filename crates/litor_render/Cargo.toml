@@ -10,9 +10,10 @@ litor_parts.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 wgpu.workspace = true
+# Waits on the export device's request and its error scopes (`export.rs`).
+pollster = "0.4"
 
 [dev-dependencies]
-pollster = "0.4"
 png = "0.18"
 litor_build.workspace = true
 litor_io.workspace = true

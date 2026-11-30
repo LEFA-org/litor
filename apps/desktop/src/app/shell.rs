@@ -1170,9 +1170,10 @@ impl LitorApp {
             }
             Tab::Pose => self.pose_status(),
             Tab::Analyze => self.analyze_summary(),
-            Tab::Photo => match self.batch_progress() {
-                Some(p) => tf("Rendering {n} of {total}", &[("n", &(p.done + 1)), ("total", &p.total)]),
-                None => plural(self.shots.len(), "{n} shot", "{n} shots"),
+            Tab::Photo => match (self.batch_progress(), self.photo_rendering()) {
+                (Some(p), _) => tf("Rendering {n} of {total}", &[("n", &(p.done + 1)), ("total", &p.total)]),
+                (None, Some(r)) => tf("Rendering {w} × {h}…", &[("w", &r.size.0), ("h", &r.size.1)]),
+                (None, None) => plural(self.shots.len(), "{n} shot", "{n} shots"),
             },
             Tab::Instructions => self.manual_summary(),
         }

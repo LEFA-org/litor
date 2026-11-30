@@ -70,3 +70,9 @@ pub fn place_traffic_lights(window: &impl HasWindowHandle, inset_x: f64, centre_
     let last = zoom.frame();
     Some(last.origin.x + last.size.width)
 }
+
+/// How much memory this Mac has, in bytes. On Apple silicon the GPU draws
+/// from the same memory, so it is what a render's budget comes out of.
+pub fn physical_memory() -> u64 {
+    objc2_foundation::NSProcessInfo::processInfo().physicalMemory()
+}

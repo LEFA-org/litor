@@ -114,7 +114,10 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   contact, stability, each with its result in words. Weights are estimates
   where nothing was measured: a reference, not a promise.
 - **Photo** — shots (camera, light, backdrop, pose), **Take photo**, and the
-  render queue for many shots at once.
+  render queue for many shots at once. A shot's menu › **Make hero shot**
+  marks the one picture that stands for the project (a star in the list);
+  Add to LEFA ticks it to start with and, sent to the project cover, puts it
+  first, so it becomes the cover.
 - **Manual** — **Create from steps** lays the build out as pages; edit
   pictures, part lists, arrows and text; review changes when the model moves
   on.
@@ -141,7 +144,10 @@ Exporting writes files on this computer and uploads nothing.
     remark saying what to check, and the dialog says how many there are.
     Nothing is fetched from the internet.
 - **Photos**: PNG or WebP, sizes from 720p to 4K and print, transparent
-  background, from PHOTO's Output tab.
+  background, from PHOTO's Output tab. **Take photo** renders in the
+  background on a GPU device of its own, with its progress and **Cancel** in
+  the footer; a size the graphics card or memory cannot take is refused
+  before it starts, with the largest size that will work.
 - **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /
   a section, print (300 dpi) or screen (150 dpi), a credit line. Problems that
   block export are listed first.
@@ -183,3 +189,6 @@ connect.
 - *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
   the file; older recovery copies in the support folder's `recovery`.
 - *LEFA refused the saved token*: Share › Reconnect to LEFA….
+- *"The graphics card was reset while rendering"*: the render's own device
+  was lost (a driver reset); Litor has started a new one and the window was
+  not affected. Take the photo again.

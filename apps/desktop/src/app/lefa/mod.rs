@@ -764,6 +764,7 @@ impl LitorApp {
         self.lefa.follow_server(self.settings.lefa.resolved_server());
         self.lefa.poll();
         self.lefa_refresh_saved_hash();
+        self.lefa_note_model();
         self.lefa_watch_linked();
         self.lefa_poll_open_remote();
         self.lefa_share_poll();

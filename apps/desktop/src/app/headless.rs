@@ -115,6 +115,19 @@ impl LitorApp {
         self.workspace.model().iter().map(|p| p.id).collect()
     }
 
+    /// Type `text` into the Parts tab's search, the whole library its source.
+    pub fn headless_search_parts(&mut self, text: &str) {
+        self.build_draft.left_tab = LeftTab::Parts;
+        self.build_draft.source = crate::ui::parts::Source::Library;
+        self.category_filter = None;
+        self.search = text.to_owned();
+    }
+
+    /// The colour in hand, and the part being placed.
+    pub fn headless_in_hand(&self) -> (String, u16) {
+        (self.catalog.designation(self.active_part).to_owned(), self.active_color)
+    }
+
     /// Put BUILD's left and right docks on these tabs.
     pub fn headless_build_docks(&mut self, left: LeftTab, right: DockTab) {
         self.build_draft.left_tab = left;

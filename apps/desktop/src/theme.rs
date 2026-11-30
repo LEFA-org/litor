@@ -181,6 +181,11 @@ pub mod paper {
     pub const NOTE: Color32 = Color32::from_rgb(0xfd, 0xf3, 0xc7);
     /// Its edge.
     pub const NOTE_EDGE: Color32 = Color32::from_rgb(0xe9, 0xd8, 0x8f);
+    /// A sub-build's frame: the pale blue printed instructions put round
+    /// an assembly built once and placed several times.
+    pub const SUB_BUILD: Color32 = Color32::from_rgb(0xe4, 0xee, 0xf8);
+    /// Its edge.
+    pub const SUB_BUILD_EDGE: Color32 = Color32::from_rgb(0xb4, 0xc8, 0xe2);
     /// A light line on the page: a snap guide, the trim and the safe area in
     /// Preview, a block being drawn out.
     pub const GUIDE: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xaa);

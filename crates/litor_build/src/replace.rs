@@ -12,9 +12,11 @@
 //! 3. **Category.** A brick for a brick.
 //! 4. **Search.** What the builder typed decides the pool the rest rank.
 
+use std::collections::{HashMap, HashSet};
+
 use glam::Vec3;
 use litor_ldraw::ConnectorKind;
-use litor_model::PartId;
+use litor_model::{PartId, PartInstance, PartInstanceId, StepId};
 
 /// What ranking needs to know about one part.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +125,147 @@ pub fn shape_of(catalog: &litor_parts::Catalog, part: PartId) -> Shape {
         bounds: (Vec3::from(lo), Vec3::from(hi)),
         category: catalog.category(part).0,
     }
+}
+
+/// The parts worth ranking as like `part` ("more like this"): ones named
+/// like it, ones of its size, and the plain ones of its category, `limit` in
+/// all. The ranking is [`rank`]'s; this only decides what it looks at,
+/// since it loads every part it is handed.
+pub fn similar_pool(catalog: &litor_parts::Catalog, part: PartId, limit: usize) -> Vec<PartId> {
+    let name = catalog.description(part);
+    // What the part is, without what it has: "Plate 1 x 2", not "Plate 1 x 2
+    // with Clip Horizontal on End (Thick C-Clip)".
+    let main = name.split(['(', '-']).next().unwrap_or(name);
+    let main = main.split(" with").next().unwrap_or(main).trim();
+    let found = catalog.find_parts(main, None, limit);
+    let sized = match &found.understood.size {
+        Some(size) => catalog.find_parts(&litor_parts::search::size_text(size).replace('×', "x"), None, limit / 4).parts(),
+        None => Vec::new(),
+    };
+    let (kin, _) = catalog.search("", Some(catalog.category(part)), limit / 4);
+
+    let mut pool: Vec<PartId> = Vec::with_capacity(limit);
+    let named = found.parts();
+    let (first, rest) = named.split_at(named.len().min(limit / 2));
+    for id in first.iter().chain(&sized).chain(&kin).chain(rest) {
+        if *id != part && !pool.contains(id) && pool.len() < limit {
+            pool.push(*id);
+        }
+    }
+    pool
+}
+
+/// Parts like `part`, best first: [`similar_pool`] ranked by [`rank`].
+pub fn similar(catalog: &litor_parts::Catalog, part: PartId, limit: usize) -> Vec<Candidate> {
+    let pool: Vec<(PartId, Shape)> = similar_pool(catalog, part, limit).into_iter().map(|p| (p, shape_of(catalog, p))).collect();
+    rank(part, &shape_of(catalog, part), &pool)
+}
+
+/// What a replace does to the steps (LITOR-09-07).
+///
+/// A replace keeps every part in its step — the swap is the same instance
+/// with another part number — so no step gains or loses a part. What it can
+/// change is what holds what *at the time of the step*: a part built in step
+/// 5 held by a brick from step 3 may, as another part, only reach one that
+/// arrives in step 7, and a part that held something up may stop.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StepImpact {
+    /// The steps the swapped parts are in, in build order, and how many in
+    /// each.
+    pub steps: Vec<(StepId, usize)>,
+    /// Swapped parts held by something built by their step before, and by
+    /// nothing after.
+    pub unheld: Vec<Unheld>,
+    /// Parts held only by swapped parts at their own step that would be held
+    /// by nothing then.
+    pub stranded: Vec<(PartInstanceId, StepId)>,
+}
+
+/// A swapped part with nothing to hold onto when its step comes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unheld {
+    pub part: PartInstanceId,
+    pub step: StepId,
+    /// The first later step whose parts it would join, if any: where it
+    /// would belong.
+    pub first_held: Option<StepId>,
+}
+
+impl StepImpact {
+    /// Nothing about the build order changes beyond which part is there.
+    pub fn is_quiet(&self) -> bool {
+        self.unheld.is_empty() && self.stranded.is_empty()
+    }
+}
+
+/// Work out [`StepImpact`] for planned swaps: the same instances, other
+/// parts. Looks at the model within [`crate::recommend::REACH`] of them.
+pub fn step_impact(workspace: &crate::Workspace, catalog: &litor_parts::Catalog, swaps: &[PartInstance]) -> StepImpact {
+    use crate::recommend::{REACH, holds, index_of, owners_near, sockets_of};
+
+    let model = workspace.model();
+    let sockets = workspace.sockets();
+    let step_of = |id: PartInstanceId| model.get(id).and_then(|i| model.part_step_index(i)).unwrap_or(usize::MAX);
+
+    let swapped: HashMap<PartInstanceId, &PartInstance> = swaps.iter().filter(|n| model.get(n.id).is_some()).map(|n| (n.id, n)).collect();
+    let new_sockets: Vec<litor_snap::Socket> = swapped.values().flat_map(|n| sockets_of(catalog, n)).collect();
+
+    // The swapped parts, what is around them before and after, and what is
+    // around that: a neighbour's every hold has to be in view to tell
+    // whether the swap took its last one.
+    let mut points: Vec<Vec3> = swapped.keys().flat_map(|id| sockets.of_owner(*id).map(|(_, s)| s.pos).collect::<Vec<_>>()).collect();
+    points.extend(new_sockets.iter().map(|s| s.pos));
+    let mut near = owners_near(sockets, points, REACH);
+    near.extend(swapped.keys().copied());
+    let ring: Vec<Vec3> = near.iter().flat_map(|id| sockets.of_owner(*id).map(|(_, s)| s.pos).collect::<Vec<_>>()).collect();
+    let mut all = owners_near(sockets, ring, REACH);
+    all.extend(near.iter().copied());
+
+    let before = holds(&index_of(sockets, &all));
+    let others: HashSet<PartInstanceId> = all.iter().filter(|id| !swapped.contains_key(id)).copied().collect();
+    let mut after_index = index_of(sockets, &others);
+    for s in &new_sockets {
+        after_index.insert(*s);
+    }
+    let after = holds(&after_index);
+    let none = HashSet::new();
+    let held_by = |map: &HashMap<PartInstanceId, HashSet<PartInstanceId>>, id: PartInstanceId, by: usize| {
+        map.get(&id).unwrap_or(&none).iter().filter(|p| step_of(**p) <= by).count()
+    };
+
+    let mut impact = StepImpact::default();
+    let mut steps: HashMap<StepId, usize> = HashMap::new();
+    for new in swapped.values() {
+        *steps.entry(new.step).or_default() += 1;
+        let k = step_of(new.id);
+        if held_by(&before, new.id, k) > 0 && held_by(&after, new.id, k) == 0 {
+            let first_held = after
+                .get(&new.id)
+                .unwrap_or(&none)
+                .iter()
+                .filter_map(|p| model.get(*p))
+                .min_by_key(|p| model.part_step_index(p).unwrap_or(usize::MAX))
+                .map(|p| p.step);
+            impact.unheld.push(Unheld { part: new.id, step: new.step, first_held });
+        }
+    }
+    for id in near.iter().filter(|id| !swapped.contains_key(id)) {
+        let k = step_of(*id);
+        let leaned_on_swap = before.get(id).is_some_and(|by| by.iter().any(|p| swapped.contains_key(p)));
+        if leaned_on_swap
+            && held_by(&before, *id, k) > 0
+            && held_by(&after, *id, k) == 0
+            && let Some(inst) = model.get(*id)
+        {
+            impact.stranded.push((*id, inst.step));
+        }
+    }
+    let mut steps: Vec<(StepId, usize)> = steps.into_iter().collect();
+    steps.sort_by_key(|(step, _)| model.step_index(*step).unwrap_or(usize::MAX));
+    impact.steps = steps;
+    impact.unheld.sort_by_key(|u| u.part);
+    impact.stranded.sort();
+    impact
 }
 
 #[cfg(test)]

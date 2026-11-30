@@ -723,6 +723,7 @@ struct ExportState {
     settings: print::ExportSettings,
     blocking: Vec<String>,
     stale: Option<String>,
+    layout: Vec<(String, String)>,
     asked: Option<print::ExportAction>,
 }
 
@@ -731,15 +732,20 @@ fn export(blocking: Vec<String>, path: &str) -> Harness<'static, ExportState> {
 }
 
 fn export_with(blocking: Vec<String>, stale: Option<&str>, path: &str) -> Harness<'static, ExportState> {
+    export_found(blocking, stale, Vec::new(), path)
+}
+
+fn export_found(blocking: Vec<String>, stale: Option<&str>, layout: Vec<(String, String)>, path: &str) -> Harness<'static, ExportState> {
     let settings = print::ExportSettings { from: 1, to: 64, path: path.into(), credit: "Voltron".into(), ..Default::default() };
-    let state = ExportState { settings, blocking, stale: stale.map(str::to_owned), asked: None };
-    harness(egui::vec2(1000.0, 800.0), state, |ui, s: &mut ExportState| {
+    let state = ExportState { settings, blocking, stale: stale.map(str::to_owned), layout, asked: None };
+    harness(egui::vec2(1000.0, 900.0), state, |ui, s: &mut ExportState| {
         let shown = print::ExportView {
             under: "Voltron · Full build · 64 pages",
             pages: 64,
             sections: &[],
             blocking: &s.blocking,
             stale: s.stale.as_deref(),
+            layout: &s.layout,
             file: "Voltron - Full build.pdf",
             size: "64 pages · about 48 MB",
         };
@@ -791,6 +797,27 @@ fn an_out_of_date_document_is_said_but_does_not_stop_the_export() {
     // In step with the model: no warning.
     let h = export(Vec::new(), "/tmp/x.pdf");
     assert!(!has(&h, "This document is out of date with the model"));
+}
+
+#[test]
+fn layout_findings_are_listed_with_go_to_page_and_do_not_stop_the_export() {
+    let found: Vec<(String, String)> = (1..=6)
+        .map(|n| (format!("Blocks overlap on page {}", n + 10), "Step 12 and Text".to_owned()))
+        .chain([("Text below 7 pt on page 3".to_owned(), "5 pt · Too small to read in print".to_owned())])
+        .collect();
+    let mut h = export_found(Vec::new(), None, found, "/tmp/x.pdf");
+    assert!(has(&h, "7 layout findings on the pages"));
+    assert!(has(&h, "Blocks overlap on page 11") && has(&h, "Step 12 and Text"));
+    assert!(has(&h, "and 3 more · see Checks"), "four are listed, the rest are in Checks");
+    assert!(has(&h, "They do not stop the export."));
+    assert!(!h.get_by_label("Export").accesskit_node().is_disabled(), "a look, not a block");
+    h.get_by_label("Go to page · Blocks overlap on page 12").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(print::ExportAction::GoToPage(1)));
+
+    // Nothing found: nothing said.
+    let h = export(Vec::new(), "/tmp/x.pdf");
+    assert!(h.query_all_by_label_contains("layout finding").next().is_none());
 }
 
 #[test]

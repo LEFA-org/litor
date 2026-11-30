@@ -30,8 +30,11 @@ pub struct Exports {
     pub photos: Option<Photos>,
     pub manual: Option<Manual>,
     pub parts: Option<Parts>,
-    /// The instructions PDF last written here, and its page count.
-    pub manual_pdf: Option<(PathBuf, usize)>,
+    /// The instructions PDF last written here, its page count, and what it
+    /// was made from.
+    pub manual_pdf: Option<(PathBuf, usize, MadeFrom)>,
+    /// The last time the model here was a LEFA revision unchanged.
+    pub model_at: Option<ModelAt>,
     /// This LEFA makes no Wanted list without a project: Get parts needs a
     /// linked model, as it always did.
     pub no_unlinked_wanted: bool,
@@ -47,6 +50,49 @@ pub struct Photos {
     job: Option<Job<MediaUploaded>>,
     pub error: Option<String>,
     pub done: Option<MediaUploaded>,
+}
+
+/// What an instructions PDF was made from, noted when its export started.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MadeFrom {
+    /// The document it was exported from.
+    pub doc: Option<litor_build::instructions::DocumentId>,
+    /// The model's edit count then: any edit since is a model the PDF does
+    /// not show.
+    pub workspace: u64,
+    /// The saved revision its pictures were frozen at, when they did not
+    /// show the model as it was.
+    pub frozen: Option<u64>,
+    /// The LEFA project and revision the model was, unchanged, if it was one.
+    pub lefa: Option<(String, u32)>,
+}
+
+/// The model here was this LEFA revision, unchanged, at this edit count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelAt {
+    pub project: String,
+    pub revision: u32,
+    pub workspace: u64,
+    pub path: Option<PathBuf>,
+}
+
+/// Why a PDF about to go up is not of the model the project is at, if it
+/// is not: made from a model that has changed here since, or from another
+/// revision than the project's newest on LEFA, or from changes LEFA has not
+/// had. `latest` is the project's newest revision, when it is known.
+pub fn manual_mismatch(made: &MadeFrom, workspace_now: u64, project: &str, latest: Option<u32>) -> Option<String> {
+    if let Some(rev) = made.frozen {
+        return Some(tf("This PDF shows the model as it was at rev {n}, before the changes since.", &[("n", &rev)]));
+    }
+    if workspace_now != made.workspace {
+        return Some(t("The model has changed on this Mac since this PDF was made.").to_owned());
+    }
+    let latest = latest?;
+    match &made.lefa {
+        Some((p, n)) if p == project => (*n != latest)
+            .then(|| tf("This PDF was made from v{n}. The project on LEFA is at v{m} now.", &[("n", n), ("m", &latest)])),
+        _ => Some(tf("This PDF was made from changes LEFA does not have. The project on LEFA is at v{m}.", &[("m", &latest)])),
+    }
 }
 
 /// Add to LEFA, the manual.
@@ -81,9 +127,10 @@ impl LitorApp {
             return;
         }
         let project = self.feedback_project().or_else(|| self.lefa.projects().and_then(|p| p.first()).map(|p| p.id.clone())).unwrap_or_default();
-        // The shot being worked on is ticked to start with; else the first.
+        // The hero shot is ticked to start with; else the shot being worked
+        // on; else the first.
         let n = self.shots.len();
-        let first = self.photo_draft.current.filter(|i| *i < n).unwrap_or(0);
+        let first = litor_photo::hero_of(&self.shots).or(self.photo_draft.current.filter(|i| *i < n)).unwrap_or(0);
         let selected = (0..n).map(|i| i == first).collect();
         self.lefa_feedback.exports.photos = Some(Photos { selected, project, target: Some(MediaTarget::Gallery), ..Photos::default() });
     }
@@ -93,7 +140,7 @@ impl LitorApp {
         if !self.lefa_require_connection() {
             return;
         }
-        if self.lefa_feedback.exports.manual_pdf.as_ref().is_none_or(|(p, _)| !p.exists()) {
+        if self.lefa_feedback.exports.manual_pdf.as_ref().is_none_or(|(p, _, _)| !p.exists()) {
             self.status = t("Export the manual as a PDF first (Export… in INSTRUCTIONS), then add it to LEFA.").into();
             return;
         }
@@ -110,8 +157,37 @@ impl LitorApp {
     }
 
     /// INSTRUCTIONS wrote a PDF: it is the one Add to LEFA offers.
-    pub(crate) fn lefa_note_manual(&mut self, path: &std::path::Path, pages: usize) {
-        self.lefa_feedback.exports.manual_pdf = Some((path.to_path_buf(), pages));
+    pub(crate) fn lefa_note_manual(&mut self, path: &std::path::Path, pages: usize, made: MadeFrom) {
+        self.lefa_feedback.exports.manual_pdf = Some((path.to_path_buf(), pages, made));
+    }
+
+    /// What a PDF exported now from this document is made from: the model
+    /// at this edit, and the LEFA revision it is, if it is one unchanged.
+    pub(crate) fn lefa_made_from(&self, doc: litor_build::instructions::DocumentId, frozen: Option<u64>) -> MadeFrom {
+        let workspace = self.workspace.revision();
+        let lefa = self
+            .lefa_feedback
+            .exports
+            .model_at
+            .as_ref()
+            .filter(|m| m.workspace == workspace && m.path == self.document)
+            .map(|m| (m.project.clone(), m.revision));
+        MadeFrom { doc: Some(doc), workspace, frozen, lefa }
+    }
+
+    /// Every frame: while the model is the linked project's revision,
+    /// unchanged, note which and at what edit, for a PDF exported later to
+    /// say what it was made from.
+    pub(crate) fn lefa_note_model(&mut self) {
+        if self.lefa_link_state() != litor_lefa::LinkState::Synced {
+            return;
+        }
+        let Some(link) = self.lefa_link.as_ref() else { return };
+        let Some(revision) = link.base_revision else { return };
+        let at = ModelAt { project: link.project_id.clone(), revision, workspace: self.workspace.revision(), path: self.document.clone() };
+        if self.lefa_feedback.exports.model_at.as_ref() != Some(&at) {
+            self.lefa_feedback.exports.model_at = Some(at);
+        }
     }
 
     /// The revision the model is, when it is one: synced, nothing changed.
@@ -269,10 +345,8 @@ impl LitorApp {
             return;
         }
         let mut files = Vec::new();
-        for (i, shot) in self.shots.iter().enumerate() {
-            if !photos.selected.get(i).copied().unwrap_or(false) {
-                continue;
-            }
+        for i in upload_order(&photos.selected, litor_photo::hero_of(&self.shots), target) {
+            let Some(shot) = self.shots.get(i) else { continue };
             let ext = shot.scene.export_format.extension();
             let name = format!("{}.{ext}", file_safe(&shot.name, i));
             let path = dir.join(&name);
@@ -301,7 +375,7 @@ impl LitorApp {
 
     fn manual_window(&mut self, ctx: &egui::Context) {
         let Some(mut manual) = self.lefa_feedback.exports.manual.take() else { return };
-        let Some((path, pages)) = self.lefa_feedback.exports.manual_pdf.clone() else { return };
+        let Some((path, pages, made)) = self.lefa_feedback.exports.manual_pdf.clone() else { return };
         let title = self.export_title(&manual.project);
         if let Some(job) = &mut manual.job {
             let fraction = job.progress().fraction();
@@ -335,6 +409,7 @@ impl LitorApp {
             project: manual.project.clone(),
             footer: tf("PDF · about {size}", &[("size", &crate::ui::instructions_print::bytes(size))]),
             too_big: (size > MANUAL_LIMIT).then(|| t("This PDF is over LEFA's 50 MB limit. Export it at a lower quality, then try again.").to_owned()),
+            mismatch: manual_mismatch(&made, self.workspace.revision(), &manual.project, self.lefa.latest_for(&manual.project)),
             busy: manual.job.is_some(),
             progress: manual.job.as_ref().and_then(|j| j.progress().fraction()),
             error: manual.error.clone(),
@@ -369,6 +444,10 @@ impl LitorApp {
                     job.cancel();
                     self.clear_activity();
                 }
+                false
+            }
+            Some(ManualAction::ExportAgain) => {
+                self.manual_export_again(made.doc);
                 false
             }
             None => true,
@@ -545,6 +624,20 @@ pub fn upload_manual(jobs: &Jobs, client: Client, project: String, path: PathBuf
     })
 }
 
+/// The ticked shots, in the order they go up. LEFA makes the first photo of
+/// a cover upload the cover, so the hero shot, when it is ticked, goes first
+/// there; elsewhere they keep the shot list's order.
+pub fn upload_order(selected: &[bool], hero: Option<usize>, target: MediaTarget) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..selected.len()).filter(|i| selected[*i]).collect();
+    if target == MediaTarget::Cover
+        && let Some(at) = hero.and_then(|h| order.iter().position(|i| *i == h))
+    {
+        let hero = order.remove(at);
+        order.insert(0, hero);
+    }
+    order
+}
+
 /// A shot's name as a file name.
 fn file_safe(name: &str, index: usize) -> String {
     let clean: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
@@ -560,6 +653,19 @@ mod tests {
 
     fn client(mock: &Mock) -> Client {
         Client::new(&mock.base, Some("lefa_good".into()))
+    }
+
+    #[test]
+    fn the_hero_shot_is_the_cover_when_it_goes_up() {
+        let ticked = [true, false, true, true];
+        // Cover: the hero first, the rest in the list's order.
+        assert_eq!(upload_order(&ticked, Some(2), MediaTarget::Cover), [2, 0, 3]);
+        // Not ticked, or no hero: the list's order, and the first is the cover.
+        assert_eq!(upload_order(&ticked, Some(1), MediaTarget::Cover), [0, 2, 3]);
+        assert_eq!(upload_order(&ticked, None, MediaTarget::Cover), [0, 2, 3]);
+        // The gallery and a draft keep the list's order.
+        assert_eq!(upload_order(&ticked, Some(2), MediaTarget::Gallery), [0, 2, 3]);
+        assert_eq!(upload_order(&ticked, Some(3), MediaTarget::PostDraft), [0, 2, 3]);
     }
 
     #[test]
@@ -601,6 +707,64 @@ mod tests {
         let gone = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path).wait();
         assert!(matches!(gone, Err(LefaError::Local { .. })), "{gone:?}");
         assert_eq!(mock.requests().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// LITOR-08-11: a PDF made from another revision than the project's
+    /// newest says so before it goes up — and still goes up when asked.
+    #[test]
+    fn a_manual_from_another_revision_says_so_before_it_goes_up() {
+        let mock = Mock::start(|r| match (r.method.as_str(), r.target.as_str()) {
+            ("GET", t) if t.ends_with("/projects/p1") => Reply::json(
+                200,
+                json!({ "project": { "id": "p1", "title": "Voltron", "latestRevision": { "number": 7, "status": "ready" } } }),
+            ),
+            ("PUT", _) => Reply::json(200, json!({ "instructions": { "id": "i1", "url": "/files/i1.pdf", "bytes": 10 } })),
+            _ => Reply::error(404, "no"),
+        });
+        let latest = client(&mock).project("p1").expect("the project").latest_revision.map(|r| r.number);
+        assert_eq!(latest, Some(7));
+        let from = |lefa: Option<(&str, u32)>| MadeFrom {
+            doc: None,
+            workspace: 3,
+            frozen: None,
+            lefa: lefa.map(|(p, n)| (p.to_owned(), n)),
+        };
+
+        // Made from v6, the project at v7.
+        let six = from(Some(("p1", 6)));
+        assert_eq!(
+            manual_mismatch(&six, 3, "p1", latest).as_deref(),
+            Some("This PDF was made from v6. The project on LEFA is at v7 now.")
+        );
+        // Made from v7: nothing to say.
+        assert_eq!(manual_mismatch(&from(Some(("p1", 7))), 3, "p1", latest), None);
+        // The model edited here since the export, whatever it was made from.
+        assert_eq!(
+            manual_mismatch(&from(Some(("p1", 7))), 4, "p1", latest).as_deref(),
+            Some("The model has changed on this Mac since this PDF was made.")
+        );
+        // Made from changes never synced, or for another project.
+        let unsynced = "This PDF was made from changes LEFA does not have. The project on LEFA is at v7.";
+        assert_eq!(manual_mismatch(&from(None), 3, "p1", latest).as_deref(), Some(unsynced));
+        assert_eq!(manual_mismatch(&from(Some(("p2", 7))), 3, "p1", latest).as_deref(), Some(unsynced));
+        // Pictures frozen at an older revision show the model as it was.
+        let frozen = MadeFrom { frozen: Some(12), ..from(Some(("p1", 7))) };
+        assert_eq!(
+            manual_mismatch(&frozen, 3, "p1", latest).as_deref(),
+            Some("This PDF shows the model as it was at rev 12, before the changes since.")
+        );
+        // A project with no revision yet has nothing to differ from.
+        assert_eq!(manual_mismatch(&from(None), 3, "p1", None), None);
+
+        // Said, not refused: the PDF goes up all the same.
+        let dir = std::env::temp_dir().join(format!("litor-lefa-mismatch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Voltron - Full build.pdf");
+        std::fs::write(&path, b"%PDF-1.7 y").unwrap();
+        let done = upload_manual(&Jobs::new(), client(&mock), "p1".into(), path).wait().expect("uploaded");
+        assert_eq!(done.url, "/files/i1.pdf");
+        assert_eq!(mock.requests().iter().filter(|r| r.method == "PUT").count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

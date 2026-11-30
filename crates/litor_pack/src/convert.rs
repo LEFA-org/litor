@@ -19,7 +19,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::format::*;
-use crate::{diff, glb};
+use crate::{diff, glb, visibility};
 
 /// Millimetres per LDU — the one conversion the package exists to have made.
 pub const MM_PER_LDU: f32 = 0.4;
@@ -592,6 +592,7 @@ pub fn convert(
             .filter(|p| p.weight_g.is_none())
             .map(|p| p.designation.clone())
             .collect(),
+        visibility: visibility_of(&geometry, &glb_instances, &parts_file.instances),
     };
 
     // ── shots.json, from a .litor's saved photographs
@@ -695,6 +696,27 @@ pub fn convert(
     std::fs::write(out.join("manifest.json"), json(&manifest))
         .map_err(|e| Failure::new("write", format!("manifest.json: {e}")))?;
     Ok(manifest)
+}
+
+/// `analysis.json`'s visibility: measured on exactly what `model.glb` draws,
+/// keyed by the ids `parts.json` gives the same instances.
+fn visibility_of(
+    geometry: &[glb::Part],
+    drawn: &[glb::Instance],
+    listed: &[Instance],
+) -> Option<Visibility> {
+    let measured = visibility::measure(geometry, drawn);
+    let instances: BTreeMap<StableId, f32> = drawn
+        .iter()
+        .zip(&measured.share)
+        .filter_map(|(inst, share)| Some((listed[inst.index as usize].id.clone(), (*share)?)))
+        .collect();
+    (!instances.is_empty()).then(|| Visibility {
+        method: visibility::METHOD.to_owned(),
+        directions: measured.directions,
+        ray_spacing_mm: measured.spacing_mm,
+        instances,
+    })
 }
 
 /// Saved photographs as shots. The camera orbits a target by yaw, pitch and

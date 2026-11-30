@@ -561,16 +561,35 @@ impl LitorApp {
         // The pool is what the builder typed, or the part's own category when
         // they typed nothing. Ranking loads every part in it, so it is kept to
         // what a list can show.
-        let (pool, _) = if self.replace.query.trim().is_empty() {
-            self.catalog.search("", Some(self.catalog.category(from)), REPLACE_POOL)
+        // A typed query is read as the parts browser reads it: "1x2 plate
+        // with clip", "경사 2x2".
+        let pool = if self.replace.query.trim().is_empty() {
+            self.catalog.search("", Some(self.catalog.category(from)), REPLACE_POOL).0
         } else {
-            self.catalog.search(&self.replace.query, None, REPLACE_POOL)
+            self.catalog.find_parts(&self.replace.query, None, REPLACE_POOL).parts()
         };
         let shapes: Vec<(litor_model::PartId, replace::Shape)> =
             pool.into_iter().map(|p| (p, replace::shape_of(&self.catalog, p))).collect();
         let from_shape = replace::shape_of(&self.catalog, from);
         self.replace.ranked = replace::rank(from, &from_shape, &shapes);
         self.replace.ranked_for = Some(key);
+        self.replace.fits = None;
+    }
+
+    /// Which ranked stand-ins fit where the primary selection is, worked
+    /// out once per ranking and model revision.
+    fn refresh_replace_fits(&mut self) {
+        let Some(at) = self.selection.primary().filter(|id| self.workspace.model().get(*id).is_some()) else {
+            self.replace.fits = None;
+            return;
+        };
+        let revision = self.workspace.revision();
+        if self.replace.fits.as_ref().is_some_and(|(a, r, _)| *a == at && *r == revision) {
+            return;
+        }
+        let parts: Vec<litor_model::PartId> = self.replace.ranked.iter().map(|c| c.part).collect();
+        let fits = litor_build::recommend::fits(&self.workspace, &self.catalog, at, &parts);
+        self.replace.fits = Some((at, revision, fits.into_iter().map(|f| f.fits()).collect()));
     }
 
     /// The parts a replace would change.
@@ -618,6 +637,7 @@ impl LitorApp {
         }
         let clashes = self.workspace.replace_clashes(&self.catalog, &swaps);
         Self::clash_notes(&clashes, &mut notes);
+        self.step_notes(&replace::step_impact(&self.workspace, &self.catalog, &swaps), &mut notes);
         Some(Preview {
             clashes,
             title: tf(
@@ -636,11 +656,58 @@ impl LitorApp {
         })
     }
 
+    /// What a replace does to the steps, as preview notes: which steps change,
+    /// and any part the swap leaves with nothing to hold it when its step
+    /// comes.
+    fn step_notes(&self, impact: &replace::StepImpact, notes: &mut Vec<(String, bool)>) {
+        let model = self.workspace.model();
+        let number = |step: litor_model::StepId| model.step_index(step).map_or(0, |i| i + 1);
+        if impact.steps.is_empty() {
+            return;
+        }
+        let steps: Vec<String> = impact.steps.iter().map(|(step, _)| number(*step).to_string()).collect();
+        let shown = if steps.len() > 6 { format!("{}, …", steps[..6].join(", ")) } else { steps.join(", ") };
+        notes.push((
+            if steps.len() == 1 {
+                tf("Changes step {steps}; every part stays in its step", &[("steps", &shown)])
+            } else {
+                tf("Changes steps {steps}; every part stays in its step", &[("steps", &shown)])
+            },
+            false,
+        ));
+        for unheld in impact.unheld.iter().take(3) {
+            let name = model.get(unheld.part).map_or(String::new(), |i| self.catalog.designation(i.part).to_owned());
+            notes.push((
+                match unheld.first_held {
+                    Some(later) => tf(
+                        "In step {step} nothing built yet would hold the new part; it joins step {later}'s parts — it may belong there",
+                        &[("step", &number(unheld.step)), ("later", &number(later))],
+                    ),
+                    None => tf("In step {step} nothing would hold the new part (it replaces {part})", &[("step", &number(unheld.step)), ("part", &name)]),
+                },
+                true,
+            ));
+        }
+        if !impact.stranded.is_empty() {
+            let first = impact.stranded.iter().map(|(_, step)| number(*step)).min().unwrap_or(0);
+            notes.push((
+                tf(
+                    "{n} part(s) held only by what is replaced would be held by nothing (from step {step})",
+                    &[("n", &impact.stranded.len()), ("step", &first)],
+                ),
+                true,
+            ));
+        }
+    }
+
     pub(super) fn replace_window(&mut self, ctx: &egui::Context) {
         if !self.replace.open {
             return;
         }
         self.refresh_replace();
+        if self.replace.only_fits {
+            self.refresh_replace_fits();
+        }
         let Some(from) = self.replace.from else { return };
         let mut open = true;
         let mut chosen: Option<usize> = None;
@@ -660,6 +727,8 @@ impl LitorApp {
                 });
                 kit::checkbox(ui, &mut self.replace.keep_color, t("Keep each part's colour"))
                     .tip(t("Off: every replacement takes the colour picked in the palette"));
+                kit::checkbox(ui, &mut self.replace.only_fits, t("Only parts that fit here"))
+                    .tip(t("Collides with nothing where the selected part is, and keeps every connection it has there"));
                 ui.label(
                     egui::RichText::new(tf("{n} part(s) will change", &[("n", &targets)]))
                         .size(crate::theme::text::LABEL)
@@ -671,8 +740,12 @@ impl LitorApp {
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(4.0);
+                let fits = self.replace.fits.as_ref().filter(|_| self.replace.only_fits).map(|(.., f)| f);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    for (row, c) in self.replace.ranked.iter().enumerate().take(80) {
+                    let rows = self.replace.ranked.iter().enumerate().filter(|(row, _)| fits.is_none_or(|f| f.get(*row) == Some(&true)));
+                    let mut shown = 0;
+                    for (row, c) in rows.take(80) {
+                        shown += 1;
                         let connectors = if c.total == 0 {
                             t("no connectors").to_owned()
                         } else {
@@ -702,8 +775,13 @@ impl LitorApp {
                             chosen = Some(row);
                         }
                     }
-                    if self.replace.ranked.is_empty() {
-                        ui.label(egui::RichText::new(t("Nothing matches")).color(crate::theme::INK_MUTED));
+                    if shown == 0 {
+                        let words = if fits.is_some() && !self.replace.ranked.is_empty() {
+                            t("None of these fits here — clear the filter to see them all")
+                        } else {
+                            t("Nothing matches")
+                        };
+                        ui.label(egui::RichText::new(words).color(crate::theme::INK_MUTED));
                     }
                 });
             });
@@ -736,8 +814,12 @@ pub struct ReplaceDialog {
     pub query: String,
     pub scope: ReplaceScope,
     pub keep_color: bool,
+    /// Only the stand-ins that fit where the primary selection is.
+    pub only_fits: bool,
     ranked: Vec<replace::Candidate>,
     ranked_for: Option<(String, litor_model::PartId)>,
+    /// For which part, at which revision, and per ranked row whether it fits.
+    fits: Option<(PartInstanceId, u64, Vec<bool>)>,
 }
 
 impl Default for ReplaceDialog {
@@ -748,8 +830,10 @@ impl Default for ReplaceDialog {
             query: String::new(),
             scope: ReplaceScope::Selection,
             keep_color: true,
+            only_fits: false,
             ranked: Vec::new(),
             ranked_for: None,
+            fits: None,
         }
     }
 }

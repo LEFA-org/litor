@@ -1101,6 +1101,15 @@ fn part_tiles(ui: &mut Ui, parts: &[PartTile]) {
 /// A step block's parts box: each part's picture and how many.
 pub type Callout = Vec<(Option<egui::TextureId>, usize)>;
 
+/// One step inside a sub-build's frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubStep {
+    /// Its number in the frame, from 1.
+    pub number: usize,
+    pub parts: Callout,
+    pub picture: Picture,
+}
+
 /// A picture on a page: drawn, or still to come.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Picture {
@@ -1122,6 +1131,9 @@ pub enum BlockWhat {
     /// Words in a tinted box.
     Callout { text: String, pt: f32 },
     PartsList { parts: Callout },
+    /// An assembly built once and placed `times` times: its steps in a
+    /// frame, each with one copy's parts and picture.
+    SubBuild { times: usize, steps: Vec<SubStep> },
     Image { picture: Picture },
     Arrow { from: [f32; 2], to: [f32; 2], curve: ArrowCurve, weight_pt: f32, ends: ArrowEnds },
     /// A plain box.
@@ -1138,6 +1150,7 @@ impl BlockWhat {
             Self::Text { text, .. } => tf("Text · {text}", &[("text", text)]),
             Self::Callout { text, .. } => tf("Callout · {text}", &[("text", text)]),
             Self::PartsList { .. } => t("Parts list").into(),
+            Self::SubBuild { times, .. } => tf("Sub-build ×{n}", &[("n", times)]),
             Self::Image { .. } => t("Picture").into(),
             Self::Arrow { .. } => tf("Arrow {n}", &[("n", &(index + 1))]),
             Self::Shape => tf("Box {n}", &[("n", &(index + 1))]),
@@ -1189,82 +1202,9 @@ impl SheetView {
     }
 }
 
-/// The step number's height on paper.
-const NUMBER_MM: f32 = 13.0;
-/// A part's tile in a parts box, and the count under it.
-const PART_MM: f32 = 12.0;
-const COUNT_MM: f32 = 4.0;
-const PAD_MM: f32 = 2.5;
-/// At most this many rows of parts in a step's box.
-const CALLOUT_ROWS: usize = 3;
-/// A point, in millimetres.
-pub const PT_MM: f32 = 25.4 / 72.0;
-/// The words inside a callout sit this far in.
-const NOTE_PAD_MM: f32 = 2.0;
-
-/// Where a step block's pieces go, in millimetres on the page.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct StepLayout {
-    pub number: Option<RectMm>,
-    pub callout: Option<RectMm>,
-    /// Parts per row in the box.
-    pub columns: usize,
-    pub picture: RectMm,
-}
-
-/// Lay out a step block: the number at the top left, the parts box beside
-/// it, above or down the side as `style` says, and the picture in the rest.
-pub fn step_layout(rect: RectMm, style: &BlockStyle, number: usize, parts: usize) -> StepLayout {
-    let number_w = if style.show_number { NUMBER_MM * 0.62 * number.to_string().len() as f32 + 1.0 } else { 0.0 };
-    let number_rect = style.show_number.then(|| RectMm::new(rect.x, rect.y, number_w, NUMBER_MM));
-    let parts = if style.show_parts { parts } else { 0 };
-    let cell = PART_MM + PAD_MM;
-    let callout_box = |max_w: f32| -> (RectMm, usize) {
-        let columns = (((max_w - PAD_MM) / cell).floor() as usize).clamp(1, parts.max(1));
-        let rows = parts.div_ceil(columns).min(CALLOUT_ROWS);
-        let w = columns as f32 * cell + PAD_MM;
-        let h = rows as f32 * (PART_MM + COUNT_MM + PAD_MM) + PAD_MM;
-        (RectMm::new(0.0, 0.0, w, h), columns)
-    };
-    let gap = 3.0;
-    let (callout, columns) = if parts == 0 {
-        (None, 0)
-    } else {
-        match style.parts_at {
-            CalloutAt::TopLeft => {
-                let x = rect.x + if style.show_number { number_w + gap } else { 0.0 };
-                let (b, c) = callout_box(rect.x + rect.w - x);
-                (Some(RectMm { x, y: rect.y, ..b }), c)
-            }
-            CalloutAt::Top => {
-                let y = rect.y + if style.show_number { NUMBER_MM + gap } else { 0.0 };
-                let (b, c) = callout_box(rect.w);
-                (Some(RectMm { x: rect.x + (rect.w - b.w) / 2.0, y, ..b }), c)
-            }
-            CalloutAt::Left => {
-                let y = rect.y + if style.show_number { NUMBER_MM + gap } else { 0.0 };
-                let (b, c) = callout_box((rect.w * 0.3).max(cell + PAD_MM));
-                (Some(RectMm { x: rect.x, y, ..b }), c)
-            }
-        }
-    };
-    let top = [number_rect, callout.filter(|_| style.parts_at != CalloutAt::Left)]
-        .iter()
-        .flatten()
-        .map(|r| r.y + r.h)
-        .fold(rect.y, f32::max);
-    let picture = match (style.parts_at, callout) {
-        (CalloutAt::Left, Some(c)) => {
-            let x = c.x + c.w + gap;
-            RectMm::new(x, rect.y, rect.x + rect.w - x, rect.h)
-        }
-        _ => {
-            let y = if top > rect.y { top + gap } else { rect.y };
-            RectMm::new(rect.x, y, rect.w, rect.y + rect.h - y)
-        }
-    };
-    StepLayout { number: number_rect, callout, columns, picture: RectMm { w: picture.w.max(1.0), h: picture.h.max(1.0), ..picture } }
-}
+// The geometry is `litor_build`'s, so the checks measure what is painted.
+pub use litor_build::instructions::layout::{PT_MM, StepLayout, step_layout};
+use litor_build::instructions::layout::{self as geometry, COUNT_MM, NOTE_PAD_MM, PAD_MM, PART_MM, SUB_NUMBER_MM};
 
 /// Where a sheet of this size sits in an area: as large as fits with a
 /// margin round it, centred.
@@ -1351,17 +1291,22 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
         match &block.what {
             BlockWhat::Step { number, style, parts, picture } => {
                 let layout = step_layout(block.rect, style, *number, parts.len());
-                paint_picture(painter, to_screen(layout.picture), *picture);
-                if let Some(n) = layout.number {
-                    let r = to_screen(n);
-                    if detail {
-                        painter.text(r.left_top(), Align2::LEFT_TOP, number.to_string(), FontId::proportional(r.height() * 1.15), paper::INK);
-                    } else {
-                        painter.rect_filled(r.shrink(r.height() * 0.15), 1.0, paper::INK);
-                    }
+                paint_step(painter, &to_screen, &layout, *number, parts, *picture, scale, detail);
+            }
+            BlockWhat::SubBuild { times, steps } => {
+                let frame = geometry::sub_build_layout(block.rect, steps.len());
+                painter.rect(area, 2.0 * scale.min(2.0), paper::SUB_BUILD, Stroke::new(box_px, paper::SUB_BUILD_EDGE), StrokeKind::Inside);
+                for (step, panel) in steps.iter().zip(&frame.panels) {
+                    let style = BlockStyle::default();
+                    let layout = geometry::step_layout_sized(*panel, &style, step.number, step.parts.len(), SUB_NUMBER_MM);
+                    paint_step(painter, &to_screen, &layout, step.number, &step.parts, step.picture, scale, detail);
                 }
-                if let Some(c) = layout.callout {
-                    paint_callout(painter, to_screen(c), parts, layout.columns, scale, detail);
+                let r = to_screen(frame.times);
+                if detail {
+                    let label = geometry::times_label(*times);
+                    painter.text(r.right_bottom(), Align2::RIGHT_BOTTOM, label, FontId::proportional(r.height() * 1.1), paper::INK);
+                } else {
+                    painter.rect_filled(Rect::from_min_max(pos2(r.right() - r.height() * 1.6, r.top()), r.right_bottom()).shrink(r.height() * 0.15), 1.0, paper::INK);
                 }
             }
             BlockWhat::Text { text, pt } => paint_words(painter, area, text, pt * PT_MM * scale, paper::INK, detail),
@@ -1374,8 +1319,7 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
                 paint_words(painter, area.shrink(NOTE_PAD_MM * scale), text, pt * PT_MM * scale, paper::INK, detail);
             }
             BlockWhat::PartsList { parts } => {
-                let columns = ((block.rect.w - PAD_MM) / (PART_MM + PAD_MM * 2.0)).floor().max(1.0) as usize;
-                let rows = ((block.rect.h - PAD_MM) / (PART_MM + COUNT_MM + PAD_MM * 2.0)).floor().max(1.0) as usize;
+                let (columns, rows) = geometry::parts_grid(block.rect);
                 let shown = &parts[..parts.len().min(columns * rows)];
                 paint_parts_grid(painter, area, shown, columns, scale, PAD_MM * 2.0, detail);
             }
@@ -1441,11 +1385,36 @@ fn paint_picture(painter: &egui::Painter, rect: Rect, picture: Picture) {
     }
 }
 
+/// A step laid out: its picture, its number and its parts box.
+#[allow(clippy::too_many_arguments)]
+fn paint_step(
+    painter: &egui::Painter,
+    to_screen: &dyn Fn(RectMm) -> Rect,
+    layout: &StepLayout,
+    number: usize,
+    parts: &Callout,
+    picture: Picture,
+    scale: f32,
+    detail: bool,
+) {
+    paint_picture(painter, to_screen(layout.picture), picture);
+    if let Some(n) = layout.number {
+        let r = to_screen(n);
+        if detail {
+            painter.text(r.left_top(), Align2::LEFT_TOP, number.to_string(), FontId::proportional(geometry::number_text_mm(r.height())), paper::INK);
+        } else {
+            painter.rect_filled(r.shrink(r.height() * 0.15), 1.0, paper::INK);
+        }
+    }
+    if let Some(c) = layout.callout {
+        paint_callout(painter, to_screen(c), &parts[..layout.shown.min(parts.len())], layout.columns, scale, detail);
+    }
+}
+
 /// A step's parts box: light grey, the parts on dark tiles, "Nx" under each.
-fn paint_callout(painter: &egui::Painter, rect: Rect, parts: &Callout, columns: usize, scale: f32, detail: bool) {
+fn paint_callout(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::TextureId>, usize)], columns: usize, scale: f32, detail: bool) {
     painter.rect(rect, 2.0 * scale.min(2.0), paper::CALLOUT, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
-    let shown = &parts[..parts.len().min(columns * CALLOUT_ROWS)];
-    paint_parts_grid(painter, rect, shown, columns.max(1), scale, PAD_MM, detail);
+    paint_parts_grid(painter, rect, parts, columns.max(1), scale, PAD_MM, detail);
 }
 
 fn paint_parts_grid(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::TextureId>, usize)], columns: usize, scale: f32, pad: f32, detail: bool) {
@@ -1464,7 +1433,7 @@ fn paint_parts_grid(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::
                 pos2(square.center().x, square.bottom() + 0.6 * scale),
                 Align2::CENTER_TOP,
                 format!("{count}x"),
-                FontId::proportional((COUNT_MM * 0.8 * scale).max(6.0)),
+                FontId::proportional((geometry::count_text_mm() * scale).max(6.0)),
                 paper::INK,
             );
         }

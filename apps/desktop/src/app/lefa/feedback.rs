@@ -37,6 +37,8 @@ pub mod wanted;
 mod exports;
 mod headless;
 
+pub use exports::{MadeFrom, manual_mismatch};
+
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 

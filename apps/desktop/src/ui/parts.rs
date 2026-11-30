@@ -183,6 +183,9 @@ pub struct Tile {
     pub favourite: bool,
     /// Not in the official library — the number is marked.
     pub unofficial: bool,
+    /// Why a search found it: "2 × 4 · Brick". A third line, and part of
+    /// its name for a screen reader.
+    pub reason: Option<String>,
 }
 
 /// What happened in the grid this frame.
@@ -211,11 +214,15 @@ impl GridMetrics {
     pub const LINE: f32 = 18.0;
 
     pub fn at(width: f32, name: bool, number: bool) -> Self {
+        Self::with_lines(width, Lines { name, number, reason: false })
+    }
+
+    pub fn with_lines(width: f32, lines: Lines) -> Self {
         let columns = Self::COLUMNS;
         let across = ((width - Self::GAP * (columns as f32 - 1.0)) / columns as f32).max(32.0);
         // The design's picture is a little wider than tall.
         let picture = (across * 0.875).round();
-        let lines = name as usize + number as usize;
+        let lines = lines.name as usize + lines.number as usize + lines.reason as usize;
         let text = if lines == 0 { 0.0 } else { theme::space::XS + Self::LINE * lines as f32 };
         let tile = vec2(across, picture + text);
         Self { columns, tile, picture, row: tile.y + Self::GAP }
@@ -225,6 +232,15 @@ impl GridMetrics {
     pub fn rows(&self, count: usize) -> usize {
         count.div_ceil(self.columns)
     }
+}
+
+/// Which lines a tile shows under its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Lines {
+    pub name: bool,
+    pub number: bool,
+    /// Why a search found it, while there is a search.
+    pub reason: bool,
 }
 
 /// The parts, three to a row, each a picture with its name and number under
@@ -237,11 +253,23 @@ pub fn tile_grid(
     id_salt: &str,
     count: usize,
     lines: (bool, bool),
+    tile: impl FnMut(usize) -> Tile,
+    menu: impl FnMut(&mut Ui, usize),
+) -> GridOutput {
+    tile_grid_with(ui, id_salt, count, Lines { name: lines.0, number: lines.1, reason: false }, tile, menu)
+}
+
+/// [`tile_grid`] with a line for why each part was found.
+pub fn tile_grid_with(
+    ui: &mut Ui,
+    id_salt: &str,
+    count: usize,
+    lines: Lines,
     mut tile: impl FnMut(usize) -> Tile,
     mut menu: impl FnMut(&mut Ui, usize),
 ) -> GridOutput {
     let mut out = GridOutput::default();
-    let metrics = GridMetrics::at(ui.available_width(), lines.0, lines.1);
+    let metrics = GridMetrics::with_lines(ui.available_width(), lines);
     let rows = metrics.rows(count);
     egui::ScrollArea::vertical()
         .id_salt(id_salt)
@@ -265,16 +293,19 @@ pub fn tile_grid(
                     out.visible.push(index);
                     let data = tile(index);
                     let response = ui.interact(rect, ui.scope_id().with((id_salt, index)), egui::Sense::click());
-                    let name = data.name.clone();
-                    let number = data.number.clone();
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::Button, true, data.chosen, format!("{name} {number}"))
-                    });
+                    let name = match &data.reason {
+                        Some(reason) => format!("{} {} · {reason}", data.name, data.number),
+                        None => format!("{} {}", data.name, data.number),
+                    };
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, data.chosen, &name));
                     paint_tile(ui, rect, metrics, &data, lines, response.hovered());
                     let response = if data.unofficial {
                         response.tip(t("Not in the official LDraw library — supplied by another parts library on this machine"))
                     } else {
-                        response.tip(format!("{} · {}", data.name, data.number))
+                        match &data.reason {
+                            Some(reason) => response.tip(format!("{} · {}\n{reason}", data.name, data.number)),
+                            None => response.tip(format!("{} · {}", data.name, data.number)),
+                        }
                     };
                     if response.clicked() {
                         out.picked = Some(index);
@@ -286,7 +317,7 @@ pub fn tile_grid(
     out
 }
 
-fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: (bool, bool), hovered: bool) {
+fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lines, hovered: bool) {
     let painter = ui.painter();
     let picture = Rect::from_min_size(rect.min, vec2(rect.width(), metrics.picture));
     let fill = if hovered { theme::HOVER } else { theme::RAISED };
@@ -328,12 +359,18 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: (bo
         glyph(painter, star, lucide::STAR, theme::INK_MUTED);
     }
     let mut y = picture.bottom() + theme::space::XS;
-    if lines.0 {
+    if lines.name {
         let galley = theme_text(ui, &data.name, rect.width(), theme::text::LABEL, theme::INK);
         painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::INK);
         y += GridMetrics::LINE;
     }
-    if lines.1 {
+    if lines.reason {
+        let reason = data.reason.as_deref().unwrap_or("");
+        let galley = theme_text(ui, reason, rect.width(), theme::text::LABEL, theme::ACCENT);
+        painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::ACCENT);
+        y += GridMetrics::LINE;
+    }
+    if lines.number {
         let (number, colour) = if data.unofficial {
             (tf("{number} · unofficial", &[("number", &data.number)]), theme::WARN)
         } else {
@@ -342,6 +379,80 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: (bo
         let galley = theme_text(ui, &number, rect.width(), theme::text::LABEL, colour);
         painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, colour);
     }
+}
+
+// ---------------------------------------------------------------------------
+// what a search read, and the ways out of one
+// ---------------------------------------------------------------------------
+
+/// One thing a search read from the query, shown back under the field:
+/// "2 × 4", "Brick", "Trans Dark Blue", "brick (typed brcik)".
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadAs {
+    pub text: String,
+    /// Not understood, or read as something else: worth a look.
+    pub warn: bool,
+}
+
+/// What the query was read as, one small chip each. Not buttons: the field
+/// is where the query changes.
+pub fn read_as(ui: &mut Ui, chips: &[ReadAs]) {
+    if chips.is_empty() {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::space::XS, theme::space::XS);
+        theme::label(ui, t("Read as"));
+        for chip in chips {
+            let colour = if chip.warn { theme::WARN } else { theme::INK };
+            // The label inside is what a screen reader reads.
+            egui::Frame::NONE
+                .fill(theme::RAISED)
+                .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+                .corner_radius(theme::radius::FIELD)
+                .inner_margin(egui::Margin::symmetric(theme::space::SM as i8, theme::space::XXS as i8))
+                .show(ui, |ui| ui.label(egui::RichText::new(&chip.text).size(theme::text::LABEL).color(colour)));
+        }
+    });
+}
+
+/// A short line over the grid: why it shows what it shows.
+pub fn notice(ui: &mut Ui, text: &str, warn: bool) {
+    let colour = if warn { theme::WARN } else { theme::INK_MUTED };
+    ui.add(egui::Label::new(egui::RichText::new(text).size(theme::text::LABEL).color(colour)).wrap());
+}
+
+/// Searches worth trying instead, one small button each. Returns the one
+/// clicked.
+pub fn suggestions(ui: &mut Ui, items: &[String]) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(theme::space::XS, theme::space::XS);
+        for (i, item) in items.iter().enumerate() {
+            if ui.add(crate::ui::kit::Button::new(item.as_str()).small()).clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// The heading of a "similar parts" list: what they are like, and the way
+/// back to the search. Returns whether Back was clicked.
+pub fn similar_heading(ui: &mut Ui, title: &str) -> bool {
+    let mut back = false;
+    ui.horizontal(|ui| {
+        ui.set_height(theme::metric::ROW);
+        if icon_button(ui, lucide::ARROW_LEFT, t("Back to the search"), true).clicked() {
+            back = true;
+        }
+        let galley = theme_text(ui, title, ui.available_width(), theme::text::LABEL, theme::INK);
+        let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+        ui.painter().galley(rect.min, galley, theme::INK);
+        let title = title.to_owned();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &title));
+    });
+    back
 }
 
 /// One line at one size, cut with an ellipsis when it will not fit.

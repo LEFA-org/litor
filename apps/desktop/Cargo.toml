@@ -51,10 +51,11 @@ pollster = "0.4"
 zip = { version = "6", default-features = false, features = ["deflate"] }
 
 # The traffic lights, moved to the middle of the 56 px top bar (`macos.rs`),
-# and the menu bar at the top of the screen (`macos/menu.rs`). All four are
+# the menu bar at the top of the screen (`macos/menu.rs`), and how much memory
+# the Mac has, for a render's budget (`app/p1render.rs`). All four are
 # already in the tree through winit and wgpu, at these versions.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "NSButton", "NSControl", "NSApplication", "NSMenu", "NSMenuItem", "NSEvent", "NSCell"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSObject"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString", "NSObject", "NSProcessInfo"] }
 raw-window-handle = "0.6"

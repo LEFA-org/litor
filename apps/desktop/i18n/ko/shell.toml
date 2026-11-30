@@ -340,6 +340,8 @@
 "{name} copy" = "{name} 사본"
 "{name} variant" = "{name} 변형"
 "Deleted {name}." = "{name}을(를) 삭제했어요."
+"{name} is the hero shot." = "{name}이(가) 대표 샷이에요."
+"{name} is no longer the hero shot." = "{name}은(는) 이제 대표 샷이 아니에요."
 "Applied {name} — {lost} joints no longer exist." = "{name}을(를) 적용했어요 — 관절 {lost}개는 이제 없어요."
 "Applied {name}." = "{name}을(를) 적용했어요."
 "Moved." = "옮겼어요."

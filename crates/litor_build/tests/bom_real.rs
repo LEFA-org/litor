@@ -82,3 +82,53 @@ fn the_samples_list_counts_every_part_once() {
 fn embedded_breaks(bom: &bom::Bom) -> usize {
     bom.lines.iter().map(|l| l.description.matches("\r\n").count()).sum()
 }
+
+/// LITOR-08-04: the manual's parts boxes, added up, are the parts list.
+/// A step block's box counts once; a sub-build lists one copy's parts, so
+/// its steps count once a copy; the placing step's finished copy is no
+/// parts of its own. And the parts pages print every line once.
+#[test]
+fn every_parts_box_in_the_samples_manual_adds_up_to_its_parts_list() {
+    use litor_build::instructions::{self as ins, BlockKind, Template};
+    use std::collections::BTreeMap;
+
+    let shared = Catalog::shared();
+    if !shared.has_ldraw() {
+        litor_parts::skip::no_library();
+        return;
+    }
+    let sample = litor_build::demo::sample(shared);
+    let catalog = sample.catalog.as_ref().unwrap_or(shared);
+    let model = sample.workspace.model();
+    let all = bom::bom(model, catalog, &sample.missing, Scope::All, &[], None).expect("parts");
+    // A placeholder is on the list and in no step: the pages cannot show it.
+    let whole: BTreeMap<(String, u16), u32> =
+        all.lines.iter().filter(|l| l.origin != Origin::Missing).map(|l| ((l.part.clone(), l.color), l.qty)).collect();
+    let key = |l: &ins::PartsLine| (bom::part_number(catalog.designation(l.part)), l.color);
+
+    for template in Template::ALL {
+        let doc = ins::create_from_steps(model, template);
+        let mut boxes: BTreeMap<(String, u16), u32> = BTreeMap::new();
+        let mut framed = 0;
+        for (lines, times) in doc.printed_lists(model) {
+            framed += usize::from(times > 1);
+            for l in &lines {
+                *boxes.entry(key(l)).or_default() += (l.count * times) as u32;
+            }
+        }
+        assert!(framed > 0, "{template:?}: the sample's sub-builds are framed");
+        assert_eq!(boxes, whole, "{template:?}: the boxes and the list differ");
+
+        // What the parts pages print, line by line.
+        let mut pages: BTreeMap<(String, u16), u32> = BTreeMap::new();
+        for block in doc.pages.iter().flat_map(|p| &p.blocks) {
+            if let BlockKind::PartsList { step: None, from } = block.kind {
+                for l in ins::parts_list_shown(model, None, from, block.rect) {
+                    let seen = pages.insert(key(&l), l.count as u32);
+                    assert!(seen.is_none(), "{template:?}: {:?} printed twice", key(&l));
+                }
+            }
+        }
+        assert_eq!(pages, whole, "{template:?}: the parts pages leave lines out");
+    }
+}

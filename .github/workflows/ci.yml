@@ -146,3 +146,17 @@ jobs:
 
       - name: Check every target
         run: cargo check --workspace --all-targets
+
+      # The contract with LEFA: LEFA's own snapshots of its Litor API answers
+      # (contracts/litor in the LEFA repository, which is public), read by this
+      # client. LEFA's CI runs the same test against its pull requests.
+      - name: Check out LEFA's API snapshots
+        uses: actions/checkout@v4
+        with: { repository: LEFA-org/lefa, path: lefa-contracts, sparse-checkout: contracts }
+
+      - name: Read LEFA's answers
+        shell: bash
+        run: |
+          dir="$GITHUB_WORKSPACE/lefa-contracts/contracts/litor"
+          if [ -d "$dir" ]; then export LITOR_REQUIRE_CONTRACT=1; fi
+          LEFA_CONTRACT_DIR="$dir" cargo test -p litor_lefa --test contract

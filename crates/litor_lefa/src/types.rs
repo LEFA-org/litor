@@ -26,6 +26,8 @@ pub struct Me {
 #[serde(rename_all = "camelCase")]
 pub struct User {
     pub id: String,
+    /// Empty for a member who has not picked one yet: LEFA sends `null`.
+    #[serde(default, deserialize_with = "text_or_null")]
     pub handle: String,
     #[serde(default)]
     pub display_name: String,
@@ -739,6 +741,11 @@ fn opt_vec3<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[f32; 3]>, D::Erro
     #[derive(Deserialize)]
     struct Wrap(#[serde(deserialize_with = "vec3")] [f32; 3]);
     Ok(Option::<Wrap>::deserialize(d)?.map(|w| w.0))
+}
+
+/// Text that may be `null`: none reads as empty.
+fn text_or_null<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 /// An author is a display name; a profile object reads as its name.

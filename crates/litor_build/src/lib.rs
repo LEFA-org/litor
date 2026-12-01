@@ -1313,6 +1313,26 @@ impl Workspace {
         catalog: &Catalog,
         moves: &[(PartInstanceId, litor_model::Placement)],
     ) -> Result<(), BuildError> {
+        self.transform_many_as(catalog, moves, false)
+    }
+
+    /// The same move, as a turn: what each part already ran into where it
+    /// stood, and what it is joined to where it lands, are not in its way.
+    /// See [`Workspace::spare_turned`].
+    pub fn turn_many(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        self.transform_many_as(catalog, moves, true)
+    }
+
+    fn transform_many_as(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+        turning: bool,
+    ) -> Result<(), BuildError> {
         let mut edits = Vec::with_capacity(moves.len());
         let mut probe = self.occ.clone();
         let mut pending: Vec<(PartInstance, litor_model::Placement)> =
@@ -1333,6 +1353,9 @@ impl Workspace {
             let moved = PartInstance { placement: *to, ..inst.clone() };
             let mut blockers = probe.blockers(&moved, extent);
             self.spare_flexible(&flex, inst, extent, &mut blockers);
+            if turning {
+                self.spare_turned(catalog, inst, &moved, extent, &mut blockers);
+            }
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -1362,6 +1385,36 @@ impl Workspace {
         blockers.retain(|b| !flex.same(inst.id, *b) && !was.contains(b));
     }
 
+    /// Take out of what a turning part runs into what the turn did not
+    /// bring it into: what it already ran into where it stood, and what it
+    /// is joined to where it lands.
+    ///
+    /// **A joint is not in its own way.** A beam turning on a pin has the
+    /// pin inside its hole, and two beams stacked on one pin have boxes a
+    /// little deeper than the beams, which overlap where the beams only
+    /// touch; boxes are all occupancy sees, and under Prevent every turn
+    /// about a Technic joint used to be refused for the joint itself. A
+    /// third part the turn swings into is still in the way.
+    pub(crate) fn spare_turned(
+        &self,
+        catalog: &Catalog,
+        was: &PartInstance,
+        moved: &PartInstance,
+        extent: litor_model::Extent,
+        blockers: &mut Vec<PartInstanceId>,
+    ) {
+        if blockers.is_empty() {
+            return;
+        }
+        let already = self.occ.blockers(was, extent);
+        blockers.retain(|b| !already.contains(b));
+        if blockers.is_empty() {
+            return;
+        }
+        let joined = self.joined_at(catalog, moved);
+        blockers.retain(|b| !joined.contains(b));
+    }
+
     /// The same move, previewed: applied to the model, kept out of the
     /// history.
     ///
@@ -1373,8 +1426,27 @@ impl Workspace {
         catalog: &Catalog,
         moves: &[(PartInstanceId, litor_model::Placement)],
     ) -> Result<(), BuildError> {
+        self.preview_as(catalog, moves, false)
+    }
+
+    /// A turn, previewed: [`Workspace::preview_transform`] held to what
+    /// [`Workspace::turn_many`] lets through.
+    pub fn preview_turn(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        self.preview_as(catalog, moves, true)
+    }
+
+    fn preview_as(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+        turning: bool,
+    ) -> Result<(), BuildError> {
         let depth = self.history.depth();
-        let result = self.transform_many(catalog, moves);
+        let result = self.transform_many_as(catalog, moves, turning);
         // `transform_many` records; a preview must not. Taking it straight
         // back off is cheaper and less error-prone than a second copy of the
         // collision logic that could drift from it.

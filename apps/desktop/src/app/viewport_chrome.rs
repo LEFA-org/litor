@@ -246,14 +246,14 @@ fn short_number(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn grid_label(studs: f32) -> String {
+pub(super) fn grid_label(studs: f32) -> String {
     let one = (studs - 1.0).abs() < 1e-3 || studs < 1.0;
     let n = short_number(studs);
     if one { tf("{n} stud", &[("n", &n)]) } else { tf("{n} studs", &[("n", &n)]) }
 }
 
 /// The vertical step as the menu names it: a plate, a brick, or LDU.
-fn vertical_label(ldu: i32) -> String {
+pub(super) fn vertical_label(ldu: i32) -> String {
     match ldu {
         8 => t("1 plate").into(),
         24 => t("1 brick").into(),
@@ -266,7 +266,7 @@ use crate::settings::{MAX_CUSTOM_ACROSS, MAX_CUSTOM_UP, parse_length};
 /// "Step" in the Move and Rotate bars is how far one move or turn goes, not
 /// a build step: its own key, so the two can be translated apart, and
 /// "Step" in English.
-fn increment_word() -> &'static str {
+pub(super) fn increment_word() -> &'static str {
     in_context(t("Step (increment)"), "Step (increment)", "Step")
 }
 
@@ -349,26 +349,51 @@ pub(super) fn ring_basis(axis: Vec3) -> (Vec3, Vec3) {
 // turning about a connector
 // ---------------------------------------------------------------------------
 
-/// A turn about a connector, as a drag freezes it.
+/// A turn about a connector or a joint, as a drag freezes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct ConnectorTurn {
     pub at: Vec3,
     pub axis: Vec3,
     pub kind: PivotKind,
+    /// The option bar's step. A joint that holds any angle — a pin, an axle
+    /// in a round hole, a turntable — turns by it; one that holds to steps
+    /// of its own turns by those.
+    pub step: TurnStep,
 }
 
 impl ConnectorTurn {
-    /// The finest step a drag about this connector is counted in, radians.
-    pub fn unit(self) -> f32 {
-        self.kind.drag_radians(false)
+    /// Whether the parts hold any angle here, so the option bar's step is
+    /// the one that counts.
+    fn free(self) -> bool {
+        self.kind.rule() == TurnRule::Free
     }
 
-    /// A drag `delta` radians round the ring, snapped to the kind's step —
-    /// or with Shift, for a free kind, to 15° — in [`Self::unit`]s.
+    /// The finest step a drag about this connector is counted in, radians.
+    pub fn unit(self) -> f32 {
+        if self.free() { self.step.drag_radians() } else { self.kind.drag_radians(false) }
+    }
+
+    /// One press of R about it, radians.
+    pub fn key(self) -> f32 {
+        if self.free() { self.step.key_radians() } else { self.kind.key_radians() }
+    }
+
+    /// A drag `delta` radians round the ring, snapped to the step — with
+    /// Shift, for a free joint on the Free step, to 15° — in
+    /// [`Self::unit`]s.
     pub fn units(self, delta: f32, shift: bool) -> i32 {
-        let snap = self.kind.drag_radians(shift);
+        let snap = match (self.free(), shift && self.step == TurnStep::Free) {
+            (true, true) => litor_build::pivot::FREE_SNAP_DEGREES.to_radians(),
+            (true, false) => self.unit(),
+            (false, _) => self.kind.drag_radians(shift),
+        };
         let per = (snap / self.unit()).round().max(1.0) as i32;
         (delta / snap).round() as i32 * per
+    }
+
+    /// The step, for the dial and a chip: "45°", "22.5°".
+    pub fn step_label(self) -> String {
+        degrees(self.unit())
     }
 }
 
@@ -424,14 +449,14 @@ struct Picked {
 }
 
 /// A turn in degrees, as a chip says it: "90°", "22.5°".
-fn degrees(radians: f32) -> String {
+pub(super) fn degrees(radians: f32) -> String {
     let d = radians.to_degrees();
     let d = (d * 10.0).round() / 10.0;
     if d.fract() == 0.0 { format!("{d:.0}°") } else { format!("{d}°") }
 }
 
 /// What the axis is called: a world axis when it is one.
-fn axis_word(axis: Vec3) -> &'static str {
+pub(super) fn axis_word(axis: Vec3) -> &'static str {
     let a = axis.abs();
     if a.y > 0.999 {
         "Y"
@@ -1232,6 +1257,7 @@ impl LitorApp {
                 self.build_option_bar(ctx, lane);
                 self.turn_entry_chip(ctx, viewport);
             }
+            self.key_hint_card(ctx, viewport);
             self.step_chip(ctx, viewport);
         }
         if self.tab.is_photo() {
@@ -1314,7 +1340,9 @@ impl LitorApp {
         if tool != Tool::Place {
             self.status = tool.hint().into();
         }
-        // A drag in flight belongs to the tool it started under.
+        // A drag in flight belongs to the tool it started under, and so do
+        // the guides it drew.
+        self.guides.clear();
         self.gizmo_hover = None;
         self.connector_pivot.hover = None;
         self.connector_pivot.blocked = None;
@@ -1351,14 +1379,15 @@ impl LitorApp {
     /// Turn the selection one step about the pivot, as one undoable edit.
     fn turn_selection(&mut self, back: bool) {
         if let Some(turn) = self.connector_turn() {
-            let ids: Vec<PartInstanceId> = self.selection.iter().collect();
-            let step = turn.kind.key_radians();
+            let ids: Vec<PartInstanceId> = self.turn_parts();
+            let step = turn.key();
             let angle = if back { -step } else { step };
             let r = self.workspace.turn_about(&self.catalog, &ids, turn.at, turn.axis, angle, 1);
             if r.steps == 0 {
                 self.connector_blocked(&r.blocked_by, None);
             } else {
-                let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+                self.turn_guide_started(turn.at, turn.axis, angle, Some(turn));
+                let name = self.pivot_name();
                 let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(step)), ("name", &name)];
                 self.status = if back {
                     tf("Turned {n} part(s) back by {deg} about {name}.", &args)
@@ -1386,7 +1415,10 @@ impl LitorApp {
             .filter_map(|id| model.get(id).map(|i| (id, turned(i.placement, pivot, angle))))
             .collect();
         let n = moves.len();
-        let r = self.workspace.transform_many(&self.catalog, &moves);
+        let r = self.workspace.turn_many(&self.catalog, &moves);
+        if r.is_ok() {
+            self.turn_guide_started(pivot, self.turn_axis(), angle, None);
+        }
         let args: [(&str, &dyn std::fmt::Display); 2] = [("n", &n), ("deg", &step.key_label())];
         let ok = if back { tf("Turned {n} part(s) back by {deg}.", &args) } else { tf("Turned {n} part(s) by {deg}.", &args) };
         self.report(r, &ok);
@@ -1442,6 +1474,21 @@ impl LitorApp {
             && self.playback.is_none()
     }
 
+    /// The connector picked as the pivot, when the option bar says
+    /// Connector and one is picked for the part in hand.
+    pub(super) fn picked_pivot(&self) -> Option<PivotConnector> {
+        if self.connector_mode() { self.picked_connector() } else { None }
+    }
+
+    /// What the turn is about, inside a sentence: "stud 3", "the pin".
+    pub(super) fn pivot_name(&self) -> String {
+        match (self.picked_pivot(), self.joint()) {
+            (Some(c), _) => connector_name_lower(&c),
+            (None, Some(j)) => super::joint_turn::joint_name(j.kind).to_owned(),
+            (None, None) => String::new(),
+        }
+    }
+
     /// The connector picked for the part in hand, as it is now.
     fn picked_connector(&self) -> Option<PivotConnector> {
         let picked = self.connector_pivot.picked?;
@@ -1458,12 +1505,14 @@ impl LitorApp {
         self.connector_pivot.blocked = None;
     }
 
-    /// The turn Rotate makes about the picked connector, when it makes one.
+    /// The turn Rotate makes about the picked connector, or else about the
+    /// joint the selection hangs on, when it makes one.
     pub(super) fn connector_turn(&self) -> Option<ConnectorTurn> {
-        if !self.connector_mode() {
-            return None;
+        let step = self.tool_options.step;
+        if let Some(c) = self.picked_pivot() {
+            return Some(ConnectorTurn { at: c.pos, axis: c.axis, kind: c.kind, step });
         }
-        self.picked_connector().map(|c| ConnectorTurn { at: c.pos, axis: c.axis, kind: c.kind })
+        self.joint().map(|j| ConnectorTurn { at: j.pos, axis: j.axis, kind: j.kind, step })
     }
 
     /// Read the part in hand's connectors again when the part or the model
@@ -1529,7 +1578,7 @@ impl LitorApp {
         let on_part = hit.is_none() && self.hover.is_some() && self.hover == primary;
         // The fallback is said while it is the fallback: with a connector
         // picked, the turn is about that one wherever the cursor is.
-        if on_part && self.picked_connector().is_none() {
+        if on_part && self.picked_connector().is_none() && self.joint_line_now().is_none() {
             self.connector_pivot.bare = Some(pointer);
         }
         if !response.clicked() {
@@ -1547,7 +1596,10 @@ impl LitorApp {
             None if on_part => {
                 self.connector_pivot.picked = None;
                 self.connector_pivot.blocked = None;
-                self.status = t("No connector here · turning around the part centre").into();
+                self.status = match self.joint() {
+                    Some(j) => tf("No connector here · turning about {name}", &[("name", &super::joint_turn::joint_name(j.kind))]),
+                    None => t("No connector here · turning around the part centre").into(),
+                };
                 true
             }
             None => false,
@@ -1578,7 +1630,7 @@ impl LitorApp {
         self.connector_turned();
         match self.connector_turn() {
             Some(turn) => {
-                let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+                let name = self.pivot_name();
                 tf(
                     "Turned {n} part(s) by {deg} about {name}.",
                     &[("n", &parts), ("deg", &degrees(applied as f32 * turn.unit())), ("name", &name)],
@@ -1603,30 +1655,9 @@ impl LitorApp {
             self.turn_entry.focus = false;
             return;
         }
-        let Some(g) = self.gizmo() else { return };
-        // Beside the ring, to its right on the screen, kept in the viewport.
-        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
-        let to_screen = |p: Vec3| {
-            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
-            (clip.w > 1e-4).then(|| {
-                let ndc = clip.truncate() / clip.w;
-                pos2(
-                    viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
-                    viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
-                )
-            })
-        };
-        let forward = (self.camera.target - self.camera.eye()).normalize_or(Vec3::NEG_Z);
-        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-        let (Some(centre), Some(rim)) = (to_screen(g.centre), to_screen(g.centre + right * g.radius)) else { return };
-        let inset = theme::space::XL;
-        let at = pos2(
-            (centre.x + (rim.x - centre.x).abs() + theme::space::XL)
-                .clamp(viewport.left() + inset, (viewport.right() - 260.0).max(viewport.left() + inset)),
-            centre.y.clamp(viewport.top() + 80.0, (viewport.bottom() - inset).max(viewport.top() + 80.0)),
-        );
-        let about = match self.picked_connector() {
-            Some(c) => tf("about {name}", &[("name", &connector_name_lower(&c))]),
+        let Some(at) = self.turn_entry_anchor(viewport) else { return };
+        let about = match self.connector_turn() {
+            Some(_) => tf("about {name}", &[("name", &self.pivot_name())]),
             None => tf("about {axis}", &[("axis", &axis_word(self.turn_axis()))]),
         };
         let id = egui::Id::unique("litor.viewport.turn_entry.field");
@@ -1688,7 +1719,7 @@ impl LitorApp {
                     self.turn_entry.focus = true;
                 }
             }
-        } else if next_axis && self.picked_connector().is_none() {
+        } else if next_axis && self.connector_turn().is_none() {
             let next = (self.tool_options.turn_axis.index() + 1) % 3;
             self.tool_options.turn_axis = TurnAxis::ALL[next];
             self.turn_entry.focus = true;
@@ -1698,14 +1729,41 @@ impl LitorApp {
         self.turn_entry.text = text;
     }
 
+    /// Where the angle box sits: beside the ring, to its right on the
+    /// screen, kept in the viewport — the left middle of the box.
+    pub(super) fn turn_entry_anchor(&self, viewport: Rect) -> Option<egui::Pos2> {
+        let g = self.gizmo()?;
+        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
+        let to_screen = |p: Vec3| {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+            (clip.w > 1e-4).then(|| {
+                let ndc = clip.truncate() / clip.w;
+                pos2(
+                    viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
+                    viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
+                )
+            })
+        };
+        let forward = (self.camera.target - self.camera.eye()).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let (centre, rim) = (to_screen(g.centre)?, to_screen(g.centre + right * g.radius)?);
+        let inset = theme::space::XL;
+        Some(pos2(
+            (centre.x + (rim.x - centre.x).abs() + theme::space::XL)
+                .clamp(viewport.left() + inset, (viewport.right() - 260.0).max(viewport.left() + inset)),
+            centre.y.clamp(viewport.top() + 80.0, (viewport.bottom() - inset).max(viewport.top() + 80.0)),
+        ))
+    }
+
     /// Turn the selection by `typed` degrees about Rotate's pivot, as one undoable
     /// edit: about the picked connector, to the nearest step its parts hold
     /// to; otherwise about the part centre or the selection's, on the ring's
     /// axis, exactly. Refused whole when it would run into something under
     /// Prevent, as a drag stops.
     pub(super) fn turn_by(&mut self, typed: f32) {
-        // A hose turns whole, however much of it is selected.
-        let picked: Vec<PartInstanceId> = self.selection.iter().collect();
+        // A hose turns whole, however much of it is selected; a joint turns
+        // what is held to the selection with it.
+        let picked: Vec<PartInstanceId> = self.turn_parts();
         let ids = self.workspace.model().whole(&picked);
         if ids.is_empty() {
             self.status = t("Select the parts to turn first.").into();
@@ -1726,7 +1784,8 @@ impl LitorApp {
                 self.connector_blocked(&r.blocked_by, None);
                 return;
             }
-            let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+            self.turn_guide_started(turn.at, turn.axis, angle, Some(turn));
+            let name = self.pivot_name();
             let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(angle)), ("name", &name)];
             self.status = if (angle.to_degrees() - typed).abs() > 0.05 {
                 tf("Turned {n} part(s) by {deg} about {name}, the nearest step it holds to.", &args)
@@ -1753,7 +1812,10 @@ impl LitorApp {
             .iter()
             .filter_map(|id| model.get(*id).map(|i| (*id, litor_build::pivot::turned_about(i.placement, pivot, axis, angle))))
             .collect();
-        let r = self.workspace.transform_many(&self.catalog, &moves);
+        let r = self.workspace.turn_many(&self.catalog, &moves);
+        if r.is_ok() {
+            self.turn_guide_started(pivot, axis, angle, None);
+        }
         let ok = tf("Turned {n} part(s) by {deg}.", &[("n", &moves.len()), ("deg", &degrees(angle))]);
         self.report(r, &ok);
     }
@@ -1762,6 +1824,9 @@ impl LitorApp {
     pub(super) fn pivot_line(&self) -> Option<String> {
         if self.tab != Tab::Build || self.tool != Tool::Rotate {
             return None;
+        }
+        if let (None, Some(j)) = (self.picked_pivot(), self.joint()) {
+            return Some(tf("Joint · {name}", &[("name", &super::joint_turn::joint_name(j.kind))]));
         }
         Some(match self.tool_options.pivot {
             Pivot::Connector => match self.picked_connector() {
@@ -2378,11 +2443,18 @@ mod tests {
 
     #[test]
     fn a_free_connector_follows_the_cursor_and_snaps_with_shift() {
-        let pin = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::Pin };
+        let pin = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::Pin, step: TurnStep::Free };
         let deg = |d: f32| d.to_radians();
         assert_eq!(pin.units(deg(7.2), false), 7, "a degree at a time");
         assert_eq!(pin.units(deg(22.0), true), 15, "Shift: one 15° step, in degrees");
-        let click = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::ClickHinge };
+        // On another step, a pin turns by that step: it holds any angle.
+        let eighths = ConnectorTurn { step: TurnStep::Eighth, ..pin };
+        assert_eq!(eighths.units(deg(50.0), false), 1, "one 45° step");
+        assert_eq!(degrees(eighths.unit()), "45°");
+        assert_eq!(degrees(eighths.key()), "45°", "R turns by it too");
+        let custom = ConnectorTurn { step: TurnStep::custom(7.5), ..pin };
+        assert_eq!(custom.units(deg(16.0), false), 2);
+        let click = ConnectorTurn { at: Vec3::ZERO, axis: Vec3::X, kind: PivotKind::ClickHinge, step: TurnStep::Eighth };
         assert_eq!(click.units(deg(50.0), false), 2, "two clicks");
         assert_eq!(click.units(deg(50.0), true), 2, "Shift does not unclick a click hinge");
         assert_eq!(degrees(click.unit() * 2.0), "45°");

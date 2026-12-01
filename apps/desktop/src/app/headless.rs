@@ -624,6 +624,63 @@ impl LitorApp {
         }
     }
 
+    /// What the dial and the axis line read now: one list of lines per
+    /// guide showing, the angle or the distance first.
+    pub fn headless_guide_lines(&self) -> Vec<Vec<String>> {
+        self.guide_lines()
+    }
+
+    /// The key card's rows, key then what it does, and whether it shows.
+    pub fn headless_key_hints(&self) -> Option<Vec<(String, String)>> {
+        self.hint_card_shown().then(|| self.hint_rows())
+    }
+
+    /// One press of R, or of an arrow key (Shift with `vertical`), as the
+    /// keyboard makes it.
+    pub fn headless_turn_key(&mut self, back: bool) {
+        self.rotate_key(back);
+    }
+
+    pub fn headless_nudge(&mut self, key: egui::Key, vertical: bool) {
+        self.nudge(key, vertical);
+    }
+
+    /// Keep the dial and the axis line up past the moment they fade, for a
+    /// still picture of them.
+    pub fn headless_hold_guides(&mut self) {
+        self.guides.hold = true;
+    }
+
+    /// Preferences › Build › Show key hints, as its switch sets it.
+    pub fn headless_set_key_hints(&mut self, on: bool) {
+        self.settings.build.show_key_hints = on;
+    }
+
+    /// Give a command keys, as Preferences › Shortcuts does: `keys` as
+    /// settings store them, "cmd+shift+T", or "none".
+    pub fn headless_bind(&mut self, command: super::command::Command, keys: &str) {
+        let keys = super::keymap::parse(keys).expect("keys that parse");
+        super::keymap::set(&mut self.settings.shortcuts, command, keys);
+    }
+
+    /// Where on the screen Rotate's ring is, `reading` radians round it from
+    /// its start (the ring's own reading, as a drag measures it).
+    pub fn headless_ring_point(&self, reading: f32) -> Option<egui::Pos2> {
+        let viewport = self.onboarding.anchors.viewport?;
+        let g = self.gizmo()?;
+        let (u, v) = super::viewport_chrome::ring_basis(g.axis);
+        let p = g.centre + (u * reading.cos() + v * reading.sin()) * g.radius;
+        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
+        let clip = view_proj * glam::Vec4::new(p.x, p.y, p.z, 1.0);
+        (clip.w > 1e-4).then(|| {
+            let ndc = clip.truncate() / clip.w;
+            egui::pos2(
+                viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
+                viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
+            )
+        })
+    }
+
     /// The build settings, as Preferences keeps them.
     pub fn headless_build_settings(&self) -> &crate::settings::Build {
         &self.settings.build

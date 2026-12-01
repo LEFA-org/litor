@@ -72,6 +72,8 @@ mod onboarding;
 mod pose_docks;
 mod headless;
 mod texmaps;
+mod joint_turn;
+mod guides;
 #[doc(hidden)]
 pub use headless::Layout as HeadlessLayout;
 mod instructions;
@@ -527,6 +529,10 @@ pub struct LitorApp {
     connector_pivot: viewport_chrome::ConnectorPivot,
     /// The angle typed beside Rotate's ring.
     turn_entry: viewport_chrome::TurnEntry,
+    /// The joint line the selection hangs on, read once per change.
+    joint_cache: joint_turn::JointCell,
+    /// The dial and the axis line Move and Rotate draw while they work.
+    guides: guides::Guides,
     /// Shift, this frame: a drag moves by single LDU instead of by the grid
     /// step. (Alt is taken: Alt-drag drags a copy, as Studio's does.)
     fine_drag: bool,
@@ -900,6 +906,8 @@ impl LitorApp {
             measure: measure::Measure::default(),
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             turn_entry: viewport_chrome::TurnEntry::default(),
+            joint_cache: Default::default(),
+            guides: Default::default(),
             fine_drag: false,
             alt_held: false,
             hover: None,
@@ -1770,7 +1778,13 @@ impl LitorApp {
             },
             false => None,
         };
-        let Some(from) = self.drag_from(clone_of.is_none()) else { return };
+        // About a joint, what is held to the selection turns with it; a copy
+        // is only the copy.
+        let ids = match (about.is_some(), clone_of.is_none()) {
+            (true, true) => self.turn_parts(),
+            _ => self.selection.iter().collect(),
+        };
+        let Some(from) = self.drag_from(&ids, clone_of.is_none()) else { return };
         self.gizmo_drag = Some(GizmoDrag {
             handle,
             grab,
@@ -1792,13 +1806,9 @@ impl LitorApp {
     /// Where every selected part is as a drag begins, or `None` when there
     /// is nothing to drag. `guard`: refuse, and say so once, when a part is
     /// locked — a copy is never locked, so a clone skips it.
-    fn drag_from(&mut self, guard: bool) -> Option<Vec<(PartInstanceId, litor_model::Placement)>> {
+    fn drag_from(&mut self, ids: &[PartInstanceId], guard: bool) -> Option<Vec<(PartInstanceId, litor_model::Placement)>> {
         let model = self.workspace.model();
-        let from: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
-            .collect();
+        let from: Vec<_> = ids.iter().filter_map(|id| model.get(*id).map(|i| (*id, i.placement))).collect();
         if from.is_empty() {
             return None;
         }
@@ -1816,7 +1826,8 @@ impl LitorApp {
     /// copy across the ground plane through `at`, in grid steps.
     fn floor_grab(&mut self, at: Vec3) {
         let Some(originals) = self.clone_selection() else { return };
-        let Some(from) = self.drag_from(false) else { return };
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        let Some(from) = self.drag_from(&ids, false) else { return };
         let pivot = Pos::new(at.x.round() as i32, at.y.round() as i32, at.z.round() as i32);
         self.gizmo_drag = Some(GizmoDrag {
             handle: Handle::Floor,
@@ -1940,7 +1951,13 @@ impl LitorApp {
         }
 
         let moves = self.gizmo_placements(&drag, steps);
-        match self.workspace.preview_transform(&self.catalog, &moves) {
+        // A turn is not blamed for what its parts already ran into, nor for
+        // the joint it turns on.
+        let previewed = match drag.handle {
+            Handle::Ring => self.workspace.preview_turn(&self.catalog, &moves),
+            _ => self.workspace.preview_transform(&self.catalog, &moves),
+        };
+        match previewed {
             Ok(()) => {
                 if let Some(d) = self.gizmo_drag.as_mut() {
                     d.applied = steps;
@@ -2047,6 +2064,7 @@ impl LitorApp {
     /// Put everything back where the drag found it.
     fn gizmo_cancel(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
+        self.guides.clear();
         if drag.moved() {
             let back: Vec<_> = drag.from.clone();
             let _ = self.workspace.preview_transform(&self.catalog, &back);
@@ -2583,6 +2601,7 @@ impl LitorApp {
         self.connector_overlay(ui.painter(), frame, view_proj);
         self.measure_overlay(ui.painter(), frame, view_proj);
         self.bend_overlay(ui.painter(), frame, view_proj);
+        self.guides_overlay(ui.ctx(), ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
         self.feedback_overlay(ui, frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
@@ -3260,6 +3279,10 @@ impl LitorApp {
         };
         let n = self.selection.len();
         let r = self.shift_selection(delta).map(|_| ());
+        if r.is_ok() {
+            let step = if delta.y != 0 { up } else { across };
+            self.move_guide_nudged(delta.to_vec3(), step as f32, delta.y != 0);
+        }
         let distance = if delta.y != 0 { step_words(up, true) } else { step_words(across, false) };
         let ok = if n == 1 {
             tf("Moved {distance}.", &[("distance", &distance)])

@@ -441,7 +441,9 @@ pub fn convert(
                     ConnectionKind::Ball
                 }
                 litor_ldraw::ConnectorKind::HingeFinger
-                | litor_ldraw::ConnectorKind::HingeFork => ConnectionKind::Hinge,
+                | litor_ldraw::ConnectorKind::HingeFork
+                | litor_ldraw::ConnectorKind::TurntableTop
+                | litor_ldraw::ConnectorKind::TurntableBase => ConnectionKind::Hinge,
             })
             .unwrap_or(ConnectionKind::Other);
         let (a, b) = (

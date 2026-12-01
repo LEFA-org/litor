@@ -248,3 +248,141 @@ fn a_hole_is_where_the_parts_bore_is() {
     assert!(collar.distance(face) < 1.0, "collar on the outer face {face}: {collar} {snap:?}");
     assert!(joined(&w, id, brick));
 }
+
+// --- What connectors a part has, phase 2 ----------------------------------------
+
+/// Where a part is drawn, LDraw's origin in the part's own space: what
+/// a connector read at a primitive's origin is measured from.
+fn origin(catalog: &Catalog, designation: &str) -> Vec3 {
+    -Vec3::from(catalog.origin_offset(part(catalog, designation)))
+}
+
+/// A ball socket is where a ball fits. The Joint-8 sockets are drawn with a
+/// primitive of their own and read at its origin; the rest by hand, and
+/// none was read — only the hollows of domes and decorative spheres were.
+/// The composite parts with their ball in them say where the socket is.
+#[test]
+fn a_ball_socket_is_where_its_ball_goes() {
+    let Some(catalog) = library() else { return };
+    for designation in ["14418", "3730", "32174", "57910", "92911", "39370"] {
+        assert_eq!(kinds(catalog, designation, ConnectorKind::Socket).len(), 1, "{designation}");
+    }
+    assert_eq!(kinds(catalog, "47296", ConnectorKind::Socket).len(), 2, "a double socket");
+    for designation in ["92911c01", "39370c01"] {
+        let ball = kinds(catalog, designation, ConnectorKind::Ball);
+        let socket = kinds(catalog, designation, ConnectorKind::Socket);
+        assert_eq!((ball.len(), socket.len()), (1, 1), "{designation}");
+        assert!(ball[0].position.distance(socket[0].position) < 1.5, "{designation}: {ball:?} {socket:?}");
+    }
+    // A dome's hollow, a decorative sphere's: no ball goes in, none comes out.
+    for designation in ["6908", "58176", "33176"] {
+        assert!(kinds(catalog, designation, ConnectorKind::Socket).is_empty(), "{designation}");
+    }
+    for designation in ["6254", "95049", "6908"] {
+        assert!(kinds(catalog, designation, ConnectorKind::Ball).is_empty(), "{designation}");
+    }
+}
+
+/// A Joint-8 ball aimed at a Joint-8 socket goes into it and is held there.
+#[test]
+fn a_ball_aimed_at_a_socket_goes_into_it() {
+    let Some(catalog) = library() else { return };
+    let mut w = Workspace::new();
+    let plate = put(&mut w, catalog, "14418", Pos::new(0, 0, 0));
+    let socket = kinds(catalog, "14418", ConnectorKind::Socket)[0];
+    let snap = aim(&w, catalog, "14417", socket.position + Vec3::new(120.0, 200.0, 90.0), socket.position);
+    let joint = snap.joint.expect("a joint");
+    assert_eq!((joint.mine, joint.theirs), (ConnectorKind::Ball, ConnectorKind::Socket), "{snap:?}");
+    let id = click(&mut w, catalog, "14417", snap);
+    assert!(joined(&w, id, plate));
+}
+
+/// An axle drawn with one tip runs back as far as its shaft: 15462, "Axle 5
+/// with Stop", was an axle one beam long from its tip.
+#[test]
+fn an_axle_with_a_stop_is_as_long_as_its_shaft() {
+    let Some(catalog) = library() else { return };
+    for (designation, long) in [("15462", 98.0), ("24316", 58.0), ("18651", 40.0)] {
+        let tips = kinds(catalog, designation, ConnectorKind::Axle);
+        assert_eq!(tips.len(), 2, "{designation}: {tips:?}");
+        assert!((tips[0].position.distance(tips[1].position) - long).abs() < 1.0, "{designation}: {tips:?}");
+        assert!(tips[0].axis.dot(tips[1].axis) < -0.99, "{designation}: the two ends face apart");
+    }
+}
+
+/// A pin drawn as a whole pin two halves long is two halves: 11214's long
+/// side was one.
+#[test]
+fn a_two_halves_long_pin_is_two_halves() {
+    let Some(catalog) = library() else { return };
+    let pins = kinds(catalog, "11214", ConnectorKind::Pin);
+    assert_eq!(pins.len(), 2, "{pins:?}");
+    assert!((pins[0].position.distance(pins[1].position) - 20.0).abs() < 0.5);
+}
+
+/// Pin holes drawn by hand — a Technic plate's, half in the plate and half
+/// in the tube under it; a gear's — are holes; a minifig leg's socket for
+/// its hip and a brick's tubes are not.
+#[test]
+fn a_pin_hole_drawn_by_hand_is_a_hole() {
+    let Some(catalog) = library() else { return };
+    let plate = kinds(catalog, "3709b", ConnectorKind::PinHole);
+    assert_eq!(plate.len(), 3, "{plate:?}");
+    for hole in &plate {
+        assert!(hole.axis.y.abs() > 0.99 && (hole.depth - 8.0).abs() < 0.5, "through the plate: {hole:?}");
+    }
+    assert_eq!(kinds(catalog, "3648b", ConnectorKind::PinHole).len(), 4);
+    for designation in ["20461bp00", "3001", "3020", "3062b"] {
+        assert!(kinds(catalog, designation, ConnectorKind::PinHole).is_empty(), "{designation}");
+    }
+}
+
+/// A pin hole and an axle hole on one line are two holes (15108); a pin
+/// hole's corner pieces round an axle hole are the axle hole's (2905).
+#[test]
+fn a_pin_hole_and_an_axle_hole_on_one_line_are_each_what_they_are() {
+    let Some(catalog) = library() else { return };
+    assert_eq!(kinds(catalog, "15108", ConnectorKind::AxleHole).len(), 1);
+    let axle = kinds(catalog, "2905", ConnectorKind::AxleHole);
+    assert_eq!(axle.len(), 2, "{axle:?}");
+    for a in &axle {
+        let on_it = kinds(catalog, "2905", ConnectorKind::PinHole).into_iter().any(|p| (p.position - a.position).reject_from(a.axis).length() < 1.0);
+        assert!(!on_it, "a pin hole on the axle hole's line: {a:?}");
+    }
+}
+
+/// The finger hinges of before the click hinge: 4276's two fingers go
+/// between 4275's three, both about the line through their knobs.
+#[test]
+fn a_finger_hinge_is_read_off_its_primitive() {
+    let Some(catalog) = library() else { return };
+    let finger = kinds(catalog, "4276b", ConnectorKind::HingeFinger);
+    let fork = kinds(catalog, "4275b", ConnectorKind::HingeFork);
+    assert_eq!((finger.len(), fork.len()), (1, 1));
+    // Where the library draws them, the two at one place.
+    let at = |designation: &str, c: &litor_ldraw::Connector| c.position - origin(catalog, designation);
+    assert!(at("4276b", &finger[0]).distance(at("4275b", &fork[0])) < 0.5, "{finger:?} {fork:?}");
+}
+
+/// A turntable's top goes on its base, turning: the library puts the two
+/// halves of one at one origin, and so the pivot.
+#[test]
+fn a_turntable_top_goes_on_its_base() {
+    let Some(catalog) = library() else { return };
+    for (top, base) in [("3679", "3680"), ("3404", "3403"), ("32274", "32273")] {
+        let t = kinds(catalog, top, ConnectorKind::TurntableTop);
+        let b = kinds(catalog, base, ConnectorKind::TurntableBase);
+        assert_eq!((t.len(), b.len()), (1, 1), "{top} {base}");
+        let at = |designation: &str, c: &litor_ldraw::Connector| c.position - origin(catalog, designation);
+        assert!(at(top, &t[0]).distance(at(base, &b[0])) < 0.5, "{top} on {base}");
+        assert!(t[0].axis.dot(b[0].axis) < -0.99);
+    }
+    let mut w = Workspace::new();
+    let base = put(&mut w, catalog, "3680", Pos::new(0, 0, 0));
+    let pivot = kinds(catalog, "3680", ConnectorKind::TurntableBase)[0];
+    let snap = aim(&w, catalog, "3679", pivot.position + Vec3::new(60.0, 220.0, 110.0), pivot.position);
+    let joint = snap.joint.expect("a joint");
+    assert_eq!((joint.mine, joint.theirs), (ConnectorKind::TurntableTop, ConnectorKind::TurntableBase), "{snap:?}");
+    let id = click(&mut w, catalog, "3679", snap);
+    assert!(joined(&w, id, base));
+}

@@ -245,7 +245,7 @@
 "{n} overlaps in this pose" = "이 포즈에서 겹침 {n}개"
 "Parts with connectors read" = "커넥터를 읽은 부품"
 "{n} of {all}" = "{all}개 중 {n}개"
-"Bars, clips, balls and click hinges are read off the parts' round shapes; turntables are not read" = "바, 클립, 볼, 클릭 힌지는 부품의 둥근 모양에서 읽어요. 턴테이블은 읽지 않아요"
+"Bars, clips, balls and click hinges are read off the parts' round shapes, ball sockets off where a ball fits, turntables off their names" = "바, 클립, 볼, 클릭 힌지는 부품의 둥근 모양에서, 볼 소켓은 볼이 맞는 자리에서, 턴테이블은 이름에서 읽어요"
 "{kinds} kinds of part with no connector read · {n} in the model" = "커넥터를 읽지 못한 부품 {kinds}종 · 모델에 {n}개"
 "Joined by nothing Litor reads" = "Litor가 읽는 연결이 없는 부품"
 "Nothing under it" = "아래에 아무것도 없어요"

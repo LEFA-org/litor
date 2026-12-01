@@ -90,15 +90,19 @@ fn the_sample_has_a_connector_on_all_but_fourteen_parts() {
     assert_eq!(placed(ConnectorKind::Bar), 73);
     assert_eq!(placed(ConnectorKind::BarHole), 464);
     assert_eq!(placed(ConnectorKind::Clip), 44);
-    assert_eq!(placed(ConnectorKind::Ball), 20);
+    // The Technic ball joints printed with a face or an eye are drawn by
+    // hand, not with the sphere primitive, and are balls as well.
+    assert_eq!(placed(ConnectorKind::Ball), 30);
     assert_eq!(placed(ConnectorKind::HingeFinger), 41);
     assert_eq!(placed(ConnectorKind::HingeFork), 50);
     let without: Vec<&str> = c.without.iter().map(|u| u.designation.as_str()).collect();
     assert_eq!(without, ["98138", "30259", "59895", "11609"], "most used first");
-    // Sockets are drawn by hand and turntables are not read: the joint
-    // parts whose connector this does not see.
+    // A socket drawn by hand is where a ball fits, a turntable is read off
+    // its name: the joint parts whose connector this does not see are
+    // fewer by those, and a hinge 30259 is still one of them.
     let unread: Vec<&str> = c.unread_joints.iter().map(|u| u.designation.as_str()).collect();
-    for designation in ["14704", "99009", "99010", "30259"] {
-        assert!(unread.contains(&designation), "{designation}: {unread:?}");
+    for designation in ["14704", "99009", "99010"] {
+        assert!(!unread.contains(&designation), "{designation}: {unread:?}");
     }
+    assert!(unread.contains(&"30259"), "{unread:?}");
 }

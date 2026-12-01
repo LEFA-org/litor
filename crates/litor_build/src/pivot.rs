@@ -818,16 +818,19 @@ mod tests {
     #[test]
     fn a_ball_in_its_socket_turns_about_the_centre_once() {
         let Some(catalog) = catalog() else { return };
-        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let plate = catalog.find("14418").expect("Plate 1 x 2 with Socket Joint-8 with Friction");
         let ball = catalog.find("22890").expect("Plate 1 x 2 with Ball Joint-8 on End");
+        let socket = catalog.connectors(plate).iter().find(|c| c.kind == ConnectorKind::Socket).copied().expect("the socket");
         let mut w = Workspace::new();
-        w.add_part(catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
-        w.set_allow_overlap(true);
-        let id = w.add_part(catalog, ball, 4, Pos::new(-21, 31, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        w.add_part(catalog, plate, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        // Put in it as the pointer puts it, from above.
+        let ray = crate::pick::Ray { origin: socket.position + Vec3::new(0.0, 400.0, 0.0), dir: Vec3::NEG_Y };
+        let snap = w.resolve_snap(catalog, &ray, ball, litor_snap::Allowed::Any).expect("the ball finds the socket");
+        let id = w.add_part(catalog, ball, 4, snap.pos, snap.orient, StepId::FIRST).unwrap();
         let list = w.pivot_connectors(catalog, id);
         let balls: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Ball).collect();
         assert_eq!(balls.len(), 1, "{list:?}");
-        assert!((balls[0].pos - Vec3::new(0.0, 39.0, 0.0)).length() < 2.0, "{:?}", balls[0]);
+        assert!((balls[0].pos - socket.position).length() < 2.0, "{:?} {socket:?}", balls[0]);
     }
 }
 

@@ -15,7 +15,7 @@ use litor_parts::Catalog;
 use litor_parts::joints::Port;
 
 /// The kinds a joint family's name promises. Pins come from connectors in
-/// the first place, and nothing reads a turntable.
+/// the first place.
 pub fn kinds_of(port: Port) -> &'static [ConnectorKind] {
     match port {
         Port::Ball => &[ConnectorKind::Ball],
@@ -24,7 +24,7 @@ pub fn kinds_of(port: Port) -> &'static [ConnectorKind] {
         Port::Bar => &[ConnectorKind::Bar],
         Port::Click | Port::Hinge => &[ConnectorKind::HingeFinger, ConnectorKind::HingeFork],
         Port::Pin => &[ConnectorKind::Pin, ConnectorKind::PinHole],
-        Port::Turntable => &[],
+        Port::Turntable => &[ConnectorKind::TurntableTop, ConnectorKind::TurntableBase],
     }
 }
 

@@ -2933,22 +2933,23 @@ mod snap_tests {
 
     #[test]
     fn a_ball_goes_into_a_socket_centre_on_centre() {
-        // A Joint-8 ball in a Fabuland torso's neck: not a pair anyone
-        // builds, but the library's ball sockets are mostly modelled by hand
-        // and this one is drawn as a sphere, which is what is read.
+        // A Joint-8 ball into a Joint-8 socket, read at the origin of the
+        // socket primitive the library draws it with.
         let Some(catalog) = library_catalog() else { return };
-        let torso = catalog.find("u9102").expect("Figure Fabuland Torso");
+        let plate = catalog.find("14418").expect("Plate 1 x 2 with Socket Joint-8 with Friction");
         let ball = catalog.find("22890").expect("Plate 1 x 2 with Ball Joint-8 on End");
+        let socket = catalog.connectors(plate).iter().find(|c| c.kind == ConnectorKind::Socket).copied().expect("the socket");
         let mut w = Workspace::new();
-        let held = w.add_part(&catalog, torso, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
+        let held = w.add_part(&catalog, plate, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, first()).unwrap();
 
         let snap = w
-            .resolve_snap(&catalog, &down_ray(0.0, 0.0), ball, Allowed::Only(Orientation::IDENTITY))
+            .resolve_snap(&catalog, &down_ray(socket.position.x, socket.position.z), ball, Allowed::Any)
             .expect("the ball finds the socket");
         assert_eq!(snap.freedom, litor_snap::Freedom::Rotate);
-        assert_eq!((snap.pos.x, snap.pos.y, snap.pos.z), (-21, 31, 0), "the ball's centre on the socket's");
-        let (_, joined) = seat(&mut w, &catalog, ball, &snap, held);
+        let (id, joined) = seat(&mut w, &catalog, ball, &snap, held);
         assert_eq!(joined.confirmed, vec![(ConnectorKind::Ball, 1)], "{}", joined.explain());
+        let centre = w.sockets().of_owner(id).find(|(_, s)| s.kind == ConnectorKind::Ball).map(|(_, s)| s.pos).expect("its ball");
+        assert!(centre.distance(socket.position) < 1.0, "the ball's centre on the socket's: {centre} {socket:?}");
     }
 
     #[test]

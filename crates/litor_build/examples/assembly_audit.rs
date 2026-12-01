@@ -94,6 +94,20 @@ fn main() {
             let rows: Vec<String> = rows.into_iter().flatten().collect();
             format!("{} parts change their hole count\n{}\n", rows.len(), rows.join("\n"))
         }
+        // Every browsable part and its connectors by kind, one a line, to
+        // diff before and after a change to what parts are read as.
+        Some("kinds") => {
+            let all = parts(catalog);
+            let rows = parallel(&all, |(id, d, n)| {
+                let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+                for c in catalog.connectors(*id).iter() {
+                    *kinds.entry(c.kind.label()).or_default() += 1;
+                }
+                let kinds: Vec<String> = kinds.iter().map(|(k, n)| format!("{k}={n}")).collect();
+                format!("{d}\t{}\t{n}", kinds.join(","))
+            });
+            rows.join("\n") + "\n"
+        }
         // Every part of the sample and its connectors by kind, to diff.
         Some("sample-kinds") => {
             let sample = litor_build::demo::sample(catalog);
@@ -146,6 +160,11 @@ fn rig_checksum(catalog: &Catalog) -> String {
         let name = |id: PartInstanceId| sample.workspace.model().get(id).map(|i| catalog.designation(i.part).to_owned()).unwrap_or_default();
         for j in &rig.joints {
             lines.push(format!("joint {} {} {} {} {:?}", j.parts.0.0, name(j.parts.0), j.parts.1.0, name(j.parts.1), j.port));
+        }
+        for s in &rig.segments {
+            let mut parts: Vec<u64> = s.parts.iter().map(|p| p.0).collect();
+            parts.sort_unstable();
+            lines.push(format!("segment {}", parts.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(" ")));
         }
         for l in &rig.links {
             lines.push(format!("link {} {} {} {} {:?} {:?}", l.parts.0.0, name(l.parts.0), l.parts.1.0, name(l.parts.1), l.kind, l.verdict));
@@ -367,6 +386,8 @@ mod data {
         studs: Vec<String>,
         studs_checked: usize,
         technic_named_bare: bool,
+        /// The joint its name says it is, none of whose connectors is read.
+        joint_unread: Option<&'static str>,
     }
 
     fn audit(catalog: &Catalog, library: &litor_ldraw::Library, root: &Path, id: PartId, designation: &str, description: &str) -> PartFindings {
@@ -427,6 +448,15 @@ mod data {
             && !description.starts_with('~')
             && !technic.iter().any(|k| has(*k));
         let _ = offset;
+        if let Some(port) = litor_parts::joints::port_of(description)
+            && !description.starts_with("Sticker")
+            && !description.starts_with('~')
+        {
+            let kinds = litor_build::coverage::kinds_of(port);
+            if !kinds.is_empty() && !kinds.iter().any(|k| has(*k)) {
+                f.joint_unread = Some(port.label());
+            }
+        }
 
         let tris = triangles(catalog, id);
 
@@ -610,6 +640,7 @@ mod data {
                 vec!["duplicated / overlapping connectors".into(), count(&|f| !f.duplicates.is_empty()).to_string(), found.iter().map(|f| f.duplicates.len()).sum::<usize>().to_string()],
                 vec![format!("stud with no stud there or facing in (of {studs_checked})"), count(&|f| !f.studs.is_empty()).to_string(), studs_bad.to_string()],
                 vec!["\"Technic\" in the name, no pin, axle or hole read".into(), count(&|f| f.technic_named_bare).to_string(), "".into()],
+                vec!["named a joint (ball, socket, clip, bar, hinge, turntable), none of its connectors read".into(), count(&|f| f.joint_unread.is_some()).to_string(), "".into()],
             ],
         );
 
@@ -710,6 +741,19 @@ mod data {
             common.iter().take(limit * 3).map(|f| vec![f.designation.clone(), f.description.clone(), f.holes.len().to_string(), f.holes.iter().take(2).cloned().collect::<Vec<_>>().join("; ")]),
         );
 
+        let mut unread_joints: BTreeMap<&str, Vec<&PartFindings>> = BTreeMap::new();
+        for f in &found {
+            if let Some(port) = f.joint_unread {
+                unread_joints.entry(port).or_default().push(f);
+            }
+        }
+        let _ = writeln!(out, "### Named a joint, none of its connectors read\n");
+        table(
+            &mut out,
+            &["joint", "parts", "first"],
+            unread_joints.iter().map(|(port, list)| vec![port.to_string(), list.len().to_string(), list.iter().take(limit).map(|f| format!("{} ({})", f.designation, f.description)).collect::<Vec<_>>().join("; ")]),
+        );
+
         let bare: Vec<&PartFindings> = found.iter().filter(|f| f.technic_named_bare).collect();
         let _ = writeln!(out, "### \"Technic\" in the name, no pin, axle or hole read — {} parts\n", bare.len());
         let _ = writeln!(out, "{}\n", bare.iter().take(limit * 2).map(|f| format!("{} ({})", f.designation, f.description)).collect::<Vec<_>>().join("; "));
@@ -757,10 +801,13 @@ mod place {
         Family { name: "clip-onto-bar", mine: ConnectorKind::Clip, theirs: ConnectorKind::Bar, partners: &[("2540", Fixture::Alone), ("87994", Fixture::Alone)] },
         Family { name: "bar-into-bar-hole", mine: ConnectorKind::Bar, theirs: ConnectorKind::BarHole, partners: &[("85861", Fixture::Alone), ("6141", Fixture::Alone)] },
         Family { name: "bar-hole-onto-bar", mine: ConnectorKind::BarHole, theirs: ConnectorKind::Bar, partners: &[("2540", Fixture::Alone), ("30374", Fixture::Alone)] },
-        Family { name: "ball-into-socket", mine: ConnectorKind::Ball, theirs: ConnectorKind::Socket, partners: &[("58176", Fixture::Alone)] },
+        // A Joint-8 socket, a towball's, a Technic one: the three sizes.
+        Family { name: "ball-into-socket", mine: ConnectorKind::Ball, theirs: ConnectorKind::Socket, partners: &[("14418", Fixture::Alone), ("3730", Fixture::Alone), ("32174", Fixture::Alone)] },
         Family { name: "socket-onto-ball", mine: ConnectorKind::Socket, theirs: ConnectorKind::Ball, partners: &[("14417", Fixture::Alone), ("2736", Fixture::Alone), ("32474", Fixture::Alone)] },
         Family { name: "hinge-finger-into-fork", mine: ConnectorKind::HingeFinger, theirs: ConnectorKind::HingeFork, partners: &[("44302a", Fixture::Alone), ("30365", Fixture::Alone)] },
         Family { name: "hinge-fork-onto-finger", mine: ConnectorKind::HingeFork, theirs: ConnectorKind::HingeFinger, partners: &[("44301a", Fixture::Alone), ("30383", Fixture::Alone)] },
+        Family { name: "turntable-top-onto-base", mine: ConnectorKind::TurntableTop, theirs: ConnectorKind::TurntableBase, partners: &[("3680", Fixture::Alone), ("3403", Fixture::Alone)] },
+        Family { name: "turntable-base-under-top", mine: ConnectorKind::TurntableBase, theirs: ConnectorKind::TurntableTop, partners: &[("3679", Fixture::Alone), ("3404", Fixture::Alone)] },
     ];
 
     /// What went wrong with one try.
@@ -964,7 +1011,14 @@ mod place {
                 let d = target.pos - s.pos;
                 (d - s.axis * d.dot(s.axis)).length() < 1.5 && s.axis.dot(target.axis).abs() > 0.99
             }),
-            ConnectorKind::Stud | ConnectorKind::StudTube | ConnectorKind::Ball | ConnectorKind::Socket | ConnectorKind::HingeFinger | ConnectorKind::HingeFork => {
+            ConnectorKind::Stud
+            | ConnectorKind::StudTube
+            | ConnectorKind::Ball
+            | ConnectorKind::Socket
+            | ConnectorKind::HingeFinger
+            | ConnectorKind::HingeFork
+            | ConnectorKind::TurntableTop
+            | ConnectorKind::TurntableBase => {
                 mine.iter().any(|s| s.kind == family.mine && s.pos.distance(target.pos) < 1.5)
             }
         };

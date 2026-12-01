@@ -334,6 +334,14 @@ fn a_pose_is_checked_where_it_moved_and_agrees_with_checking_it_all() {
 /// Bars, clips, balls and hinges seat a part in BUILD now; the rig finds
 /// those joints its own way and must not see them twice, so what it builds
 /// on the sample is pinned here to what it built before they did.
+///
+/// Six joints more since the parts were read as they are drawn: four axles
+/// with a stud (6587) turn in the Technic bricks they go through, now that
+/// an axle drawn with one tip runs its whole length, and two towball pins
+/// (6628) turn in a plate's hand-drawn hole (3176); a wheel's axle (59426)
+/// turns in a beam and in a Technic plate's holes, and its joint is the
+/// long pin with a stop bush (32054) in a round brick's hand-drawn hole
+/// (17485) rather than the axle in the beam — the same line.
 #[test]
 fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
     let Some((_, rig, _)) = rigged() else { return };
@@ -366,5 +374,5 @@ fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
         feed(u64::from(*verdict));
     }
     let found = (rig.segments.len(), rig.joints.len(), rig.links.len(), sum);
-    assert_eq!(found, (69, 68, 3_548, 14_931_224_741_447_092_339), "segments, joints, links, checksum");
+    assert_eq!(found, (75, 74, 3_558, 14_476_037_954_912_960_774), "segments, joints, links, checksum");
 }

@@ -43,6 +43,12 @@ pub enum ConnectorKind {
     HingeFinger,
     /// The two fingers of a click hinge a single one goes between.
     HingeFork,
+    /// A turntable's top, which turns on its base: at its pivot, facing
+    /// down out of it.
+    TurntableTop,
+    /// A turntable's base, facing up out of it at the pivot its top turns
+    /// on.
+    TurntableBase,
 }
 
 impl ConnectorKind {
@@ -61,11 +67,13 @@ impl ConnectorKind {
             Self::Socket => "Ball socket",
             Self::HingeFinger => "Hinge finger",
             Self::HingeFork => "Hinge fork",
+            Self::TurntableTop => "Turntable top",
+            Self::TurntableBase => "Turntable base",
         }
     }
 
     /// Every kind, in declaration order, for a report that must not miss one.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Stud,
         Self::StudTube,
         Self::PinHole,
@@ -79,11 +87,13 @@ impl ConnectorKind {
         Self::Socket,
         Self::HingeFinger,
         Self::HingeFork,
+        Self::TurntableTop,
+        Self::TurntableBase,
     ];
 
     /// Whether this connector protrudes (male) or receives (female).
     pub fn is_male(self) -> bool {
-        matches!(self, Self::Stud | Self::Pin | Self::Axle | Self::Bar | Self::Ball | Self::HingeFinger)
+        matches!(self, Self::Stud | Self::Pin | Self::Axle | Self::Bar | Self::Ball | Self::HingeFinger | Self::TurntableTop)
     }
 
     /// Whether the library names it: the six kinds read off a primitive's
@@ -112,6 +122,8 @@ impl ConnectorKind {
             Self::Socket => Self::Ball,
             Self::HingeFinger => Self::HingeFork,
             Self::HingeFork => Self::HingeFinger,
+            Self::TurntableTop => Self::TurntableBase,
+            Self::TurntableBase => Self::TurntableTop,
         }
     }
 
@@ -140,9 +152,10 @@ impl ConnectorKind {
     /// Whether [`Connector::axis`] is a direction or merely a line.
     ///
     /// Everything read off a round shape is a line: a bar, a hole, a clip and
-    /// a hinge turn about one, and a ball has no direction at all.
+    /// a hinge turn about one, and a ball has no direction at all. A
+    /// turntable's top goes on its base the right way up, as a stud does.
     pub fn axis_is_directional(self) -> bool {
-        matches!(self, Self::Stud | Self::StudTube | Self::Pin | Self::Axle)
+        matches!(self, Self::Stud | Self::StudTube | Self::Pin | Self::Axle | Self::TurntableTop | Self::TurntableBase)
     }
 }
 
@@ -197,6 +210,12 @@ pub fn classify(description: &str) -> Option<ConnectorKind> {
     if is_pin_piece(d) {
         return None;
     }
+    // The one socket the library draws with a primitive of its own, the
+    // ball's centre at its origin (its `!HELP` puts `joint8ball.dat` there).
+    // The rest are modelled by hand; see [`crate::sockets`].
+    if d.starts_with("Joint-8 Socket") {
+        return Some(ConnectorKind::Socket);
+    }
     if d.starts_with("Stud Tube") {
         return Some(ConnectorKind::StudTube);
     }
@@ -226,6 +245,19 @@ pub fn classify(description: &str) -> Option<ConnectorKind> {
         return Some(ConnectorKind::Pin);
     }
     None
+}
+
+/// A pin's half: from its collar to its tip, a beam long.
+pub const PIN_HALF: f32 = 20.0;
+
+/// How many connectors a named primitive is: a pin two halves long —
+/// `confric3.dat`, "Technic Friction Pin 2.0", the long side of 11214 — is
+/// a half from its collar and another on from it, as a long pin drawn whole
+/// is; anything else is one.
+pub fn halves(description: &str) -> usize {
+    let d = description.trim().trim_start_matches('~').trim();
+    let what = d.split(" with ").next().unwrap_or(d);
+    if classify(d) == Some(ConnectorKind::Pin) && what.split_whitespace().any(|w| w == "2.0") { 2 } else { 1 }
 }
 
 /// Whether a description names a piece of a pin rather than a pin: what it
@@ -294,7 +326,7 @@ pub fn pin_piece(description: &str, transform: Mat4) -> Option<PinPiece> {
 /// face meets the face. A tip on the line of a pin read whole already is
 /// that pin's.
 pub fn pins_from_pieces(pieces: &[PinPiece], found: &[Connector]) -> Vec<Connector> {
-    const HALF: f32 = 20.0;
+    const HALF: f32 = PIN_HALF;
     let on_line = |p: Vec3, origin: Vec3, axis: Vec3| {
         let d = p - origin;
         (d - axis * d.dot(axis)).length() <= 1.0
@@ -412,7 +444,38 @@ pub fn merge_holes(connectors: Vec<Connector>, tolerance: f32) -> Vec<Connector>
         let (origin, axis) = (group[0].position, group[0].axis);
         rest.push(hole_of(&group, origin, axis, None));
     }
-    rest
+    axle_holes_win(rest, tolerance)
+}
+
+/// A pin hole where an axle hole is is the axle hole's: a liftarm's end
+/// round its axle hole is drawn with the corner pieces of a pin hole's
+/// (`Technic Peg Hole Corner`), and read as a pin hole that put one on
+/// every such end, where a pin aimed at the axle hole went. An axle hole
+/// takes a pin as well.
+fn axle_holes_win(holes: Vec<Connector>, tolerance: f32) -> Vec<Connector> {
+    let span = |c: &Connector| {
+        let half = if c.depth > 0.5 { c.depth * 0.5 } else { 10.0 };
+        (c.middle - half, c.middle + half)
+    };
+    let axle: Vec<Connector> = holes.iter().filter(|c| c.kind == ConnectorKind::AxleHole).copied().collect();
+    holes
+        .into_iter()
+        .filter(|h| {
+            h.kind != ConnectorKind::PinHole
+                || !axle.iter().any(|a| {
+                    if a.axis.dot(h.axis).abs() <= 0.999 || (a.position - h.position).reject_from(h.axis).length() > tolerance {
+                        return false;
+                    }
+                    // Both along the pin hole's own axis from its position.
+                    let (hlo, hhi) = span(h);
+                    let sign = a.axis.dot(h.axis).signum();
+                    let at = (a.position - h.position).dot(h.axis);
+                    let (alo, ahi) = span(a);
+                    let (alo, ahi) = (at + (alo * sign).min(ahi * sign), at + (alo * sign).max(ahi * sign));
+                    hhi.min(ahi) - hlo.max(alo) > 1.0
+                })
+        })
+        .collect()
 }
 
 /// How far from a hole's line its bore is drawn, at most: a pin hole's wall
@@ -463,6 +526,82 @@ pub fn bore_along(faces: &[Face], origin: Vec3, axis: Vec3, from: f32, to: f32) 
         }
     }
     merged
+}
+
+/// How far from its line an axle's shaft is drawn, at most: the cross's
+/// arms are radius 6.
+const SHAFT_RADIUS: f32 = 6.4;
+
+/// The stretches of a shaft along a line, as [`bore_along`] has a hole's:
+/// every face all of whose corners are within [`SHAFT_RADIUS`] of the line,
+/// which runs along it rather than across it and does not face into it.
+/// A collar, a stop or a ball round the shaft is wider and ends it.
+pub fn shaft_along(faces: &[Face], origin: Vec3, axis: Vec3, from: f32, to: f32) -> Vec<(f32, f32)> {
+    let mut spans: Vec<(f32, f32)> = faces
+        .iter()
+        .filter_map(|(tri, normal)| {
+            if normal.dot(axis).abs() > 0.5 {
+                return None;
+            }
+            let centroid = (tri[0] + tri[1] + tri[2]) / 3.0;
+            let out = (centroid - origin).reject_from(axis).normalize_or_zero();
+            if normal.dot(out) < -0.3 {
+                return None;
+            }
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for v in tri {
+                let d = *v - origin;
+                let t = d.dot(axis);
+                if (d - axis * t).length() > SHAFT_RADIUS || t < from || t > to {
+                    return None;
+                }
+                lo = lo.min(t);
+                hi = hi.max(t);
+            }
+            Some((lo, hi))
+        })
+        .collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (lo, hi) in spans {
+        match merged.last_mut() {
+            Some(last) if lo <= last.1 + 0.6 => last.1 = last.1.max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+    merged
+}
+
+/// The far ends of axles drawn with one tip.
+///
+/// An axle is read by its tips, and one drawn with only one — an axle with
+/// a stop at its other end, a towball's, one out of a gear or a pin — was
+/// an axle a beam long back from it, whatever its length: 15462, "Technic
+/// Axle 5 with Stop", was usable for one of its five. Its shaft says how
+/// far it runs: back from the tip as far as the part's faces round its line
+/// are a shaft's, to the stop, the collar or the ball that ends it. That
+/// end is given as a tip of its own, facing back, so the axle is the
+/// stretch between the two as an axle drawn with both tips is.
+pub fn lone_axle_ends(connectors: &[Connector], faces: &[Face]) -> Vec<Connector> {
+    let tips: Vec<&Connector> = connectors.iter().filter(|c| c.kind == ConnectorKind::Axle).collect();
+    let mut out: Vec<Connector> = Vec::new();
+    for tip in &tips {
+        let on_line = |c: &Connector| {
+            c.axis.dot(tip.axis).abs() > 0.98 && (c.position - tip.position).reject_from(tip.axis).length() <= 1.0 && c.position.distance(tip.position) > 1.0
+        };
+        if tips.iter().any(|c| on_line(c)) || out.iter().any(|c| on_line(c) || c.position.distance(tip.position) < 1.0) {
+            continue;
+        }
+        // Back from the tip, which `axis` points out of.
+        let back = -tip.axis;
+        let shaft = shaft_along(faces, tip.position, back, -1.0, 400.0);
+        let Some(&(_, far)) = shaft.iter().find(|(lo, hi)| *lo <= 1.0 && *hi >= 1.0) else { continue };
+        if far < 4.0 {
+            continue;
+        }
+        out.push(Connector { kind: ConnectorKind::Axle, position: tip.position + back * far, axis: back, depth: 0.0, middle: 0.0 });
+    }
+    out
 }
 
 /// [`merge_holes`], with the part's own shape to say where each hole ends.
@@ -554,7 +693,7 @@ pub fn merge_holes_fitted(connectors: Vec<Connector>, tolerance: f32, faces: &[F
             rest.push(hole_of(&members, origin, axis, Some((lo, hi))));
         }
     }
-    rest
+    axle_holes_win(rest, tolerance)
 }
 
 /// The holes among some connectors, gathered by line, and everything else.
@@ -572,9 +711,10 @@ fn hole_lines(connectors: Vec<Connector>, tolerance: f32) -> (Vec<Vec<Connector>
             let first = group[0];
             // Same line: parallel axes, and the offset between the two centres
             // has no component across the axis.
+            // A pin hole and an axle hole on one line are two holes.
             let parallel = first.axis.dot(c.axis).abs() > 0.999;
             let across = (c.position - first.position).reject_from(first.axis);
-            parallel && across.length() <= tolerance
+            first.kind == c.kind && parallel && across.length() <= tolerance
         });
         match group {
             Some(group) => group.push(c),
@@ -623,6 +763,15 @@ mod tests {
             classify("Stud Tube Open without Base Edges"),
             Some(ConnectorKind::StudTube)
         );
+    }
+
+    #[test]
+    fn a_pin_two_halves_long_is_two_halves() {
+        // Verbatim from p/confric3.dat and p/confric.dat.
+        assert_eq!(halves("Technic Friction Pin 2.0 with Base Collar and Rectangular Centre Hole"), 2);
+        assert_eq!(halves("Technic Friction Pin 1.0 with Base Collar"), 1);
+        assert_eq!(halves("Technic Axle End 20 LDU"), 1);
+        assert_eq!(halves("Stud"), 1);
     }
 
     #[test]
@@ -729,6 +878,24 @@ mod tests {
     }
 
     #[test]
+    fn an_axle_with_one_tip_runs_back_to_its_stop() {
+        // 15462, Technic Axle 5 with Stop: the tip at x -50, the shaft back
+        // to the stop at +48, wider than the shaft.
+        let tip = Connector { kind: ConnectorKind::Axle, position: Vec3::new(-50.0, 0.0, 0.0), axis: Vec3::NEG_X, depth: 0.0, middle: 0.0 };
+        let mut faces = shaft(Vec3::ZERO, Vec3::X, -50.0, 48.0);
+        faces.extend(shaft(Vec3::ZERO, Vec3::X, 48.0, 50.0).into_iter().map(|(tri, n)| (tri.map(|v| Vec3::new(v.x, v.y * 1.4, v.z * 1.4)), n)));
+        let ends = lone_axle_ends(&[tip], &faces);
+        assert_eq!(ends.len(), 1);
+        assert!(ends[0].position.distance(Vec3::new(48.0, 0.0, 0.0)) < 1e-3, "{:?}", ends[0]);
+        assert_eq!(ends[0].axis, Vec3::X, "facing back out of the shaft");
+        // An axle drawn with both tips is left as it is.
+        let other = Connector { position: Vec3::new(48.0, 0.0, 0.0), axis: Vec3::X, ..tip };
+        assert!(lone_axle_ends(&[tip, other], &faces).is_empty());
+        // So is one with no shaft drawn behind it.
+        assert!(lone_axle_ends(&[tip], &[]).is_empty());
+    }
+
+    #[test]
     fn two_holes_on_one_line_a_gap_apart_are_two() {
         // The side holes of a Technic brick with an open centre: each a beam
         // deep, z -40..-20 and 20..40, mouths at both ends; nothing between.
@@ -756,6 +923,18 @@ mod tests {
         let fitted = merge_holes_fitted(vec![mouth(0.0), mouth(20.0)], 1.0, &tris);
         assert_eq!(fitted.len(), 1);
         assert!((fitted[0].depth - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_pin_hole_and_an_axle_hole_on_one_line_are_two_and_where_both_are_the_axle_hole_is() {
+        let mouth = |kind, x: f32| Connector { kind, position: Vec3::new(x, 10.0, 0.0), axis: Vec3::X, depth: 0.0, middle: 0.0 };
+        // 15108: a pin hole from x -40 to -20, an axle hole from 2 to 20.
+        let mut two = merge_holes(vec![mouth(ConnectorKind::PinHole, -40.0), mouth(ConnectorKind::PinHole, -20.0), mouth(ConnectorKind::AxleHole, 2.0), mouth(ConnectorKind::AxleHole, 20.0)], 0.5);
+        two.sort_by(|a, b| a.position.x.total_cmp(&b.position.x));
+        assert_eq!(two.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![ConnectorKind::PinHole, ConnectorKind::AxleHole]);
+        // 2905: an axle hole, and a pin hole's corner pieces round it.
+        let one = merge_holes(vec![mouth(ConnectorKind::AxleHole, -5.0), mouth(ConnectorKind::AxleHole, 5.0), mouth(ConnectorKind::PinHole, 0.0)], 0.5);
+        assert_eq!(one.iter().map(|c| c.kind).collect::<Vec<_>>(), vec![ConnectorKind::AxleHole]);
     }
 
     #[test]

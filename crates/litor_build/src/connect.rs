@@ -212,7 +212,7 @@ pub(crate) fn assign(ranked: &mut [Candidate], capacity: impl Fn(u32) -> usize) 
 /// Whether a male connector of this kind meets its mate at a point, rather
 /// than anywhere along a line.
 pub(crate) fn is_point(kind: ConnectorKind) -> bool {
-    matches!(kind, ConnectorKind::Stud | ConnectorKind::Ball | ConnectorKind::HingeFinger)
+    matches!(kind, ConnectorKind::Stud | ConnectorKind::Ball | ConnectorKind::HingeFinger | ConnectorKind::TurntableTop)
 }
 
 /// Whether a connector of this kind is a bar or meets one along its length.
@@ -221,21 +221,26 @@ pub(crate) fn is_on_a_bar(kind: ConnectorKind) -> bool {
 }
 
 /// A point on a point: `socket` is the male half — a stud, a ball, a hinge's
-/// single finger — and `other` anything near it.
+/// single finger, a turntable's top — and `other` anything near it.
 ///
 /// A stud meets its tube face to face. A ball sits in its socket centre on
 /// centre, and has no direction to agree on. A hinge's finger sits between
 /// the fork's two at the middle of the hinge line, and the two lines must be
-/// one.
+/// one. A turntable's top sits on its base pivot on pivot, the two facing
+/// each other as a stud and its tube do.
 pub(crate) fn point_mate(socket: &Socket, other: &Socket) -> Option<Mate> {
     match socket.kind {
         ConnectorKind::Stud => stud_mate(socket, other),
-        ConnectorKind::Ball | ConnectorKind::HingeFinger => {
+        ConnectorKind::Ball | ConnectorKind::HingeFinger | ConnectorKind::TurntableTop => {
             if other.owner == socket.owner {
                 return None;
             }
             let rule = litor_snap::mating::mating(socket.kind, other.kind)?;
-            let alignment = if socket.kind == ConnectorKind::Ball { 1.0 } else { socket.axis.dot(other.axis).abs() };
+            let alignment = match socket.kind {
+                ConnectorKind::Ball => 1.0,
+                ConnectorKind::TurntableTop => -socket.axis.dot(other.axis),
+                _ => socket.axis.dot(other.axis).abs(),
+            };
             Some(Mate {
                 male: (socket.owner, socket.kind),
                 female: (other.owner, other.kind),

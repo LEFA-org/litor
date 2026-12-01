@@ -168,11 +168,11 @@ fn live_prefs() -> Harness<'static, Prefs> {
 #[test]
 fn a_key_is_recorded_a_taken_one_is_asked_about_and_both_reset() {
     let mut harness = live_prefs();
-    harness.state_mut().window.query = "frame model".into();
+    harness.state_mut().window.query = "frame all".into();
     harness.run();
 
-    // Click the key, press a new one: it is Frame model's.
-    harness.get_by_label("Change the key for Frame model").click();
+    // Click the key, press a new one: it is Frame all's.
+    harness.get_by_label("Change the key for Frame all").click();
     harness.run();
     assert!(has(&harness, "Press a key…"));
     assert!(harness.state().window.keys.is_recording());
@@ -181,11 +181,11 @@ fn a_key_is_recorded_a_taken_one_is_asked_about_and_both_reset() {
     assert!(!harness.state().window.keys.is_recording());
     assert_eq!(harness.state().settings.shortcuts.get("frame_model").map(String::as_str), Some("J"));
     assert!(has(&harness, "J"));
-    assert!(has(&harness, "Reset the key for Frame model"));
+    assert!(has(&harness, "Reset the key for Frame all"));
     assert!(!harness.get_by_label("Reset all shortcuts").accesskit_node().is_disabled());
 
     // A key the system keeps is refused, and the row keeps listening.
-    harness.get_by_label("Change the key for Frame model").click();
+    harness.get_by_label("Change the key for Frame all").click();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::MAC_CMD | egui::Modifiers::COMMAND, Key::Q);
     harness.run();
@@ -198,7 +198,7 @@ fn a_key_is_recorded_a_taken_one_is_asked_about_and_both_reset() {
     assert!(harness.state().window.open, "Esc went to the recorder");
 
     // H is Hide selection's: the row says so and waits.
-    harness.get_by_label("Change the key for Frame model").click();
+    harness.get_by_label("Change the key for Frame all").click();
     harness.run();
     harness.key_press(Key::H);
     harness.run();
@@ -209,11 +209,11 @@ fn a_key_is_recorded_a_taken_one_is_asked_about_and_both_reset() {
     assert_eq!(harness.state().settings.shortcuts.get("frame_model").map(String::as_str), Some("H"));
     assert_eq!(harness.state().settings.shortcuts.get("hide").map(String::as_str), Some("none"), "Hide gave it up");
 
-    // Reset one: Frame model goes back to F.
-    harness.get_by_label("Reset the key for Frame model").click();
+    // Reset one: Frame all goes back to Shift+F.
+    harness.get_by_label("Reset the key for Frame all").click();
     harness.run();
     assert_eq!(harness.state().settings.shortcuts.get("frame_model"), None);
-    assert!(has(&harness, "F"));
+    assert!(has(&harness, "Shift+F"));
 
     // Reset all: Hide has H again.
     harness.get_by_label("Reset all shortcuts").click();

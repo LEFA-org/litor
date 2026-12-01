@@ -704,7 +704,7 @@ pub(super) fn view_controls(ui: &mut Ui, locked: bool) -> Option<ViewAction> {
             let (reset_tip, frame_tip) = if locked {
                 (t("The camera is locked · unlock it in Camera"), t("The camera is locked · unlock it in Camera"))
             } else {
-                (t("Reset view · back to the starting angle, framed"), t("Frame · F"))
+                (t("Reset view · back to the starting angle, framed"), t("Frame · F · the selection, or everything"))
             };
             if tool_button(ui, lucide::BOX, t("Reset view"), reset_tip, false, !locked).clicked() {
                 action = Some(ViewAction::Reset);
@@ -1524,6 +1524,9 @@ impl LitorApp {
         }
         if self.tab.is_photo() {
             self.stage_action(crate::ui::photo::StageAction::Frame);
+        } else if action == ViewAction::Frame {
+            // The button is F: the selection when there is one.
+            self.frame_selection();
         } else {
             self.frame_model();
         }

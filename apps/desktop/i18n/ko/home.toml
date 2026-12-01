@@ -112,7 +112,7 @@
 "Three keys to start" = "처음 알아 둘 세 가지 키"
 "Every shortcut, any time" = "언제든 모든 단축키 보기"
 "Command palette" = "명령 팔레트"
-"Frame the whole model" = "모델 전체 맞춰 보기"
+"Frame the selection, or the whole model" = "선택, 없으면 모델 전체 맞춰 보기"
 
 # --- what Home does (app/home.rs) ------------------------------------------
 "the model" = "모델"

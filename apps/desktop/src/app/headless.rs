@@ -455,6 +455,17 @@ impl LitorApp {
     pub fn headless_workspace(&self) -> &litor_build::Workspace {
         &self.workspace
     }
+
+    /// How the viewport draws: in perspective, or with parallel lines.
+    pub fn headless_projection(&self) -> litor_photo::Projection {
+        self.camera.projection
+    }
+
+    /// Select exactly these parts, as clicks on them would.
+    pub fn headless_select(&mut self, ids: &[litor_model::PartInstanceId]) {
+        self.selection.clear();
+        self.selection.extend(ids.iter().copied());
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

@@ -494,7 +494,7 @@
 "Reset view" = "보기 초기화"
 "Reset view · back to the starting angle, framed" = "보기 초기화 · 처음 각도로 돌아가 화면에 맞춰요"
 "Frame" = "맞춰 보기"
-"Frame · F" = "맞춰 보기 · F"
+"Frame · F · the selection, or everything" = "맞춰 보기 · F · 선택, 없으면 전체"
 "How far a drag or an arrow key moves" = "끌기나 방향키 한 번에 움직이는 거리"
 "Placing {name}" = "{name} 배치 중"
 "· R rotates · Esc stops" = "· R로 회전 · Esc로 멈춤"

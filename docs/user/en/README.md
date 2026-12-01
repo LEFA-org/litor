@@ -106,7 +106,8 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
 
 - **Build** — find parts in the Parts tab (`Cmd+F`) and click to place them;
   select, move, rotate (`R`), colour, delete; lock parts; steps in the
-  bottom panel; submodels in Structure.
+  bottom panel; submodels in Structure. `F` frames the selection, `Shift+F`
+  everything; **View › Orthographic view** draws without perspective.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
   model.

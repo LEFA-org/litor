@@ -1059,6 +1059,52 @@ impl LitorApp {
         self.camera.frame_boxes(&boxes, aspect);
     }
 
+    /// F: the selection, where it is shown, when there is one — what
+    /// ANALYZE's Go to does — and the whole model when nothing is selected.
+    /// Shift+F (Frame all) is the whole model always.
+    fn frame_selection(&mut self) {
+        if self.selection.is_empty() {
+            self.frame_model();
+            return;
+        }
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        self.frame_parts(&ids);
+    }
+
+    /// Point the camera at these parts where they are shown — where the pose
+    /// puts them, while one is shown — fitting every one of their boxes.
+    pub(super) fn frame_parts(&mut self, ids: &[PartInstanceId]) {
+        let boxes: Vec<(Vec3, Vec3)> = ids.iter().filter_map(|id| self.shown_box(*id)).collect();
+        if boxes.is_empty() {
+            return;
+        }
+        let aspect = {
+            let (w, h) = self.renderer.size();
+            w as f32 / h.max(1) as f32
+        };
+        self.camera.frame_boxes(&boxes, aspect);
+    }
+
+    /// View › Perspective or Orthographic. One camera serves every
+    /// workspace, and its projection is the scene's, saved with the project:
+    /// PHOTO's Projection row shows the same choice.
+    fn set_projection(&mut self, projection: litor_photo::Projection) {
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        self.camera.projection = projection;
+        self.status = match projection {
+            litor_photo::Projection::Perspective => t("Perspective view."),
+            litor_photo::Projection::Orthographic => t("Orthographic view · parallel lines, no vanishing point."),
+        }
+        .into();
+    }
+
     /// Move the camera to a PHOTO preset, framed on the current model.
     fn apply_camera_preset(&mut self, preset: litor_photo::CameraPreset) {
         let (min, max) = self

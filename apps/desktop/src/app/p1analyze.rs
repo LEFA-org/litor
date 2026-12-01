@@ -397,12 +397,7 @@ impl LitorApp {
             self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             return;
         }
-        let boxes: Vec<(Vec3, Vec3)> = ids.iter().filter_map(|id| self.shown_box(*id)).collect();
-        let aspect = {
-            let (w, h) = self.renderer.size();
-            w as f32 / h.max(1) as f32
-        };
-        self.camera.frame_boxes(&boxes, aspect);
+        self.frame_parts(ids);
     }
 
     /// POSE's line on what the pose runs into: how many pairs of parts are

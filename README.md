@@ -70,7 +70,7 @@ window — useful over SSH, and the seed of the PHOTO export path.
 | `R` / `Shift R` | Rotate the held part, or the selection |
 | Arrows / `Shift` + ↑↓ | Nudge the selection horizontally / vertically |
 | `Delete` | Remove the selection |
-| `F` | Frame the model |
+| `F` / `Shift F` | Frame the selection (the model when nothing is selected) / the whole model |
 | `⌘Z` / `⌘⇧Z` | Undo / redo |
 
 ## What works

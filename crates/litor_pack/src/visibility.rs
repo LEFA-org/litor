@@ -738,6 +738,8 @@ mod tests {
             positions,
             normals: vec![[0.0, 1.0, 0.0]; 8],
             indices,
+            kind: 0,
+            prefix_of: None,
         }
     }
 
@@ -848,6 +850,8 @@ mod tests {
             positions: Vec::new(),
             normals: Vec::new(),
             indices: Vec::new(),
+            kind: 0,
+            prefix_of: None,
         };
         let m = measure(&[empty], &[at(0, 0.0, 0.0, 0.0, 255)]);
         assert_eq!(m.share, [None]);

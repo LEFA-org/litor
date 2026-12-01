@@ -108,6 +108,32 @@ fn the_sample_converts_into_a_package_a_viewer_can_trust() {
     }
     assert_eq!(drawn, parts.instances.len(), "every instance drawn");
 
+    // Parts nobody sees from outside are drawn with their body only (fewer
+    // triangles than the copies that show), on the vertices those copies use.
+    let analysis: AnalysisFile = read(&out, "analysis.json");
+    let seen_share = analysis.visibility.expect("visibility measured").instances;
+    let mut shapes: std::collections::HashMap<(u64, bool), Vec<(u64, u64)>> = Default::default();
+    for node in doc["nodes"].as_array().unwrap() {
+        let (Some(list), Some(mesh)) = (node["extras"]["instances"].as_array(), node["mesh"].as_u64()) else {
+            continue;
+        };
+        let hidden = list.iter().all(|i| seen_share.get(&parts.instances[i.as_u64().unwrap() as usize].id) == Some(&0.0));
+        let accessor = &doc["accessors"][doc["meshes"][mesh as usize]["primitives"][0]["indices"].as_u64().unwrap() as usize];
+        shapes.entry((node["extras"]["part"].as_u64().unwrap(), hidden)).or_default()
+            .push((accessor["count"].as_u64().unwrap(), accessor["bufferView"].as_u64().unwrap()));
+    }
+    let mut simpler = 0;
+    for ((part, hidden), drawn_as) in &shapes {
+        let Some(shown) = shapes.get(&(*part, false)).filter(|_| *hidden) else { continue };
+        for (count, view) in drawn_as {
+            assert!(shown.iter().all(|(c, _)| count <= c), "a hidden copy drawn with more than a visible one");
+            if shown.iter().any(|(c, v)| count < c && view == v) {
+                simpler += 1;
+            }
+        }
+    }
+    assert!(simpler > 0, "hidden copies share the visible shape's vertices with fewer triangles");
+
     // A second export against the first is a revision with nothing changed.
     let again = out.join("again");
     convert(

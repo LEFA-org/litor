@@ -46,6 +46,8 @@ mod p1palette;
 mod p1reference;
 mod p1analyze;
 mod p1steps;
+mod generate_steps;
+mod recolour;
 mod steps_panel;
 mod p1diag;
 pub mod shell;
@@ -187,6 +189,8 @@ type UploadKey = (
     u64,
     // Whether the pieces are painted by segment rather than by part colour.
     bool,
+    // Generate steps' preview: which plan, and which of its steps.
+    Option<(u64, usize)>,
 );
 
 /// A recovery snapshot found at startup.
@@ -624,6 +628,10 @@ pub struct LitorApp {
     /// A mirror or replace worked out and drawn, waiting for Apply.
     preview: Option<p1build::Preview>,
     replace: p1build::ReplaceDialog,
+    /// Generate steps…, and the plan it previews in the viewport.
+    generate_steps: generate_steps::GenerateSteps,
+    /// Replace colour….
+    replace_colour: recolour::ReplaceColour,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
     /// What works `inspection` out, kept between edits so each one costs
@@ -922,6 +930,8 @@ impl LitorApp {
             rig_at: u64::MAX,
             preview: None,
             replace: p1build::ReplaceDialog::default(),
+            generate_steps: Default::default(),
+            replace_colour: Default::default(),
             inspection: None,
             inspect_cache: Default::default(),
             posed_collisions: None,
@@ -1041,6 +1051,8 @@ impl LitorApp {
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.manuals.clear();
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.manual = instructions::ManualView::default();
         self.rebuild_rig_quietly();
         self.frame_loaded();
@@ -1498,6 +1510,8 @@ impl LitorApp {
         self.poses = litor_build::rig::PoseLibrary::default();
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.manuals.clear();
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.manual = instructions::ManualView::default();
         self.lefa_link = None;
         self.active_submodel = None;
@@ -2951,6 +2965,10 @@ impl LitorApp {
             self.status = t("Still reading the part library…").into();
             return;
         }
+        // Replace colour's eyedropper takes the click.
+        if self.eyedrop_colour(hit.map(|h| h.id)) {
+            return;
+        }
         // Nothing is placed from POSE: a part armed in BUILD waits there.
         let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
         match tool {
@@ -3664,6 +3682,8 @@ impl LitorApp {
             (self.tab == Tab::Pose).then_some(self.pose_draft.selected).flatten(),
             self.pose.turned() as u64,
             (self.tab == Tab::Pose && self.pose_draft.show_bodies) || (self.tab == Tab::Analyze && self.heatmap),
+            // Generate steps' preview: which plan, and which of its steps.
+            self.step_preview_key(),
         );
         if self.uploaded_tab != Some(self.tab) {
             self.uploaded_tab = Some(self.tab);
@@ -3748,6 +3768,11 @@ impl LitorApp {
                     flags |= FLAG_SELECTED;
                 } else if Some(inst.id) == self.hover && self.settings.viewport.highlight_hovered {
                     flags |= FLAG_HOVERED;
+                } else if let Some((step, at)) = self.previewed_step(inst.id) {
+                    // Generate steps' preview: what the step looked at adds.
+                    if step == at {
+                        flags |= litor_render::FLAG_NEW;
+                    }
                 } else if (self.step_view != StepView::Whole || self.tab == Tab::Instructions)
                     && inst.step == self.current_step
                     && ((self.tab == Tab::Build && self.settings.steps.highlight_new)
@@ -4036,6 +4061,17 @@ impl LitorApp {
     fn shown(&self, inst: &litor_model::PartInstance) -> Shown {
         if inst.hidden {
             return Shown::Gone;
+        }
+        // Generate steps' preview: the model as the plan would build it,
+        // through the step being looked at.
+        if let Some((step, at)) = self.previewed_step(inst.id) {
+            if step > at {
+                return match self.settings.steps.future {
+                    crate::settings::FutureSteps::Ghost => Shown::Ghost,
+                    crate::settings::FutureSteps::Hidden => Shown::Gone,
+                };
+            }
+            return Shown::Solid;
         }
         // INSTRUCTIONS always shows the model as built through the step.
         if self.step_view != StepView::Whole || self.tab == Tab::Instructions {
@@ -4340,6 +4376,8 @@ impl LitorApp {
             .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
         let noted = self.take_file_notes(&mut model, carried, &notes, file);
         self.manuals = instructions;
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.lefa_link = lefa;
         self.manual = instructions::ManualView::default();
         self.workspace.load_model(&self.catalog, model);
@@ -4663,6 +4701,8 @@ impl LitorApp {
         self.poll_photo_render(ui.ctx());
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
+        self.generate_steps_window(ui.ctx());
+        self.replace_colour_window(ui.ctx());
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());
         self.help_window(ui.ctx());

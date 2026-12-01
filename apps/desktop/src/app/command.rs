@@ -230,6 +230,10 @@ pub enum Command {
     Replace,
     /// Rotate, with the angle box beside the ring taking the keyboard.
     TurnByAngle,
+    /// Every part of one colour, made another.
+    ReplaceColour,
+    /// Steps worked out from the model, previewed before they are applied.
+    GenerateSteps,
     NewDocument,
     Open,
     Import,
@@ -289,8 +293,7 @@ impl Command {
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.push(Self::Replace);
-        out.push(Self::TurnByAngle);
+        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps]);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -349,6 +352,8 @@ impl Command {
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
             Self::TurnByAngle => t("Turn by an angle…").into(),
+            Self::ReplaceColour => t("Replace colour…").into(),
+            Self::GenerateSteps => t("Generate steps…").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -536,6 +541,8 @@ impl Command {
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
             Self::TurnByAngle => "turn_by_angle",
+            Self::ReplaceColour => "replace_colour",
+            Self::GenerateSteps => "generate_steps",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -582,7 +589,9 @@ impl Command {
             | Self::MirrorCopy(_)
             | Self::MirrorInPlace(_)
             | Self::Replace
-            | Self::TurnByAngle => Scope::Build,
+            | Self::TurnByAngle
+            | Self::ReplaceColour
+            | Self::GenerateSteps => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -633,6 +642,7 @@ impl LitorApp {
                     | Command::MirrorInPlace(_)
                     | Command::Replace
                     | Command::TurnByAngle
+                    | Command::ReplaceColour
             )
         {
             return Some(t("Instructions never change the model · Edit in BUILD"));
@@ -661,6 +671,13 @@ impl LitorApp {
                     Some(t("Only in Build"))
                 } else {
                     ok(any, SELECT_FIRST)
+                }
+            }
+            Command::ReplaceColour | Command::GenerateSteps => {
+                if self.loading.is_some() {
+                    Some(t("Still reading the part library"))
+                } else {
+                    ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
             Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
@@ -721,6 +738,8 @@ impl LitorApp {
                 }
                 self.turn_entry.focus = true;
             }
+            Command::ReplaceColour => self.open_replace_colour(None),
+            Command::GenerateSteps => self.open_generate_steps(),
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),

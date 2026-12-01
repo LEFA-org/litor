@@ -500,6 +500,17 @@ impl LitorApp {
     pub fn headless_status(&self) -> &str {
         &self.status
     }
+
+    /// Generate steps' preview: the place of each part's step in the plan,
+    /// and of the step the viewport shows.
+    pub fn headless_step_preview(&self, id: litor_model::PartInstanceId) -> Option<(usize, usize)> {
+        self.previewed_step(id)
+    }
+
+    /// Whether the viewport draws a part solid: not faded, not left out.
+    pub fn headless_drawn_solid(&self, id: litor_model::PartInstanceId) -> bool {
+        self.workspace.model().get(id).is_some_and(|i| self.shown(i) == super::Shown::Solid)
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

@@ -92,9 +92,10 @@ pub struct TabActions {
     pub add: bool,
     pub move_here: bool,
     pub play: bool,
+    pub generate: bool,
 }
 
-/// Add step, Move selection here and Play, laid out right to left — the
+/// Add step, Generate steps, Move selection here and Play, laid out right to left — the
 /// caller hands a `ui` whose layout already runs that way, ending at the
 /// panel's chevron. Each greyed-out one says why.
 pub fn tab_actions(ui: &mut Ui, move_blocked: Option<&str>, play_blocked: Option<&str>) -> TabActions {
@@ -113,6 +114,10 @@ pub fn tab_actions(ui: &mut Ui, move_blocked: Option<&str>, play_blocked: Option
         .add_enabled(move_blocked.is_none(), ultima_egui::Button::new(t("Move selection here")).ghost().size(sm))
         .tip(t("Put the selected parts in the current step. They stay where they are in the model."))
         .disabled_tip(move_blocked.unwrap_or_default())
+        .clicked();
+    out.generate = ui
+        .add(ultima_egui::Button::new(t("Generate steps…")).ghost().leading_icon(lucide::WAND_SPARKLES).size(sm))
+        .tip(t("Work the steps out from how the parts hold each other, and preview them before they change"))
         .clicked();
     out.add = ui
         .add(ultima_egui::Button::new(t("Add step")).secondary().leading_icon(lucide::PLUS).size(sm))
@@ -150,6 +155,8 @@ pub enum StripAction {
     Remove(StepId),
     /// The dashed card at the end.
     Add,
+    /// Generate steps…, from a card's menu.
+    Generate,
 }
 
 /// What a dragged card carries.
@@ -219,6 +226,10 @@ pub fn strip(ui: &mut Ui, cards: &[StepCard], reveal: bool) -> Option<StripActio
                             ui.close();
                         }
                         ultima_egui::menu_separator(ui);
+                        if ui.add(ultima_egui::MenuItem::new(t("Generate steps…")).icon(lucide::WAND_SPARKLES)).clicked() {
+                            action = Some(StripAction::Generate);
+                            ui.close();
+                        }
                         if ui
                             .add_enabled(cards.len() > 1, ultima_egui::MenuItem::new(t("Remove step")).icon(lucide::TRASH_2))
                             .tip(t("Its parts go to the step before it. No part is deleted."))
@@ -378,9 +389,10 @@ fn drag_label(ui: &Ui, text: &str) {
 }
 
 /// The panel when the whole build is one step: what that means, and the way
-/// to split it. Returns whether Add step was clicked.
-pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> bool {
-    let mut add = false;
+/// to split it: Add step, or Generate steps once there is something to
+/// split.
+pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> Option<StripAction> {
+    let mut action = None;
     egui::Frame::NONE
         .fill(theme::RAISED)
         .corner_radius(theme::radius::CARD)
@@ -404,17 +416,36 @@ pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> bool {
                 )
                 .wrap(),
             );
-            add = ui
-                .add(
-                    ultima_egui::Button::new(t("Add step"))
-                        .secondary()
-                        .leading_icon(lucide::PLUS)
-                        .size(ultima_egui::Size::Sm),
-                )
-                .tip(t("Add a second step. Parts placed from then on go into it."))
-                .clicked();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                if ui
+                    .add(
+                        ultima_egui::Button::new(t("Add step"))
+                            .secondary()
+                            .leading_icon(lucide::PLUS)
+                            .size(ultima_egui::Size::Sm),
+                    )
+                    .tip(t("Add a second step. Parts placed from then on go into it."))
+                    .clicked()
+                {
+                    action = Some(StripAction::Add);
+                }
+                if parts_in_it > 1
+                    && ui
+                        .add(
+                            ultima_egui::Button::new(t("Generate steps…"))
+                                .ghost()
+                                .leading_icon(lucide::WAND_SPARKLES)
+                                .size(ultima_egui::Size::Sm),
+                        )
+                        .tip(t("Work the steps out from how the parts hold each other, and preview them before they change"))
+                        .clicked()
+                {
+                    action = Some(StripAction::Generate);
+                }
+            });
         });
-    add
+    action
 }
 
 // ---------------------------------------------------------------------------

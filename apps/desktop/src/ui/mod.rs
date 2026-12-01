@@ -37,6 +37,8 @@ pub mod shortcuts;
 pub mod command_palette;
 pub mod pose;
 pub mod steps;
+pub mod generate_steps;
+pub mod recolour;
 
 // The palette is `theme.rs`, read off the exported design. These are the
 // names the panels already used.

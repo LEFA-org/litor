@@ -394,6 +394,7 @@
 "Cancelled." = "취소했어요."
 "Stopped placing." = "배치를 멈췄어요."
 "Moved {distance}." = "{distance} 옮겼어요."
+"Moved {n} parts {distance}." = "부품 {n}개를 {distance} 옮겼어요."
 "one stud" = "1 스터드"
 "{studs} studs" = "{studs} 스터드"
 "Auto-rig — {rig}." = "자동 리그 — {rig}."

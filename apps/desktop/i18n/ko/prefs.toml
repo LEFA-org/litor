@@ -338,7 +338,7 @@
 "Select, Move, Colour" = "선택, 이동, 색칠"
 "Delete tool, with nothing selected" = "삭제 도구, 선택한 것이 없을 때"
 "Nudge the selection" = "선택 조금씩 옮기기"
-"Arrow keys, Shift for up and down" = "방향키, 위아래는 Shift"
+"Arrow keys, as the screen faces; Shift for up and down" = "방향키, 화면에서 보이는 방향으로; 위아래는 Shift"
 "Fine drag" = "세밀하게 끌기"
 "Hold Alt while dragging" = "끄는 동안 Alt 누르기"
 "Stop placing / deselect / close" = "배치 멈추기 / 선택 해제 / 닫기"

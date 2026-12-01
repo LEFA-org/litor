@@ -68,7 +68,7 @@ window — useful over SSH, and the seed of the PHOTO export path.
 | Click | Apply the active tool (Place / Select / Paint / Delete) |
 | `Tab` / `Shift Tab` | Move the keyboard focus; `Space` presses what it is on |
 | `R` / `Shift R` | Rotate the held part, or the selection |
-| Arrows / `Shift` + ↑↓ | Nudge the selection horizontally / vertically |
+| Arrows / `Shift` + ↑↓ | Nudge the selection along the floor, the way the screen faces / up and down |
 | `Delete` | Remove the selection |
 | `F` / `Shift F` | Frame the selection (the model when nothing is selected) / the whole model |
 | `⌘Z` / `⌘⇧Z` | Undo / redo |

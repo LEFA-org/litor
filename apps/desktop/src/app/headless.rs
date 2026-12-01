@@ -466,6 +466,17 @@ impl LitorApp {
         self.selection.clear();
         self.selection.extend(ids.iter().copied());
     }
+
+    /// Look from `yaw` about the vertical, the camera's target and distance
+    /// kept: 0 looks from +Z, as the arrows always assumed.
+    pub fn headless_turn_camera(&mut self, yaw: f32) {
+        self.camera.yaw = yaw;
+    }
+
+    /// Where a part is, as the model stores it.
+    pub fn headless_placement(&self, id: litor_model::PartInstanceId) -> Option<litor_model::Placement> {
+        self.workspace.model().get(id).map(|i| i.placement)
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

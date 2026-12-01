@@ -1660,22 +1660,7 @@ impl LitorApp {
                 if d == Pos::new(0, 0, 0) {
                     return;
                 }
-                let moves: Vec<_> = self
-                    .selection
-                    .iter()
-                    .filter_map(|id| {
-                        let inst = self.workspace.model().get(id)?;
-                        Some((id, match inst.placement {
-                            litor_model::Placement::Grid { pos, orient } => {
-                                litor_model::Placement::Grid { pos: pos + d, orient }
-                            }
-                            litor_model::Placement::Free(t) => litor_model::Placement::Free(
-                                t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)),
-                            ),
-                        }))
-                    })
-                    .collect();
-                let r = self.workspace.transform_many(&self.catalog, &moves);
+                let r = self.shift_selection(d);
                 self.report(r, t("Moved."));
             }
             TransformAction::SetRotation(degrees) => {
@@ -2891,7 +2876,15 @@ impl LitorApp {
                 .into_iter()
                     .filter(|k| i.key_pressed(*k))
                     .collect::<Vec<_>>(),
-                i.modifiers,
+                // What was held with the key, as the shortcut table reads it:
+                // a modifier let go in the same frame is still Shift+Up.
+                i.events
+                    .iter()
+                    .find_map(|e| match e {
+                        egui::Event::Key { pressed: true, modifiers, .. } => Some(*modifiers),
+                        _ => None,
+                    })
+                    .unwrap_or(i.modifiers),
             )
         });
 
@@ -2938,28 +2931,59 @@ impl LitorApp {
         }
     }
 
-    /// One press of an arrow key moves one step of the build grid.
+    /// One press of an arrow key moves the selection one step of the build
+    /// grid, every part of it together.
     ///
     /// Positions are in LDU now, and a step of 1 LDU is 0.4 mm — a fortieth of
     /// a stud. Nothing in building is measured that way: the step is the grid
     /// size the toolbar shows, and a plate vertically.
+    ///
+    /// **The arrows follow the screen.** Up moves away from the viewer and
+    /// Right to the right, along whichever world axis, X or Z, is closest to
+    /// that from where the camera stands now — so a model seen from behind
+    /// does not move backwards. Shift with Up or Down moves up and down.
     fn nudge(&mut self, key: egui::Key, vertical: bool) {
-        let Some(inst) = self.selection.single().and_then(|id| self.workspace.model().get(id)).cloned()
-        else {
+        if self.selection.is_empty() {
             return;
-        };
+        }
         let (across, up) = self.nudge_step();
         let delta = match (key, vertical) {
-            (egui::Key::ArrowLeft, _) => litor_model::Pos::new(-across, 0, 0),
-            (egui::Key::ArrowRight, _) => litor_model::Pos::new(across, 0, 0),
-            (egui::Key::ArrowUp, false) => litor_model::Pos::new(0, 0, -across),
-            (egui::Key::ArrowDown, false) => litor_model::Pos::new(0, 0, across),
-            (egui::Key::ArrowUp, true) => litor_model::Pos::new(0, up, 0),
-            (egui::Key::ArrowDown, true) => litor_model::Pos::new(0, -up, 0),
-            _ => return,
+            (egui::Key::ArrowUp, true) => Pos::new(0, up, 0),
+            (egui::Key::ArrowDown, true) => Pos::new(0, -up, 0),
+            (key, _) => match nudge_direction(self.camera.yaw, key) {
+                Some(d) => Pos::new(d.x * across, 0, d.z * across),
+                None => return,
+            },
         };
-        let r = self.workspace.move_part(&self.catalog, inst.id, delta);
-        self.report(r, &tf("Moved {distance}.", &[("distance", &self.step_label())]));
+        let n = self.selection.len();
+        let r = self.shift_selection(delta).map(|_| ());
+        let ok = if n == 1 {
+            tf("Moved {distance}.", &[("distance", &self.step_label())])
+        } else {
+            tf("Moved {n} parts {distance}.", &[("n", &n), ("distance", &self.step_label())])
+        };
+        self.report(r, &ok);
+    }
+
+    /// Move every selected part by `d` as one rigid set, one undo step:
+    /// refused whole, by the collision setting and the locks, as a drag is.
+    /// A part on the grid stays on it; one with a free transform keeps it.
+    fn shift_selection(&mut self, d: Pos) -> Result<(), BuildError> {
+        let model = self.workspace.model();
+        let moves: Vec<_> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let inst = model.get(id)?;
+                Some((id, match inst.placement {
+                    litor_model::Placement::Grid { pos, orient } => litor_model::Placement::Grid { pos: pos + d, orient },
+                    litor_model::Placement::Free(t) => {
+                        litor_model::Placement::Free(t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)))
+                    }
+                }))
+            })
+            .collect();
+        self.workspace.transform_many(&self.catalog, &moves)
     }
 
     /// Read the rig off the model again, and forget any pose.
@@ -4742,6 +4766,28 @@ fn nudge_step(grid_studs: f32) -> (i32, i32) {
     (across.max(1), LDU_PER_PLATE as i32)
 }
 
+/// Which way, along the world's X or Z, an arrow key moves on the screen
+/// of a camera turned `yaw` about the vertical: one unit, its sign the
+/// direction. Up is away from the viewer, Right to the right, each snapped
+/// to the world axis closest to it; Right is always square to Up, so the
+/// four keys never share an axis, even seen corner on.
+fn nudge_direction(yaw: f32, key: egui::Key) -> Option<Pos> {
+    // The eye is at +(sin yaw, cos yaw) from the target, so away from the
+    // viewer, on the ground, is the opposite.
+    let (fx, fz) = (-yaw.sin(), -yaw.cos());
+    let away = if fx.abs() >= fz.abs() { Pos::new(fx.signum() as i32, 0, 0) } else { Pos::new(0, 0, fz.signum() as i32) };
+    // Away × up: the screen's right, on the ground.
+    let right = Pos::new(-away.z, 0, away.x);
+    let neg = |p: Pos| Pos::new(-p.x, -p.y, -p.z);
+    match key {
+        egui::Key::ArrowUp => Some(away),
+        egui::Key::ArrowDown => Some(neg(away)),
+        egui::Key::ArrowRight => Some(right),
+        egui::Key::ArrowLeft => Some(neg(right)),
+        _ => None,
+    }
+}
+
 /// A position in studs and plates, which is how a builder reads it.
 fn grid_label(pos: litor_model::Pos) -> String {
     let across = |v: i32| {
@@ -5017,6 +5063,35 @@ mod tests {
         assert_eq!(nudge_step(2.0), (40, 8));
         assert_eq!(nudge_step(0.5), (10, 8), "half a stud is a real offset");
         assert_eq!(nudge_step(0.25), (5, 8));
+    }
+
+    #[test]
+    fn the_arrows_follow_the_camera_snapped_to_the_nearest_world_axis() {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let dir = |yaw: f32, key| nudge_direction(yaw, key).unwrap();
+        // Seen from +Z, as the arrows always moved: up is -Z, right is +X.
+        assert_eq!(dir(0.0, ArrowUp), Pos::new(0, 0, -1));
+        assert_eq!(dir(0.0, ArrowRight), Pos::new(1, 0, 0));
+        assert_eq!(dir(0.0, ArrowDown), Pos::new(0, 0, 1));
+        assert_eq!(dir(0.0, ArrowLeft), Pos::new(-1, 0, 0));
+        // From behind, the other way round.
+        let pi = std::f32::consts::PI;
+        assert_eq!(dir(pi, ArrowUp), Pos::new(0, 0, 1));
+        assert_eq!(dir(pi, ArrowRight), Pos::new(-1, 0, 0));
+        // From +X: up is -X, right is -Z.
+        assert_eq!(dir(pi / 2.0, ArrowUp), Pos::new(-1, 0, 0));
+        assert_eq!(dir(pi / 2.0, ArrowRight), Pos::new(0, 0, -1));
+        // The default camera, mostly from -X: up is +X.
+        assert_eq!(dir(-0.9, ArrowUp), Pos::new(1, 0, 0));
+        assert_eq!(dir(-0.9, ArrowRight), Pos::new(0, 0, 1));
+        // Corner on, Up and Right still take different axes.
+        for k in 0..64 {
+            let yaw = k as f32 * pi / 32.0;
+            let (u, r) = (dir(yaw, ArrowUp), dir(yaw, ArrowRight));
+            assert_eq!(u.x * r.x + u.z * r.z, 0, "square at yaw {yaw}");
+            assert_eq!(u.y, 0);
+        }
+        assert_eq!(nudge_direction(0.0, egui::Key::A), None);
     }
 
     #[test]

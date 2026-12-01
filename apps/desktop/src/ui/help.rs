@@ -121,7 +121,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Rotate the part, or the selection by the step", "R / Shift+R"),
     ("Select, Move, Colour", "V, G, C"),
     ("Delete tool, with nothing selected", "Del"),
-    ("Nudge the selection", "Arrow keys, Shift for up and down"),
+    ("Nudge the selection", "Arrow keys, as the screen faces; Shift for up and down"),
     ("Fine drag", "Hold Alt while dragging"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),

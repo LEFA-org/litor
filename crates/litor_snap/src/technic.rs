@@ -54,6 +54,19 @@ const LINE: f32 = 1.0;
 /// something is in the way, and no further — every place is a seat to count.
 const NEAR_POINTED: f32 = 60.0;
 
+/// What a pin or an axle goes into, and a hole goes onto, when a part is
+/// put where the pointer is: the mating table, less a pin in an axle hole.
+///
+/// The table joins those two — the connection graph has always counted a
+/// pin found in an axle hole, and the rig is pinned to it — but no pin
+/// goes into an axle hole: the cross is narrower than the pin. Offered, it
+/// was taken: an axle pin aimed at an axle hole by its axle end went in by
+/// its pin end, because that seated one joint more.
+fn seats(a: ConnectorKind, b: ConnectorKind) -> Option<Mating> {
+    let pin_in_axle_hole = matches!((a, b), (ConnectorKind::Pin, ConnectorKind::AxleHole) | (ConnectorKind::AxleHole, ConnectorKind::Pin));
+    if pin_in_axle_hole { None } else { mating(a, b) }
+}
+
 /// Whether the engine seats this kind along a line, here.
 pub fn is_technic(kind: ConnectorKind) -> bool {
     matches!(kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::PinHole | ConnectorKind::AxleHole)
@@ -365,7 +378,7 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
     // A pin, collar flush on the face it goes in at.
     for half in part.halves.iter().filter(|h| h.first) {
         for hole in &targets.holes {
-            let Some(rule) = mating(ConnectorKind::Pin, hole.kind) else { continue };
+            let Some(rule) = seats(ConnectorKind::Pin, hole.kind) else { continue };
             if !half.line.parallel(hole.axis, tol) {
                 continue;
             }
@@ -385,7 +398,7 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
     // A hole over a free half of a pin, flush on its collar.
     for hole in &part.holes {
         for half in &targets.halves {
-            let Some(rule) = mating(hole.kind, ConnectorKind::Pin) else { continue };
+            let Some(rule) = seats(hole.kind, ConnectorKind::Pin) else { continue };
             if !half.line.parallel(hole.axis, tol) {
                 continue;
             }
@@ -528,7 +541,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let line = h.line.moved(by);
             model.holes.iter().any(|o| {
-                mating(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && line.holds(o.centre, 0.5)
+                seats(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && line.holds(o.centre, 0.5)
             })
         })
         .count();
@@ -554,7 +567,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let centre = h.centre + by;
             let pins = model.halves.iter().any(|o| {
-                mating(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, 0.5)
+                seats(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, 0.5)
             });
             let axles = model.rods.iter().any(|o| {
                 mating(h.kind, ConnectorKind::Axle).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, -0.5)

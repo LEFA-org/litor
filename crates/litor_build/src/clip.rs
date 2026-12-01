@@ -135,6 +135,20 @@ impl Workspace {
             .flat_map(|(n, f)| f.members.iter().map(move |m| (*m, n)))
             .collect();
         let mut made_of: HashMap<PartInstanceId, usize> = HashMap::new();
+        // What each original is in already, of the others copied: a pin in
+        // its beam, an axle through its bush. The copies are in each other
+        // the same way, and that is the copy, not a collision — the copy of
+        // a beam with a pin in it was refused for the pin.
+        let copied: HashSet<PartInstanceId> = clip.parts.iter().map(|p| p.id).collect();
+        let already: HashMap<PartInstanceId, Vec<PartInstanceId>> = clip
+            .parts
+            .iter()
+            .map(|p| {
+                let inside = self.occ.blockers(p, catalog.size(p.part).extent());
+                (p.id, inside.into_iter().filter(|b| *b != p.id && copied.contains(b)).collect())
+            })
+            .collect();
+        let mut original_of: HashMap<PartInstanceId, PartInstanceId> = HashMap::new();
         for part in &clip.parts {
             let placement = match part.placement {
                 // A whole-LDU offset keeps a part on the grid; a part off it
@@ -160,6 +174,14 @@ impl Workspace {
                 blockers.retain(|b| made_of.get(b) != Some(hose));
                 made_of.insert(inst.id, *hose);
             }
+            let inside = &already[&part.id];
+            blockers.retain(|b| !original_of.get(b).is_some_and(|o| inside.contains(o)));
+            // And what it lands joined to in the model, as a placement is.
+            if !blockers.is_empty() {
+                let joined = self.joined_at(catalog, &inst);
+                blockers.retain(|b| original_of.contains_key(b) || (!joined.contains(b) && !self.threaded(catalog, &inst, &joined, *b)));
+            }
+            original_of.insert(inst.id, part.id);
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }

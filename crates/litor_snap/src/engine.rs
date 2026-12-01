@@ -144,6 +144,11 @@ pub struct Snap {
     /// when the joint is one that slides that way: an axle in a hole, a hole
     /// on an axle. [`Params::slide`] moves it along this.
     pub slide_axis: Option<Vec3>,
+    /// How far the model's connector it is seated on is from what the
+    /// builder points at, in LDU: the pointer's line when [`Params::sight`]
+    /// gives one, the cursor otherwise. Whether the joint is the one pointed
+    /// at, for a caller weighing two searches against each other.
+    pub aimed: f32,
 }
 
 /// Where a candidate's joint came from, for who is pointed at.
@@ -213,6 +218,21 @@ pub const AIM_LDU: f32 = 16.0;
 /// Only when nothing the library names is nearer the cursor, though: pointed
 /// at a stud beside a bar, the stud is meant.
 const AIMED: f32 = 15.0;
+
+/// What seating on a stud or a tube the builder sees from behind is worth
+/// off the score: more than any count of joints. Pointed at a brick's
+/// underside with a plate in hand, the plate goes under it — on its two
+/// tubes, not on top on the studs the pointer's line runs on to through
+/// the brick, though the top has more of them; a stud can only be pressed
+/// into from the side it faces. Only when something faces the builder.
+const BEHIND: f32 = 1000.0;
+
+/// Whether a stud or a tube at `pos`, facing `axis`, is seen from behind
+/// from `eye`: past square to the line of sight by a little, so a stud
+/// seen edge on is not.
+fn seen_from_behind(kind: ConnectorKind, pos: Vec3, axis: Vec3, eye: Vec3) -> bool {
+    matches!(kind, ConnectorKind::Stud | ConnectorKind::StudTube) && axis.dot((eye - pos).normalize_or_zero()) < -0.1
+}
 
 /// A bar as its part holds it: every end of it that lies on one line, and
 /// the stretch between them, where a clip or a hole may sit. A bar is
@@ -400,7 +420,7 @@ pub fn candidates(
     let mut found: Vec<Snap> = Vec::new();
     // For each of `found`: how far its joint is from the pointer, and where
     // it came from.
-    let mut aimed: Vec<(f32, Source)> = Vec::new();
+    let mut aimed: Vec<(f32, Source, bool)> = Vec::new();
     for orientation in params.allow.orientations() {
         // The part's connectors, turned but not yet moved.
         let turned: Vec<(Vec3, Vec3)> = local
@@ -442,8 +462,10 @@ pub fn candidates(
                 score,
                 kinds: (local[primary.0].kind, index.get(primary.1).map_or(local[primary.0].kind.mate(), |s| s.kind)),
                 slide_axis: None,
+                aimed: aimed_at,
             });
-            aimed.push((aimed_at, if read { Source::Read } else { Source::Named }));
+            let behind = params.sight.is_some_and(|(eye, _)| index.get(primary.1).is_some_and(|s| seen_from_behind(s.kind, s.pos, s.axis, eye)));
+            aimed.push((aimed_at, if read { Source::Read } else { Source::Named }, behind));
         };
 
         for (i, socket) in local.iter().enumerate() {
@@ -521,22 +543,27 @@ pub fn candidates(
                 score,
                 kinds: o.kinds,
                 slide_axis: o.slide,
+                aimed: technic::aim(&o.target, &pointer),
             });
-            aimed.push((technic::aim(&o.target, &pointer), Source::Technic));
+            aimed.push((technic::aim(&o.target, &pointer), Source::Technic, false));
         }
     }
     // A named joint nearer the cursor than a read one is the one pointed at.
-    let nearest = |of: &[Source]| aimed.iter().filter(|(_, s)| of.contains(s)).map(|(d, _)| *d).fold(f32::INFINITY, f32::min);
+    let nearest = |of: &[Source]| aimed.iter().filter(|(_, s, _)| of.contains(s)).map(|(d, ..)| *d).fold(f32::INFINITY, f32::min);
     let named = nearest(&[Source::Named, Source::Technic]);
     // And a pin, an axle or a hole pointed at is what is meant, more than
     // the studs a part could land on beside it: a Technic brick aimed at a
     // pin standing out of another goes on the pin, not on the studs above.
     let studs = nearest(&[Source::Named]);
-    for (snap, (distance, source)) in found.iter_mut().zip(&aimed) {
+    let facing = aimed.iter().any(|(_, s, behind)| *s != Source::Named || !behind);
+    for (snap, (distance, source, behind)) in found.iter_mut().zip(&aimed) {
         match source {
             Source::Read if *distance > named => snap.score -= AIMED,
             Source::Technic if *distance <= AIM_LDU && *distance <= studs => snap.score += AIMED,
             _ => {}
+        }
+        if *behind && facing {
+            snap.score -= BEHIND;
         }
     }
 

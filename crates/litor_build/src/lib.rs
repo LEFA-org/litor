@@ -508,6 +508,26 @@ impl Workspace {
     ///
     /// `slide` is half studs along an axle from where the seat would be — an
     /// axle in a hole, a part on an axle; the arrow keys, while placing.
+    ///
+    /// **Held, but not off what is pointed at.** Held as it is, a part takes
+    /// whatever in reach it fits — and a plate held flat, pointed at a stud
+    /// on a brick's side, fitted the studs on top beside it; a handle held
+    /// along X, pointed at a clip standing up, went onto the clip's plate by
+    /// its studs. When what it fits held is not on the pointer — more than
+    /// `ON_POINTER` off its line — the part is turned to see what it fits
+    /// then, and turned is what is meant when that is on what the pointer
+    /// is on ([`litor_snap::AIM_LDU`]) and `NEARER` nearer it. A stud a
+    /// 1 x 1 brick has on top is a stud's width from the one on its side,
+    /// and both are near a pointer on either: nearer is what tells them.
+    ///
+    /// The turned search costs a lattice's 24 turns: 13 ms for a 2 x 4
+    /// brick over the Voltron sample at its usual reach, against 0.3 held.
+    /// Asked only because held is off the pointer, for a part of studs and
+    /// tubes alone — the dear one, a brick's sixteen connectors turned 24
+    /// ways — it is not asked when no stud or tube is about the pointer,
+    /// and looks no further than `TURNED_REACH` from it when one is: only a
+    /// joint about there could win. A pin's, an axle's, a bar's seats are
+    /// along lines that run out of that, and are few.
     pub fn resolve_snap_turning(
         &self,
         catalog: &Catalog,
@@ -517,11 +537,37 @@ impl Workspace {
         may_turn: bool,
         slide: i32,
     ) -> Option<SnapPlacement> {
-        self.resolve_snap_with(catalog, ray, part, litor_snap::Allowed::Only(held), Some(held), slide).or_else(|| {
-            may_turn
-                .then(|| self.resolve_snap_with(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide))
-                .flatten()
-        })
+        /// What the pointer is on, held: a stud's radius off its line.
+        const ON_POINTER: f32 = 6.0;
+        /// How much nearer the pointer turned must be than held to win.
+        const NEARER: f32 = 4.0;
+        /// How far from the cursor the turned search looks when held fits
+        /// something already: a joint further off is no nearer the pointer.
+        const TURNED_REACH: f32 = 30.0;
+        let as_held = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Only(held), Some(held), slide, None);
+        if !may_turn || as_held.as_ref().is_some_and(|(_, aimed)| *aimed <= ON_POINTER) {
+            return as_held.map(|(p, _)| p);
+        }
+        let studs_only = connect::PartConnectors::connectors(catalog, part)
+            .iter()
+            .all(|c| matches!(c.kind, litor_ldraw::ConnectorKind::Stud | litor_ldraw::ConnectorKind::StudTube));
+        let reach = as_held.as_ref().and(studs_only.then_some(TURNED_REACH));
+        if reach.is_some() {
+            let cursor = match self.pick_box(catalog, ray) {
+                Some(hit) => ray.origin + ray.dir * hit.t,
+                None => pick::ground_hit(ray)?,
+            };
+            if self.sockets.near(cursor, litor_snap::AIM_LDU).is_empty() {
+                return as_held.map(|(p, _)| p);
+            }
+        }
+        let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, reach);
+        match (as_held, turned) {
+            (Some((held, held_aim)), Some((turned, turned_aim))) => {
+                Some(if turned_aim <= litor_snap::AIM_LDU && turned_aim + NEARER < held_aim { turned } else { held })
+            }
+            (held, turned) => held.or(turned).map(|(p, _)| p),
+        }
     }
 
     fn resolve_snap_with(
@@ -533,6 +579,23 @@ impl Workspace {
         held: Option<Orientation>,
         slide: i32,
     ) -> Option<SnapPlacement> {
+        self.resolve_snap_aimed(catalog, ray, part, allow, held, slide, None).map(|(p, _)| p)
+    }
+
+    /// The same, with how far the joint made is from what the pointer is
+    /// on: see [`litor_snap::Snap::aimed`]. `reach` narrows how far from
+    /// the cursor it looks, from the engine's own default.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_snap_aimed(
+        &self,
+        catalog: &Catalog,
+        ray: &pick::Ray,
+        part: PartId,
+        allow: litor_snap::Allowed,
+        held: Option<Orientation>,
+        slide: i32,
+        reach: Option<f32>,
+    ) -> Option<(SnapPlacement, f32)> {
         let extent_of = |p| catalog.size(p).extent();
         let cursor = match self.pick_box(catalog, ray) {
             Some(hit) => ray.origin + ray.dir * hit.t,
@@ -549,6 +612,7 @@ impl Workspace {
             slide,
             ..Default::default()
         };
+        let params = litor_snap::Params { radius: reach.unwrap_or(params.radius), ..params };
         let found = litor_snap::candidates(&local, &self.sockets, cursor, params);
         let best = found.first()?;
 
@@ -627,6 +691,7 @@ impl Workspace {
         } else {
             ties.map(|s| (s, place(s, false).1)).min_by_key(|(_, into)| *into).map(|(s, _)| s)
         }?;
+        let aimed = chosen.aimed;
         let chosen = place(chosen, true).0;
         // A part on an axle that would run into something there slides
         // along it, to the nearest place it fits: what is meant by aiming at
@@ -640,10 +705,10 @@ impl Workspace {
                 .map(|s| place(s, true).0)
                 .find(|p| p.valid);
             if let Some(fits) = along {
-                return Some(fits);
+                return Some((fits, aimed));
             }
         }
-        Some(chosen)
+        Some((chosen, aimed))
     }
 
     /// Slide a part `steps` half studs along the axle it is on, or the axle

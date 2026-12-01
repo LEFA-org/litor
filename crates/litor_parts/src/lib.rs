@@ -1080,10 +1080,22 @@ fn resolve_from_library(
     //  * the `Stud Tube` primitives are dropped. They are stiffeners, not
     //    sockets: a 2 x 4 has three of them between eight studs and a 1 x 1
     //    has none. Seating a stud on one puts the part half a stud out;
-    //  * sockets are measured off the part's own underside instead.
-    let mut found = litor_ldraw::connectors::merge_holes(
+    //  * sockets are measured off the part's own underside instead;
+    //  * a hole is as deep as the part's bore round it, where one is drawn:
+    //    see `merge_holes_fitted`.
+    let faces: Vec<litor_ldraw::connectors::Face> = built
+        .indices
+        .chunks_exact(3)
+        .map(|t| {
+            let at = |k: usize| &built.vertices[t[k] as usize];
+            let normal = (0..3).map(|k| glam::Vec3::from(at(k).normal)).sum::<glam::Vec3>().normalize_or_zero();
+            ([0, 1, 2].map(|k| glam::Vec3::from(at(k).position)), normal)
+        })
+        .collect();
+    let mut found = litor_ldraw::connectors::merge_holes_fitted(
         litor_ldraw::connectors::dedup(connectors, 1.0),
         1.0,
+        &faces,
     );
     found.retain(|c| c.kind != litor_ldraw::ConnectorKind::StudTube);
     found.extend(litor_ldraw::receptacles::derive(&built, &found));

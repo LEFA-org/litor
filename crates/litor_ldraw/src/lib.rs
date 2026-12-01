@@ -270,6 +270,10 @@ struct Ctx {
     /// [`RawMesh::face_textures`] counts: a subfile under a `!TEXMAP` is
     /// under it too, unless it has one of its own.
     texture: u32,
+    /// The outermost named connector this is inside, if any: what is named
+    /// inside it is a piece of it, not another one. See
+    /// [`connectors::counts_inside`].
+    connector: Option<ConnectorKind>,
 }
 
 /// One `!TEXMAP START` open in the file being read.
@@ -809,6 +813,15 @@ impl Library {
         (connectors::classify(description), shapes::hinge_of(description))
     }
 
+    /// A piece of a pin drawn in pieces, if `key` is a primitive that is one.
+    fn pin_piece(&self, key: &str, transform: Mat4) -> Option<connectors::PinPiece> {
+        if !self.is_primitive(key) {
+            return None;
+        }
+        let file = self.file(key).ok()?;
+        connectors::pin_piece(file.description.as_deref()?, transform)
+    }
+
     /// Flatten a part into triangles and connector candidates.
     pub fn load(&self, name: &str) -> Result<(RawMesh, Vec<Connector>), Error> {
         let mut mesh = RawMesh::default();
@@ -826,9 +839,14 @@ impl Library {
             within: shapes::Within::Body,
             in_round: false,
             texture: 0,
+            connector: None,
         };
-        self.flatten(name, ctx, &mut mesh, &mut found, &mut pieces)?;
-        // The named connectors, then the ones read off the round shapes.
+        let mut pin_pieces = Vec::new();
+        self.flatten(name, ctx, &mut mesh, &mut found, &mut pieces, &mut pin_pieces)?;
+        // The named connectors, the pins drawn in pieces, then the ones read
+        // off the round shapes.
+        let pins = connectors::pins_from_pieces(&pin_pieces, &found);
+        found.extend(pins);
         found.extend(shapes::derive(&pieces));
         Ok((mesh, found))
     }
@@ -840,6 +858,7 @@ impl Library {
         mesh: &mut RawMesh,
         found: &mut Vec<Connector>,
         pieces: &mut Vec<shapes::Piece>,
+        pin_pieces: &mut Vec<connectors::PinPiece>,
     ) -> Result<(), Error> {
         if ctx.depth >= MAX_DEPTH {
             return Ok(());
@@ -946,13 +965,22 @@ impl Library {
                     let accumulated = ctx.transform * *transform;
 
                     let (kind, hinge) = self.primitive_kind(&child_name);
-                    if let Some(kind) = kind {
+                    if let Some(kind) = kind
+                        && connectors::counts_inside(ctx.connector, kind)
+                    {
                         found.push(connectors::place(kind, accumulated));
                     }
+                    // A piece of a pin drawn in pieces is no pin of its own,
+                    // and still a pin's: what is under it is the pin's shape.
+                    let piece = self.pin_piece(&child_name, accumulated);
+                    if let (None, Some(piece)) = (ctx.connector, piece) {
+                        pin_pieces.push(piece);
+                    }
+                    let named = kind.or(piece.map(|_| ConnectorKind::Pin));
                     let inward = ctx.inward ^ invert_next;
                     // The outermost named primitive decides what the round
                     // shapes under it may be.
-                    let within = match (ctx.within, kind, hinge) {
+                    let within = match (ctx.within, named, hinge) {
                         (shapes::Within::Body | shapes::Within::Stud, Some(ConnectorKind::Stud), _) => shapes::Within::Stud,
                         (shapes::Within::Body | shapes::Within::Stud, Some(_), _) => shapes::Within::Connector,
                         (shapes::Within::Body, None, Some(fork)) => shapes::Within::Hinge(fork),
@@ -987,11 +1015,12 @@ impl Library {
                         within,
                         in_round: ctx.in_round || round.is_some(),
                         texture,
+                        connector: ctx.connector.or(named),
                     };
                     invert_next = false;
 
                     // A missing subfile costs us one detail, not the part.
-                    match self.flatten(&child_name, child, mesh, found, pieces) {
+                    match self.flatten(&child_name, child, mesh, found, pieces, pin_pieces) {
                         Ok(()) | Err(Error::Missing(_)) => {}
                         Err(e) => return Err(e),
                     }

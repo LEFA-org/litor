@@ -219,6 +219,16 @@ pub struct Parts {
     pub prioritise_model_colors: bool,
     pub grouping: ColorGrouping,
     pub unknown_colors: UnknownColors,
+    /// Where in the category tree the library is browsed: a
+    /// `litor_parts::taxonomy::Node` key, or empty for every part.
+    pub scope: String,
+    /// The tree's groups folded open, by key.
+    pub open_groups: Vec<String>,
+    /// The order the grid lists parts in.
+    pub sort: litor_parts::browse::Sort,
+    /// Only the parts the colour list says were made in the colour in hand
+    /// (or the one a search names); a part it says nothing about stays.
+    pub only_made_in: bool,
 }
 
 impl Default for Parts {
@@ -231,6 +241,10 @@ impl Default for Parts {
             prioritise_model_colors: false,
             grouping: ColorGrouping::default(),
             unknown_colors: UnknownColors::default(),
+            scope: String::new(),
+            open_groups: Vec::new(),
+            sort: litor_parts::browse::Sort::default(),
+            only_made_in: false,
         }
     }
 }

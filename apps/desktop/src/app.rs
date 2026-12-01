@@ -20,7 +20,7 @@ use litor_build::{BuildError, Workspace, camera_ray, pick, project};
 use litor_model::{
     LDU_PER_PLATE, LDU_PER_STUD, Orientation, PartId, PartInstanceId, Pos, StepId,
 };
-use litor_parts::{Catalog, CategoryId, ColorGroup};
+use litor_parts::{Catalog, ColorGroup};
 use litor_render::{FLAG_HOVERED, FLAG_INVALID, FLAG_SELECTED, Instance, LineVertex};
 
 use crate::camera::OrbitCamera;
@@ -449,6 +449,8 @@ pub struct LitorApp {
     /// A box being dragged around parts: where it started, and whether it
     /// adds to the selection or replaces it.
     marquee: Option<(egui::Pos2, SelectMode)>,
+    /// A part being dragged off the Parts tab's grid (`left_dock`).
+    tile_drag: Option<left_dock::TileDrag>,
     /// Where the pointer was last seen in the viewport, so a drag that ends
     /// off the edge still has a second corner.
     last_pointer: Option<egui::Pos2>,
@@ -525,7 +527,6 @@ pub struct LitorApp {
     alt_held: bool,
     hover: Option<PartInstanceId>,
     search: String,
-    category_filter: Option<CategoryId>,
     /// Which colour group the picker shows; `None` is all of them.
     color_group: Option<ColorGroup>,
     /// Quick filter: only the colours already in the model.
@@ -600,7 +601,10 @@ pub struct LitorApp {
     /// catalogue at paint time, for the twenty rows actually on screen.
     results: Vec<PartId>,
     result_count: usize,
-    results_key: Option<(String, Option<CategoryId>)>,
+    results_key: Option<left_dock::ResultsKey>,
+    /// Of the results, how many the colour list says nothing about, when
+    /// they are held to a colour.
+    results_unknown: usize,
     /// What the library search read and suggested, and why each result was
     /// found, in the order of `results`.
     found: litor_parts::search::Found,
@@ -861,6 +865,7 @@ impl LitorApp {
             active_orient: Orientation::IDENTITY,
             selection: crate::selection::Selection::default(),
             marquee: None,
+            tile_drag: None,
             last_pointer: None,
             clipboard: litor_build::clip::Clip::default(),
             clip_text: None,
@@ -888,7 +893,6 @@ impl LitorApp {
             alt_held: false,
             hover: None,
             search: String::new(),
-            category_filter: None,
             color_group: Some(ColorGroup::Solid),
             color_filter_model: false,
 
@@ -918,6 +922,7 @@ impl LitorApp {
             results: Vec::new(),
             result_count: 0,
             results_key: None,
+            results_unknown: 0,
             found: litor_parts::search::Found::default(),
             similar: None,
             saved_settings: settings.clone(),
@@ -2505,6 +2510,8 @@ impl LitorApp {
         }
 
         let aspect = pw as f32 / ph.max(1) as f32;
+        // A part dragged off the Parts tab: placed if let go over the model.
+        self.tile_drag_frame(ui, &response, frame, aspect);
         self.handle_input(ui, &response, frame, aspect);
         self.renderer
             .set_detail_scale(self.camera.pixels_per_ldu(ph as f32));
@@ -2665,7 +2672,8 @@ impl LitorApp {
         rect: egui::Rect,
         view_proj: glam::Mat4,
     ) -> Option<litor_build::Placement> {
-        let pos = response.hover_pos()?;
+        // A tile dragged here has the pointer's hover; the viewport asks.
+        let pos = response.hover_pos().or_else(|| self.tile_drag_pointer(response))?;
         let ray = self.ray_at(pos, rect, view_proj);
 
         self.hover = self.pick_at(&ray).map(|h| h.id);

@@ -6,8 +6,9 @@
 //! `ui/structure.rs`; this is where it meets the model and the preferences.
 
 use litor_model::{PartId, PartInstanceId, SubmodelId};
-use litor_parts::CategoryId;
+use litor_parts::browse::{Made, Sort};
 use litor_parts::search::{self, Reason, Suggestion, Understood};
+use litor_parts::taxonomy::{Group, Node, Within};
 
 use super::p1palette::{Manage, Pick};
 use super::{LitorApp, Tool, thousands};
@@ -32,6 +33,36 @@ pub(super) struct Similar {
     pub(super) only_fits: bool,
     /// Worked out for which part, at which revision.
     pub(super) fits: Option<(PartInstanceId, u64, Vec<litor_build::recommend::Fit>)>,
+}
+
+/// What the library list was worked out for: a new question, a new place in
+/// the tree, a new order or a new colour to hold it to asks again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResultsKey {
+    query: String,
+    scope: Option<Node>,
+    sort: Sort,
+    colour: Option<u16>,
+}
+
+/// A part on its way from the grid to the viewport, and what was in hand
+/// before it, to go back to whether it lands or not.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TileDrag {
+    part: PartId,
+    tool: Tool,
+    active_part: PartId,
+    active_color: u16,
+}
+
+/// What egui carries while a tile is dragged.
+#[derive(Debug, Clone, Copy)]
+struct DraggedPart(PartId);
+
+/// A place in the tree, in the interface's language. The names are
+/// `litor_parts::taxonomy`'s; the Korean is in `i18n/ko/build.toml`.
+pub(crate) fn node_label(node: Node) -> &'static str {
+    t(node.name())
 }
 
 /// What a search read, as the chips under the field show it.
@@ -103,11 +134,11 @@ pub(crate) fn reason_line(catalog: &litor_parts::Catalog, found: &search::Found,
 }
 
 /// A way out of a search, as its button says it.
-pub(crate) fn suggestion_words(catalog: &litor_parts::Catalog, suggestion: &Suggestion) -> String {
+pub(crate) fn suggestion_words(_catalog: &litor_parts::Catalog, suggestion: &Suggestion) -> String {
     match suggestion {
         Suggestion::Without { word, count, .. } => tf("Without '{word}' ({n})", &[("word", word), ("n", &thousands(*count as u64))]),
-        Suggestion::InCategory { category, count } => {
-            tf("In {category} ({n})", &[("category", &catalog.category_name(*category)), ("n", &thousands(*count as u64))])
+        Suggestion::InGroup { node, count } => {
+            tf("In {category} ({n})", &[("category", &node_label(*node)), ("n", &thousands(*count as u64))])
         }
         Suggestion::WithSize { size, count, .. } => tf("{size} ({n})", &[("size", size), ("n", &thousands(*count as u64))]),
         Suggestion::EveryCategory { count } => tf("In every category ({n})", &[("n", &thousands(*count as u64))]),
@@ -118,8 +149,8 @@ pub(crate) fn suggestion_words(catalog: &litor_parts::Catalog, suggestion: &Sugg
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SourcePick {
     Source(Source),
-    /// The whole library, in one category or in all of them.
-    Category(Option<CategoryId>),
+    /// The whole library, everywhere in the tree.
+    AllParts,
 }
 
 /// What the model uses, most used first, and the revision it was counted at.
@@ -158,7 +189,12 @@ impl LitorApp {
     /// the contact-sheet tool agree; caching it here keeps 20,000
     /// comparisons off the per-frame path.
     pub(super) fn refresh_results(&mut self) {
-        let key = (self.search.trim().to_lowercase(), self.category_filter);
+        let key = ResultsKey {
+            query: self.search.trim().to_lowercase(),
+            scope: self.scope(),
+            sort: self.settings.parts.sort,
+            colour: self.held_to_colour(),
+        };
         if self.results_key.as_ref() == Some(&key) {
             return;
         }
@@ -171,11 +207,41 @@ impl LitorApp {
         // The local finder reads the query as a builder means it — sizes,
         // colours, Korean, slips — and says why each part is there
         // (`litor_parts::search`).
-        let found = self.catalog.find_parts(&key.0, key.1, usize::MAX);
-        self.result_count = found.total;
+        //
+        // The tree's node narrows the search itself, so the suggestions and
+        // the count are of what it holds.
+        let mut found = self.catalog.find_parts_within(&key.query, key.scope.map(Within::Node), usize::MAX);
+        // Held to a colour: the one the search names, else the one in hand.
+        self.results_unknown = match key.colour {
+            Some(active) => {
+                let colour = found.understood.colour.unwrap_or(active);
+                self.catalog.keep_made_in(&mut found.hits, |h| h.part, colour)
+            }
+            None => 0,
+        };
+        // The order is the hits' own, so each keeps its reason.
+        self.catalog.sort_parts(&mut found.hits, |h| h.part, key.sort);
+        self.result_count = found.hits.len();
         self.results = found.parts();
         self.found = found;
         self.results_key = Some(key);
+    }
+
+    /// The place in the tree the library is browsed in, if any.
+    pub(super) fn scope(&self) -> Option<Node> {
+        Node::from_key(&self.settings.parts.scope)
+    }
+
+    /// The colour the lists are held to, when "Only parts made in" is on
+    /// and there is a colour list to hold them with.
+    fn held_to_colour(&self) -> Option<u16> {
+        (self.settings.parts.only_made_in && self.catalog.has_availability()).then_some(self.active_color)
+    }
+
+    /// The colour "Only parts made in" names: the search's, while it names
+    /// one, else the one in hand.
+    fn filter_colour(&self, searching: bool) -> u16 {
+        self.found.understood.colour.filter(|_| searching).unwrap_or(self.active_color)
     }
 
     /// Show the parts like `part` in place of the search: ranked on
@@ -257,6 +323,7 @@ impl LitorApp {
 
         let mut pick: Option<Pick> = None;
         let mut manage = Manage::default();
+        let mut drag: Option<(PartId, Option<u16>)> = None;
         parts::padded(ui, |ui| {
             let typed = self.search.clone();
             self.search_box(ui);
@@ -274,19 +341,28 @@ impl LitorApp {
             if source != Source::Library {
                 self.similar = None;
             }
-            let (items, total, why) = if self.similar.is_some() {
+            let (items, total, why, unknown) = if self.similar.is_some() {
                 let (items, why) = self.similar_items();
-                (items, None, Some(why))
+                (items, None, Some(why), 0)
             } else {
-                let (items, total) = self.source_items(&ui.ctx().clone(), source);
-                (items, total, None)
+                let (items, total, unknown) = self.source_items(&ui.ctx().clone(), source);
+                (items, total, None, unknown)
             };
             let total = total.unwrap_or(items.len());
             let words = plural(total, "{n} part", "{n} parts");
+            let mut sort = self.settings.parts.sort;
+            let similar = self.similar.is_some();
             let mut menu = |ui: &mut egui::Ui| self.palette_menu(ui, &mut manage);
-            parts::caption(ui, &words, Some(&mut menu));
+            // The similar list is in its own order, best fit first.
+            let sorted = parts::caption(ui, &words, (!similar).then_some(&mut sort), Some(&mut menu));
+            if sorted {
+                self.settings.parts.sort = sort;
+            }
             ui.add_space(theme::space::XS);
             let searching = source == Source::Library && self.similar.is_none() && !self.search.trim().is_empty();
+            if source != Source::Collection && self.similar.is_none() {
+                self.made_in_toggle(ui, searching, unknown);
+            }
             if self.similar.is_some() {
                 self.similar_heading(ui);
             } else if searching {
@@ -315,6 +391,10 @@ impl LitorApp {
             };
             // A search that named a colour hands it over with the part.
             let colour = self.found.understood.colour.filter(|_| searching);
+            // Held to a colour: what the colour list says nothing about is
+            // marked, not hidden.
+            let held = self.held_to_colour().filter(|_| why.is_none()).map(|_| self.filter_colour(searching));
+            let held_name = held.map(|c| self.catalog.color_name(c).to_owned()).unwrap_or_default();
             let found = &self.found;
             let catalog = &self.catalog;
             let thumbnails = &self.thumbnails;
@@ -323,6 +403,7 @@ impl LitorApp {
             // the whole list: no filter, and every favourite found.
             let favourites_view = source == Source::Favourites
                 && self.search.trim().is_empty()
+                && self.settings.parts.sort == Sort::Relevance
                 && items.len() == palettes.favourites.len();
             let in_palette = match source {
                 Source::Palette(at) => Some(at),
@@ -349,6 +430,12 @@ impl LitorApp {
                         favourite: palettes.is_favourite(designation),
                         unofficial: catalog.is_unofficial(id),
                         reason,
+                        marker: held.filter(|c| catalog.made_in(id, *c) == Made::Unknown).map(|_| {
+                            tf(
+                                "No colour data for this part: it may or may not come in {colour}, so it is shown rather than hidden.",
+                                &[("colour", &held_name)],
+                            )
+                        }),
                     }
                 },
                 |ui, i| {
@@ -411,6 +498,9 @@ impl LitorApp {
                     None => Pick::Part(items[i]),
                 });
             }
+            if let Some(i) = output.dragged {
+                drag = Some((items[i], colour));
+            }
             // The similar list is its own; the search's waits under it.
             if why.is_none() {
                 self.put_back(source, items);
@@ -418,6 +508,119 @@ impl LitorApp {
         });
         self.apply_pick(pick);
         self.apply_manage(manage);
+        if let Some((part, colour)) = drag {
+            self.start_tile_drag(ui.ctx(), part, colour);
+        }
+    }
+
+    /// "Only parts made in Red", and what it leaves in that the colour list
+    /// says nothing about.
+    fn made_in_toggle(&mut self, ui: &mut egui::Ui, searching: bool, unknown: usize) {
+        let colour = self.catalog.color_name(self.filter_colour(searching)).to_owned();
+        let label = tf("Only parts made in {colour}", &[("colour", &colour)]);
+        let known = self.catalog.has_availability();
+        let mut on = self.settings.parts.only_made_in && known;
+        let response = ui
+            .add_enabled_ui(known, |ui| kit::checkbox(ui, &mut on, label))
+            .inner;
+        let response = if known {
+            response.tip(t("By the colour list: the colour in hand, or the one the search names. A part the list says nothing about stays, marked."))
+        } else {
+            response.disabled_tip(t("Needs the colour list (Rebrickable's catalogue), and none is installed."))
+        };
+        if known && on != self.settings.parts.only_made_in {
+            self.settings.parts.only_made_in = on;
+        }
+        if on && unknown > 0 {
+            parts::notice(
+                ui,
+                &plural(
+                    unknown,
+                    "{n} part has no colour data and is shown, marked.",
+                    "{n} parts have no colour data and are shown, marked.",
+                ),
+                false,
+            );
+        }
+    }
+
+    // -- dragging a part into the viewport -----------------------------------
+
+    /// A drag began on a tile: the part is in hand, as a click would arm it,
+    /// until it is let go — over the model it is placed, anywhere else it is
+    /// put back, and either way what was in hand before comes back.
+    fn start_tile_drag(&mut self, ctx: &egui::Context, part: PartId, colour: Option<u16>) {
+        let before = self.tile_drag.map_or(
+            TileDrag { part, tool: self.tool, active_part: self.active_part, active_color: self.active_color },
+            |d| TileDrag { part, ..d },
+        );
+        self.tile_drag = Some(before);
+        egui::DragAndDrop::set_payload(ctx, DraggedPart(part));
+        self.active_part = part;
+        if let Some(c) = colour {
+            self.active_color = c;
+        }
+        self.tool = Tool::Place;
+        self.status = tf("Drag {part} onto the model to place it. Esc puts it back.", &[("part", &self.catalog.designation(part))]);
+    }
+
+    /// Where the pointer is while a tile is dragged over the viewport —
+    /// egui gives a drag's hover to the tile, so the viewport asks itself.
+    pub(super) fn tile_drag_pointer(&self, viewport: &egui::Response) -> Option<egui::Pos2> {
+        self.tile_drag?;
+        if !viewport.contains_pointer() {
+            return None;
+        }
+        viewport.ctx.input(|i| i.pointer.hover_pos())
+    }
+
+    /// One frame of a tile being dragged: the ghost beside the pointer over
+    /// the dock, the place on release over the model, the way back
+    /// otherwise. Returns whether the drag owned the pointer this frame.
+    pub(super) fn tile_drag_frame(
+        &mut self,
+        ui: &egui::Ui,
+        viewport: &egui::Response,
+        rect: egui::Rect,
+        aspect: f32,
+    ) -> bool {
+        let Some(drag) = self.tile_drag else { return false };
+        let ctx = ui.ctx();
+        let carried = egui::DragAndDrop::payload::<DraggedPart>(ctx).is_some_and(|p| p.0 == drag.part);
+        let released = ctx.input(|i| i.pointer.any_released());
+        let over = self.tile_drag_pointer(viewport);
+        if carried && !released {
+            if over.is_none()
+                && let Some(at) = ctx.input(|i| i.pointer.hover_pos())
+            {
+                parts::drag_ghost(ctx, at, self.thumbnails.get(drag.part));
+            }
+            return true;
+        }
+        if let (true, Some(at)) = (carried && released, over) {
+            egui::DragAndDrop::clear_payload(ctx);
+            let before = self.workspace.model().len();
+            self.act_at(at, rect, aspect, crate::selection::SelectMode::Replace);
+            let placed = self.workspace.model().len() > before;
+            let status = self.status.clone();
+            self.end_tile_drag(drag);
+            if placed {
+                self.settings.palettes.used(self.catalog.designation(drag.part));
+            }
+            self.status = status;
+        } else {
+            self.end_tile_drag(drag);
+            // Esc, or let go anywhere but the model.
+            self.status = tf("{part} put back: let go over the model to place it.", &[("part", &self.catalog.designation(drag.part))]);
+        }
+        true
+    }
+
+    fn end_tile_drag(&mut self, drag: TileDrag) {
+        self.tile_drag = None;
+        self.tool = drag.tool;
+        self.active_part = drag.active_part;
+        self.active_color = drag.active_color;
     }
 
     /// "Like 3001 Brick 2 x 4", the way back, and — when a part of the model
@@ -452,8 +655,8 @@ impl LitorApp {
         if let Some(i) = parts::suggestions(ui, &offers) {
             match self.found.suggestions[i].clone() {
                 Suggestion::Without { query, .. } | Suggestion::WithSize { query, .. } => self.search = query,
-                Suggestion::InCategory { category, .. } => self.category_filter = Some(category),
-                Suggestion::EveryCategory { .. } => self.category_filter = None,
+                Suggestion::InGroup { node, .. } => self.settings.parts.scope = node.key(),
+                Suggestion::EveryCategory { .. } => self.settings.parts.scope.clear(),
             }
         }
         ui.add_space(theme::space::XS);
@@ -474,7 +677,23 @@ impl LitorApp {
     ///
     /// The library's list is taken out of `self` rather than cloned — it can
     /// be every part there is — and goes back with [`Self::put_back`].
-    fn source_items(&mut self, ctx: &egui::Context, source: Source) -> (Vec<PartId>, Option<usize>) {
+    ///
+    /// Held to a colour, and in the order chosen; the last number is how
+    /// many the colour list says nothing about.
+    fn source_items(&mut self, ctx: &egui::Context, source: Source) -> (Vec<PartId>, Option<usize>, usize) {
+        let (mut ids, total) = self.source_list(ctx, source);
+        if source == Source::Library {
+            return (ids, total, self.results_unknown);
+        }
+        let unknown = match self.held_to_colour() {
+            Some(colour) => self.catalog.keep_made_in(&mut ids, |p| *p, colour),
+            None => 0,
+        };
+        self.catalog.sort_parts(&mut ids, |p| *p, self.settings.parts.sort);
+        (ids, total, unknown)
+    }
+
+    fn source_list(&mut self, ctx: &egui::Context, source: Source) -> (Vec<PartId>, Option<usize>) {
         let query = self.search.trim().to_owned();
         let shows = |catalog: &litor_parts::Catalog, d: &str| -> Option<PartId> {
             let id = catalog.find(d)?;
@@ -549,18 +768,20 @@ impl LitorApp {
         counted
     }
 
-    /// The one select: All parts (in a category, or in all of them),
-    /// Favorites, Recent, Collection, the named palettes.
+    /// The one select: All parts (everywhere, or in a place in the tree),
+    /// Favorites, Recent, Collection, the named palettes — and the tree.
     fn source_select(&mut self, ui: &mut egui::Ui) {
         let source = match self.build_draft.source {
             Source::Palette(at) if at >= self.settings.palettes.custom.len() => Source::Library,
             s => s,
         };
         self.build_draft.source = source;
+        let scope = self.scope();
         let current = match source {
-            Source::Library => match self.category_filter {
+            Source::Library => match scope {
                 None => Source::Library.label().to_owned(),
-                Some(c) => format!("{} · {}", Source::Library.label(), self.catalog.category_name(c)),
+                Some(Node::Group(g)) => format!("{} · {}", Source::Library.label(), node_label(Node::Group(g))),
+                Some(Node::Leaf(l)) => format!("{} · {}", node_label(Node::Group(l.group())), node_label(Node::Leaf(l))),
             },
             Source::Palette(at) => self.settings.palettes.custom[at].name.clone(),
             s => s.label().to_owned(),
@@ -570,10 +791,10 @@ impl LitorApp {
         let p = &self.settings.palettes;
         let mut entries = vec![
             MenuEntry::Item {
-                value: SourcePick::Category(None),
+                value: SourcePick::AllParts,
                 label: Source::Library.label().to_owned(),
                 count: count(self.catalog.len()),
-                on: source == Source::Library && self.category_filter.is_none(),
+                on: source == Source::Library && scope.is_none(),
             },
             MenuEntry::Item {
                 value: SourcePick::Source(Source::Favourites),
@@ -606,28 +827,35 @@ impl LitorApp {
                 });
             }
         }
-        entries.push(MenuEntry::Separator);
-        entries.push(MenuEntry::Heading(t("Categories").into()));
-        for (index, info) in self.catalog.categories().iter().enumerate() {
-            let id = CategoryId(index as u16);
-            entries.push(MenuEntry::Item {
-                value: SourcePick::Category(Some(id)),
-                label: info.name.clone(),
-                count: count(info.parts),
-                on: source == Source::Library && self.category_filter == Some(id),
-            });
-        }
 
-        match parts::source_select(ui, "litor.parts.source", &current, &entries) {
-            Some(SourcePick::Source(s)) => {
+        let nodes = category_nodes(&self.catalog);
+        let mut selected = scope.filter(|_| source == Source::Library).map(|n| n.key());
+        let mut expanded = self.settings.parts.open_groups.clone();
+        let tree = parts::CategoryTree {
+            heading: t("Categories"),
+            nodes: &nodes,
+            selected: &mut selected,
+            expanded: &mut expanded,
+        };
+        let picked = parts::source_select_with(ui, "litor.parts.source", &current, &entries, Some(tree));
+        if expanded != self.settings.parts.open_groups {
+            self.settings.parts.open_groups = expanded;
+        }
+        match picked {
+            Some(parts::Picked::Entry(SourcePick::Source(s))) => {
                 self.build_draft.source = s;
                 if let Source::Palette(at) = s {
                     self.build_draft.palette = at;
                 }
             }
-            Some(SourcePick::Category(c)) => {
+            Some(parts::Picked::Entry(SourcePick::AllParts)) => {
                 self.build_draft.source = Source::Library;
-                self.category_filter = c;
+                self.settings.parts.scope.clear();
+            }
+            Some(parts::Picked::Node(key)) => {
+                self.build_draft.source = Source::Library;
+                self.similar = None;
+                self.settings.parts.scope = key;
             }
             None => {}
         }
@@ -1034,6 +1262,37 @@ impl LitorApp {
     }
 }
 
+/// The tree the select shows: each group with its count, and its leaves
+/// under it when it has more than one. A place with nothing in it is left
+/// out.
+pub(crate) fn category_nodes(catalog: &litor_parts::Catalog) -> Vec<ultima_egui::TreeNode> {
+    let counts = catalog.tree_counts();
+    let mut out = Vec::new();
+    for group in Group::ALL {
+        let total = counts.group(*group);
+        if total == 0 {
+            continue;
+        }
+        let node = Node::Group(*group);
+        let mut row = ultima_egui::TreeNode::new(node.key(), node_label(node)).count(total as u32);
+        let leaves: Vec<_> = group.leaves().filter(|l| counts.leaf(*l) > 0).collect();
+        if group.leaves().count() > 1 {
+            for leaf in leaves {
+                let node = Node::Leaf(leaf);
+                row = row.child(
+                    ultima_egui::TreeNode::new(node.key(), node_label(node))
+                        .count(counts.leaf(leaf) as u32)
+                        .icon(ultima_egui::icons::BOX),
+                );
+            }
+        } else {
+            row = row.icon(ultima_egui::icons::BOX);
+        }
+        out.push(row);
+    }
+    out
+}
+
 /// What an empty grid says, by where it was looking.
 fn empty_words(source: Source, searching: bool) -> &'static str {
     match (source, searching) {
@@ -1042,5 +1301,21 @@ fn empty_words(source: Source, searching: bool) -> &'static str {
         (Source::Recent, false) => t("Parts you pick up appear here."),
         (Source::Palette(_), false) => t("Right-click a part or a colour to add it to this palette."),
         _ => t("No parts here yet."),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use litor_parts::taxonomy::{Group, Leaf};
+
+    use crate::i18n::{Lang, has};
+
+    #[test]
+    fn every_place_in_the_tree_has_korean() {
+        // The names are litor_parts', shown through t(): nothing else checks
+        // a key that is not a literal at the call.
+        for name in Group::ALL.iter().map(|g| g.name()).chain(Leaf::ALL.iter().map(|l| l.name())) {
+            assert!(has(Lang::Ko, name), "{name:?} has no Korean");
+        }
     }
 }

@@ -12,6 +12,16 @@ use litor_model::PartId;
 use super::parse;
 use super::{Found, Hit, Reason, Request, Suggestion, number, size_text, stem, words};
 use crate::{Catalog, CategoryId};
+use crate::taxonomy::{Group, Leaf, Node, Within};
+
+/// A place's order in the tree, for a stable tie.
+fn order(node: Node) -> (usize, usize) {
+    let group = Group::ALL.iter().position(|g| *g == node.group()).unwrap_or(0);
+    match node {
+        Node::Group(_) => (group, 0),
+        Node::Leaf(l) => (group, 1 + Leaf::ALL.iter().position(|x| *x == l).unwrap_or(0)),
+    }
+}
 
 /// What each kind of match is worth. A part's score is the sum of the ones
 /// that apply to it, and its reasons are the same list — the order a
@@ -145,7 +155,7 @@ pub(crate) struct Index {
 
 /// Whether a part is printed or decorated: its name says so, or its number
 /// has a pattern suffix — `3001p01`, `3626cpr0001`, `15068dy9`.
-fn is_printed(designation: &str, name_words: &[String]) -> bool {
+pub(crate) fn is_printed(designation: &str, name_words: &[String]) -> bool {
     if name_words.iter().any(|w| matches!(w.as_str(), "pattern" | "sticker" | "print" | "printed" | "decorated")) {
         return true;
     }
@@ -469,7 +479,7 @@ impl Index {
     pub(crate) fn find(&self, catalog: &Catalog, request: &Request<'_>, suggest: bool) -> Found {
         let understood = parse::read(self, request.text);
         if request.text.trim().is_empty() {
-            let (parts, total) = catalog.search("", request.category, request.limit);
+            let (parts, total) = catalog.search_within("", request.within, request.limit);
             let hits = parts.into_iter().map(|part| Hit { part, score: 0, reasons: Vec::new(), missing: Vec::new() }).collect();
             return Found { hits, total, understood, ..Found::default() };
         }
@@ -479,7 +489,7 @@ impl Index {
 
         let mut scored: Vec<(Hit, bool, u16)> = Vec::new();
         for part in &self.parts {
-            if request.category.is_some_and(|c| c != part.category) {
+            if request.within.is_some_and(|w| !w.admits(catalog, part.id)) {
                 continue;
             }
             if nothing_read {
@@ -684,8 +694,8 @@ impl Index {
     fn suggestions(&self, catalog: &Catalog, request: &Request<'_>, found: &Found, scored: &[(Hit, bool, u16)]) -> Vec<Suggestion> {
         let mut out = Vec::new();
         let u = &found.understood;
-        let count = |text: &str, category: Option<CategoryId>| {
-            let f = self.find(catalog, &Request { text, category, limit: 0 }, false);
+        let count = |text: &str, within: Option<Within>| {
+            let f = self.find(catalog, &Request { text, within, limit: 0 }, false);
             if f.closest_only { 0 } else { f.total }
         };
         if found.total == 0 || found.closest_only {
@@ -705,7 +715,7 @@ impl Index {
             if takes.len() > 1 {
                 for (word, at) in takes {
                     let query = u.without(&at);
-                    let n = count(&query, request.category);
+                    let n = count(&query, request.within);
                     if n > 0 {
                         out.push(Suggestion::Without { word, query, count: n });
                     }
@@ -716,27 +726,37 @@ impl Index {
                 });
                 out.truncate(3);
             }
-            if request.category.is_some() {
+            if request.within.is_some() {
                 let n = count(request.text, None);
                 if n > 0 {
                     out.push(Suggestion::EveryCategory { count: n });
                 }
             }
         } else if found.ambiguous {
-            let mut categories: HashMap<CategoryId, usize> = HashMap::new();
+            // Where in the tree they are: by leaf, a leaf alone in its group
+            // offered as the group.
+            let node_of = |leaf: Leaf| if leaf.group().leaves().count() == 1 { Node::Group(leaf.group()) } else { Node::Leaf(leaf) };
+            let mut places: HashMap<Node, usize> = HashMap::new();
             let mut sizes: HashMap<String, (String, usize)> = HashMap::new();
             for (hit, ..) in scored {
-                *categories.entry(catalog.category(hit.part)).or_default() += 1;
+                *places.entry(node_of(catalog.leaf(hit.part))).or_default() += 1;
                 let part = &self.parts[self.position(hit.part)];
                 if part.sizes >= 2 && !part.printed {
                     let typed = format!("{}x{}", size_text(&part.size[..1]), size_text(&part.size[1..2]));
                     sizes.entry(size_text(&part.size[..2])).or_insert((typed, 0)).1 += 1;
                 }
             }
-            if request.category.is_none() {
-                let mut categories: Vec<(CategoryId, usize)> = categories.into_iter().collect();
-                categories.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-                out.extend(categories.into_iter().take(3).map(|(category, count)| Suggestion::InCategory { category, count }));
+            // Anywhere: the three places most of them are. In a group: its
+            // leaves. In a leaf or a category there is nowhere narrower.
+            let offer = match request.within {
+                None => true,
+                Some(Within::Node(Node::Group(_))) => places.len() > 1,
+                Some(_) => false,
+            };
+            if offer {
+                let mut places: Vec<(Node, usize)> = places.into_iter().collect();
+                places.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| order(a.0).cmp(&order(b.0))));
+                out.extend(places.into_iter().take(3).map(|(node, count)| Suggestion::InGroup { node, count }));
             }
             let mut sizes: Vec<(String, (String, usize))> = sizes.into_iter().collect();
             sizes.sort_by(|a, b| b.1.1.cmp(&a.1.1).then(a.0.cmp(&b.0)));
@@ -747,6 +767,13 @@ impl Index {
             }));
         }
         out
+    }
+
+    /// The size a part's name gives — "Brick 2 x 4" is `[2, 4]` — when it
+    /// gives one.
+    pub(crate) fn named_size(&self, id: PartId) -> Option<&[f32]> {
+        let part = self.parts.get(self.parts.binary_search_by_key(&id.0, |p| p.id.0).ok()?)?;
+        (part.sizes > 0).then(|| &part.size[..part.sizes as usize])
     }
 
     fn position(&self, id: PartId) -> usize {

@@ -132,3 +132,81 @@ fn a_search_in_the_app_reads_size_and_colour_and_offers_similar() {
     support::settle(&mut harness);
     assert!(harness.query_by_label("2 × 4").is_some(), "back on the search");
 }
+
+#[test]
+fn a_group_of_the_tree_folds_open_in_the_menu_and_a_leaf_closes_it() {
+    use egui_kittest::kittest::NodeT;
+    use parts::{CategoryTree, MenuEntry, Picked};
+    let nodes = vec![
+        ultima_egui::TreeNode::new("Technic", "Technic")
+            .count(1066)
+            .child(ultima_egui::TreeNode::new("Technic/Beams", "Beams").count(109))
+            .child(ultima_egui::TreeNode::new("Technic/Gears", "Gears").count(110)),
+        ultima_egui::TreeNode::new("Baseplates", "Baseplates").count(189),
+    ];
+    #[derive(Default)]
+    struct State {
+        picked: Option<Picked<u8>>,
+        selected: Option<String>,
+        expanded: Vec<String>,
+    }
+    let mut harness = themed().with_size(egui::vec2(300.0, 600.0)).build_ui_state(
+        move |ui, state: &mut State| {
+            ui.set_max_width(256.0);
+            let entries = vec![MenuEntry::Item { value: 0u8, label: "All parts".into(), count: None, on: false }];
+            let tree = CategoryTree { heading: "Categories", nodes: &nodes, selected: &mut state.selected, expanded: &mut state.expanded };
+            if let Some(p) = parts::source_select_with(ui, "test.tree", "All parts", &entries, Some(tree)) {
+                state.picked = Some(p);
+            }
+        },
+        State::default(),
+    );
+    harness.run();
+    harness.get_by_label("All parts").click();
+    harness.run();
+    assert!(harness.query_by_label("Gears").is_none(), "folded until opened");
+    harness.get_by_label("Technic").click();
+    harness.run_steps(6);
+    assert_eq!(harness.state().picked, Some(Picked::Node("Technic".into())), "a group is a place to look too");
+    assert_eq!(harness.state().expanded, ["Technic"], "and it folds open");
+    let gears = harness.query_by_label("Gears").expect("the menu stayed open on its leaves");
+    assert!(gears.accesskit_node().bounding_box().is_some());
+    harness.get_by_label("Gears").click();
+    harness.run();
+    assert_eq!(harness.state().picked, Some(Picked::Node("Technic/Gears".into())));
+    assert!(harness.query_by_label("Beams").is_none(), "a leaf closes the menu");
+}
+
+#[test]
+fn a_place_in_the_tree_scopes_the_search_in_the_app() {
+    use litor_desktop::app::Tab;
+    use litor_desktop::app::command::Command;
+    let Some(mut harness) = support::app(egui::vec2(1280.0, 800.0)) else { return };
+    if harness.state().headless_find_part("32524").is_none() {
+        litor_parts::skip::no_library();
+        return;
+    }
+    harness.state_mut().headless_load_sample();
+    harness.state_mut().headless_command(Command::Mode(Tab::Build));
+    harness.state_mut().headless_search_parts("7");
+    support::settle(&mut harness);
+    let everywhere = harness.state_mut().headless_results().len();
+    harness.get_by_label("All parts").click();
+    harness.run_steps(3);
+    harness.get_by_label("Technic").click();
+    harness.run_steps(3);
+    // The group alone is a place too: the menu stays open on its leaves.
+    assert_eq!(harness.state().headless_parts_scope(), "Technic");
+    harness.get_by_label("Beams").click();
+    support::settle(&mut harness);
+    assert_eq!(harness.state().headless_parts_scope(), "Technic/Beams");
+    assert!(harness.query_by_label("Technic · Beams").is_some(), "the select names the place");
+    // The search is the same words, in the beams only.
+    let found = harness.state_mut().headless_results();
+    assert!(!found.is_empty() && found.len() < everywhere, "{} of {everywhere}", found.len());
+    assert!(
+        found.iter().all(|(_, name)| name.starts_with("Technic Beam") || name.starts_with("Technic Liftarm")),
+        "{found:?}"
+    );
+    assert!(found.iter().any(|(number, _)| number == "32524"), "Technic Beam 7 is there");
+}

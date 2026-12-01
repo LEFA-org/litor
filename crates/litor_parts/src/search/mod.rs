@@ -15,6 +15,7 @@
 
 use litor_model::PartId;
 
+use crate::taxonomy::{Node, Within};
 use crate::{Catalog, CategoryId};
 
 pub mod eval;
@@ -22,15 +23,15 @@ mod index;
 pub mod lexicon;
 mod parse;
 
-pub(crate) use index::Index;
+pub(crate) use index::{Index, is_printed};
 pub use parse::{Understood, Word};
 
 /// What was asked.
 #[derive(Debug, Clone, Copy)]
 pub struct Request<'a> {
     pub text: &'a str,
-    /// Only parts in this category.
-    pub category: Option<CategoryId>,
+    /// Only parts in this category, or this place in the tree.
+    pub within: Option<Within>,
     /// How many hits to hand back; [`Found::total`] counts them all.
     pub limit: usize,
 }
@@ -80,11 +81,12 @@ pub enum Reason {
 pub enum Suggestion {
     /// The same search without one of its words, and how many it finds.
     Without { word: String, query: String, count: usize },
-    /// Only one category of what it found, and how many are there.
-    InCategory { category: CategoryId, count: usize },
+    /// Only one place in the tree of what it found, and how many are there.
+    InGroup { node: Node, count: usize },
     /// A size the parts it found come in, and how many do.
     WithSize { size: String, query: String, count: usize },
-    /// The category filter took everything away: how many there are in all.
+    /// The category or the tree's filter took everything away: how many
+    /// there are in all.
     EveryCategory { count: usize },
 }
 
@@ -251,7 +253,12 @@ impl Catalog {
     /// Search with the local finder: natural words, sizes, colours, numbers
     /// in either catalogue, in English or Korean. See [`crate::search`].
     pub fn find_parts(&self, text: &str, category: Option<CategoryId>, limit: usize) -> Found {
-        LocalFinder.find(self, &Request { text, category, limit })
+        self.find_parts_within(text, category.map(Within::Category), limit)
+    }
+
+    /// [`Catalog::find_parts`] in one category or one place in the tree.
+    pub fn find_parts_within(&self, text: &str, within: Option<Within>, limit: usize) -> Found {
+        LocalFinder.find(self, &Request { text, within, limit })
     }
 
     /// The index the local finder reads, built on first use: one pass over
@@ -390,7 +397,7 @@ mod tests {
         // Too broad: where to look, and the sizes it comes in.
         let broad = c.find_parts("brick", None, 5);
         assert!(broad.ambiguous);
-        assert!(broad.suggestions.iter().any(|s| matches!(s, Suggestion::InCategory { .. })));
+        assert!(broad.suggestions.iter().any(|s| matches!(s, Suggestion::InGroup { .. })));
         assert!(broad.suggestions.iter().any(|s| matches!(s, Suggestion::WithSize { .. })));
     }
 }

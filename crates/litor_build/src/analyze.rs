@@ -63,6 +63,8 @@ impl Balance {
 
 #[derive(Debug, Clone)]
 pub struct Analysis {
+    /// Parts, a flexible part's segments counted as the one thing they are
+    /// ([`Model::element_count`]).
     pub part_count: usize,
     pub total_weight_g: f32,
     /// World LDU.
@@ -293,6 +295,14 @@ pub fn analyze_connected(
             sets.union(*a, *b);
         }
     }
+    // A hose's segments are one thing, whatever their connectors say.
+    for flex in model.live_flexibles() {
+        let members: Vec<usize> = flex.members.iter().filter_map(|m| index.get(m).copied()).collect();
+        for pair in members.windows(2) {
+            sets.union(pair[0], pair[1]);
+        }
+    }
+    let flex = model.flex_index();
     out.groups = sets
         .groups()
         .into_iter()
@@ -303,9 +313,11 @@ pub fn analyze_connected(
     // and now that means something for an imported model too.
     let joined: std::collections::HashSet<PartInstanceId> =
         connections.iter().flat_map(|c| [c.a, c.b]).collect();
+    // A hose's segment is held by the hose: no connector of its own says so.
     out.floating = model
         .iter()
         .filter(|i| !joined.contains(&i.id) && !on_the_plate(i, parts.extent(i.part)))
+        .filter(|i| flex.member_of(i.id).is_none())
         .map(|i| i.id)
         .collect();
     out.floating.sort_unstable();
@@ -320,7 +332,7 @@ pub fn analyze_connected(
     let mut looked_at: std::collections::HashSet<PartInstanceId> =
         sockets.iter().map(|(_, s)| s.owner).collect();
     looked_at.extend(also.iter().flat_map(|(a, b, _)| [*a, *b]));
-    out.free_parts = model.iter().filter(|i| !looked_at.contains(&i.id)).count();
+    out.free_parts = elements(model, &flex, model.iter().filter(|i| !looked_at.contains(&i.id)).map(|i| i.id));
 
     // The verdict has to be worked out again: `analyze_with` reached it while
     // `free_parts` still counted every imported part, and that is the number
@@ -329,12 +341,26 @@ pub fn analyze_connected(
         &out.support_polygon,
         out.centre_of_mass,
         out.free_parts,
-        model.len(),
+        model.element_count(),
     );
     out.balance_margin_mm = margin;
     out.balance = balance;
     out.connections = connections;
     out
+}
+
+/// How many things these parts are: a flexible part's segments one.
+fn elements(model: &Model, flex: &litor_model::FlexIndex, ids: impl Iterator<Item = PartInstanceId>) -> usize {
+    if flex.is_empty() {
+        return ids.count();
+    }
+    let mut seen = std::collections::HashSet::new();
+    ids.filter(|id| match flex.member_of(*id) {
+        Some(f) => seen.insert(f),
+        None => true,
+    })
+    .count()
+    .min(model.len())
 }
 
 /// Whether the model stands up, and by how much.
@@ -502,14 +528,15 @@ pub fn analyze_with(
     // apply to it: the support polygon is built from boxes rounded outward to
     // whole LDU, and the studs holding it together are not on the lattice at
     // all. A confident "Unstable -67 mm" would be a number, not a fact.
+    let flex = model.flex_index();
     let free_parts =
-        model.iter().filter(|i| i.placement.is_free() && !moved.contains(&i.id)).count();
+        elements(model, &flex, model.iter().filter(|i| i.placement.is_free() && !moved.contains(&i.id)).map(|i| i.id));
     let posed_parts = model.iter().filter(|i| moved.contains(&i.id)).count();
-    let (balance_margin_mm, balance) =
-        verdict(&support_polygon, centre_of_mass, free_parts, model.len());
+    let elements_in = model.element_count();
+    let (balance_margin_mm, balance) = verdict(&support_polygon, centre_of_mass, free_parts, elements_in);
 
     Analysis {
-        part_count: model.len(),
+        part_count: elements_in,
         total_weight_g: total_weight,
         centre_of_mass,
         connections,

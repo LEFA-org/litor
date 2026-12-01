@@ -412,3 +412,9 @@
 "The file is written on this Mac and goes nowhere else. What LEFA would take from an analysis, and in what shape, is not decided yet." = "파일은 이 Mac에만 저장되고 다른 곳으로 가지 않아요. LEFA가 분석에서 무엇을 어떤 형태로 받을지는 아직 정해지지 않았어요."
 "{n} result" = "결과 {n}개"
 "{n} results" = "결과 {n}개"
+
+# Flexible parts an import could not read as one, or not wholly
+"The LSynth part {name} has no SYNTH END in its step: its pieces came in as parts of their own" = "LSynth 부품 {name}은(는) 그 단계 안에 SYNTH END가 없어요. 조각을 각각 따로 된 부품으로 가져왔어요"
+"{name} is an LDCad shape: it is one part here, and an export writes its pieces but not its path" = "{name}은(는) LDCad 모양이에요. 여기서는 부품 하나이고, 내보낼 때 조각은 쓰지만 경로는 쓰지 않아요"
+"{parts} with nothing of their kind beside them: each is a part of its own" = "{parts}: 곁에 같은 종류가 없어서 하나하나 따로 된 부품이에요"
+"{name}: none of its {segments} is in the part library, so it is not drawn; it is kept in the file" = "{name}: {segments} 중 부품 라이브러리에 있는 것이 없어서 그리지 않아요. 파일에는 그대로 둬요"

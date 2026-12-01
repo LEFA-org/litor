@@ -1499,19 +1499,36 @@ pub struct PartsLine {
     pub part: PartId,
     pub color: u16,
     pub count: usize,
+    /// A hose, cable or band, its length in studs: the line counts whole
+    /// ones, drawn by their first segment, as the parts list counts them.
+    pub hose: Option<u32>,
 }
 
 /// What a step adds, or with `None` the whole build: one line per part and
 /// colour, most first.
 pub fn parts_list(model: &Model, step: Option<StepId>) -> Vec<PartsLine> {
-    lines_of(model.iter().filter(|i| step.is_none_or(|s| i.step == s)))
+    lines_of(model, model.iter().filter(|i| step.is_none_or(|s| i.step == s)))
 }
 
-/// These parts as a parts list: one line per part and colour, most first.
-pub fn lines_of<'a>(parts: impl Iterator<Item = &'a PartInstance>) -> Vec<PartsLine> {
-    let mut lines: Vec<PartsLine> = crate::bom::count(parts.map(|i| (i.part.0, i.color)))
+/// These parts of `model` as a parts list: one line per part and colour,
+/// most first. A hose's segments are one line for the hose, counted once
+/// ([`litor_model::flexible`]).
+pub fn lines_of<'a>(model: &Model, parts: impl Iterator<Item = &'a PartInstance>) -> Vec<PartsLine> {
+    let flex = model.flex_index();
+    let mut hoses = std::collections::HashSet::new();
+    let keys = parts.filter_map(|i| match flex.member_of(i.id) {
+        None => Some((i.part.0, i.color, None)),
+        Some(f) if hoses.insert(f) => {
+            let hose = model.flexible(f)?;
+            let members = model.flexible_members(f);
+            let first = members.first().and_then(|m| model.get(*m)).unwrap_or(i);
+            Some((first.part.0, first.color, Some(hose.studs())))
+        }
+        Some(_) => None,
+    });
+    let mut lines: Vec<PartsLine> = crate::bom::count(keys)
         .into_iter()
-        .map(|((part, color), count)| PartsLine { part: PartId(part), color, count: count as usize })
+        .map(|((part, color, hose), count)| PartsLine { part: PartId(part), color, count: count as usize, hose })
         .collect();
     lines.sort_by(|a, b| b.count.cmp(&a.count).then(a.part.0.cmp(&b.part.0)).then(a.color.cmp(&b.color)));
     lines

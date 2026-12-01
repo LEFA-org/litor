@@ -177,7 +177,7 @@ pub fn sub_builds(model: &Model) -> Vec<SubBuild> {
 
 /// What one copy adds in a step: its parts, one line per part and colour.
 pub fn copy_lines(model: &Model, step: StepId, copy: SubmodelId) -> Vec<PartsLine> {
-    super::lines_of(model.parts_in_step(step).filter(|p| model.submodel_contains(copy, p.submodel)))
+    super::lines_of(model, model.parts_in_step(step).filter(|p| model.submodel_contains(copy, p.submodel)))
 }
 
 /// The numbers a document prints its steps with.
@@ -317,16 +317,16 @@ impl<'m> Boxes<'m> {
     pub fn step_tiles(&self, step: StepId) -> StepTiles {
         match self.placing.get(&step) {
             Some(copies) => StepTiles {
-                lines: super::lines_of(self.parts(step).filter(|p| !in_copies(self.model, copies, p))),
+                lines: super::lines_of(self.model, self.parts(step).filter(|p| !in_copies(self.model, copies, p))),
                 assembly: Some(Assembly { copy: copies[0], times: copies.len() }),
             },
-            None => StepTiles { lines: super::lines_of(self.parts(step)), assembly: None },
+            None => StepTiles { lines: super::lines_of(self.model, self.parts(step)), assembly: None },
         }
     }
 
     /// What one copy adds in a step; see [`copy_lines`].
     pub fn copy_lines(&self, step: StepId, copy: SubmodelId) -> Vec<PartsLine> {
-        super::lines_of(self.parts(step).filter(|p| self.model.submodel_contains(copy, p.submodel)))
+        super::lines_of(self.model, self.parts(step).filter(|p| self.model.submodel_contains(copy, p.submodel)))
     }
 }
 

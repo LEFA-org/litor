@@ -103,6 +103,7 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
                 step,
                 submodel: at(inst.submodel),
                 texture: None,
+                flexible: None,
             };
             (step, inst.id.0, part)
         })
@@ -128,11 +129,12 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
             step: steps - 1,
             submodel: at(marker.submodel),
             texture: None,
+            flexible: None,
         });
         ids.push(None);
     }
 
-    let imported = Imported {
+    let mut imported = Imported {
         name: name.to_owned(),
         source: String::new(),
         parts,
@@ -144,7 +146,11 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
         textured: Default::default(),
         textures: Vec::new(),
         images: Vec::new(),
+        flexibles: Vec::new(),
+        flex_notes: Vec::new(),
     };
+    let at: HashMap<u64, usize> = ids.iter().enumerate().filter_map(|(i, id)| id.map(|id| (id, i))).collect();
+    crate::flex::into_exchange(model, &mut imported, &at);
     (imported, ids)
 }
 

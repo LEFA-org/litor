@@ -24,6 +24,52 @@ pub struct ImportedPart {
     pub submodel: usize,
     /// The `!TEXMAP` it is under, if it is under one.
     pub texture: Option<TexturePart>,
+    /// The flexible part it is a piece of, if it is one.
+    pub flexible: Option<FlexPart>,
+}
+
+/// Where a part stands in a flexible part: which entry of
+/// [`Imported::flexibles`], which of its lines, and whether it is a segment
+/// of it or a part its block is built round (a band's pulley).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlexPart {
+    pub block: usize,
+    pub line: usize,
+    pub member: bool,
+}
+
+/// A hose, a cable, a band: the lines one was written as, read as one. See
+/// [`crate::flex`] for the shapes it comes in.
+///
+/// One per placement of the file it is in, in the model's frame as the
+/// parts are; the parts that are pieces of it say so in
+/// [`ImportedPart::flexible`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedFlexible {
+    /// An LSynth type (`TECHNIC_RIBBED_HOSE`), or what a run of segments is
+    /// (`Ribbed hose`), or an LDCad shape's file name.
+    pub name: String,
+    pub kind: litor_model::FlexKind,
+    /// An LSynth block: written back as one, meta lines and all.
+    pub synth: bool,
+    pub color: u16,
+    /// Its lines, in order, as the file has them — moved into the model's
+    /// frame, which leaves them as they were for the model itself.
+    pub lines: Vec<FlexLine>,
+    /// Its control points, LDraw placements in the model's frame.
+    pub controls: Vec<[[f32; 3]; 4]>,
+    /// The part it is sold as, when the file says: an LDCad shape's
+    /// `PATH_LENGTH` part.
+    pub element: Option<String>,
+}
+
+/// One line of a flexible part.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlexLine {
+    /// Written as it is.
+    Text(String),
+    /// The line one of the parts was read from.
+    Part(String),
 }
 
 /// Where a part stands in a `!TEXMAP`.
@@ -244,6 +290,28 @@ pub struct Imported {
     /// MPD's `0 !DATA` sections, a Studio archive, or `textures/` beside the
     /// model. Bounded by [`crate::limits::CARRIED_BYTES`].
     pub images: Vec<(String, Vec<u8>)>,
+    /// Hoses, cables and bands, each read as one. See [`ImportedFlexible`].
+    pub flexibles: Vec<ImportedFlexible>,
+    /// What about the flexible parts could not be read as one, or not
+    /// wholly. See [`FlexNote`].
+    pub flex_notes: Vec<FlexNote>,
+}
+
+/// Something about a flexible part a builder should be told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FlexNote {
+    /// An LSynth block with no `0 SYNTH END` in its step: its parts came in
+    /// one by one, and its control points were left out.
+    Unclosed { name: String },
+    /// An LDCad shape: read as one part, its parts written back and its
+    /// path lines not.
+    Shape { name: String },
+    /// Segments with no other of their kind beside them: each read as a
+    /// part on its own.
+    Lone { designation: String, count: usize },
+    /// A flexible part none of whose segments a library here has: kept to
+    /// be written back, and not drawn. Said by whoever has the library.
+    Absent { name: String, segments: usize },
 }
 
 impl Imported {
@@ -388,7 +456,8 @@ pub fn from_ldr(text: &str) -> Imported {
     let Some(root) = order.first() else { return out };
 
     out.submodels.push(ImportedSubmodel { name: out.name.clone(), parent: None });
-    let mut walker = Walker { sections: &sections, out: &mut out, next_step: 0, budget: crate::limits::PARTS, over: false };
+    let mut walker =
+        Walker { sections: &sections, out: &mut out, next_step: 0, budget: crate::limits::PARTS, over: false, in_shape: false };
     let main = [Placement { transform: Mat4::IDENTITY, color: INHERIT, submodel: 0 }];
     let steps = sections[root].steps();
     for lines in steps {
@@ -519,6 +588,24 @@ struct Walker<'a> {
     budget: usize,
     /// Whether the budget ran out, and the rest of the file was not read.
     over: bool,
+    /// Inside an LDCad shape, whose parts are one flexible part already:
+    /// no run of segments is looked for in it.
+    in_shape: bool,
+}
+
+/// An LSynth block being read: its flexible part for each placement, and
+/// whether the segments LSynth generated have begun.
+struct Synth {
+    blocks: Vec<usize>,
+    generated: bool,
+}
+
+/// A run of segments being read: what they are, and for each line, the
+/// line and the item each placement made of it.
+#[derive(Default)]
+struct Run {
+    family: Option<(&'static str, litor_model::FlexKind)>,
+    lines: Vec<(String, Vec<usize>)>,
 }
 
 impl Walker<'_> {
@@ -560,11 +647,112 @@ impl Walker<'_> {
         // step repeated for every placement would bury the build in them.
         let steps: Vec<&[String]> = section.steps().into_iter().filter(|s| places_anything(s)).collect();
         let Some((last, before)) = steps.split_last() else { return Vec::new() };
+        let shape = !self.in_shape && section.lines.iter().any(|l| crate::flex::is_ldcad_shape(l));
+        let (from, was) = (self.out.parts.len(), self.in_shape);
+        self.in_shape |= shape;
         for lines in before {
             let pending = self.step(lines, placements, depth);
             self.close(pending);
         }
-        self.step(last, placements, depth)
+        let mut pending = self.step(last, placements, depth);
+        self.in_shape = was;
+        if shape {
+            self.shape(&section.name, &section.lines, placements, from, &mut pending);
+        }
+        pending
+    }
+
+    /// An LDCad shape's parts, placed these ways: one flexible part for each
+    /// placement, made of the parts the shape placed — those closed into
+    /// steps since `from`, and `pending`.
+    fn shape(&mut self, name: &str, lines: &[String], placements: &[Placement], from: usize, pending: &mut [ImportedPart]) {
+        let lengths: Vec<&String> =
+            lines.iter().filter(|l| l.to_ascii_uppercase().contains("!LDCAD PATH_LENGTH")).collect();
+        let element = match lengths.as_slice() {
+            [one] => crate::flex::ldcad_value(one, "partName").map(|n| designation(&n.replace('\\', "/"))),
+            _ => None,
+        };
+        let stem = name.rsplit('/').next().unwrap_or(name);
+        let stem = stem.strip_suffix(".ldr").or_else(|| stem.strip_suffix(".dat")).unwrap_or(stem).to_owned();
+        self.out.flex_notes.push(FlexNote::Shape { name: stem.clone() });
+        let out = &mut *self.out;
+        for placement in placements {
+            let block = out.flexibles.len();
+            let mut flex = ImportedFlexible {
+                name: stem.clone(),
+                kind: litor_model::FlexKind::Hose,
+                synth: false,
+                color: placement.color,
+                lines: Vec::new(),
+                controls: Vec::new(),
+                element: element.clone(),
+            };
+            let closed = out.parts[from..].iter_mut();
+            for part in closed.chain(pending.iter_mut()).filter(|p| p.submodel == placement.submodel) {
+                part.flexible = Some(FlexPart { block, line: flex.lines.len(), member: true });
+                flex.lines.push(FlexLine::Part(crate::write::part_text(part)));
+            }
+            out.flexibles.push(flex);
+        }
+    }
+
+    /// The same text on every placement's flexible part, moved by each.
+    fn flex_text(&mut self, blocks: &[usize], line: &str, placements: &[Placement]) {
+        for (block, placement) in blocks.iter().zip(placements) {
+            let text = crate::flex::moved_text(line.trim_end(), &placement.transform, placement.color);
+            self.out.flexibles[*block].lines.push(FlexLine::Text(text));
+        }
+    }
+
+    /// A control point on every placement's flexible part.
+    fn flex_control(&mut self, blocks: &[usize], line: &str, placements: &[Placement]) {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some((_, m, _)) = (tokens.len() >= 15).then(|| reference(&tokens)).flatten() else { return };
+        for (block, placement) in blocks.iter().zip(placements) {
+            self.out.flexibles[*block].controls.push(columns(placement.transform * m));
+        }
+    }
+
+    /// End a run of segments: two or more make a flexible part for each
+    /// placement, and the items made of its lines are pieces of it.
+    fn close_run(&mut self, run: &mut Run, items: &mut [Item], placements: &[Placement]) {
+        let run = std::mem::take(run);
+        if let ([(line, made)], Some(_)) = (run.lines.as_slice(), run.family)
+            && !made.is_empty()
+        {
+            let tokens: Vec<&str> = line.split_whitespace().collect();
+            let designation = designation(&tokens[14..].join(" ").replace('\\', "/"));
+            let count = made.len();
+            match self.out.flex_notes.iter_mut().find_map(|n| match n {
+                FlexNote::Lone { designation: d, count } if *d == designation => Some(count),
+                _ => None,
+            }) {
+                Some(n) => *n += count,
+                None => self.out.flex_notes.push(FlexNote::Lone { designation, count }),
+            }
+        }
+        let Some((name, kind)) = run.family.filter(|_| run.lines.len() >= 2) else { return };
+        for (index, placement) in placements.iter().enumerate() {
+            let block = self.out.flexibles.len();
+            let mut color = None;
+            let mut lines = Vec::with_capacity(run.lines.len());
+            for (at, (line, made)) in run.lines.iter().enumerate() {
+                lines.push(FlexLine::Part(moved_line(line, &placement.transform, placement.color)));
+                if let Some(Item::Part(part)) = made.get(index).and_then(|i| items.get_mut(*i)) {
+                    color.get_or_insert(part.color);
+                    part.flexible = Some(FlexPart { block, line: at, member: true });
+                }
+            }
+            self.out.flexibles.push(ImportedFlexible {
+                name: name.to_owned(),
+                kind,
+                synth: false,
+                color: color.unwrap_or(placement.color),
+                lines,
+                controls: Vec::new(),
+                element: None,
+            });
+        }
     }
 
     /// What one step of a file adds, for every placement of that file. The
@@ -583,9 +771,88 @@ impl Walker<'_> {
         let (mut block, mut fallback, mut next) = (false, false, false);
         let mut blocks: Vec<usize> = Vec::new();
         let mut nexts: Vec<usize> = Vec::new();
+        // The LSynth block open, and the run of segments being read; see
+        // `crate::flex`.
+        let mut synth: Option<Synth> = None;
+        let mut run = Run::default();
 
         for line in lines {
             let tokens: Vec<&str> = line.split_whitespace().collect();
+            // Whether this line's part is a piece of the open LSynth block,
+            // and if so a segment of it or a part it is built round.
+            let mut piece: Option<bool> = None;
+            let reference_to = (tokens.first() == Some(&"1") && tokens.len() >= 15).then(|| tokens[14..].join(" "));
+            if let Some(open) = &mut synth {
+                let word = crate::flex::synth_word(&tokens);
+                let open_blocks = open.blocks.clone();
+                match word.as_deref() {
+                    Some("END") => {
+                        self.flex_text(&open_blocks, line, placements);
+                        synth = None;
+                        continue;
+                    }
+                    Some("SYNTHESIZED") => {
+                        open.generated = tokens.get(3).is_some_and(|t| t.eq_ignore_ascii_case("BEGIN"));
+                        self.flex_text(&open_blocks, line, placements);
+                        continue;
+                    }
+                    _ => {}
+                }
+                let generated = open.generated;
+                match &reference_to {
+                    Some(name) if generated || !crate::flex::is_lsynth_constraint(name) => {
+                        let key = name.replace('\\', "/").to_ascii_lowercase();
+                        // A submodel inside a block is placed as any other:
+                        // it is no piece of it.
+                        if !self.sections.get(&key).is_some_and(|s| s.part.is_none()) {
+                            piece = Some(generated);
+                        }
+                    }
+                    Some(_) => {
+                        self.flex_control(&open_blocks, line, placements);
+                        self.flex_text(&open_blocks, line, placements);
+                        continue;
+                    }
+                    None => {
+                        if let Some((_, part)) = crate::flex::behind_meta(line) {
+                            self.flex_control(&open_blocks, part, placements);
+                        }
+                        self.flex_text(&open_blocks, line, placements);
+                        continue;
+                    }
+                }
+            } else if crate::flex::synth_word(&tokens).as_deref() == Some("BEGIN")
+                && tokens.get(3).is_some_and(|t| !t.eq_ignore_ascii_case("DEFINE"))
+            {
+                self.close_run(&mut run, &mut items, placements);
+                let name = tokens[3].to_owned();
+                let written = tokens.get(4).and_then(|c| c.parse::<u16>().ok()).unwrap_or(INHERIT);
+                let mut opened = Vec::with_capacity(placements.len());
+                for placement in placements {
+                    opened.push(self.out.flexibles.len());
+                    self.out.flexibles.push(ImportedFlexible {
+                        name: name.clone(),
+                        kind: crate::flex::synth_kind(&name),
+                        synth: true,
+                        color: if written == INHERIT { placement.color } else { written },
+                        lines: vec![FlexLine::Text(line.trim_end().to_owned())],
+                        controls: Vec::new(),
+                        element: None,
+                    });
+                }
+                synth = Some(Synth { blocks: opened, generated: false });
+                continue;
+            }
+            // A run of segments goes on while the lines are segments of one
+            // kind; anything else ends it.
+            let segment = (synth.is_none() && !self.in_shape)
+                .then(|| reference_to.as_deref().and_then(crate::flex::segment))
+                .flatten();
+            let goes_on = segment.is_some() && segment.map(|s| s.0) == run.family.map(|f| f.0);
+            if !goes_on && !tokens.is_empty() {
+                self.close_run(&mut run, &mut items, placements);
+            }
+            let mut made: Vec<usize> = Vec::new();
             match (tokens.first().copied(), tokens.get(1).copied()) {
                 (Some("0"), Some("!TEXMAP")) => {
                     let word = tokens.get(2).map(|t| t.to_ascii_uppercase());
@@ -697,6 +964,17 @@ impl Walker<'_> {
                     };
                     built[at].1.push(Placement { transform: accumulated, color: resolved, submodel: child });
                 } else {
+                    let flexible = match (piece, &synth) {
+                        (Some(member), Some(open)) => open.blocks.get(index).map(|block| {
+                            let lines = &mut self.out.flexibles[*block].lines;
+                            lines.push(FlexLine::Part(moved_line(line, &placement.transform, placement.color)));
+                            FlexPart { block: *block, line: lines.len() - 1, member }
+                        }),
+                        _ => None,
+                    };
+                    if segment.is_some() {
+                        made.push(items.len());
+                    }
                     items.push(Item::Part(ImportedPart {
                         designation: designation(&child_name),
                         color: resolved,
@@ -706,9 +984,30 @@ impl Walker<'_> {
                         texture: under.and_then(|(blocks, fallback)| {
                             blocks.get(index).map(|block| TexturePart { block: *block, fallback })
                         }),
+                        flexible,
                     }));
                 }
             }
+            if let Some(family) = segment.filter(|_| !is_submodel) {
+                run.family = Some(family);
+                run.lines.push((line.trim().to_owned(), made));
+            }
+        }
+        self.close_run(&mut run, &mut items, placements);
+        if let Some(open) = synth {
+            // Never closed: the parts in it come in as they are, and what
+            // only it had is said to be gone.
+            let first = open.blocks.first().copied().unwrap_or(self.out.flexibles.len());
+            let name = self.out.flexibles.get(first).map_or_else(String::new, |f| f.name.clone());
+            self.out.flexibles.truncate(first);
+            for item in &mut items {
+                if let Item::Part(part) = item
+                    && part.flexible.is_some_and(|f| f.block >= first)
+                {
+                    part.flexible = None;
+                }
+            }
+            self.out.flex_notes.push(FlexNote::Unclosed { name });
         }
 
         let mut finished: Vec<Vec<ImportedPart>> = built

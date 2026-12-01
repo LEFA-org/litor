@@ -24,7 +24,9 @@
 //!   of one assembly that come out alike share their steps, so a wing built
 //!   twice prints once with "×2".
 //! * **What moves as one, goes on as one**: a small rigid piece of the rig
-//!   (a hinge half and what is fixed to it) is not split across steps.
+//!   (a hinge half and what is fixed to it) is not split across steps, and
+//!   a hose ([`litor_model::flexible`]) goes on whole, one part toward the
+//!   limit however many segments it is cut into.
 //!
 //! The answer is a [`Plan`] — the whole build as it would stand, kept steps
 //! and new ones — which the caller can show before anything changes, and
@@ -256,6 +258,8 @@ struct Atom {
     across: (i32, i32),
     /// Sub-assemblies alike enough to be built together: name and contents.
     alike: Option<(String, Contents)>,
+    /// A hose: its segments are one part.
+    one: bool,
 }
 
 /// What an assembly holds: how many of each part in each colour.
@@ -263,7 +267,7 @@ type Contents = BTreeMap<(u16, u16), u32>;
 
 impl Atom {
     fn weight(&self) -> usize {
-        if self.block.is_some() { 1 } else { self.parts.len() }
+        if self.block.is_some() || self.one { 1 } else { self.parts.len() }
     }
 }
 
@@ -278,6 +282,9 @@ struct Planner<'a> {
     boxes: HashMap<PartInstanceId, Aabb>,
     /// Each part's rigid piece, by index into the graph's.
     rigid_of: HashMap<PartInstanceId, usize>,
+    /// Each hose segment's hose, by index into `hoses`.
+    hose_of: HashMap<PartInstanceId, usize>,
+    hoses: Vec<Vec<PartInstanceId>>,
     loose: Vec<PartInstanceId>,
     assemblies: usize,
 }
@@ -286,6 +293,9 @@ impl<'a> Planner<'a> {
     fn new(model: &'a Model, graph: &'a Graph, parts: &impl PartMetrics, todo: HashSet<PartInstanceId>, standing: HashSet<PartInstanceId>, options: &Options) -> Self {
         let boxes = model.iter().map(|i| (i.id, i.aabb(parts.extent(i.part)))).collect();
         let rigid_of = graph.rigid.iter().enumerate().flat_map(|(n, piece)| piece.iter().map(move |p| (*p, n))).collect();
+        let hoses: Vec<Vec<PartInstanceId>> =
+            model.live_flexibles().map(|f| model.flexible_members(f.id)).filter(|m| m.len() > 1).collect();
+        let hose_of = hoses.iter().enumerate().flat_map(|(n, h)| h.iter().map(move |p| (*p, n))).collect();
         Self {
             model,
             graph,
@@ -295,6 +305,8 @@ impl<'a> Planner<'a> {
             max: options.max_parts.max(1),
             boxes,
             rigid_of,
+            hose_of,
+            hoses,
             loose: Vec::new(),
             assemblies: 0,
         }
@@ -318,7 +330,15 @@ impl<'a> Planner<'a> {
         let set: HashSet<PartInstanceId> = ids.iter().copied().collect();
         let mut pieces: BTreeMap<usize, Vec<PartInstanceId>> = BTreeMap::new();
         let mut out = Vec::new();
+        let mut hoses: BTreeMap<usize, Vec<PartInstanceId>> = BTreeMap::new();
         for &id in ids {
+            // A hose whole, whatever its length: only when all of it is here.
+            if let Some(&n) = self.hose_of.get(&id)
+                && self.hoses[n].iter().all(|p| set.contains(p))
+            {
+                hoses.entry(n).or_insert_with(|| self.hoses[n].clone());
+                continue;
+            }
             // Only a piece that is all here: one cut by an assembly's edge
             // may be held together by parts this step does not have.
             if let Some(&n) = self.rigid_of.get(&id) {
@@ -334,6 +354,7 @@ impl<'a> Planner<'a> {
         let mut grouped: Vec<Vec<PartInstanceId>> = pieces.into_values().collect();
         grouped.sort_by_key(|p| p.iter().min().copied());
         out.extend(grouped.into_iter().map(|p| self.atom(p, None)));
+        out.extend(hoses.into_values().map(|p| Atom { one: true, ..self.atom(p, None) }));
         out
     }
 
@@ -360,7 +381,7 @@ impl<'a> Planner<'a> {
             }
             Some((name, contents))
         });
-        Atom { parts, block, bottom, across: (mid(0), mid(2)), alike }
+        Atom { parts, block, bottom, across: (mid(0), mid(2)), alike, one: false }
     }
 
     /// An assembly's steps: its own parts a layer or a connection at a
@@ -718,7 +739,8 @@ pub fn unheld(model: &Model, graph: &Graph, parts: &impl PartMetrics, plan: &Pla
             while grew {
                 grew = false;
                 for p in &step.parts {
-                    if !reached.contains(p) && graph.neighbours(*p).iter().any(|q| reached.contains(q)) {
+                    let hose = || model.whole(&[*p]).iter().any(|q| q != p && reached.contains(q));
+                    if !reached.contains(p) && (graph.neighbours(*p).iter().any(|q| reached.contains(q)) || hose()) {
                         reached.insert(*p);
                         grew = true;
                     }
@@ -934,6 +956,40 @@ mod tests {
         // And the check is a check: without the plan owning up, it is.
         let hidden = Plan { loose: Vec::new(), ..plan };
         assert_eq!(unheld(&m, &Graph::default(), &Bricks, &hidden), vec![(1, vec![floating])]);
+    }
+
+    #[test]
+    fn a_hose_goes_on_whole_and_counts_as_one_part() {
+        // A brick on the floor, a hose of eight segments lying on it, and
+        // four more bricks: at most three parts a step, the hose is one of
+        // them and is never cut.
+        let mut m = Model::new();
+        let base = put(&mut m, PLATE, 0, 0);
+        let hose: Vec<PartInstanceId> = (0..8).map(|i| put(&mut m, PLATE, i, 1)).collect();
+        let more: Vec<PartInstanceId> = (0..4).map(|i| put(&mut m, BRICK, 20 + i * 2, 0)).collect();
+        m.add_flexible(litor_model::Flexible {
+            id: litor_model::FlexibleId(0),
+            name: "Ribbed hose".into(),
+            kind: litor_model::FlexKind::Hose,
+            color: 0,
+            members: hose.clone(),
+            holds: Vec::new(),
+            controls: Vec::new(),
+            length_ldu: 0.0,
+            element: None,
+            absent: 0,
+            source: Vec::new(),
+        });
+        let graph = Graph::new([(base, hose[0])], Vec::new());
+        let plan = plan(&m, &graph, &Bricks, &options(Order::BottomUp, 3));
+        let steps = steps_of(&plan);
+        let with_hose: Vec<&Vec<PartInstanceId>> = steps.iter().filter(|s| s.iter().any(|p| hose.contains(p))).collect();
+        assert_eq!(with_hose.len(), 1, "the hose in one step: {steps:?}");
+        assert!(hose.iter().all(|h| with_hose[0].contains(h)));
+        let others = with_hose[0].iter().filter(|p| !hose.contains(p)).count();
+        assert!(others <= 2, "the hose is one of three: {steps:?}");
+        assert!(unheld(&m, &graph, &Bricks, &plan).iter().all(|(_, left)| left.iter().all(|p| !hose.contains(p))));
+        let _ = more;
     }
 
     #[test]

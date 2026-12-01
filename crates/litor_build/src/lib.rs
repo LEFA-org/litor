@@ -17,6 +17,7 @@ pub mod rig;
 pub mod edit;
 mod group;
 pub mod export;
+pub mod flex;
 pub mod ik;
 pub mod import;
 pub mod inspect;
@@ -546,6 +547,7 @@ impl Workspace {
             .map(|r| r.parts)
             .collect();
         let mut shapes = inspect::Shapes::new();
+        let flex = self.model.flex_index();
         // By id once, rather than a search of the model per pair: that search
         // was most of what this cost at ten thousand parts.
         let by_id: std::collections::HashMap<PartInstanceId, &PartInstance> =
@@ -553,7 +555,7 @@ impl Workspace {
         self.occ
             .overlapping_pairs()
             .into_iter()
-            .filter(|(a, b, _)| !connected.contains(&(*a, *b)) && !exempt.contains(&(*a, *b)))
+            .filter(|(a, b, _)| !connected.contains(&(*a, *b)) && !exempt.contains(&(*a, *b)) && !flex.exempts(*a, *b))
             .filter_map(|(a, b, depth)| {
                 let (ia, ib) = (*by_id.get(&a)?, *by_id.get(&b)?);
                 let sa = inspect::shape(&mut shapes, catalog, ia.part);
@@ -809,10 +811,16 @@ impl Workspace {
         Ok(id)
     }
 
+    /// Delete a part — and, when it is a segment of a hose, the hose: one
+    /// segment gone would tear it.
     pub fn remove_part(&mut self, catalog: &Catalog, id: PartInstanceId) -> Result<(), BuildError> {
-        let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
-        self.guard(&[id], false)?;
-        self.commit(catalog, Edit::Remove(inst));
+        self.model.get(id).ok_or(BuildError::NotFound(id))?;
+        let ids = self.model.whole(&[id]);
+        self.guard(&ids, false)?;
+        let edits = ids.iter().filter_map(|i| self.model.get(*i).cloned()).map(Edit::Remove).collect();
+        if let Some(e) = Edit::of(edits) {
+            self.commit(catalog, e);
+        }
         Ok(())
     }
 
@@ -1198,6 +1206,17 @@ impl Workspace {
         delta: Pos,
     ) -> Result<(), BuildError> {
         let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
+        let by = glam::Vec3::new(delta.x as f32, delta.y as f32, delta.z as f32);
+        // A segment of a hose moves the hose: one alone would tear it.
+        let whole = self.model.whole(&[id]);
+        if whole.len() > 1 {
+            let moves: Vec<_> = whole
+                .iter()
+                .filter_map(|m| self.model.get(*m))
+                .map(|m| (m.id, litor_model::Placement::from_transform(m.transform().translated(by))))
+                .collect();
+            return self.transform_many(catalog, &moves);
+        }
         let to = match inst.placement {
             litor_model::Placement::Grid { pos, orient } => {
                 litor_model::Placement::Grid { pos: pos + delta, orient }
@@ -1217,6 +1236,24 @@ impl Workspace {
         turn: Orientation,
     ) -> Result<(), BuildError> {
         let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
+        // A segment of a hose turns the hose, about the segment.
+        let whole = self.model.whole(&[id]);
+        if whole.len() > 1 {
+            let pivot = inst.origin();
+            let moves: Vec<_> = whole
+                .iter()
+                .filter_map(|m| self.model.get(*m))
+                .map(|m| {
+                    let mut t = m.transform();
+                    for axis in 0..3 {
+                        t.cols[axis] = turn.apply_f32(glam::Vec3::from(t.cols[axis])).to_array();
+                    }
+                    t.cols[3] = (pivot + turn.apply_f32(glam::Vec3::from(t.cols[3]) - pivot)).to_array();
+                    (m.id, litor_model::Placement::from_transform(t))
+                })
+                .collect();
+            return self.transform_many(catalog, &moves);
+        }
         let to = match inst.placement {
             litor_model::Placement::Grid { pos, orient } => {
                 litor_model::Placement::Grid { pos, orient: turn.compose(orient) }
@@ -1284,10 +1321,12 @@ impl Workspace {
         }
         let moving: Vec<PartInstanceId> = pending.iter().map(|(inst, _)| inst.id).collect();
         self.guard(&moving, true)?;
+        let flex = self.model.flex_index();
         for (inst, to) in &pending {
             let extent = catalog.size(inst.part).extent();
             let moved = PartInstance { placement: *to, ..inst.clone() };
-            let blockers = probe.blockers(&moved, extent);
+            let mut blockers = probe.blockers(&moved, extent);
+            self.spare_flexible(&flex, inst, extent, &mut blockers);
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -1297,6 +1336,24 @@ impl Workspace {
         let Some(e) = Edit::of(edits) else { return Ok(()) };
         self.commit(catalog, e);
         Ok(())
+    }
+
+    /// Take out of what a moving part runs into what a hose is: its own
+    /// segments lying in each other, and what a segment's box already took
+    /// in where it was — its ends in what they are plugged into, and a
+    /// stretched segment's box, far larger than the segment.
+    pub(crate) fn spare_flexible(
+        &self,
+        flex: &litor_model::FlexIndex,
+        inst: &PartInstance,
+        extent: litor_model::Extent,
+        blockers: &mut Vec<PartInstanceId>,
+    ) {
+        if flex.is_empty() || blockers.is_empty() {
+            return;
+        }
+        let was = if flex.member_of(inst.id).is_some() { self.occ.blockers(inst, extent) } else { Vec::new() };
+        blockers.retain(|b| !flex.same(inst.id, *b) && !was.contains(b));
     }
 
     /// The same move, previewed: applied to the model, kept out of the
@@ -1524,14 +1581,22 @@ impl Workspace {
         id: PartInstanceId,
         color: u16,
     ) -> Result<(), BuildError> {
-        let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?;
-        if inst.color == color {
+        self.model.get(id).ok_or(BuildError::NotFound(id))?;
+        // A segment of a hose is painted with the rest of it.
+        let ids = self.model.whole(&[id]);
+        let edits: Vec<Edit> = ids
+            .iter()
+            .filter_map(|i| self.model.get(*i))
+            .filter(|inst| inst.color != color)
+            .map(|inst| Edit::Paint { id: inst.id, from: inst.color, to: color })
+            .collect();
+        if edits.is_empty() {
             return Ok(());
         }
-        self.guard(&[id], false)?;
-        let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?;
-        let e = Edit::Paint { id, from: inst.color, to: color };
-        self.commit(catalog, e);
+        self.guard(&ids, false)?;
+        if let Some(e) = Edit::of(edits) {
+            self.commit(catalog, e);
+        }
         Ok(())
     }
 

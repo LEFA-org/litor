@@ -105,6 +105,10 @@ pub struct Inspector {
     overlaps: BTreeMap<Pair, Overlap>,
     overlaps_of: HashMap<PartInstanceId, Vec<PartInstanceId>>,
     shapes: Shapes,
+    /// The flexible parts of the model last updated with: a hose's segments
+    /// running into each other, or its end into what it is plugged into, is
+    /// what a hose is, not a collision.
+    flex: litor_model::FlexIndex,
 }
 
 /// What [`Inspector::update`] did, for the benchmarks and the tests.
@@ -142,6 +146,7 @@ impl Inspector {
         if self.catalog != Some(key) {
             *self = Self { catalog: Some(key), ..Self::new() };
         }
+        self.flex = model.flex_index();
 
         let mut changed: Vec<PartInstanceId> = Vec::new();
         let mut kept = 0usize;
@@ -196,7 +201,7 @@ impl Inspector {
         let keys: Vec<Pair> = self
             .overlaps
             .keys()
-            .filter(|(a, b)| !exempt.contains(&(*a, *b)) && !self.connected(*a, *b))
+            .filter(|(a, b)| !exempt.contains(&(*a, *b)) && !self.connected(*a, *b) && !self.flex.exempts(*a, *b))
             .copied()
             .collect();
         for (a, b) in keys {

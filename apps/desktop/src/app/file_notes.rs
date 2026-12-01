@@ -201,6 +201,16 @@ impl LitorApp {
         self.opened.carried.parts.retain(|p| !designations.contains(&p.part));
     }
 
+    /// These lines for the file just brought in — what an import could not
+    /// read as it was — for the health line to point at until looked at.
+    pub(super) fn set_file_notes(&mut self, file: String, lines: Vec<ReportLine>) {
+        let seen = lines.is_empty();
+        self.opened.file = file;
+        self.opened.lines = lines;
+        self.opened.open = false;
+        self.opened.seen = seen;
+    }
+
     /// A new document, the sample, an import or an old revision: nothing is
     /// carried from the last file.
     pub(super) fn forget_file_notes(&mut self) {

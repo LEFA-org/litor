@@ -669,6 +669,14 @@ impl Catalog {
         if let Some(id) = self.find(designation) {
             return Some(id);
         }
+        // A model may write the number in capitals (`LS11.dat`); the
+        // library's files, and so its numbers, are lower case.
+        let lower = designation.to_lowercase();
+        if lower != designation
+            && let Some(id) = self.find(&lower)
+        {
+            return Some(id);
+        }
         let library = self.library.as_ref()?;
         let mut name = format!("{}.dat", designation.trim_end_matches(".dat").to_lowercase());
         for _ in 0..8 {

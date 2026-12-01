@@ -177,6 +177,32 @@ pub fn decode_image(path: &std::path::Path) -> Result<image::DynamicImage, Strin
     reader.decode().map_err(|e| e.to_string())
 }
 
+/// The same for an image's bytes already in memory — one a project carries,
+/// which a hand-edited file could make anything — held to the same limits.
+pub fn decode_image_bytes(bytes: &[u8]) -> Result<image::DynamicImage, String> {
+    use crate::i18n::tf;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(tf("the file is over {mb} MB, more than an image here needs", &[("mb", &(MAX_IMAGE_BYTES >> 20))]));
+    }
+    let open = || {
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())
+    };
+    let (w, h) = open()?.into_dimensions().map_err(|e| e.to_string())?;
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return Err(tf(
+            "it is {w} × {h} pixels; Litor opens images of up to {mp} million pixels",
+            &[("w", &w), ("h", &h), ("mp", &(MAX_IMAGE_PIXELS >> 20))],
+        ));
+    }
+    let mut reader = open()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(w);
+    limits.max_image_height = Some(h);
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS * 16);
+    reader.limits(limits);
+    reader.decode().map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

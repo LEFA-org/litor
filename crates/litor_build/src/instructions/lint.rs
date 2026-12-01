@@ -112,11 +112,10 @@ impl InstructionDocument {
             let n = i + 1;
             let at = |block: &PageBlock| Some(Target::Block { page: page.id, block: block.id });
             // -- blocks over blocks -------------------------------------------
-            // An arrow is drawn over what it points at, and a plain box
-            // round what it frames; anything else on top of another block
-            // hides some of it.
-            let solid: Vec<&PageBlock> =
-                page.blocks.iter().filter(|b| !matches!(b.kind, BlockKind::Arrow { .. })).collect();
+            // An arrow is drawn over what it points at, a turn sign over
+            // its step's picture, and a plain box round what it frames;
+            // anything else on top of another block hides some of it.
+            let solid: Vec<&PageBlock> = page.blocks.iter().filter(|b| !b.kind.overlays()).collect();
             for (a_at, a) in solid.iter().enumerate() {
                 for b in &solid[a_at + 1..] {
                     let framed = (matches!(a.kind, BlockKind::Shape) && holds(a.rect, b.rect))
@@ -195,6 +194,17 @@ impl InstructionDocument {
                                     target: at(block),
                                 });
                             }
+                        }
+                    }
+                    // -- pictures from files ----------------------------------
+                    BlockKind::ImageFile { image } => {
+                        if self.image(*image).is_none_or(|i| i.data.is_empty()) {
+                            out.push(Finding {
+                                severity: Severity::LookAt,
+                                title: format!("An image on page {n} is missing"),
+                                detail: "Its file was not saved with the project · Put the image in again".into(),
+                                target: at(block),
+                            });
                         }
                     }
                     _ => {}

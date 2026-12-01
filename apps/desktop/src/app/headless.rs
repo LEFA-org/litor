@@ -179,6 +179,12 @@ impl LitorApp {
         }
     }
 
+    /// INSTRUCTIONS: put the image file at `path` on the `page`th page, as
+    /// the Image file tool does after its dialog.
+    pub fn headless_manual_image(&mut self, page: usize, path: &Path, rect: litor_build::instructions::RectMm) {
+        self.manual_image(page, path, rect);
+    }
+
     /// Save the project to `path`, as Save As does after its dialog.
     pub fn headless_save_to(&mut self, path: &Path) {
         self.save_to(path);

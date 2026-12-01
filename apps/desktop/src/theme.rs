@@ -189,6 +189,12 @@ pub mod paper {
     /// A light line on the page: a snap guide, the trim and the safe area in
     /// Preview, a block being drawn out.
     pub const GUIDE: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xaa);
+    /// What the parts of earlier steps are lightened towards in a step's
+    /// picture: a warm paper white, so they print as a pale ghost of
+    /// themselves rather than as see-through, which a printer turns to mud.
+    pub const EARLIER: Color32 = Color32::from_rgb(0xf6, 0xf5, 0xf2);
+    /// A turn sign's round arrow: the ink of the step numbers.
+    pub const TURN: Color32 = INK;
 }
 
 // ---------------------------------------------------------------------------

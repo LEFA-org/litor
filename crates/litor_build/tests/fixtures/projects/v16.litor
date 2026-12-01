@@ -1,0 +1,850 @@
+{
+  "connections": {
+    "locked": [
+      [
+        100,
+        102
+      ]
+    ]
+  },
+  "groups": [
+    {
+      "id": 0,
+      "members": [
+        100,
+        101
+      ],
+      "name": "Left wall"
+    },
+    {
+      "id": 1,
+      "members": [
+        116,
+        117
+      ],
+      "name": "Cap tiles",
+      "submodel": 1
+    }
+  ],
+  "images": {
+    "logo.png": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4f4bhPwAHZALLB0SopwAAAABJRU5ErkJggg=="
+  },
+  "instructions": [
+    {
+      "dim_earlier": true,
+      "highlight_new": true,
+      "id": 0,
+      "images": [
+        {
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "height": 1,
+          "id": 28,
+          "name": "dot.png",
+          "width": 1
+        }
+      ],
+      "language": "English",
+      "next_id": 30,
+      "pages": [
+        {
+          "blocks": [
+            {
+              "id": 4,
+              "kind": "text",
+              "rect": {
+                "h": 22.0,
+                "w": 273.0,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 28.0
+              },
+              "text": "Full build"
+            },
+            {
+              "id": 5,
+              "kind": "image",
+              "rect": {
+                "h": 148.0,
+                "w": 273.0,
+                "x": 12.0,
+                "y": 42.0
+              },
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 29,
+              "image": 28,
+              "kind": "image_file",
+              "rect": {
+                "h": 20.0,
+                "w": 40.0,
+                "x": 200.0,
+                "y": 20.0
+              },
+              "style": {
+                "keep_aspect": false,
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 3,
+          "layout": "cover"
+        },
+        {
+          "blocks": [
+            {
+              "id": 7,
+              "kind": "text",
+              "rect": {
+                "h": 12.0,
+                "w": 273.0,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 18.0
+              },
+              "text": "Parts"
+            },
+            {
+              "id": 8,
+              "kind": "parts_list",
+              "rect": {
+                "h": 162.0,
+                "w": 273.0,
+                "x": 12.0,
+                "y": 28.0
+              },
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 6,
+          "layout": "parts_list"
+        },
+        {
+          "blocks": [
+            {
+              "from": 4,
+              "id": 26,
+              "kind": "parts_list",
+              "rect": {
+                "h": 162.0,
+                "w": 273.0,
+                "x": 12.0,
+                "y": 28.0
+              },
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 25,
+          "layout": "parts_list"
+        },
+        {
+          "blocks": [
+            {
+              "id": 10,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "step": 0,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 11,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 152.5,
+                "y": 12.0
+              },
+              "step": 1,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 9,
+          "layout": "steps",
+          "per_page": 2,
+          "template": "Auto"
+        },
+        {
+          "blocks": [
+            {
+              "id": 13,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "step": 2,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 14,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 152.5,
+                "y": 12.0
+              },
+              "step": 3,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 12,
+          "layout": "steps",
+          "per_page": 2
+        },
+        {
+          "blocks": [
+            {
+              "id": 16,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "step": 4,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 17,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 152.5,
+                "y": 12.0
+              },
+              "step": 5,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 15,
+          "layout": "steps",
+          "per_page": 2
+        },
+        {
+          "blocks": [
+            {
+              "id": 19,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "step": 6,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 20,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 152.5,
+                "y": 12.0
+              },
+              "step": 7,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 18,
+          "layout": "steps",
+          "per_page": 2
+        },
+        {
+          "blocks": [
+            {
+              "id": 22,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 12.0,
+                "y": 12.0
+              },
+              "step": 8,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 23,
+              "kind": "step",
+              "rect": {
+                "h": 178.0,
+                "w": 132.5,
+                "x": 152.5,
+                "y": 12.0
+              },
+              "step": 9,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "copies": [
+                1
+              ],
+              "first": 1,
+              "id": 24,
+              "kind": "sub_build",
+              "placed": 9,
+              "rect": {
+                "h": 60.0,
+                "w": 80.0,
+                "x": 20.0,
+                "y": 120.0
+              },
+              "steps": [
+                9
+              ],
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "clockwise": true,
+              "id": 27,
+              "kind": "turn",
+              "rect": {
+                "h": 14.0,
+                "w": 14.0,
+                "x": 120.0,
+                "y": 30.0
+              },
+              "step": 9,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            }
+          ],
+          "id": 21,
+          "layout": "steps",
+          "per_page": 2
+        }
+      ],
+      "preset": {
+        "margin_mm": 12.0,
+        "orientation": "Landscape",
+        "size": "A4"
+      },
+      "sections": [
+        {
+          "first": 0,
+          "id": 0,
+          "name": "Main build"
+        },
+        {
+          "first": 8,
+          "id": 1,
+          "name": "Cap",
+          "submodel": 1
+        }
+      ],
+      "source": {
+        "revision": 0,
+        "steps": [
+          {
+            "digest": 7576559462502111812,
+            "id": 0,
+            "name": "Course 1",
+            "parts": 2
+          },
+          {
+            "digest": 14495950504768288388,
+            "id": 1,
+            "name": "Course 2",
+            "parts": 2
+          },
+          {
+            "digest": 12184521451679310276,
+            "id": 2,
+            "name": "Course 3",
+            "parts": 2
+          },
+          {
+            "digest": 657168420235935236,
+            "id": 3,
+            "name": "Course 4",
+            "parts": 2
+          },
+          {
+            "digest": 16807379557857266500,
+            "id": 4,
+            "name": "Course 5",
+            "parts": 2
+          },
+          {
+            "digest": 5280026526413891460,
+            "id": 5,
+            "name": "Course 6",
+            "parts": 2
+          },
+          {
+            "digest": 2968597473324913348,
+            "id": 6,
+            "name": "Course 7",
+            "parts": 2
+          },
+          {
+            "digest": 9887988515591089924,
+            "id": 7,
+            "name": "Course 8",
+            "parts": 2
+          },
+          {
+            "digest": 10985520577104501717,
+            "id": 8,
+            "name": "Cantilever",
+            "parts": 1
+          },
+          {
+            "digest": 8753205170136912308,
+            "id": 9,
+            "name": "Cap",
+            "parts": 1
+          }
+        ]
+      },
+      "styles": {
+        "arrow_ends": "End",
+        "arrow_pt": 2.0,
+        "box_pt": 0.75,
+        "note": "Note",
+        "text_pt": 12.0
+      },
+      "sub_builds": true,
+      "template": {
+        "Grid": {
+          "columns": 2,
+          "rows": 2
+        }
+      },
+      "title": "Tower manual"
+    }
+  ],
+  "lefa": {
+    "base_revision": 3,
+    "project_id": "8a3c7d2e-0000-4000-8000-000000000001",
+    "server": "http://localhost:3000"
+  },
+  "name": "Tower",
+  "next_part_id": 518,
+  "next_step_id": 10,
+  "part_files": {
+    "parts/99999.dat": "0 Brick Made Here\n0 Name: 99999.dat\n0 !LDRAW_ORG Unofficial_Part\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\99999s01.dat\n",
+    "parts/s/99999s01.dat": "0 ~Brick Made Here Sub\n0 !LDRAW_ORG Unofficial_Subpart\n4 16 -20 0 -10 20 0 -10 20 0 10 -20 0 10\n"
+  },
+  "parts": [
+    {
+      "color": 71,
+      "id": 100,
+      "orient": 0,
+      "part": "3001",
+      "step": 0,
+      "x": 40,
+      "y": 0,
+      "z": 20
+    },
+    {
+      "color": 71,
+      "id": 101,
+      "orient": 0,
+      "part": "3001",
+      "step": 0,
+      "x": 40,
+      "y": 0,
+      "z": 60
+    },
+    {
+      "color": 72,
+      "id": 102,
+      "orient": 1,
+      "part": "3001",
+      "step": 1,
+      "x": 20,
+      "y": 24,
+      "z": 40
+    },
+    {
+      "color": 72,
+      "id": 103,
+      "orient": 1,
+      "part": "3001",
+      "step": 1,
+      "x": 60,
+      "y": 24,
+      "z": 40
+    },
+    {
+      "color": 71,
+      "id": 104,
+      "orient": 0,
+      "part": "3001",
+      "step": 2,
+      "x": 40,
+      "y": 48,
+      "z": 20
+    },
+    {
+      "color": 71,
+      "hidden": true,
+      "id": 105,
+      "orient": 0,
+      "part": "3001",
+      "step": 2,
+      "x": 40,
+      "y": 48,
+      "z": 60
+    },
+    {
+      "color": 72,
+      "id": 106,
+      "orient": 1,
+      "part": "3001",
+      "step": 3,
+      "x": 20,
+      "y": 72,
+      "z": 40
+    },
+    {
+      "color": 72,
+      "id": 107,
+      "orient": 1,
+      "part": "3001",
+      "step": 3,
+      "x": 60,
+      "y": 72,
+      "z": 40
+    },
+    {
+      "color": 71,
+      "id": 108,
+      "orient": 0,
+      "part": "3001",
+      "step": 4,
+      "x": 40,
+      "y": 96,
+      "z": 20
+    },
+    {
+      "color": 71,
+      "id": 109,
+      "orient": 0,
+      "part": "3001",
+      "step": 4,
+      "x": 40,
+      "y": 96,
+      "z": 60
+    },
+    {
+      "color": 72,
+      "id": 110,
+      "orient": 1,
+      "part": "3001",
+      "step": 5,
+      "x": 20,
+      "y": 120,
+      "z": 40
+    },
+    {
+      "color": 72,
+      "id": 111,
+      "orient": 1,
+      "part": "3001",
+      "step": 5,
+      "x": 60,
+      "y": 120,
+      "z": 40
+    },
+    {
+      "color": 71,
+      "id": 112,
+      "orient": 0,
+      "part": "3001",
+      "step": 6,
+      "x": 40,
+      "y": 144,
+      "z": 20
+    },
+    {
+      "color": 71,
+      "id": 113,
+      "orient": 0,
+      "part": "3001",
+      "step": 6,
+      "x": 40,
+      "y": 144,
+      "z": 60
+    },
+    {
+      "color": 72,
+      "id": 114,
+      "orient": 1,
+      "part": "3001",
+      "step": 7,
+      "x": 20,
+      "y": 168,
+      "z": 40
+    },
+    {
+      "color": 72,
+      "id": 115,
+      "orient": 1,
+      "part": "3001",
+      "step": 7,
+      "x": 60,
+      "y": 168,
+      "z": 40
+    },
+    {
+      "color": 4,
+      "id": 116,
+      "orient": 0,
+      "part": "3001",
+      "step": 8,
+      "submodel": 1,
+      "x": 80,
+      "y": 192,
+      "z": 40
+    },
+    {
+      "color": 14,
+      "id": 117,
+      "orient": 0,
+      "part": "87079",
+      "step": 9,
+      "submodel": 1,
+      "x": 80,
+      "y": 216,
+      "z": 40
+    },
+    {
+      "color": 71,
+      "id": 400,
+      "orient": 0,
+      "part": "99999",
+      "step": 0,
+      "x": 200,
+      "y": 0,
+      "z": 20
+    }
+  ],
+  "poses": [
+    {
+      "created": 1790000000,
+      "joints": [
+        [
+          100,
+          101,
+          0.0,
+          0.25,
+          0.0
+        ]
+      ],
+      "name": "Leaning",
+      "note": "for the photo"
+    }
+  ],
+  "rig": {
+    "cuts": [
+      [
+        114,
+        115,
+        "turntable"
+      ]
+    ],
+    "effectors": [
+      [
+        117,
+        "Top",
+        2
+      ]
+    ]
+  },
+  "scene": {
+    "exposure_ev": 0.5
+  },
+  "schema_version": 16,
+  "shots": [
+    {
+      "name": "Front"
+    }
+  ],
+  "steps": [
+    {
+      "id": 0,
+      "name": "Course 1",
+      "note": "Start square to the plate"
+    },
+    {
+      "id": 1,
+      "name": "Course 2"
+    },
+    {
+      "id": 2,
+      "name": "Course 3"
+    },
+    {
+      "id": 3,
+      "name": "Course 4"
+    },
+    {
+      "id": 4,
+      "name": "Course 5"
+    },
+    {
+      "id": 5,
+      "name": "Course 6"
+    },
+    {
+      "id": 6,
+      "name": "Course 7"
+    },
+    {
+      "id": 7,
+      "name": "Course 8"
+    },
+    {
+      "id": 8,
+      "name": "Cantilever"
+    },
+    {
+      "id": 9,
+      "name": "Cap"
+    }
+  ],
+  "submodels": [
+    {
+      "id": 0,
+      "name": "Model"
+    },
+    {
+      "id": 1,
+      "name": "Cap",
+      "parent": 0
+    }
+  ],
+  "textures": [
+    {
+      "lines": [
+        "1 16 0 0 0 1 0 0 0 1 0 0 0 1 87079.dat"
+      ],
+      "map": "PLANAR -40 -8 -20 40 -8 -20 -40 -8 20 logo.png",
+      "parts": [
+        {
+          "at": [
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "fallback": true,
+          "id": 116
+        }
+      ]
+    }
+  ],
+  "weights": {
+    "3001": 2.5
+  }
+}

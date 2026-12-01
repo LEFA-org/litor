@@ -81,6 +81,62 @@ struct PictureKey {
     source: u64,
     /// Only this assembly and what is inside it: one copy of a sub-build.
     only: Option<u32>,
+    /// How what the step adds and what came before are drawn.
+    look: Look,
+}
+
+/// How a step's picture on the page marks what the step adds and pushes
+/// back what earlier steps built: the document's two switches, which Steps
+/// shows on the model too.
+///
+/// Drawn for paper: a new part keeps its colour and gets a warm edge; an
+/// earlier one is lightened towards the paper ([`theme::paper::EARLIER`])
+/// rather than made see-through, which a printer turns to mud.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Look {
+    pub highlight: bool,
+    pub dim: bool,
+}
+
+impl Look {
+    /// A document's look for its step pictures.
+    pub fn of(doc: &InstructionDocument) -> Self {
+        Self { highlight: doc.highlight_new, dim: doc.dim_earlier }
+    }
+
+    /// What a picture file drawn this way is called after: nothing for the
+    /// plain look, so a picture kept before there were looks is still found.
+    fn suffix(self) -> &'static str {
+        match (self.highlight, self.dim) {
+            (false, false) => "",
+            (true, false) => "-new",
+            (false, true) => "-dim",
+            (true, true) => "-new-dim",
+        }
+    }
+
+    /// A part's colour and flags in the picture of the step at index
+    /// `step`, the part being built in the step at index `built`.
+    pub fn paint(self, colour: [f32; 4], built: usize, step: usize) -> ([f32; 4], u32) {
+        if self.highlight && built == step {
+            (colour, litor_render::FLAG_NEW)
+        } else if self.dim && built < step {
+            (lightened(colour), 0)
+        } else {
+            (colour, 0)
+        }
+    }
+}
+
+/// How far an earlier step's part goes towards the paper in a picture.
+const LIGHTEN: f32 = 0.62;
+
+/// A colour as an earlier step's part is printed: most of the way to the
+/// paper, its own hue still there. Linear, as the renderer takes it.
+pub fn lightened(c: [f32; 4]) -> [f32; 4] {
+    let paper = egui::Rgba::from(theme::paper::EARLIER);
+    let to = |v: f32, p: f32| v + (p - v) * LIGHTEN;
+    [to(c[0], paper.r()), to(c[1], paper.g()), to(c[2], paper.b()), c[3]]
 }
 
 /// A picture made, and the model revision it was made at.
@@ -175,6 +231,11 @@ pub struct ManualView {
     /// Source revisions rebuilt from the log, by fingerprint; `None` for one
     /// that could not be.
     frozen: HashMap<u64, Option<Arc<Model>>>,
+    /// Image files' pictures, by their bytes' digest; `None` for one that
+    /// could not be decoded.
+    files: HashMap<u64, Option<(egui::TextureHandle, (u32, u32))>>,
+    /// Image files to decode the next time pictures are made.
+    files_wanted: Vec<(u64, ins::ImageData)>,
 }
 
 impl ManualView {
@@ -199,6 +260,15 @@ fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {
     c.map(|c| c.map(f32::to_bits))
 }
 
+/// Where a page's model pictures come from: the model through a step (or
+/// finished), from a view, in a rectangle of paper, of one assembly, drawn
+/// with a look.
+type PictureFn<'a> =
+    dyn FnMut(&mut LitorApp, Option<StepId>, Option<[f32; 6]>, RectMm, Option<SubmodelId>, Look) -> Picture + 'a;
+
+/// The longest side an image from a file is drawn at on screen.
+const FILE_PICTURE_MAX: u32 = 1600;
+
 /// What a block resolves to before its pictures are asked for: everything
 /// read from the model, nothing yet drawn.
 enum Want {
@@ -212,13 +282,81 @@ enum Want {
         picture: RectMm,
         camera: Option<[f32; 6]>,
         step: StepId,
+        look: Look,
     },
     /// A sub-build's frame: one copy's steps, each with its number, its
     /// parts and the rectangle of its picture.
-    Sub { times: usize, copy: SubmodelId, steps: Vec<(usize, StepId, Vec<PartsLine>, RectMm)> },
+    Sub { times: usize, copy: SubmodelId, steps: Vec<(usize, StepId, Vec<PartsLine>, RectMm)>, look: Look },
+    /// A picture from a file the document carries.
+    File { image: ins::ImageId, keep_aspect: bool },
     Image { step: Option<StepId>, camera: Option<[f32; 6]>, rect: RectMm },
     PartsList(Vec<PartsLine>),
     Ready(BlockWhat),
+}
+
+/// The longest side an image from a file is carried at: 200 mm at 300 dpi,
+/// more than any block on a sheet needs.
+const FILE_MAX_SIDE: u32 = 2400;
+/// An image file no larger than this, and no wider than [`FILE_MAX_SIDE`],
+/// is carried as it is; anything else is scaled and written again.
+const FILE_KEEP_BYTES: usize = 6 * 1024 * 1024;
+
+/// An image file read for an image block: its name, its size in pixels and
+/// the PNG or JPEG bytes the document will carry.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageFile {
+    pub name: String,
+    pub pixels: (u32, u32),
+    pub bytes: Vec<u8>,
+}
+
+/// Read a PNG or JPEG for an image block, within the limits every image
+/// Litor opens is held to (`reference::decode_image`). A small one is kept
+/// as the file has it; a large one is scaled to [`FILE_MAX_SIDE`] and
+/// written again — as a JPEG unless it has see-through parts. The error is
+/// a sentence for the status line.
+pub fn read_image_file(path: &Path) -> Result<ImageFile, String> {
+    let decoded = crate::reference::decode_image(path)?;
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let format = image::guess_format(&bytes).map_err(|e| e.to_string())?;
+    if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
+        return Err(t("only PNG and JPEG images can go on a page").into());
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let (w, h) = (decoded.width(), decoded.height());
+    if w.max(h) <= FILE_MAX_SIDE && bytes.len() <= FILE_KEEP_BYTES {
+        return Ok(ImageFile { name, pixels: (w, h), bytes });
+    }
+    let scaled = if w.max(h) > FILE_MAX_SIDE {
+        decoded.resize(FILE_MAX_SIDE, FILE_MAX_SIDE, image::imageops::FilterType::Lanczos3)
+    } else {
+        decoded
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    let see_through = scaled.color().has_alpha() && scaled.to_rgba8().pixels().any(|p| p[3] < 255);
+    let written = if see_through {
+        scaled.to_rgba8().write_to(&mut out, image::ImageFormat::Png)
+    } else {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).encode_image(&scaled.to_rgb8())
+    };
+    written.map_err(|e| e.to_string())?;
+    let bytes = out.into_inner();
+    if bytes.len() > ins::images::MAX_IMAGE_BYTES {
+        return Err(t("the image is still too large once scaled down").into());
+    }
+    Ok(ImageFile { name, pixels: (scaled.width(), scaled.height()), bytes })
+}
+
+/// A carried image's picture, at most `max_side` pixels on its longer side.
+pub fn decode_file_picture(bytes: &[u8], max_side: u32) -> Result<egui::ColorImage, String> {
+    let decoded = crate::reference::decode_image_bytes(bytes)?;
+    let decoded = if decoded.width().max(decoded.height()) > max_side {
+        decoded.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgba = decoded.to_rgba8();
+    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
 }
 
 /// "Voltron - Full build".
@@ -483,9 +621,10 @@ impl LitorApp {
         size: (u32, u32),
         source: u64,
         only: Option<SubmodelId>,
+        look: Look,
         first: bool,
     ) -> Picture {
-        let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0) };
+        let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0), look };
         let revision = if source != 0 { FROZEN } else { self.workspace.revision() };
         let made = self.manual.pictures.get(&key);
         let fresh = made.is_some_and(|m| m.revision == revision);
@@ -516,6 +655,7 @@ impl LitorApp {
         if let Some(only) = key.only {
             step.push_str(&format!("-sub{only}"));
         }
+        step.push_str(key.look.suffix());
         Some(dir.join("instructions").join(format!("{:016x}", key.source)).join(format!(
             "{step}-{}x{}-{camera:08x}.png",
             key.size.0, key.size.1
@@ -532,6 +672,7 @@ impl LitorApp {
     /// Make the most wanted picture, one a frame, and ask for another frame
     /// while any are left.
     fn manual_pictures(&mut self, ctx: &egui::Context) {
+        self.manual_file_pictures(ctx);
         let wanted = std::mem::take(&mut self.manual.wanted);
         let Some(key) = wanted.first().copied() else { return };
         let revision = if key.source != 0 { FROZEN } else { self.workspace.revision() };
@@ -548,7 +689,7 @@ impl LitorApp {
         match pixels {
             Some(pixels) => {
                 let image = egui::ColorImage::from_rgba_unmultiplied([key.size.0 as usize, key.size.1 as usize], &pixels);
-                let name = format!("litor.manual.{:?}.{}x{}", key.step.map(|s| s.0), key.size.0, key.size.1);
+                let name = format!("litor.manual.{:?}.{}x{}{}", key.step.map(|s| s.0), key.size.0, key.size.1, key.look.suffix());
                 let texture = ctx.load_texture(name, image, egui::TextureOptions::LINEAR);
                 self.manual.pictures.insert(key, Made { revision, texture });
                 // Pictures of a model that has moved on, at sizes no block
@@ -579,7 +720,14 @@ impl LitorApp {
 
     /// The parts built through a step (or all of them), grouped for the
     /// renderer, and their bounds; with `only`, just those in that assembly.
-    fn picture_subject(&self, model: &Model, step: Option<StepId>, only: Option<SubmodelId>) -> Option<crate::ui::photo::Subject> {
+    /// Through a step, `look` marks what it adds and pushes back the rest.
+    fn picture_subject(
+        &self,
+        model: &Model,
+        step: Option<StepId>,
+        only: Option<SubmodelId>,
+        look: Look,
+    ) -> Option<crate::ui::photo::Subject> {
         let last = match step {
             Some(step) => Some(model.step_index(step)?),
             None => None,
@@ -587,8 +735,9 @@ impl LitorApp {
         let mut grouped: HashMap<PartId, Vec<litor_render::Instance>> = HashMap::new();
         let mut bounds: Option<litor_model::Aabb> = None;
         for inst in model.iter() {
+            let built = model.part_step_index(inst);
             if let Some(last) = last
-                && model.part_step_index(inst).is_some_and(|i| i > last)
+                && built.is_some_and(|i| i > last)
             {
                 continue;
             }
@@ -599,8 +748,12 @@ impl LitorApp {
             let b = inst.aabb(extent);
             bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
             let colour = self.catalog.color(inst.color);
+            let (rgba, flags) = match (last, built) {
+                (Some(last), Some(built)) => look.paint(colour.linear(), built, last),
+                _ => (colour.linear(), 0),
+            };
             grouped.entry(inst.part).or_default().push(
-                litor_render::Instance::new(inst.model_matrix(extent), colour.linear(), 0)
+                litor_render::Instance::new(inst.model_matrix(extent), rgba, flags)
                     .with_material(litor_render::material_of(colour.material)),
             );
         }
@@ -631,7 +784,7 @@ impl LitorApp {
             return None;
         }
         let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
-        let subject = self.picture_subject(model, key.step, key.only.map(SubmodelId))?;
+        let subject = self.picture_subject(model, key.step, key.only.map(SubmodelId), key.look)?;
         let bounds = subject.1?;
         let mut scene = litor_photo::Scene::default();
         // Cut out, so the picture is printed on the page's own white.
@@ -699,7 +852,16 @@ impl LitorApp {
                             let layout = view::step_layout(block.rect, &block.style, number, tiles.len());
                             let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
                             let assembly = tiles.assembly.map(|a| (a, RectMm::new(0.0, 0.0, ins::layout::PART_MM, ins::layout::PART_MM)));
-                            Want::Step { number, style: block.style, parts: tiles.lines, assembly, picture: layout.picture, camera, step: *step }
+                            Want::Step {
+                                number,
+                                style: block.style,
+                                parts: tiles.lines,
+                                assembly,
+                                picture: layout.picture,
+                                camera,
+                                step: *step,
+                                look: Look::of(doc),
+                            }
                         }
                     },
                     BlockKind::SubBuild { steps, copies, .. } => match copies.first().map(|c| SubmodelId(*c)) {
@@ -715,7 +877,7 @@ impl LitorApp {
                                     (number, *step, lines, at.picture)
                                 })
                                 .collect();
-                            Want::Sub { times: copies.len(), copy, steps: laid }
+                            Want::Sub { times: copies.len(), copy, steps: laid, look: Look::of(doc) }
                         }
                         _ => Want::Ready(BlockWhat::Missing),
                     },
@@ -741,6 +903,11 @@ impl LitorApp {
                         Want::Ready(BlockWhat::Arrow { from: *from, to: *to, curve: block.style.curve, weight_pt, ends })
                     }
                     BlockKind::Shape => Want::Ready(BlockWhat::Shape),
+                    BlockKind::Turn { clockwise, .. } => {
+                        let (weight_pt, _) = doc.styles.arrow(&block.style);
+                        Want::Ready(BlockWhat::Turn { clockwise: *clockwise, weight_pt })
+                    }
+                    BlockKind::ImageFile { image } => Want::File { image: *image, keep_aspect: block.style.keep_aspect },
                 };
                 (block.id, block.rect, want)
             })
@@ -754,41 +921,50 @@ impl LitorApp {
         doc: &InstructionDocument,
         index: usize,
         plan: Vec<(BlockId, RectMm, Want)>,
-        picture: &mut dyn FnMut(&mut Self, Option<StepId>, Option<[f32; 6]>, RectMm, Option<SubmodelId>) -> Picture,
+        picture: &mut PictureFn<'_>,
         part: &mut dyn FnMut(&mut Self, PartsLine) -> Option<egui::TextureId>,
+        file: &mut dyn FnMut(&mut Self, &ins::ManualImage, RectMm) -> Picture,
     ) -> view::SheetView {
         let mut blocks = Vec::new();
+        let plain = Look::default();
         for (id, rect, want) in plan {
             let what = match want {
                 Want::Ready(what) => what,
-                Want::Step { number, style, parts, assembly, picture: area, camera, step } => {
+                Want::Step { number, style, parts, assembly, picture: area, camera, step, look } => {
                     // The finished copy goes first, "×N" under it, as the
                     // picture of a part would.
                     let mut tiles: view::Callout = Vec::new();
                     if let Some((a, square)) = assembly {
-                        let made = match picture(self, None, None, square, Some(a.copy)) {
+                        let made = match picture(self, None, None, square, Some(a.copy), plain) {
                             Picture::Ready(texture, _) => Some(texture),
                             Picture::Pending => None,
                         };
                         tiles.push((made, a.times));
                     }
                     tiles.extend(parts.into_iter().map(|l| (part(self, l), l.count)));
-                    let picture = picture(self, Some(step), camera, area, None);
+                    let picture = picture(self, Some(step), camera, area, None, look);
                     BlockWhat::Step { number, style, parts: tiles, picture }
                 }
-                Want::Sub { times, copy, steps } => BlockWhat::SubBuild {
+                Want::Sub { times, copy, steps, look } => BlockWhat::SubBuild {
                     times,
                     steps: steps
                         .into_iter()
                         .map(|(number, step, lines, area)| view::SubStep {
                             number,
                             parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect(),
-                            picture: picture(self, Some(step), None, area, Some(copy)),
+                            picture: picture(self, Some(step), None, area, Some(copy), look),
                         })
                         .collect(),
                 },
-                Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect, None) },
+                Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect, None, plain) },
                 Want::PartsList(lines) => BlockWhat::PartsList { parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect() },
+                Want::File { image, keep_aspect } => match doc.image(image).filter(|i| !i.data.is_empty()) {
+                    Some(found) => BlockWhat::ImageFile {
+                        picture: file(self, found, rect),
+                        aspect: keep_aspect.then(|| found.aspect()),
+                    },
+                    None => BlockWhat::NoImage,
+                },
             };
             blocks.push(view::BlockView { id, rect, what });
         }
@@ -815,9 +991,43 @@ impl LitorApp {
             doc,
             index,
             plan,
-            &mut |app, step, camera, rect, only| app.manual_picture(step, camera, Self::picture_size(rect), source, only, first),
+            &mut |app, step, camera, rect, only, look| {
+                app.manual_picture(step, camera, Self::picture_size(rect), source, only, look, first)
+            },
             &mut |app, line| app.part_picture(line.part),
+            &mut |app, image, _| app.file_picture(image),
         )
+    }
+
+    // -- pictures from files ---------------------------------------------------
+
+    /// An image file's picture for the screen: decoded once, the next time
+    /// pictures are made, and kept by its bytes' digest.
+    fn file_picture(&mut self, image: &ins::ManualImage) -> Picture {
+        let key = image.data.digest();
+        match self.manual.files.get(&key) {
+            Some(Some((texture, size))) => Picture::Ready(texture.id(), vec2(size.0 as f32, size.1 as f32)),
+            Some(None) => Picture::Pending,
+            None => {
+                if !self.manual.files_wanted.iter().any(|(k, _)| *k == key) {
+                    self.manual.files_wanted.push((key, image.data.clone()));
+                }
+                Picture::Pending
+            }
+        }
+    }
+
+    /// Decode the image files asked for, into textures.
+    fn manual_file_pictures(&mut self, ctx: &egui::Context) {
+        for (key, data) in std::mem::take(&mut self.manual.files_wanted) {
+            let made = decode_file_picture(data.bytes(), FILE_PICTURE_MAX).ok().map(|image| {
+                let size = (image.size[0] as u32, image.size[1] as u32);
+                (ctx.load_texture(format!("litor.manual.file.{key:016x}"), image, egui::TextureOptions::LINEAR), size)
+            });
+            // One that could not be decoded stays Pending, and is not tried
+            // again every frame.
+            self.manual.files.insert(key, made);
+        }
     }
 
     /// "Cover", "Parts list", "Steps 8-9", "Step 10", by the numbers the
@@ -926,7 +1136,7 @@ impl LitorApp {
                 });
                 self.manual.page = None;
                 self.manual.block = None;
-                self.status = tf("Step pages cut again · {layout}.", &[("layout", &t(template.label()))]);
+                self.status = tf("Step pages cut again · {layout}.", &[("layout", &view::template_label(template))]);
             }
             BarAction::Preset(preset) => {
                 self.manual_edit("Change page size", 0, |doc, model| doc.set_preset(model, preset));
@@ -980,7 +1190,7 @@ impl LitorApp {
             .iter()
             .map(|doc| {
                 let stale = self.manual_stale_line(doc);
-                let cover = match self.manual_picture(None, None, COVER, 0, None, false) {
+                let cover = match self.manual_picture(None, None, COVER, 0, None, Look::default(), false) {
                     Picture::Ready(texture, size) => Some((texture, size)),
                     Picture::Pending => None,
                 };
@@ -1127,6 +1337,19 @@ impl LitorApp {
     fn add_block(&mut self, page: PageId, new: view::NewBlock) {
         let Some(doc) = self.manual_doc() else { return };
         let step = doc.page(page).and_then(|p| p.steps().next());
+        // A turn sign is by the step block it was put on, or the page's first.
+        let near = doc.page(page).and_then(|p| {
+            let centre = [new.rect.x + new.rect.w / 2.0, new.rect.y + new.rect.h / 2.0];
+            p.blocks
+                .iter()
+                .filter(|b| b.rect.x <= centre[0] && centre[0] <= b.rect.x + b.rect.w && b.rect.y <= centre[1] && centre[1] <= b.rect.y + b.rect.h)
+                .find_map(|b| match b.kind {
+                    BlockKind::Step { step } => Some(step),
+                    _ => None,
+                })
+                .or_else(|| p.main_steps().next())
+        });
+        let rect = new.rect;
         let kind = match new.tool {
             PageTool::Select => return,
             PageTool::Text => BlockKind::Text { text: "Text".into() },
@@ -1134,7 +1357,31 @@ impl LitorApp {
             PageTool::Arrow => BlockKind::Arrow { from: new.from, to: new.to },
             PageTool::Image => BlockKind::Image { step },
             PageTool::Shape => BlockKind::Shape,
+            PageTool::Turn => match near {
+                Some(step) => BlockKind::Turn { step, clockwise: true },
+                None => {
+                    self.status = t("A turn sign goes by a step: put it on a page with a step block.").into();
+                    self.manual.tool = PageTool::Select;
+                    return;
+                }
+            },
+            PageTool::File => {
+                self.manual.tool = PageTool::Select;
+                let Some(path) = rfd::FileDialog::new().add_filter(t("Image"), &["png", "jpg", "jpeg"]).pick_file() else {
+                    return;
+                };
+                self.add_image_file(page, &path, rect);
+                return;
+            }
         };
+        let rect = match kind {
+            BlockKind::Turn { .. } => {
+                let side = rect.w.min(rect.h).max(ins::turns::SIGN_MM.0);
+                RectMm { w: side, h: side, ..rect }
+            }
+            _ => rect,
+        };
+        let new = view::NewBlock { rect, ..new };
         let words = kind.text().map(str::to_owned);
         let mut made = None;
         self.manual_edit("Add block", 0, |doc, _| made = doc.add_block(page, kind, new.rect));
@@ -1146,6 +1393,35 @@ impl LitorApp {
                 self.manual.editing = Some((id, text));
             }
             self.status = tf("{what} added · Del takes it off.", &[("what", &new.tool.label())]);
+        }
+    }
+
+    /// An image file put on a page in `rect`, at its own shape, as one
+    /// change; the document carries its bytes from now on.
+    pub(super) fn add_image_file(&mut self, page: PageId, path: &Path, rect: RectMm) {
+        let file = match read_image_file(path) {
+            Ok(file) => file,
+            Err(e) => {
+                self.status = tf("Could not read {path} — {e}", &[("path", &path.display()), ("e", &e)]);
+                return;
+            }
+        };
+        let mut made = None;
+        let name = file.name.clone();
+        self.manual_edit("Add image", 0, |doc, _| {
+            made = Some(doc.add_image(page, &file.name, file.pixels, ins::ImageData::new(file.bytes), rect));
+        });
+        match made {
+            Some(Ok(id)) => {
+                self.manual.block = Some(id);
+                self.manual.page = Some(page);
+                self.status = tf("{name} put on the page · it is kept in the project.", &[("name", &name)]);
+            }
+            Some(Err(ins::images::ImageRefused::TooMany)) => {
+                self.status = tf("This document already carries {n} images.", &[("n", &ins::images::MAX_IMAGES)]);
+            }
+            Some(Err(_)) => self.status = tf("{name} could not be put on the page.", &[("name", &name)]),
+            None => {}
         }
     }
 
@@ -1468,14 +1744,33 @@ impl LitorApp {
         let page = &doc.pages[index];
         let Some(block) = self.manual.block.and_then(|b| page.block(b)).cloned() else {
             let caption = self.page_caption(&doc, index, &self.printed_numbers());
-            let layout = match page.layout {
-                PageLayout::Cover => t("The cover").to_owned(),
-                PageLayout::PartsList => t("Every part the build uses").to_owned(),
-                PageLayout::Steps { per_page } => plural(per_page as usize, "{n} step per page", "{n} steps per page"),
-                PageLayout::Blank => t("A page of your own").to_owned(),
+            let (layout, cut) = match page.layout {
+                PageLayout::Cover => (t("The cover").to_owned(), None),
+                PageLayout::PartsList => (t("Every part the build uses").to_owned(), None),
+                PageLayout::Steps { per_page, template } => (
+                    plural(per_page as usize, "{n} step per page", "{n} steps per page"),
+                    Some((template, doc.template)),
+                ),
+                PageLayout::Blank => (t("A page of your own").to_owned(), None),
             };
-            if view::page_props(ui, &tf("Page {caption}", &[("caption", &caption)]), &layout, page.blocks.len()) {
-                self.open_page_setup();
+            let page_id = page.id;
+            match view::page_props(ui, &tf("Page {caption}", &[("caption", &caption)]), &layout, page.blocks.len(), cut) {
+                Some(view::PageAction::Setup) => self.open_page_setup(),
+                Some(view::PageAction::Template(template)) => {
+                    let first = doc.pages[index].steps().next();
+                    self.manual_edit("Page layout", 0, |doc, model| {
+                        doc.set_page_template(model, page_id, template);
+                        doc.relabel(&view::relabel_pairs(crate::i18n::Lang::En, view::manual_lang(&doc.language)));
+                    });
+                    // The page is cut again: follow it by the step it starts with.
+                    self.manual.page = first.and_then(|s| self.manual_doc()?.page_of_step(s)).and_then(|i| Some(self.manual_doc()?.pages[i].id));
+                    self.manual.block = None;
+                    self.status = match template {
+                        Some(template) => tf("This page is cut its own way · {layout}.", &[("layout", &view::template_label(template))]),
+                        None => t("This page is cut as the document is again.").to_owned(),
+                    };
+                }
+                None => {}
             }
             return;
         };
@@ -1537,6 +1832,28 @@ impl LitorApp {
             BlockKind::Image { step } => Some(step),
             _ => None,
         };
+        let turn = match block.kind {
+            BlockKind::Turn { clockwise, .. } => Some(view::TurnProps { clockwise, weight_pt: doc.styles.arrow(&block.style).0 }),
+            _ => None,
+        };
+        let file = match block.kind {
+            BlockKind::ImageFile { image } => Some(match doc.image(image) {
+                Some(found) => view::FileProps {
+                    name: found.name.clone(),
+                    pixels: (found.width, found.height),
+                    keep_aspect: block.style.keep_aspect,
+                },
+                None => view::FileProps { name: t("Image missing").to_owned(), pixels: (0, 0), keep_aspect: block.style.keep_aspect },
+            }),
+            _ => None,
+        };
+        let place = match &block.kind {
+            BlockKind::Turn { step, .. } => self
+                .printed_numbers()
+                .get(step)
+                .map_or(place, |n| tf("by step {n}", &[("n", n)])),
+            _ => place,
+        };
         let mut text = std::mem::take(&mut self.manual.text);
         let action = view::block_props(
             ui,
@@ -1555,6 +1872,8 @@ impl LitorApp {
                 text_pt: has_words.then_some(block.style.text_pt),
                 arrow,
                 image,
+                turn,
+                file,
             },
         );
         self.manual.text = text;
@@ -1578,9 +1897,18 @@ impl LitorApp {
             Some(BlockAction::ShowNumber(on)) => edit(self, "Step number", &|b| b.style.show_number = on),
             Some(BlockAction::PartsAt(at)) => edit(self, "Parts box", &|b| b.style.parts_at = at),
             Some(BlockAction::Size(w, h)) => {
-                let rect = RectMm { w, h, ..block.rect };
                 self.manual_edit("Block size", key, |doc, _| {
-                    doc.place_block(id, rect);
+                    doc.resize_block(id, w, h);
+                });
+            }
+            Some(BlockAction::TurnWay(clockwise)) => edit(self, "Turn sign", &|b| {
+                if let BlockKind::Turn { clockwise: c, .. } = &mut b.kind {
+                    *c = clockwise;
+                }
+            }),
+            Some(BlockAction::KeepAspect(keep)) => {
+                self.manual_edit("Image shape", key, |doc, _| {
+                    doc.set_keep_aspect(id, keep);
                 });
             }
             Some(BlockAction::Text) => {
@@ -1662,7 +1990,7 @@ impl LitorApp {
             None => t("Finished model").to_owned(),
         };
         let saved = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
-        let Some(subject_parts) = self.picture_subject(model, step, None) else { return };
+        let Some(subject_parts) = self.picture_subject(model, step, None, Look::default()) else { return };
         let Some(bounds) = subject_parts.1 else { return };
         let scene = litor_photo::Scene::default();
         let camera = Self::picture_camera(&scene, saved, bounds, ORBIT_PX.0 as f32 / ORBIT_PX.1 as f32);
@@ -1676,7 +2004,7 @@ impl LitorApp {
             return;
         }
         let model = self.workspace.model();
-        let Some(subject) = self.picture_subject(model, edit.step, None) else { return };
+        let Some(subject) = self.picture_subject(model, edit.step, None, Look::default()) else { return };
         let mut scene = litor_photo::Scene::default();
         scene.backdrop = litor_photo::Backdrop::Transparent;
         let mut camera = edit.camera;
@@ -1833,11 +2161,11 @@ impl LitorApp {
             doc,
             index,
             plan,
-            &mut |app, step, camera, rect, only| {
+            &mut |app, step, camera, rect, only, look| {
                 let (w, h) = (rect.w * px_per_mm, rect.h * px_per_mm);
                 let shrink = (PRINT_PICTURE_MAX / w.max(h).max(1.0)).min(1.0);
                 let size = (((w * shrink).round() as u32).max(16), ((h * shrink).round() as u32).max(16));
-                let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0) };
+                let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0), look };
                 match app.render_manual_picture(key) {
                     Some(pixels) => {
                         let image = egui::ColorImage::from_rgba_unmultiplied([size.0 as usize, size.1 as usize], &pixels);
@@ -1856,6 +2184,17 @@ impl LitorApp {
                 }
                 let image = parts.borrow().get(&key).cloned()?;
                 Some(painter.borrow_mut().picture(&image))
+            },
+            &mut |_, image, rect| {
+                // At print resolution for its block, no more than the file has.
+                let side = (rect.w.max(rect.h) * px_per_mm).min(PRINT_PICTURE_MAX).max(16.0) as u32;
+                match decode_file_picture(image.data.bytes(), side) {
+                    Ok(picture) => {
+                        let size = vec2(picture.size[0] as f32, picture.size[1] as f32);
+                        Picture::Ready(painter.borrow_mut().picture(&picture), size)
+                    }
+                    Err(_) => Picture::Pending,
+                }
             },
         );
         let size_px = crate::print::page_px(sheet.size_mm, dpi);
@@ -2260,6 +2599,13 @@ impl LitorApp {
         self.manual.spread = spread;
     }
 
+    /// Put an image file on the `page`th page, as the Image file tool does
+    /// once its file is chosen.
+    pub(super) fn manual_image(&mut self, page: usize, path: &Path, rect: RectMm) {
+        let Some(id) = self.manual_doc().and_then(|d| d.pages.get(page)).map(|p| p.id) else { return };
+        self.add_image_file(id, path, rect);
+    }
+
     /// Put a block on the `page`th page with a tool, as a drag would.
     pub(super) fn manual_put(&mut self, page: usize, tool: PageTool, rect: RectMm, from: [f32; 2], to: [f32; 2]) {
         let Some(id) = self.manual_doc().and_then(|d| d.pages.get(page)).map(|p| p.id) else { return };
@@ -2420,5 +2766,84 @@ mod tests {
     fn a_file_is_named_after_the_model_and_the_document() {
         assert_eq!(file_stem("Voltron", "Full build"), "Voltron - Full build");
         assert_eq!(file_stem("A/B", "C:D"), "A-B - C-D");
+    }
+
+    #[test]
+    fn a_step_picture_marks_what_is_new_and_lightens_what_came_before() {
+        let red = [0.6, 0.02, 0.02, 1.0];
+        let both = Look { highlight: true, dim: true };
+        // Built in this step: its own colour, with the edge.
+        assert_eq!(both.paint(red, 4, 4), (red, litor_render::FLAG_NEW));
+        // Built before: lighter, towards the paper, still red-ish, not
+        // see-through.
+        let (earlier, flags) = both.paint(red, 2, 4);
+        assert_eq!(flags, 0);
+        assert!(earlier[0] > red[0] && earlier[1] > red[1] && earlier[0] > earlier[1], "{earlier:?}");
+        assert_eq!(earlier[3], 1.0, "lightened, not transparent");
+        // Each switch on its own.
+        assert_eq!(Look { highlight: false, dim: true }.paint(red, 4, 4), (red, 0));
+        assert_eq!(Look { highlight: true, dim: false }.paint(red, 2, 4), (red, 0));
+        assert_eq!(Look::default().paint(red, 2, 4), (red, 0));
+        // A document's switches are its look, and a plain look keeps the
+        // names pictures were kept under before there were looks.
+        let doc = InstructionDocument::blank(&litor_model::Model::new());
+        assert_eq!(Look::of(&doc), both);
+        assert_eq!(Look::default().suffix(), "");
+        assert_ne!(both.suffix(), Look { highlight: true, dim: false }.suffix());
+    }
+
+    /// A picture file of this size, in a folder of its own.
+    fn picture(tag: &str, w: u32, h: u32, alpha: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("litor-manual-image-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{tag}.png"));
+        let mut image = image::RgbaImage::from_pixel(w, h, image::Rgba([200, 40, 40, 255]));
+        if alpha {
+            image.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        }
+        image.save(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_small_image_file_is_carried_as_it_is() {
+        let path = picture("small", 40, 20, false);
+        let file = read_image_file(&path).expect("reads");
+        assert_eq!((file.name.as_str(), file.pixels), ("small.png", (40, 20)));
+        assert_eq!(file.bytes, std::fs::read(&path).unwrap(), "the file's own bytes");
+        let shown = decode_file_picture(&file.bytes, 16).expect("decodes");
+        assert_eq!(shown.size, [16, 8], "drawn no larger than asked, at its shape");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_large_image_file_is_scaled_down_and_keeps_its_see_through_parts() {
+        let path = picture("wide", FILE_MAX_SIDE + 600, 300, true);
+        let file = read_image_file(&path).expect("reads");
+        assert_eq!(file.pixels.0, FILE_MAX_SIDE);
+        assert_eq!(image::guess_format(&file.bytes).unwrap(), image::ImageFormat::Png, "it has see-through parts");
+        let opaque = picture("opaque", FILE_MAX_SIDE + 600, 300, false);
+        let file = read_image_file(&opaque).expect("reads");
+        assert_eq!(image::guess_format(&file.bytes).unwrap(), image::ImageFormat::Jpeg, "a photograph goes as a JPEG");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(opaque.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_png_or_jpeg_is_refused_with_a_reason() {
+        let dir = std::env::temp_dir().join(format!("litor-manual-image-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("notes.png");
+        std::fs::write(&path, b"not a picture at all").unwrap();
+        assert!(read_image_file(&path).is_err());
+        assert!(decode_file_picture(b"not a picture at all", 64).is_err(), "a carried image that is not one draws nothing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_step_with_no_view_is_seen_as_the_camera_starts() {
+        // The turn signs compare views against this when a step has none.
+        let start = crate::camera::OrbitCamera::default();
+        assert_eq!(ins::turns::DEFAULT_VIEW, [start.yaw, start.pitch]);
     }
 }

@@ -975,6 +975,7 @@ mod tests {
             members: hose.clone(),
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: 0.0,
             element: None,
             absent: 0,

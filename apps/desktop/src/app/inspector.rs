@@ -672,9 +672,56 @@ impl LitorApp {
                 .clicked();
         });
         ui.add_space(theme::space::XS);
-        dock::quiet(ui, if bending { t("Drag an end · arrow keys turn it · Esc when done") } else { t("Double-click to bend") });
+        dock::quiet(ui, if bending { t("Drag an end or a point · arrow keys turn an end · Esc when done") } else { t("Double-click to bend") });
         if pressed {
             self.run(Command::BendFlexible);
+        }
+        if bending {
+            self.point_rows(ui);
+        }
+    }
+
+    /// While bending: how many control points, the picked one, and Add,
+    /// Lock and Delete for them.
+    fn point_rows(&mut self, ui: &mut egui::Ui) {
+        let points = self.bend_points();
+        let picked = self.bend_point();
+        ui.add_space(theme::space::SM);
+        let count = plural(points.len(), "{n} control point", "{n} control points");
+        let label = match picked {
+            Some(i) => tf("Point {i} of {n}", &[("i", &(i + 1)), ("n", &points.len())]),
+            None => count,
+        };
+        super::kv(ui, t("Points"), &label);
+        let mut run: Option<Command> = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::SM;
+            if kit::button(ui, t("Add")).tip(t("Add a control point midway along the longest stretch · or Opt-click the line")).clicked() {
+                run = Some(Command::AddFlexPoint);
+            }
+            let locked = picked.and_then(|i| points.get(i)).is_some_and(|p| p.locked);
+            let lock = if locked { t("Unlock") } else { t("Lock") };
+            if ui
+                .add_enabled_ui(picked.is_some(), |ui| kit::button(ui, lock))
+                .inner
+                .tip(t("A locked point stays where it is when an end moves (L)"))
+                .disabled_tip(t("Pick a control point on the hose first"))
+                .clicked()
+            {
+                run = Some(Command::LockFlexPoint);
+            }
+            if ui
+                .add_enabled_ui(picked.is_some(), |ui| kit::button(ui, t("Delete")))
+                .inner
+                .tip(t("Take the picked point away; the hose is worked out again through the rest"))
+                .disabled_tip(t("Pick a control point on the hose first"))
+                .clicked()
+            {
+                run = Some(Command::Delete);
+            }
+        });
+        if let Some(command) = run {
+            self.run(command);
         }
     }
 

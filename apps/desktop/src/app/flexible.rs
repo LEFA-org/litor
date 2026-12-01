@@ -144,6 +144,7 @@ mod tests {
             members: ids[..3].to_vec(),
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: 220.0,
             element: None,
             absent: 0,

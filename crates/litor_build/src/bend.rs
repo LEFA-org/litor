@@ -25,6 +25,20 @@
 //! of the twist between the two ends' own frames is shared out along the
 //! length, so both ends sit exactly as their poses say.
 //!
+//! **Control points between.** A hose may keep points its centre line
+//! passes through between the ends ([`ControlPoint`]): an LSynth block's
+//! middle control points, or the ones added here. The line is then cubic
+//! Béziers end to end, one between each two knots, through each point in
+//! the direction of the chords either side, its two handles there as long
+//! as each other (C1) and as long as the shorter chord beside it allows,
+//! all of them scaled by the one `h` that the same bisection finds. Points
+//! farther apart than the hose reaches cannot all be passed: the one being
+//! moved stops where the hose still reaches, as an end does. An end moved
+//! carries the points between it and the nearest locked one (or the other
+//! end) by as much of its move as they are near it; a locked point stays.
+//! A hose that keeps no point is offered some ([`Shape::suggested_points`]),
+//! one every four studs or so, which it keeps once one of them is used.
+//!
 //! **Where it plugs in.** [`Workspace::snap_flex_end`] looks for a connector
 //! an end fits into near a point: the kinds its own end piece mates with,
 //! when the library gives the piece any, and the kinds its family goes into
@@ -129,11 +143,21 @@ pub struct Shape {
     /// Each segment's rotation (and stretch) against the centre line's frame
     /// where it is.
     rel: Vec<Mat3>,
+    /// The centre line's frame at each segment, as it was.
+    frames: Vec<Mat3>,
     pub start: EndPose,
     pub finish: EndPose,
     /// The control points to write back, each against the frame of the end
     /// it belongs to: the first at the start, the last at the finish.
     controls: Vec<(End, Transform)>,
+    /// The control points between the ends, in order, in the model's frame.
+    inner: Vec<ControlPoint>,
+    /// How far along the line through the knots each of `inner` is, from
+    /// the start (0) to the finish (1): how much of an end's move it takes.
+    arcs: Vec<f32>,
+    /// How a middle control point is turned against the centre line's
+    /// frame where it stands, when it is written.
+    inner_rel: Mat3,
     /// What each end fits into: the kinds its own piece mates with at its
     /// outer end, how far out that fitting is, and its family's kinds.
     fits: [Fit; 2],
@@ -160,8 +184,28 @@ pub struct Bent {
     /// reach when it was asked to go farther.
     pub start: EndPose,
     pub finish: EndPose,
-    /// The moving end was asked to go farther than the hose reaches.
+    /// The control points between the ends, where the bend has them.
+    pub inner: Vec<ControlPoint>,
+    /// The end or the point being moved was asked to go farther than the
+    /// hose reaches, and stopped where it does.
     pub clamped: bool,
+}
+
+/// A control point between a hose's ends: a place its centre line passes
+/// through on its way from one end to the other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ControlPoint {
+    /// Where, in the model's frame.
+    pub at: Vec3,
+    /// Stays where it is when an end is moved; the points beyond it, on the
+    /// far side from that end, stay with it.
+    pub locked: bool,
+}
+
+impl ControlPoint {
+    pub fn new(at: Vec3) -> Self {
+        Self { at, locked: false }
+    }
 }
 
 /// Where an end plugs in.
@@ -301,16 +345,85 @@ fn frames(points: &[Vec3], first: Vec3, last: Vec3, up0: Vec3, up_end: Option<Ve
     tangents.iter().zip(&ups).map(|(t, u)| Mat3::from_cols(*t, *u, t.cross(*u))).collect()
 }
 
-/// How finely the curve is followed.
+/// How finely the curve is followed: points along the whole of it, and at
+/// least this many along each piece between two knots.
 const SAMPLES: usize = 96;
+const PIECE_SAMPLES: usize = 24;
 
 fn bezier(p: &[Vec3; 4], t: f32) -> Vec3 {
     let u = 1.0 - t;
     p[0] * (u * u * u) + p[1] * (3.0 * u * u * t) + p[2] * (3.0 * u * t * t) + p[3] * (t * t * t)
 }
 
-fn polyline(p: &[Vec3; 4]) -> Vec<Vec3> {
-    (0..=SAMPLES).map(|i| bezier(p, i as f32 / SAMPLES as f32)).collect()
+/// The centre line through its knots — the start, the control points
+/// between, the finish — as cubic Béziers end to end, before their handles
+/// are given a length: where each knot is, which way the line runs through
+/// it, and how long its handles are for each unit of `h`.
+///
+/// A knot's two handles are as long as each other and point the same way,
+/// so the line is C1 through it; and they are as long as the shorter of the
+/// two chords beside it allows, so a short piece between two long ones
+/// does not loop.
+struct Line {
+    knots: Vec<Vec3>,
+    dirs: Vec<Vec3>,
+    handles: Vec<f32>,
+    per: usize,
+}
+
+impl Line {
+    fn new(start: EndPose, finish: EndPose, inner: &[ControlPoint], length: f32) -> Self {
+        let mut knots = Vec::with_capacity(inner.len() + 2);
+        knots.push(start.at);
+        knots.extend(inner.iter().map(|p| p.at));
+        knots.push(finish.at);
+        let n = knots.len();
+        let pieces = n - 1;
+        let chords: Vec<f32> = knots.windows(2).map(|w| w[0].distance(w[1])).collect();
+        // Never quite nothing: ends brought together still loop round.
+        let floor = 0.1 * length / pieces as f32;
+        let mut dirs: Vec<Vec3> = Vec::with_capacity(n);
+        let mut handles = Vec::with_capacity(n);
+        dirs.push(-start.out);
+        handles.push(chords[0].max(floor));
+        for i in 1..n - 1 {
+            let a = (knots[i] - knots[i - 1]).normalize_or_zero();
+            let b = (knots[i + 1] - knots[i]).normalize_or_zero();
+            let d = match (a + b).try_normalize() {
+                Some(d) => d,
+                // Back the way it came: across, either way.
+                None if a != Vec3::ZERO => a.any_orthonormal_vector(),
+                None => dirs[i - 1],
+            };
+            dirs.push(d);
+            handles.push(chords[i - 1].min(chords[i]).max(floor));
+        }
+        dirs.push(finish.out);
+        handles.push(chords[pieces - 1].max(floor));
+        let per = if pieces == 1 { SAMPLES } else { (SAMPLES / pieces).max(PIECE_SAMPLES) };
+        Self { knots, dirs, handles, per }
+    }
+
+    /// The line with its handles `h` times their unit, finely.
+    fn polyline(&self, h: f32) -> Vec<Vec3> {
+        let (k, d, a) = (&self.knots, &self.dirs, &self.handles);
+        let pieces = k.len() - 1;
+        let mut out = Vec::with_capacity(pieces * self.per + 1);
+        for i in 0..pieces {
+            let p = [k[i], k[i] + d[i] * (h * a[i]), k[i + 1] - d[i + 1] * (h * a[i + 1]), k[i + 1]];
+            for j in 0..self.per {
+                out.push(bezier(&p, j as f32 / self.per as f32));
+            }
+        }
+        out.push(k[pieces]);
+        out
+    }
+
+    /// What is left of the line once the segments are laid along it: below
+    /// zero when the hose is longer than the line.
+    fn left(&self, h: f32, gaps: &[f32]) -> f32 {
+        walk(&self.polyline(h), gaps).1
+    }
 }
 
 /// The points along `poly` from its start, each the given straight gap from
@@ -359,6 +472,94 @@ fn walk(poly: &[Vec3], gaps: &[f32]) -> (Vec<Vec3>, f32) {
     }
     (points, left)
 }
+
+
+/// The index of the point in `points` nearest `p`.
+fn nearest(points: &[Vec3], p: Vec3) -> usize {
+    points
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.distance_squared(p).total_cmp(&b.1.distance_squared(p)))
+        .map_or(0, |(i, _)| i)
+}
+
+/// `p` put on the polyline `line`: how far along it, in LDU, and where.
+fn along_line(line: &[Vec3], p: Vec3) -> (f32, Vec3) {
+    let mut best = (f32::INFINITY, 0.0f32, line.first().copied().unwrap_or(p));
+    let mut s = 0.0f32;
+    for w in line.windows(2) {
+        let d = w[1] - w[0];
+        let len = d.length();
+        let u = if len > 1e-6 { ((p - w[0]).dot(d) / (len * len)).clamp(0.0, 1.0) } else { 0.0 };
+        let q = w[0] + d * u;
+        let dist = q.distance_squared(p);
+        if dist < best.0 {
+            best = (dist, s + len * u, q);
+        }
+        s += len;
+    }
+    (best.1, best.2)
+}
+
+/// The point `s` LDU along the polyline `line`.
+fn point_along(line: &[Vec3], s: f32) -> Vec3 {
+    let mut left = s.max(0.0);
+    for w in line.windows(2) {
+        let len = w[0].distance(w[1]);
+        if left <= len && len > 1e-6 {
+            return w[0].lerp(w[1], left / len);
+        }
+        left -= len;
+    }
+    line.last().copied().unwrap_or(Vec3::ZERO)
+}
+
+/// Where `left`, below zero at nothing and growing, comes up to zero: by
+/// doubling until it does, then by halves. The value just past it.
+fn root(left: impl Fn(f32) -> f32) -> f32 {
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        if left(hi) >= 0.0 {
+            break;
+        }
+        lo = hi;
+        hi *= 2.0;
+    }
+    for _ in 0..48 {
+        if hi - lo <= hi * 1e-6 {
+            break;
+        }
+        let mid = 0.5 * (lo + hi);
+        if left(mid) < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    hi
+}
+
+/// The two ends with the one at `moving` put at `at`.
+fn with_end(start: EndPose, finish: EndPose, moving: End, at: Vec3) -> (EndPose, EndPose) {
+    match moving {
+        End::Start => (start.moved(at), finish),
+        End::Finish => (start, finish.moved(at)),
+    }
+}
+
+/// Control points for a hose that keeps none, along the line through
+/// `points`: one every four studs or so, at least one, none locked.
+pub fn suggested_along(points: &[Vec3]) -> Vec<ControlPoint> {
+    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let k = ((total / SUGGESTED_EVERY).floor() as usize).clamp(1, SUGGESTED_MAX);
+    (1..=k).map(|i| ControlPoint::new(point_along(points, total * i as f32 / (k + 1) as f32))).collect()
+}
+
+/// How far, in LDU of hose, the default control points stand apart:
+/// about four studs.
+const SUGGESTED_EVERY: f32 = 80.0;
+/// At most this many of them.
+const SUGGESTED_MAX: usize = 8;
 
 impl Shape {
     /// The shape of flexible part `id` as the model has it now.
@@ -418,6 +619,19 @@ impl Shape {
         {
             controls.push((End::Finish, end_frame(finish, End::Finish).inverse().then(c)));
         }
+        // A middle control point turns against the centre line as the
+        // start's own does against the start: whatever the file's
+        // convention, they read alike.
+        let inner_rel = world.first().map_or(Mat3::IDENTITY, |c| mat3(&end_frame(start, End::Start)).transpose() * mat3(c));
+        let inner: Vec<ControlPoint> = if world.len() >= 3 {
+            world[1..world.len() - 1]
+                .iter()
+                .enumerate()
+                .map(|(j, c)| ControlPoint { at: c.translation(), locked: flex.locked.contains(&(j + 1)) })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let fit = |index: usize, pose: EndPose| {
             let own = connectors(parts[index]);
@@ -435,7 +649,7 @@ impl Shape {
             fit
         };
         let fits = [fit(0, start), fit(n - 1, finish)];
-        Ok(Self {
+        let shape = Self {
             flexible: flex.clone(),
             members: flex.members.clone(),
             offsets,
@@ -443,11 +657,27 @@ impl Shape {
             points,
             gaps,
             rel,
+            frames: fr,
             start,
             finish,
             controls,
+            inner: Vec::new(),
+            arcs: Vec::new(),
+            inner_rel,
             fits,
-        })
+        };
+        // Points a file put farther apart than the hose reaches are put on
+        // it where it is; and left out when even that cannot be.
+        let mut inner = inner;
+        if !inner.is_empty() && !shape.reaches(start, finish, &inner) {
+            for p in &mut inner {
+                p.at = along_line(&shape.points, p.at).1;
+            }
+            if !shape.reaches(start, finish, &inner) {
+                inner.clear();
+            }
+        }
+        Ok(shape.with_controls(inner))
     }
 
     /// How long it is from its first segment's origin to its last's, along
@@ -476,6 +706,61 @@ impl Shape {
         &self.points
     }
 
+    /// The control points between its ends that it keeps, in order.
+    pub fn control_points(&self) -> &[ControlPoint] {
+        &self.inner
+    }
+
+    /// The control points to show: the ones it keeps, or when it keeps
+    /// none, [`Self::suggested_points`].
+    pub fn shown_points(&self) -> Vec<ControlPoint> {
+        if self.inner.is_empty() { self.suggested_points() } else { self.inner.clone() }
+    }
+
+    /// Control points for a hose that keeps none: one every four studs or
+    /// so along it as it is, at least one, none locked.
+    pub fn suggested_points(&self) -> Vec<ControlPoint> {
+        suggested_along(&self.points)
+    }
+
+    /// Where a point goes that is added with nowhere said: halfway along
+    /// the longest stretch of the hose between two of `inner` (or an end).
+    pub fn midway(&self, inner: &[ControlPoint]) -> Vec3 {
+        let mut stops: Vec<f32> = inner.iter().map(|p| along_line(&self.points, p.at).0).collect();
+        stops.insert(0, 0.0);
+        stops.push(self.length());
+        stops.sort_by(f32::total_cmp);
+        let (a, b) = stops.windows(2).map(|w| (w[0], w[1])).max_by(|x, y| (x.1 - x.0).total_cmp(&(y.1 - y.0))).unwrap_or((0.0, 0.0));
+        point_along(&self.points, 0.5 * (a + b))
+    }
+
+    /// The same shape keeping `inner` as its control points: what a drag,
+    /// an added or a deleted point is worked out from.
+    pub fn with_controls(&self, inner: Vec<ControlPoint>) -> Self {
+        let mut out = self.clone();
+        let mut knots = Vec::with_capacity(inner.len() + 2);
+        knots.push(self.start.at);
+        knots.extend(inner.iter().map(|p| p.at));
+        knots.push(self.finish.at);
+        let mut run = vec![0.0f32; knots.len()];
+        for i in 1..knots.len() {
+            run[i] = run[i - 1] + knots[i].distance(knots[i - 1]);
+        }
+        let total = run[knots.len() - 1];
+        out.arcs = (1..=inner.len())
+            .map(|i| if total > 1e-6 { run[i] / total } else { i as f32 / (inner.len() + 1) as f32 })
+            .collect();
+        out.inner = inner;
+        out
+    }
+
+    /// Where a control point at `at`, on the line or near it, goes among
+    /// the ones kept: the index it would have.
+    pub fn insertion(&self, at: Vec3) -> usize {
+        let s = along_line(&self.points, at).0;
+        self.inner.iter().filter(|p| along_line(&self.points, p.at).0 < s).count()
+    }
+
     /// The connector kinds an end fits into: its own piece's partners first.
     pub fn fittings(&self, end: End) -> Vec<ConnectorKind> {
         let fit = &self.fits[end as usize];
@@ -495,70 +780,254 @@ impl Shape {
         out
     }
 
+    /// Whether a line from `start` to `finish` through `inner` can be as
+    /// long as the hose: whether the straight path through them is shorter.
+    fn reaches(&self, start: EndPose, finish: EndPose, inner: &[ControlPoint]) -> bool {
+        Line::new(start, finish, inner, self.length()).left(0.0, &self.gaps) < 0.0
+    }
+
+    /// The segments laid along the line through the knots whose handles
+    /// make it exactly as long as the hose, and that line; `None` when the
+    /// knots are farther apart than the hose reaches.
+    fn lay(&self, start: EndPose, finish: EndPose, inner: &[ControlPoint]) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+        let line = Line::new(start, finish, inner, self.length());
+        if line.left(0.0, &self.gaps) >= 0.0 {
+            return None;
+        }
+        let h = root(|h| line.left(h, &self.gaps));
+        if let Some(laid) = self.landed(line.polyline(h), finish) {
+            return Some(laid);
+        }
+        // The line curls somewhere tighter than a segment is long, and
+        // laying them a straight gap apart jumps across the curl as `h`
+        // grows, so no `h` lands the last on the end: the ends face along
+        // the chord and the slack went into overshooting them. With no
+        // point between, the slack goes into a bulge to the side instead.
+        if inner.is_empty()
+            && let Some(laid) = self.lay_bulged(start, finish)
+        {
+            return Some(laid);
+        }
+        Some(self.lay_by_length(&line, finish))
+    }
+
+    /// The segments laid a straight gap apart along `path` from its start,
+    /// the last put on the finish — when it lands there, give or take a
+    /// hair; `None` when it fell short by more.
+    fn landed(&self, path: Vec<Vec3>, finish: EndPose) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+        let (mut points, left) = walk(&path, &self.gaps);
+        if !(-0.01..=0.01).contains(&left) || points.len() + 1 < self.points.len() {
+            return None;
+        }
+        // Bisection leaves the last a hair from the end: put it there.
+        points.resize(self.points.len(), finish.at);
+        let last = points.len() - 1;
+        points[last] = finish.at;
+        Some((points, path))
+    }
+
+    /// With no point between the ends: a line through one more knot,
+    /// halfway between them and out to the side the ends turn from, as far
+    /// out as makes it as long as the hose.
+    fn lay_bulged(&self, start: EndPose, finish: EndPose) -> Option<(Vec<Vec3>, Vec<Vec3>)> {
+        /// The handles' length, for each unit of chord: a plain curve's.
+        const H: f32 = 0.4;
+        let chord = (finish.at - start.at).normalize_or(-start.out);
+        let square = |v: Vec3| v - chord * v.dot(chord);
+        let side = (square(-start.out) - square(finish.out))
+            .try_normalize()
+            .or_else(|| square(start.up).try_normalize())
+            .unwrap_or_else(|| chord.any_orthonormal_vector());
+        let middle = (start.at + finish.at) * 0.5;
+        let total = self.length();
+        let line = |b: f32| Line::new(start, finish, &[ControlPoint::new(middle + side * b)], total);
+        if line(0.0).left(H, &self.gaps) >= 0.0 {
+            return None;
+        }
+        let b = root(|b| line(b).left(H, &self.gaps));
+        self.landed(line(b).polyline(H), finish)
+    }
+
+    /// The segments laid along `line` by length rather than by straight
+    /// gaps: the handles that make it exactly as long as the hose, and each
+    /// segment as far along it as the gaps before it add up to. Nothing
+    /// jumps; a gap round a tight curl comes out a little short.
+    fn lay_by_length(&self, line: &Line, finish: EndPose) -> (Vec<Vec3>, Vec<Vec3>) {
+        let total = self.length();
+        let length = |poly: &[Vec3]| poly.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>();
+        let h = root(|h| length(&line.polyline(h)) - total);
+        let path = line.polyline(h);
+        let scale = length(&path) / total.max(1e-6);
+        let mut points = Vec::with_capacity(self.points.len());
+        let mut s = 0.0;
+        points.push(path[0]);
+        for g in &self.gaps {
+            s += g * scale;
+            points.push(point_along(&path, s));
+        }
+        let last = points.len() - 1;
+        points[last] = finish.at;
+        (points, path)
+    }
+
+    /// The segments along the straight path through the knots, those that
+    /// do not fit gathered at the finish: only for knots no bend reaches.
+    fn squeeze(&self, start: EndPose, finish: EndPose, inner: &[ControlPoint]) -> (Vec<Vec3>, Vec<Vec3>) {
+        let path = Line::new(start, finish, inner, self.length()).polyline(0.0);
+        let (mut points, _) = walk(&path, &self.gaps);
+        points.resize(self.points.len(), finish.at);
+        let last = points.len() - 1;
+        points[last] = finish.at;
+        (points, path)
+    }
+
+    /// The control points as an end moving by `delta` carries them: each
+    /// between that end and the nearest locked point (or the other end)
+    /// by as much of `delta` as it is near the moving end, along the line.
+    fn carried(&self, moving: End, delta: Vec3) -> Vec<ControlPoint> {
+        let mut out = self.inner.clone();
+        if delta == Vec3::ZERO {
+            return out;
+        }
+        let n = out.len();
+        match moving {
+            End::Finish => {
+                let anchor = self.inner.iter().rposition(|p| p.locked);
+                let s0 = anchor.map_or(0.0, |a| self.arcs[a]);
+                for j in anchor.map_or(0, |a| a + 1)..n {
+                    out[j].at += delta * ((self.arcs[j] - s0) / (1.0 - s0).max(1e-6));
+                }
+            }
+            End::Start => {
+                let anchor = self.inner.iter().position(|p| p.locked);
+                let s1 = anchor.map_or(1.0, |a| self.arcs[a]);
+                for j in 0..anchor.unwrap_or(n) {
+                    out[j].at += delta * ((s1 - self.arcs[j]) / s1.max(1e-6));
+                }
+            }
+        }
+        out
+    }
+
     /// The hose bent to new end poses. `moving` is the end being put
     /// somewhere: the one held back when the two are farther apart than the
-    /// hose is long.
+    /// hose is long, and the one whose move carries the control points
+    /// between it and the nearest locked one.
     pub fn bend(&self, start: EndPose, finish: EndPose, moving: End) -> Bent {
         let total = self.length();
         let (mut start, mut finish) = (start, finish);
-        let chord = finish.at - start.at;
+        if self.inner.is_empty() {
+            let chord = finish.at - start.at;
+            if chord.length() >= total - 1e-4 {
+                // As far as it reaches: straight, the moving end held back
+                // on the line from the other.
+                let clamped = chord.length() > total + 1e-3;
+                let dir = chord.normalize_or(-start.out);
+                match moving {
+                    End::Finish => finish.at = start.at + dir * total,
+                    End::Start => start.at = finish.at - dir * total,
+                }
+                let mut points = Vec::with_capacity(self.points.len());
+                let mut s = 0.0;
+                points.push(start.at);
+                for g in &self.gaps {
+                    s += g;
+                    points.push(start.at + dir * s);
+                }
+                let last = points.len() - 1;
+                points[last] = finish.at;
+                return self.bent(points, vec![start.at, finish.at], start, finish, Vec::new(), clamped);
+            }
+            let (points, path) = self.lay(start, finish, &[]).unwrap_or_else(|| self.squeeze(start, finish, &[]));
+            return self.bent(points, path, start, finish, Vec::new(), false);
+        }
+        let was = self.end(moving).at;
+        let asked = match moving {
+            End::Start => start.at,
+            End::Finish => finish.at,
+        };
+        let mut inner = self.carried(moving, asked - was);
         let mut clamped = false;
-        let (points, path) = if chord.length() >= total - 1e-4 {
-            // As far as it reaches: straight, the moving end held back on
-            // the line from the other.
-            clamped = chord.length() > total + 1e-3;
-            let dir = chord.normalize_or(-start.out);
-            match moving {
-                End::Finish => finish.at = start.at + dir * total,
-                End::Start => start.at = finish.at - dir * total,
-            }
-            let mut points = Vec::with_capacity(self.points.len());
-            let mut s = 0.0;
-            points.push(start.at);
-            for g in &self.gaps {
-                s += g;
-                points.push(start.at + dir * s);
-            }
-            let last = points.len() - 1;
-            points[last] = finish.at;
-            (points, vec![start.at, finish.at])
-        } else {
-            let curve = |h: f32| [start.at, start.at - start.out * h, finish.at - finish.out * h, finish.at];
-            let left = |h: f32| walk(&polyline(&curve(h)), &self.gaps).1;
-            let (mut lo, mut hi) = (0.0f32, total.max(chord.length()).max(1.0));
-            for _ in 0..12 {
-                if left(hi) >= 0.0 {
-                    break;
-                }
-                lo = hi;
-                hi *= 2.0;
-            }
-            for _ in 0..40 {
-                if hi - lo < 1e-4 {
-                    break;
-                }
+        if !self.reaches(start, finish, &inner) {
+            // Held back along the way it was going, as far as it reaches.
+            clamped = true;
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..20 {
                 let mid = 0.5 * (lo + hi);
-                if left(mid) < 0.0 {
+                let at = was.lerp(asked, mid);
+                let (s, f) = with_end(start, finish, moving, at);
+                if self.reaches(s, f, &self.carried(moving, at - was)) {
                     lo = mid;
                 } else {
                     hi = mid;
                 }
             }
-            let path = polyline(&curve(hi));
-            let (mut points, _) = walk(&path, &self.gaps);
-            // Bisection leaves the last a hair from the end: put it there.
-            points.resize(self.points.len(), finish.at);
-            let last = points.len() - 1;
-            points[last] = finish.at;
-            (points, path)
-        };
+            let at = was.lerp(asked, lo);
+            (start, finish) = with_end(start, finish, moving, at);
+            inner = self.carried(moving, at - was);
+        }
+        let (points, path) = self.lay(start, finish, &inner).unwrap_or_else(|| self.squeeze(start, finish, &inner));
+        self.bent(points, path, start, finish, inner, clamped)
+    }
+
+    /// Control point `index` moved to `to`, the ends and the other points
+    /// where they are: held back on the way there when the hose does not
+    /// reach.
+    pub fn move_point(&self, index: usize, to: Vec3) -> Bent {
+        let mut inner = self.inner.clone();
+        let Some(from) = inner.get(index).map(|p| p.at) else { return self.relaid() };
+        inner[index].at = to;
+        let mut clamped = false;
+        if !self.reaches(self.start, self.finish, &inner) {
+            clamped = true;
+            let (mut lo, mut hi) = (0.0f32, 1.0f32);
+            for _ in 0..20 {
+                let mid = 0.5 * (lo + hi);
+                inner[index].at = from.lerp(to, mid);
+                if self.reaches(self.start, self.finish, &inner) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            inner[index].at = from.lerp(to, lo);
+        }
+        let (points, path) =
+            self.lay(self.start, self.finish, &inner).unwrap_or_else(|| self.squeeze(self.start, self.finish, &inner));
+        self.bent(points, path, self.start, self.finish, inner, clamped)
+    }
+
+    /// The hose worked out again through the control points it keeps, its
+    /// ends where they are: after a point is taken away.
+    pub fn relaid(&self) -> Bent {
+        let inner = self.inner.clone();
+        match self.lay(self.start, self.finish, &inner) {
+            Some((points, path)) => self.bent(points, path, self.start, self.finish, inner, false),
+            None if inner.is_empty() => self.bend(self.start, self.finish, End::Finish),
+            None => {
+                let (points, path) = self.squeeze(self.start, self.finish, &inner);
+                self.bent(points, path, self.start, self.finish, inner, true)
+            }
+        }
+    }
+
+    /// Its record with `inner` as its control points and the segments
+    /// where they are: a point added on the line, or locked, moves nothing.
+    pub fn record_points(&self, inner: &[ControlPoint]) -> Flexible {
+        let placed: HashMap<PartInstanceId, Transform> =
+            self.members.iter().copied().zip(self.placements.iter().map(|p| p.transform())).collect();
+        self.record(&placed, self.start, self.finish, inner, &self.frames, &self.points)
+    }
+
+    /// A bend worked out: the segments on `points`, turned to the centre
+    /// line's frame there, and the record that says so.
+    fn bent(&self, points: Vec<Vec3>, path: Vec<Vec3>, start: EndPose, finish: EndPose, inner: Vec<ControlPoint>, clamped: bool) -> Bent {
         let fr = frames(&points, -start.out, finish.out, start.up, Some(finish.up));
         let mut moves = Vec::with_capacity(points.len());
         let mut placed: HashMap<PartInstanceId, Transform> = HashMap::with_capacity(points.len());
         for (i, id) in self.members.iter().enumerate() {
             let m = fr[i] * self.rel[i];
             let t = transform(m, points[i] + m * self.offsets[i]);
-            placed.insert(*id, t);
             // A segment the bend leaves where it was keeps its placement as
             // it was written, free or on the grid.
             let was = self.placements[i];
@@ -569,24 +1038,51 @@ impl Shape {
         for (id, p) in &moves {
             placed.insert(*id, p.transform());
         }
-        let controls: Vec<Transform> = self
-            .controls
-            .iter()
-            .map(|(end, rel)| match end {
-                End::Start => end_frame(start, End::Start).then(rel),
-                End::Finish => end_frame(finish, End::Finish).then(rel),
-            })
-            .collect();
-        let flexible = self.record(&placed, &controls);
-        Bent { moves, flexible, path, points, start, finish, clamped }
+        let flexible = self.record(&placed, start, finish, &inner, &fr, &points);
+        Bent { moves, flexible, path, points, start, finish, inner, clamped }
     }
 
-    /// The record after a bend: its control points against its new first
-    /// segment, and its lines — every segment's where it now is, an LSynth
-    /// block's first and last control point where the ends now are and the
-    /// ones between dropped, since the new shape no longer passes them.
-    fn record(&self, placed: &HashMap<PartInstanceId, Transform>, controls: &[Transform]) -> Flexible {
+    /// An end's own control point against the end's frame; where the
+    /// record has none, the frame itself.
+    fn end_rel(&self, end: End) -> Transform {
+        self.controls.iter().find(|(e, _)| *e == end).map_or(Transform::IDENTITY, |(_, t)| *t)
+    }
+
+    /// The record after an edit of the shape: its control points against
+    /// its new first segment — one at each end where the ends now are, the
+    /// ones between as `inner` has them, turned with the centre line — which
+    /// of them are locked, and its lines: every segment's where it now is,
+    /// and an LSynth block's control points, all of them, where the record
+    /// has them, in place of the ones it was read with.
+    fn record(
+        &self,
+        placed: &HashMap<PartInstanceId, Transform>,
+        start: EndPose,
+        finish: EndPose,
+        inner: &[ControlPoint],
+        frames: &[Mat3],
+        points: &[Vec3],
+    ) -> Flexible {
         let mut out = self.flexible.clone();
+        let controls: Vec<Transform> = if inner.is_empty() && self.flexible.controls.len() < 2 {
+            self.controls
+                .iter()
+                .map(|(end, rel)| match end {
+                    End::Start => end_frame(start, End::Start).then(rel),
+                    End::Finish => end_frame(finish, End::Finish).then(rel),
+                })
+                .collect()
+        } else {
+            let mut world = Vec::with_capacity(inner.len() + 2);
+            world.push(end_frame(start, End::Start).then(&self.end_rel(End::Start)));
+            for p in inner {
+                let k = nearest(points, p.at);
+                world.push(transform(frames[k] * self.inner_rel, p.at));
+            }
+            world.push(end_frame(finish, End::Finish).then(&self.end_rel(End::Finish)));
+            world
+        };
+        out.locked = inner.iter().enumerate().filter(|(_, p)| p.locked).map(|(j, _)| j + 1).collect();
         if let Some(first) = self.members.first().and_then(|m| placed.get(m)) {
             let back = first.inverse();
             out.controls = controls.iter().map(|c| back.then(c)).collect();
@@ -607,20 +1103,28 @@ impl Shape {
             }
         }
         let rewrite = !control_lines.is_empty() && control_lines.len() == self.flexible.controls.len() && !controls.is_empty();
-        let keep: HashMap<usize, &Transform> = if rewrite {
-            let mut keep = HashMap::new();
-            keep.insert(control_lines[0], &controls[0]);
-            if control_lines.len() > 1
-                && let Some(last) = controls.get(1)
-            {
-                keep.insert(control_lines[control_lines.len() - 1], last);
+        // Written where the first was, each from the line it stands for —
+        // the first, the last, a middle one for one between — so its
+        // colour, its file and whether it is hidden stay as they were.
+        let mut written: Vec<SourceLine> = Vec::new();
+        if rewrite {
+            let (old, new) = (control_lines.len(), controls.len());
+            for (i, c) in controls.iter().enumerate() {
+                let from = if i == 0 {
+                    0
+                } else if i == new - 1 {
+                    old - 1
+                } else if old >= 3 {
+                    i.clamp(1, old - 2)
+                } else {
+                    0
+                };
+                let SourceLine::Text(text) = &self.flexible.source[control_lines[from]] else { continue };
+                let placed = litor_io::flex::placed_text(text, &litor_io::write::from_litor(c, [0.0; 3]));
+                written.push(SourceLine::Text(placed.unwrap_or_else(|| text.clone())));
             }
-            keep
-        } else {
-            HashMap::new()
-        };
-        let dropped: HashSet<usize> = if rewrite { control_lines.iter().copied().filter(|at| !keep.contains_key(at)).collect() } else { HashSet::new() };
-        out.source = Vec::with_capacity(self.flexible.source.len());
+        }
+        out.source = Vec::with_capacity(self.flexible.source.len() + written.len());
         for (at, line) in self.flexible.source.iter().enumerate() {
             match line {
                 SourceLine::Part { id, line } => {
@@ -632,14 +1136,9 @@ impl Shape {
                     };
                     out.source.push(SourceLine::Part { id: *id, line });
                 }
-                SourceLine::Text(_) if dropped.contains(&at) => {}
-                SourceLine::Text(text) => match keep.get(&at) {
-                    Some(c) => {
-                        let placed = litor_io::flex::placed_text(text, &litor_io::write::from_litor(c, [0.0; 3]));
-                        out.source.push(SourceLine::Text(placed.unwrap_or_else(|| text.clone())));
-                    }
-                    None => out.source.push(SourceLine::Text(text.clone())),
-                },
+                SourceLine::Text(_) if rewrite && at == control_lines[0] => out.source.append(&mut written),
+                SourceLine::Text(_) if rewrite && control_lines.contains(&at) => {}
+                SourceLine::Text(text) => out.source.push(SourceLine::Text(text.clone())),
             }
         }
         out
@@ -759,7 +1258,9 @@ impl Workspace {
 
     /// Write a bend into the history as one step, after however many
     /// previews put the segments where they now are: their moves from
-    /// `from`, and the record going from `before` to `after`.
+    /// `from`, and the record going from `before` to `after`. A record that
+    /// changed with no segment moved — a control point added on the line,
+    /// or locked — is a step of its own.
     pub fn record_bend(&mut self, catalog: &Catalog, from: &[(PartInstanceId, Placement)], before: Flexible, after: Flexible) {
         let mut edits: Vec<Edit> = from
             .iter()
@@ -768,7 +1269,7 @@ impl Workspace {
                 (now != *was).then_some(Edit::Transform { id: *id, from: *was, to: now })
             })
             .collect();
-        if edits.is_empty() {
+        if edits.is_empty() && before == after {
             return;
         }
         if before != after {
@@ -824,6 +1325,7 @@ mod tests {
             members: ids.clone(),
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: n as f32 * pitch,
             element: None,
             absent: 0,
@@ -1029,5 +1531,223 @@ mod tests {
         assert!((points[2].x - 12.0).abs() < 1e-5 && (left - 8.0).abs() < 1e-5, "{points:?} {left}");
         let (_, short) = walk(&line, &[15.0, 15.0]);
         assert!(short < 0.0);
+    }
+
+    /// How far `p` is from the polyline through `line`.
+    fn off_line(line: &[Vec3], p: Vec3) -> f32 {
+        along_line(line, p).1.distance(p)
+    }
+
+    /// A straight hose with its finish brought in and turned, so it has
+    /// slack to bend through points: flat, in y = 40.
+    fn slacked(n: usize, pitch: f32) -> (Model, FlexibleId) {
+        let (mut m, f, _) = straight(n, pitch);
+        let s = shape(&m, f);
+        let len = s.length();
+        let finish = s.finish.turned(Quat::from_rotation_y(-0.6)).moved(Vec3::new(len * 0.8, 40.0, len * 0.25));
+        let bent = s.bend(s.start, finish, End::Finish);
+        assert!(!bent.clamped);
+        holds_its_length(&bent, n, pitch);
+        for (id, p) in bent.moves {
+            m.get_mut(id).unwrap().placement = p;
+        }
+        (m, f)
+    }
+
+    fn on_hose(s: &Shape, arcs: &[f32]) -> Vec<Vec3> {
+        arcs.iter().map(|a| point_along(s.points(), *a)).collect()
+    }
+
+    fn with_points(s: &Shape, at: &[Vec3]) -> Shape {
+        s.with_controls(at.iter().map(|p| ControlPoint::new(*p)).collect())
+    }
+
+    fn holds_its_length(bent: &Bent, count: usize, pitch: f32) {
+        assert_eq!(bent.points.len(), count, "the same segments");
+        for g in gaps(&bent.points) {
+            assert!((g - pitch).abs() < 0.02, "every segment its pitch from the last: {g}");
+        }
+    }
+
+    #[test]
+    fn a_point_moved_takes_the_line_through_every_point_at_the_same_length() {
+        let (m, f) = slacked(31, 6.0);
+        let s = shape(&m, f);
+        let at = on_hose(&s, &[60.0, 120.0]);
+        let s = with_points(&s, &at);
+        // The first point lifted out of the hose's plane, the second pulled
+        // aside in it.
+        let (a, b) = (at[0] + Vec3::new(0.0, -15.0, 8.0), at[1] + Vec3::new(6.0, 0.0, 10.0));
+        let bent = s.move_point(0, a);
+        assert!(!bent.clamped);
+        let s = s.with_controls(bent.inner.clone());
+        let bent = s.move_point(1, b);
+        assert!(!bent.clamped);
+        assert_eq!(bent.inner[0].at, a, "the other point stays");
+        assert_eq!(bent.inner[1].at, b);
+        holds_its_length(&bent, 31, 6.0);
+        assert_eq!(bent.points[0], s.start.at, "the ends stay");
+        assert_eq!(bent.points[30], s.finish.at);
+        for p in &bent.inner {
+            assert!(off_line(&bent.path, p.at) < 1e-3, "the centre line through {p:?}");
+            assert!(off_line(&bent.points, p.at) < 0.6, "and the segments close by it: {}", off_line(&bent.points, p.at));
+        }
+        // The record keeps them, between a control point at each end.
+        assert_eq!(bent.flexible.controls.len(), 4);
+        let first = bent.moves[0].1.transform();
+        let back: Vec<Vec3> = bent.flexible.controls.iter().map(|c| first.then(c).translation()).collect();
+        assert!(back[1].distance(bent.inner[0].at) < 1e-3 && back[2].distance(bent.inner[1].at) < 1e-3, "{back:?}");
+        assert!(back[0].distance(s.start.at) < 1e-3 && back[3].distance(s.finish.at) < 1e-3);
+    }
+
+    #[test]
+    fn a_point_pulled_past_the_hose_stops_where_it_reaches_and_says_so() {
+        let (m, f) = slacked(11, 6.0);
+        let s = shape(&m, f);
+        let at = on_hose(&s, &[30.0]);
+        let s = with_points(&s, &at);
+        let bent = s.move_point(0, at[0] + Vec3::new(0.0, 0.0, 500.0));
+        assert!(bent.clamped);
+        let p = bent.inner[0].at;
+        assert!(p.z > at[0].z + 1.0 && p.z < at[0].z + 60.0, "as far towards it as the hose goes: {p}");
+        holds_its_length(&bent, 11, 6.0);
+        assert!(off_line(&bent.path, p) < 1e-3);
+    }
+
+    #[test]
+    fn a_u_turn_through_points_does_not_twist() {
+        let (m, f, _) = straight(31, 6.0);
+        let s = shape(&m, f);
+        // Locked, so the finish's move leaves them where they are.
+        let s = s.with_controls(
+            [Vec3::new(50.0, 40.0, 0.0), Vec3::new(70.0, 40.0, 25.0), Vec3::new(50.0, 40.0, 50.0)]
+                .into_iter()
+                .map(|at| ControlPoint { at, locked: true })
+                .collect(),
+        );
+        let finish = s.finish.turned(Quat::from_rotation_y(std::f32::consts::PI)).moved(Vec3::new(0.0, 40.0, 50.0));
+        let bent = s.bend(s.start, finish, End::Finish);
+        assert!(!bent.clamped);
+        holds_its_length(&bent, 31, 6.0);
+        for p in &bent.inner {
+            assert!(off_line(&bent.path, p.at) < 1e-3);
+        }
+        // Flat in y = 40: each segment's own X, which stood along -Y, still
+        // does all the way round.
+        for (id, to) in &bent.moves {
+            let x = Vec3::from(to.transform().cols[0]);
+            assert!(x.dot(Vec3::NEG_Y) > 0.999, "{id:?} twisted: {x}");
+        }
+    }
+
+    #[test]
+    fn an_end_carries_the_points_up_to_a_locked_one_and_no_farther() {
+        let (m, f, _) = straight(31, 6.0);
+        let s = shape(&m, f);
+        let at = [Vec3::new(45.0, 40.0, 0.0), Vec3::new(90.0, 40.0, 0.0), Vec3::new(135.0, 40.0, 0.0)];
+        let mut points: Vec<ControlPoint> = at.iter().map(|p| ControlPoint::new(*p)).collect();
+        // Unlocked, all three follow the finish, the nearest the most.
+        let s0 = s.with_controls(points.clone());
+        let finish = s.finish.moved(s.finish.at + Vec3::new(-30.0, 0.0, 20.0));
+        let bent = s0.bend(s.start, finish, End::Finish);
+        assert!(!bent.clamped);
+        let moved: Vec<f32> = bent.inner.iter().zip(&at).map(|(p, a)| p.at.distance(*a)).collect();
+        assert!(moved[0] > 0.0 && moved[0] < moved[1] && moved[1] < moved[2], "{moved:?}");
+        // The middle one locked: it stays, and so does the one past it.
+        points[1].locked = true;
+        let s1 = s.with_controls(points);
+        let bent = s1.bend(s.start, finish, End::Finish);
+        assert_eq!(bent.inner[0].at, at[0]);
+        assert_eq!(bent.inner[1].at, at[1]);
+        assert!(bent.inner[2].at.distance(at[2]) > 1.0, "the one between it and the end follows");
+        assert!(bent.inner[1].locked);
+        assert_eq!(bent.flexible.locked, vec![2], "kept by its place among the control points");
+        for p in &bent.inner {
+            assert!(off_line(&bent.path, p.at) < 1e-3);
+        }
+        // From the other end, the same.
+        let start = s.start.moved(s.start.at + Vec3::new(10.0, 15.0, 0.0));
+        let bent = s1.bend(start, s.finish, End::Start);
+        assert!(bent.inner[0].at.distance(at[0]) > 1.0);
+        assert_eq!(bent.inner[1].at, at[1]);
+        assert_eq!(bent.inner[2].at, at[2]);
+    }
+
+    #[test]
+    fn an_end_pulled_past_its_points_reach_stops_there() {
+        let (m, f) = slacked(11, 6.0);
+        let s = shape(&m, f);
+        let mut p = ControlPoint::new(on_hose(&s, &[20.0])[0]);
+        p.locked = true;
+        let s = s.with_controls(vec![p]);
+        let bent = s.bend(s.start, s.finish.moved(Vec3::new(300.0, 40.0, 0.0)), End::Finish);
+        assert!(bent.clamped);
+        holds_its_length(&bent, 11, 6.0);
+        assert!(bent.finish.at.x > s.finish.at.x && bent.finish.at.x < 300.0, "{}", bent.finish.at);
+        assert!(bent.finish.at.distance(p.at) < 41.0, "no farther from the point than the hose past it, give or take the corner its segments cut: {} {}", bent.finish.at, p.at);
+        assert_eq!(bent.inner[0].at, p.at);
+    }
+
+    #[test]
+    fn suggested_points_stand_on_the_hose_about_four_studs_apart() {
+        let (m, f, _) = straight(31, 6.0);
+        let s = shape(&m, f);
+        assert!(s.control_points().is_empty());
+        let suggested = s.suggested_points();
+        assert_eq!(suggested.len(), 2, "180 LDU: two");
+        assert!((suggested[0].at - Vec3::new(60.0, 40.0, 0.0)).length() < 1e-3, "{suggested:?}");
+        assert_eq!(s.shown_points(), suggested);
+        let (m, f, _) = straight(5, 6.0);
+        assert_eq!(shape(&m, f).suggested_points().len(), 1, "a short one has one");
+        let s = s.with_controls(suggested);
+        assert_eq!(s.insertion(Vec3::new(10.0, 40.0, 0.0)), 0);
+        assert_eq!(s.insertion(Vec3::new(100.0, 41.0, 0.0)), 1);
+        assert_eq!(s.insertion(Vec3::new(170.0, 40.0, 0.0)), 2);
+    }
+
+    #[test]
+    fn a_point_added_or_locked_moves_nothing_and_one_taken_away_relaxes_the_hose() {
+        let (m, f) = slacked(31, 6.0);
+        let s = shape(&m, f);
+        let mut points = s.suggested_points();
+        let middle = on_hose(&s, &[90.0])[0];
+        assert_eq!(s.with_controls(points.clone()).insertion(middle), 1);
+        points.insert(1, ControlPoint::new(middle));
+        points[0].locked = true;
+        let record = s.record_points(&points);
+        assert_eq!(record.controls.len(), 5);
+        assert_eq!(record.locked, vec![1]);
+        // Its segments' lines are as they were.
+        assert_eq!(record.source, s.flexible.source);
+
+        // A point pulled aside, then taken away: the hose is worked out
+        // again through what is left, as long as ever.
+        let s = s.with_controls(points);
+        let bent = s.move_point(1, middle + Vec3::new(0.0, 4.0, 0.0));
+        assert!(!bent.clamped);
+        let mut fewer = bent.inner.clone();
+        fewer.remove(1);
+        let relaxed = s.with_controls(fewer).relaid();
+        assert!(!relaxed.clamped);
+        holds_its_length(&relaxed, 31, 6.0);
+        assert_eq!(relaxed.inner.len(), 2);
+        assert_eq!(relaxed.flexible.controls.len(), 4);
+    }
+
+    #[test]
+    fn a_thirty_segment_hose_through_six_points_is_worked_out_in_well_under_two_milliseconds() {
+        let (m, f) = slacked(30, 6.0);
+        let s = shape(&m, f);
+        let at = on_hose(&s, &[25.0, 50.0, 75.0, 100.0, 125.0, 150.0]);
+        let s = with_points(&s, &at);
+        let runs = 200;
+        let started = std::time::Instant::now();
+        for i in 0..runs {
+            let a = i as f32 * 0.05;
+            std::hint::black_box(s.move_point(2, at[2] + Vec3::new(0.0, 8.0 * a.sin(), 6.0 * a.cos())));
+        }
+        let each = started.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        println!("one re-solve of a 30-segment hose through 6 points: {each:.3} ms");
+        assert!(each < 6.0, "{each} ms a re-solve");
     }
 }

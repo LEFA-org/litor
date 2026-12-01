@@ -142,6 +142,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Bend a hose", "Double-click it and drag an end; arrow keys turn the end, Shift finer"),
     ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
     ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),
+    ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),
+    ("Lock or delete a point", "Pick it, then L locks it and Delete removes it"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];

@@ -238,6 +238,11 @@ pub enum Command {
     BendFlexible,
     /// BUILD's Measure tool, taken up or put down.
     Measure,
+    /// A control point added to the hose being bent, midway along its
+    /// longest stretch between two points.
+    AddFlexPoint,
+    /// The control point picked on the hose being bent, locked or unlocked.
+    LockFlexPoint,
     NewDocument,
     Open,
     Import,
@@ -298,6 +303,7 @@ impl Command {
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible, Self::Measure]);
+        out.extend([Self::AddFlexPoint, Self::LockFlexPoint]);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -360,6 +366,8 @@ impl Command {
             Self::GenerateSteps => t("Generate steps…").into(),
             Self::BendFlexible => t("Edit flexible shape").into(),
             Self::Measure => t("Measure").into(),
+            Self::AddFlexPoint => t("Add control point").into(),
+            Self::LockFlexPoint => t("Lock control point").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -439,6 +447,7 @@ impl Command {
         const GROUP: [Shortcut; 1] = [Shortcut::cmd(Key::G)];
         const UNGROUP: [Shortcut; 1] = [Shortcut::cmd_shift(Key::G)];
         const MEASURE: [Shortcut; 1] = [Shortcut::plain(Key::M)];
+        const LOCK_POINT: [Shortcut; 1] = [Shortcut::plain(Key::L)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -476,6 +485,7 @@ impl Command {
             Self::Group => &GROUP,
             Self::Ungroup => &UNGROUP,
             Self::Measure => &MEASURE,
+            Self::LockFlexPoint => &LOCK_POINT,
             _ => &[],
         }
     }
@@ -553,6 +563,8 @@ impl Command {
             Self::GenerateSteps => "generate_steps",
             Self::BendFlexible => "edit_flexible_shape",
             Self::Measure => "measure",
+            Self::AddFlexPoint => "add_control_point",
+            Self::LockFlexPoint => "lock_control_point",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -603,7 +615,9 @@ impl Command {
             | Self::ReplaceColour
             | Self::GenerateSteps
             | Self::BendFlexible
-            | Self::Measure => Scope::Build,
+            | Self::Measure
+            | Self::AddFlexPoint
+            | Self::LockFlexPoint => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -701,6 +715,8 @@ impl LitorApp {
                     ok(hose || self.bend.is_some(), "Select a hose first, then bend it")
                 }
             }
+            Command::AddFlexPoint => ok(building && self.bend.is_some(), "Bend a hose first"),
+            Command::LockFlexPoint => ok(building && self.bend_point().is_some(), "Pick a control point on the hose first"),
             Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
             Command::RenderShots => {
                 if self.batch.is_some() {
@@ -730,6 +746,8 @@ impl LitorApp {
             Command::Copy => self.copy_selection(),
             Command::Paste => self.paste_clipboard(),
             Command::Duplicate => self.duplicate_selection(),
+            // Bending, Delete takes the control point picked, not the hose.
+            Command::Delete if self.bend_point().is_some() => self.bend_delete_point(),
             Command::Delete => self.delete_selection(),
             Command::SelectAll => self.select_all(),
             Command::Deselect => self.selection.clear(),
@@ -775,6 +793,8 @@ impl LitorApp {
                 let tool = if self.tool == Tool::Measure { Tool::Select } else { Tool::Measure };
                 self.set_tool(tool);
             }
+            Command::AddFlexPoint => self.bend_add_point(None),
+            Command::LockFlexPoint => self.bend_toggle_lock(None),
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),

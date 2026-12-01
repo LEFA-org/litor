@@ -1,7 +1,9 @@
 //! Bending a hose in BUILD, in the whole app: a double-click on a hose
 //! puts a handle on each end; dragging one end bends the hose while the
 //! other end stays where it is, and one undo takes the bend back; Esc during
-//! the drag puts the hose back with nothing to undo.
+//! the drag puts the hose back with nothing to undo. Then the control points
+//! between: one dragged bends the hose through it in one undo, Esc puts it
+//! back, L locks the one picked and Delete takes it away.
 //!
 //! The app is built over a wgpu device with no surface (`support`), so this
 //! skips itself where there is no adapter, and without the LDraw library,
@@ -135,4 +137,97 @@ fn esc_during_the_drag_puts_the_hose_back_and_esc_after_puts_the_ends_down() {
     harness.run_steps(2);
     assert!(harness.state().headless_bend_ends().is_none(), "Esc again puts them down");
     assert!(!harness.state().headless_selection().is_empty(), "with the hose still selected");
+}
+
+fn controls(harness: &Harness) -> usize {
+    harness.state().headless_workspace().model().flexibles()[0].controls.len()
+}
+
+/// One click on `at`.
+fn click(harness: &mut Harness, at: egui::Pos2) {
+    harness.hover_at(at);
+    harness.run_steps(2);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    harness.event(press(true));
+    harness.event(press(false));
+    harness.run_steps(2);
+}
+
+/// Taken up and given slack: the far end brought a third of the way back
+/// towards the start and up a little, so the hose has room to bend through
+/// a point. Returns the ends.
+fn slackened(harness: &mut Harness) -> [glam::Vec3; 2] {
+    let [start, finish] = take_up(harness);
+    let to = finish.lerp(start, 0.35) + glam::Vec3::new(0.0, -4.0, 0.0);
+    let (from, to) = (screen(harness, finish), screen(harness, to));
+    drag(harness, from, to, false);
+    harness.state().headless_bend_ends().expect("still bending")
+}
+
+#[test]
+fn dragging_a_control_point_bends_the_hose_through_it_in_one_undo() {
+    let Some(mut harness) = ready() else { return };
+    let members = hose(&harness);
+    let [start, finish] = slackened(&mut harness);
+    let before = placements(&harness, &members);
+    assert_eq!(controls(&harness), 0, "a plain run keeps no control point yet");
+    let points = harness.state().headless_bend_points();
+    assert!(!points.is_empty(), "the hose is offered a point to bend it by");
+    let (point, locked) = points[0];
+    assert!(!locked);
+
+    // The point drawn in towards the middle between the ends.
+    let target = point.lerp((start + finish) * 0.5, 0.4);
+    let (from, to) = (screen(&harness, point), screen(&harness, target));
+    drag(&mut harness, from, to, false);
+    let status = harness.state().headless_status().to_owned();
+    let after = placements(&harness, &members);
+    assert_eq!(after[0], before[0], "the ends stay where they are: {status}");
+    assert_eq!(after[members.len() - 1], before[members.len() - 1], "{status}");
+    assert_ne!(after, before, "the body bent through the point: {status}");
+    assert_eq!(controls(&harness), points.len() + 2, "kept now, between one at each end");
+    let moved = harness.state().headless_bend_points()[0].0;
+    assert!(moved.distance(point) > 1.0, "the point went with the pointer: {moved} from {point}");
+    assert_eq!(harness.state().headless_bend_picked(), Some(0), "and is picked");
+
+    harness.state_mut().headless_command(Command::Undo);
+    harness.run_steps(2);
+    assert_eq!(placements(&harness, &members), before, "one undo takes the whole drag back");
+    assert_eq!(controls(&harness), 0);
+}
+
+#[test]
+fn esc_puts_a_point_back_l_locks_the_one_picked_and_delete_takes_it_away() {
+    let Some(mut harness) = ready() else { return };
+    let members = hose(&harness);
+    let [start, finish] = slackened(&mut harness);
+    let before = placements(&harness, &members);
+    let (point, _) = harness.state().headless_bend_points()[0];
+    let target = point.lerp((start + finish) * 0.5, 0.4);
+    let (from, to) = (screen(&harness, point), screen(&harness, target));
+    drag(&mut harness, from, to, true);
+    assert_eq!(placements(&harness, &members), before, "{}", harness.state().headless_status());
+    assert_eq!(controls(&harness), 0, "nothing kept");
+
+    // A click picks the point; L locks it, one undo unlocks it.
+    click(&mut harness, from);
+    assert_eq!(harness.state().headless_bend_picked(), Some(0), "{}", harness.state().headless_status());
+    harness.key_press(egui::Key::L);
+    harness.run_steps(2);
+    assert!(harness.state().headless_bend_points()[0].1, "locked: {}", harness.state().headless_status());
+    assert_eq!(placements(&harness, &members), before, "locking moves nothing");
+    harness.state_mut().headless_command(Command::Undo);
+    harness.run_steps(2);
+    assert!(!harness.state().headless_bend_points()[0].1, "one undo unlocks it");
+
+    // Delete takes a picked point away, not the hose.
+    harness.state_mut().headless_command(Command::AddFlexPoint);
+    harness.run_steps(2);
+    let n = harness.state().headless_bend_points().len();
+    assert!(harness.state().headless_bend_picked().is_some(), "the point added is picked");
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(2);
+    assert_eq!(harness.state().headless_bend_points().len(), n - 1, "{}", harness.state().headless_status());
+    assert_eq!(hose(&harness).len(), members.len(), "the hose is all there");
+    assert!(harness.state().headless_bend_ends().is_some(), "and still being bent");
 }

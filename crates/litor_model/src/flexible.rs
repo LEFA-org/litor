@@ -88,6 +88,11 @@ pub struct Flexible {
     /// relative to the first member, so they move with it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<Transform>,
+    /// Which of `controls` are locked, by index: a locked point stays where
+    /// it is when an end is moved. Never in a model file;
+    /// a project keeps it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<usize>,
     /// How long it is, in LDU, along its segments as read.
     pub length_ldu: f32,
     /// The part it is sold as, when the file it came from says.
@@ -354,6 +359,7 @@ mod tests {
             members: members.to_vec(),
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: 0.0,
             element: None,
             absent: 0,

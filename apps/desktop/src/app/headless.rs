@@ -363,6 +363,13 @@ impl LitorApp {
         self.tab
     }
 
+    /// PHOTO's Animation tab open on `anim`, its preview at `frame`.
+    pub fn headless_photo_animation(&mut self, anim: litor_photo::animation::Animation, frame: usize) {
+        self.photo_draft.tab = crate::ui::photo::DockTab::Animation;
+        self.settings.photo.animation = anim;
+        self.photo_draft.anim.frame = frame;
+    }
+
     /// As if the last session crashed and left the log at `path`: the
     /// notice in the corner shows.
     pub fn headless_crash_log(&mut self, path: &Path) {

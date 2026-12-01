@@ -1,0 +1,18 @@
+[package]
+name = "litor_video"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Moving pictures out of RGBA frames. Knows nothing of models, rigs or the
+# GPU: it is handed pixels and how long each stays on screen.
+#
+# Licences matter here (see the video-codec note): `gif` and `weezl` are
+# MIT OR Apache-2.0, `color_quant` is MIT. Not `imagequant` (GPL-3) and not
+# `gifski` (AGPL-3).
+[dependencies]
+# Without its default `color_quant` feature: the palette is made here, once
+# for the whole file, rather than per frame by `Frame::from_rgba`.
+gif = { version = "0.14", default-features = false, features = ["std"] }
+color_quant = "1.1"
+png = "0.18"

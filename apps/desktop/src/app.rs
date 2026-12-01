@@ -39,6 +39,7 @@ mod p1build;
 mod p1pose;
 mod p1photo;
 mod p1render;
+mod p1anim;
 mod p1history;
 mod history_drawer;
 mod export_center;
@@ -675,6 +676,11 @@ pub struct LitorApp {
     /// the one being rendered now. See `app/p1render.rs`.
     export_gpu: litor_render::export::ExportDevice,
     photo_render: Option<p1render::Running>,
+    /// The Animation tab: the preview's stage and the film being rendered.
+    /// See `app/p1anim.rs`.
+    anim: p1anim::AnimState,
+    /// What the Animation preview drew last; see `sync_gpu`.
+    uploaded_anim: Option<(usize, Option<u32>)>,
     /// The rig, poses and shots as JSON at the last save, to tell whether
     /// the next one changed them.
     last_side_digest: Option<(String, String, String)>,
@@ -948,6 +954,8 @@ impl LitorApp {
             photo: p1photo::PhotoState::default(),
             export_gpu: litor_render::export::ExportDevice::new(rs.adapter.clone()),
             photo_render: None,
+            anim: p1anim::AnimState::default(),
+            uploaded_anim: None,
             last_side_digest: None,
             sink: litor_build::revision::LocalSink::default(),
             session: p1history::Session::default(),
@@ -2494,6 +2502,9 @@ impl LitorApp {
 
         self.sync_gpu(view_proj, placement);
 
+        // The Animation tab's turntable preview draws from where the frame
+        // under its slider has gone round to; the camera itself stays put.
+        let shown = self.anim_preview_camera().unwrap_or(self.camera);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.frame") });
@@ -2501,8 +2512,8 @@ impl LitorApp {
             &self.queue,
             &mut encoder,
             litor_render::CameraView {
-                view_proj,
-                eye: self.camera.shading_eye(),
+                view_proj: shown.view_projection(aspect),
+                eye: shown.shading_eye(),
                 light_dir: Vec3::new(0.45, 0.82, 0.35),
             },
         );
@@ -3689,8 +3700,23 @@ impl LitorApp {
             self.uploaded_tab = Some(self.tab);
             self.uploaded = None;
         }
+        // PHOTO's Animation tab draws the frame under its slider. Scrubbing
+        // changes only which parts are up, so it is kept apart from the key
+        // above: moving the slider must not run the analysis again.
+        let anim_key = self.anim_preview_key();
+        if self.uploaded == Some(key) && self.uploaded_anim != anim_key && self.tab.is_photo() {
+            self.uploaded_anim = anim_key;
+            let (grouped, bounds) = match anim_key {
+                Some(_) => self.anim_preview_instances(),
+                None => self.photo_instances(&self.stage),
+            };
+            self.renderer.set_instances(&self.device, &self.queue, &self.catalog, &grouped);
+            self.model_bounds = bounds.map(|b| (Vec3::from(b.min), Vec3::from(b.max)));
+        }
         if self.uploaded != Some(key) {
             self.uploaded = Some(key);
+            self.uploaded_anim = anim_key;
+            self.anim.forget_subject();
             // A drag bumps the revision every frame, and analysis is O(model).
             // Keeping the previous numbers for the length of a gesture and
             // refreshing once on release is the difference between a drag that
@@ -3817,7 +3843,10 @@ impl LitorApp {
             // own way. Everything above — the analysis above all — is about
             // the one model, and stays so.
             if self.tab.is_photo() {
-                let (staged, staged_bounds) = self.photo_instances(&self.stage);
+                let (staged, staged_bounds) = match anim_key {
+                    Some(_) => self.anim_preview_instances(),
+                    None => self.photo_instances(&self.stage),
+                };
                 grouped = staged;
                 bounds = staged_bounds;
             }
@@ -4455,9 +4484,10 @@ impl LitorApp {
         self.analyze_result(ui);
     }
 
-    /// PHOTO's right dock: the shot, in Camera, Look and Output.
+    /// PHOTO's right dock: the shot, in Camera, Look, Output and Animation.
     fn photo_dock(&mut self, ui: &mut egui::Ui) {
         self.photo_sync(ui.ctx());
+        self.anim_sync();
         let poses: Vec<String> = self.poses.poses.iter().map(|p| p.name.clone()).collect();
         let status = self.export_status.clone();
         let rendering = self.photo_rendering();
@@ -4536,6 +4566,9 @@ impl LitorApp {
         }
         if action.cancel_render {
             self.cancel_photo_render();
+        }
+        if let Some(anim) = action.animation {
+            self.animation_action(anim);
         }
         if action.update_shot {
             self.update_shot();
@@ -4699,6 +4732,7 @@ impl LitorApp {
             ui.ctx().request_repaint();
         }
         self.poll_photo_render(ui.ctx());
+        self.poll_animation(ui.ctx());
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
         self.generate_steps_window(ui.ctx());

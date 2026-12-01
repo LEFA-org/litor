@@ -31,6 +31,9 @@ use crate::i18n::{plural, t, tf};
 use crate::theme;
 use crate::ui::kit::{self, Tip};
 
+pub(crate) mod anim;
+pub use anim::{AnimAction, AnimDone, AnimDraft, AnimInfo, AnimProgress, anim_path, anim_preview_frame};
+
 /// Either dock's inset, left and right.
 pub const PAD: f32 = theme::space::XXL;
 /// A row with two lines: a name and a line under it.
@@ -305,6 +308,8 @@ pub struct PanelAction {
     pub add_to_lefa: bool,
     /// Stop the photo being rendered.
     pub cancel_render: bool,
+    /// The Animation tab: render, stop, or show what was made.
+    pub animation: Option<AnimAction>,
 }
 
 /// A photo being rendered, as the footer shows it.
@@ -379,23 +384,26 @@ pub enum ShotAction {
     Hero(usize),
 }
 
-/// The right dock's three tabs.
+/// The right dock's four tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DockTab {
     #[default]
     Camera,
     Look,
     Output,
+    /// The shot, moving: a turntable or the build growing. See [`anim`].
+    Animation,
 }
 
 impl DockTab {
-    pub const ALL: [Self; 3] = [Self::Camera, Self::Look, Self::Output];
+    pub const ALL: [Self; 4] = [Self::Camera, Self::Look, Self::Output, Self::Animation];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Camera => t("Camera"),
             Self::Look => t("Look"),
             Self::Output => t("Output"),
+            Self::Animation => t("Animation"),
         }
     }
 }
@@ -471,6 +479,8 @@ pub struct Draft {
     pub dragging: Option<usize>,
     /// What the app knows this frame. See [`Info`].
     pub info: Info,
+    /// The Animation tab's preview, and what the app says about its render.
+    pub anim: AnimDraft,
 }
 
 /// Everything either dock reads and edits.
@@ -1357,10 +1367,14 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
             tab_row(ui, &mut d.draft.tab);
         });
 
-    let error = d.rendering.is_none() && matches!(crate::status::classify(d.status), crate::status::Kind::Error) && !d.status.is_empty();
+    let filming = d.draft.anim.info.running.is_some();
+    let error = d.rendering.is_none()
+        && !filming
+        && matches!(crate::status::classify(d.status), crate::status::Kind::Error)
+        && !d.status.is_empty();
     let footer = theme::metric::BUTTON
         + theme::space::XL * 2.0
-        + if error || d.rendering.is_some() { theme::metric::ROW } else { 0.0 };
+        + if error || d.rendering.is_some() || filming { theme::metric::ROW } else { 0.0 };
     let body = (ui.available_height() - footer).max(0.0);
     let tab = d.draft.tab;
     egui::ScrollArea::vertical()
@@ -1375,6 +1389,7 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
                     DockTab::Camera => camera_tab(ui, d, &mut action),
                     DockTab::Look => look_tab(ui, d, &mut action),
                     DockTab::Output => output_tab(ui, d, &mut action, current),
+                    DockTab::Animation => anim::tab(ui, d, &mut action, current),
                 });
         });
 
@@ -1385,10 +1400,20 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
             if error {
                 ui.add(egui::Label::new(RichText::new(d.status).size(theme::text::LABEL).color(theme::BAD)).truncate());
             }
+            if let Some(progress) = &d.draft.anim.info.running {
+                if anim::running_row(ui, progress) {
+                    action.animation = Some(AnimAction::Cancel);
+                }
+                return;
+            }
             if let Some(rendering) = &d.rendering {
                 if rendering_row(ui, rendering) {
                     action.cancel_render = true;
                 }
+                return;
+            }
+            if tab == DockTab::Animation {
+                anim::footer(ui, d, &mut action);
                 return;
             }
             egui::Sides::new().show(
@@ -2519,7 +2544,33 @@ pub fn render_photo_staged(
 ) -> Result<Option<Vec<u8>>, String> {
     let (grouped, bounds) = subject;
     let Some(b) = bounds else { return Err(t("nothing to photograph").into()) };
+    let Some(mut renderer) =
+        photo_renderer(device, queue, catalog, grouped.keys().copied(), *b, scene, (width, height), env, on)
+    else {
+        return Ok(None);
+    };
+    renderer.set_instances(device, queue, catalog, grouped);
+    if !on(RenderStage::Drawing) {
+        return Ok(None);
+    }
+    shoot(&mut renderer, device, queue, scene, camera, on)
+}
 
+/// A renderer set up to photograph a subject inside `bounds` at `size`:
+/// the shapes of `parts` up, the scene's light and backdrop on, no
+/// instances yet. `None` when `on` said stop. Kept by an animation, which
+/// draws many frames with one.
+pub fn photo_renderer(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    catalog: &litor_parts::Catalog,
+    parts: impl ExactSizeIterator<Item = litor_model::PartId>,
+    bounds: litor_model::Aabb,
+    scene: &Scene,
+    (width, height): (u32, u32),
+    env: Option<&EnvImage>,
+    on: &mut dyn FnMut(RenderStage) -> bool,
+) -> Option<litor_render::Renderer> {
     // Edges smoothed whatever the viewport does: a picture is kept. Not past
     // 4K, where the multisampled frame would cost more than it shows.
     let mut renderer = litor_render::Renderer::with_samples(device, litor_render::export::samples_for(width, height));
@@ -2533,25 +2584,33 @@ pub fn render_photo_staged(
     renderer.resize(device, width, height);
     // The shapes one at a time: on a large model they are most of the wait,
     // and the place to stop.
-    let total = grouped.len();
-    for (done, part) in grouped.keys().enumerate() {
+    let total = parts.len();
+    for (done, part) in parts.enumerate() {
         if !on(RenderStage::Parts(done, total)) {
-            return Ok(None);
+            return None;
         }
-        renderer.upload_part(device, catalog, *part);
+        renderer.upload_part(device, catalog, part);
     }
-    renderer.set_instances(device, queue, catalog, grouped);
-    renderer.set_photo(scene.render_params(Vec3::from(b.min), Vec3::from(b.max)));
+    renderer.set_photo(scene.render_params(Vec3::from(bounds.min), Vec3::from(bounds.max)));
     // Full detail regardless of how the viewport happened to be zoomed.
     renderer.set_detail_scale(f32::MAX);
+    Some(renderer)
+}
 
+/// Draw what `renderer` holds from `camera` and read it back as RGBA8.
+pub fn shoot(
+    renderer: &mut litor_render::Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    scene: &Scene,
+    camera: &crate::camera::OrbitCamera,
+    on: &mut dyn FnMut(RenderStage) -> bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let (width, height) = renderer.size();
     let aspect = width as f32 / height.max(1) as f32;
     let mut export_camera = *camera;
     export_camera.fov_y = scene.lens.vertical_fov();
 
-    if !on(RenderStage::Drawing) {
-        return Ok(None);
-    }
     let mut encoder =
         device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("litor.export") });
     renderer.render(

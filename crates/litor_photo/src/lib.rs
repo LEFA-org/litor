@@ -12,6 +12,7 @@
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+pub mod animation;
 pub mod backdrop;
 pub mod batch;
 pub mod camera;

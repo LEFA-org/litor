@@ -159,6 +159,24 @@ Exporting writes files on this computer and uploads nothing.
   background on a GPU device of its own, with its progress and **Cancel** in
   the footer; a size the graphics card or memory cannot take is refused
   before it starts, with the largest size that will work.
+- **Animations**: PHOTO's **Animation** tab, with the shot's camera, light,
+  backdrop and look. **Turntable** goes once round the shot's target at its
+  height and distance (2–20 s, looping without a seam); **Build up** shows
+  the model's steps one by one under a still camera (frames per step, new
+  parts appear or drop in, a hold at the end; steps without parts are
+  skipped). 10–30 fps. **GIF** at 480 / 720 / 1080 wide, looping for ever,
+  one palette for the whole file and only what changed written after the
+  first frame — warned about before it starts when it would pass 50 MB.
+  **PNG frames** at a photo size, numbered `name_0001.png` on, into a folder
+  of their own. A transparent backdrop stays soft-edged in PNG frames; a
+  GIF has one see-through colour, so its edges are hard. The slider under
+  Preview (and Play) shows any frame in the viewport before rendering. It
+  renders like Take photo: in the background with the frame, the time left
+  and **Cancel**, written beside its name and moved into place only when
+  done, then the file's size and **Open folder**. Defaults (Turntable, 6 s,
+  15 fps, 720 wide GIF) are two clicks: the tab, then **Render GIF**. No
+  MP4 yet: a bundled H.264 encoder carries patent fees; the operating
+  system's own encoder is the plan.
 - **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /
   a section, print (300 dpi) or screen (150 dpi), a credit line. Problems that
   block export are listed first.

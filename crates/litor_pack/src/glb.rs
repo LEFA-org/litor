@@ -19,6 +19,9 @@ pub struct Part {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
+    /// How many of `indices` draw each level: whole, without the underside
+    /// tubes, body only (no studs or tubes). Each is a prefix of the next.
+    pub levels: [u32; 3],
 }
 
 /// One copy of a part.
@@ -115,7 +118,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
         });
         meshes.push(json!({
             "name": parts[part as usize].designation,
-            "extras": { "part": part },
+            "extras": { "part": part, "levels": parts[part as usize].levels },
             "primitives": [{ "attributes": { "POSITION": pos, "NORMAL": nor }, "indices": idx, "material": material }],
         }));
         mesh_of.insert((part, look), meshes.len() - 1);
@@ -172,7 +175,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
         nodes.push(json!({
             "name": parts[*part as usize].designation,
             "mesh": mesh,
-            "extras": { "part": part, "instances": copies.iter().map(|(i, _)| i.index).collect::<Vec<_>>() },
+            "extras": { "part": part, "levels": parts[*part as usize].levels, "instances": copies.iter().map(|(i, _)| i.index).collect::<Vec<_>>() },
             "extensions": { "EXT_mesh_gpu_instancing": { "attributes": attributes } },
         }));
     }
@@ -190,7 +193,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
             "name": parts[inst.part as usize].designation,
             "mesh": mesh,
             "matrix": inst.matrix.to_cols_array(),
-            "extras": { "part": inst.part, "instances": [inst.index] },
+            "extras": { "part": inst.part, "levels": parts[inst.part as usize].levels, "instances": [inst.index] },
         }));
     }
 
@@ -226,6 +229,7 @@ mod tests {
             positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
             normals: vec![[0., 0., 1.]; 3],
             indices: vec![0, 1, 2],
+            levels: [3; 3],
         }
     }
 

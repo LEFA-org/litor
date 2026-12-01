@@ -24,10 +24,14 @@ use crate::{diff, glb, visibility};
 /// Millimetres per LDU — the one conversion the package exists to have made.
 pub const MM_PER_LDU: f32 = 0.4;
 
-/// The level of detail exported. Level 1 drops the underside tubes, which a
-/// viewer never sees and which are a large share of a brick's triangles; the
-/// studs stay, because a model without studs is not the model.
-const EXPORT_LOD: usize = 1;
+/// model.glb carries every part's whole shape, underside tubes and all, and
+/// says on each mesh how many of its indices draw each simpler level
+/// (`extras.levels`: whole, without tubes, body only). Every level is the start
+/// of the whole shape's triangles, so a viewer picks one per copy by drawing a
+/// prefix of the same buffers — the parts nobody sees (`analysis.json`
+/// visibility 0) as their body while the finished model is shown, the whole
+/// shape in build steps and poses, where they come into view.
+const EXPORT_LOD: usize = 0;
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -324,11 +328,13 @@ pub fn convert(
                 (!indices.is_empty())
                     .then(|| (Vec3::from(b.0) * MM_PER_LDU, Vec3::from(b.1) * MM_PER_LDU)),
             );
+            let levels = [0, 1, 2].map(|l| (mesh.indices_for(l) as usize).min(count) as u32);
             geometry.push(glb::Part {
                 designation: catalog.designation(inst.part).to_owned(),
                 positions,
                 normals,
                 indices,
+                levels,
             });
             (parts.len() - 1) as u32
         });

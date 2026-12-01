@@ -107,17 +107,28 @@ pub(super) enum TurnStep {
     Sixteenth,
     /// The ring follows the cursor a degree at a time; R turns by 15°.
     Free,
+    /// A step of the builder's own, in tenths of a degree: 1 to 1800. The
+    /// ring snaps to it and R turns by it. Settings keep the last one typed.
+    Custom(u16),
 }
 
 impl TurnStep {
-    pub const ALL: [Self; 4] = [Self::Quarter, Self::Eighth, Self::Sixteenth, Self::Free];
+    /// The steps one click away; Custom sits after them.
+    pub const PRESETS: [Self; 4] = [Self::Quarter, Self::Eighth, Self::Sixteenth, Self::Free];
 
-    pub fn label(self) -> &'static str {
+    /// A custom step of `degrees`, held to 0.1° to 180°.
+    pub fn custom(degrees: f32) -> Self {
+        let tenths = if degrees.is_finite() { (degrees * 10.0).round() } else { 150.0 };
+        Self::Custom(tenths.clamp(1.0, 1800.0) as u16)
+    }
+
+    pub fn label(self) -> String {
         match self {
-            Self::Quarter => "90°",
-            Self::Eighth => "45°",
-            Self::Sixteenth => "22.5°",
-            Self::Free => t("Free"),
+            Self::Quarter => "90°".into(),
+            Self::Eighth => "45°".into(),
+            Self::Sixteenth => "22.5°".into(),
+            Self::Free => t("Free").into(),
+            Self::Custom(tenths) => degrees((tenths as f32 / 10.0).to_radians()),
         }
     }
 
@@ -129,6 +140,7 @@ impl TurnStep {
             Self::Eighth => FRAC_PI_2 / 2.0,
             Self::Sixteenth => FRAC_PI_2 / 4.0,
             Self::Free => 1f32.to_radians(),
+            Self::Custom(tenths) => (tenths.max(1) as f32 / 10.0).to_radians(),
         }
     }
 
@@ -140,9 +152,9 @@ impl TurnStep {
         }
     }
 
-    fn key_label(self) -> &'static str {
+    fn key_label(self) -> String {
         match self {
-            Self::Free => "15°",
+            Self::Free => "15°".into(),
             other => other.label(),
         }
     }
@@ -228,14 +240,28 @@ pub(super) struct ToolOptions {
     pub space: Space,
 }
 
-/// The horizontal steps a builder can choose, in studs.
-const GRID_STEPS: [f32; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+/// A number to two places at most, with no trailing zeros: 1.5, 0.25, 3.
+fn short_number(v: f32) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
 
 fn grid_label(studs: f32) -> String {
     let one = (studs - 1.0).abs() < 1e-3 || studs < 1.0;
-    let n = if studs.fract() == 0.0 { format!("{studs:.0}") } else { format!("{studs}") };
+    let n = short_number(studs);
     if one { tf("{n} stud", &[("n", &n)]) } else { tf("{n} studs", &[("n", &n)]) }
 }
+
+/// The vertical step as the menu names it: a plate, a brick, or LDU.
+fn vertical_label(ldu: i32) -> String {
+    match ldu {
+        8 => t("1 plate").into(),
+        24 => t("1 brick").into(),
+        _ => tf("{n} LDU", &[("n", &ldu)]),
+    }
+}
+
+use crate::settings::{MAX_CUSTOM_ACROSS, MAX_CUSTOM_UP, parse_length};
 
 /// "Step" in the Move and Rotate bars is how far one move or turn goes, not
 /// a build step: its own key, so the two can be translated apart, and
@@ -485,12 +511,15 @@ fn strip_divider(ui: &mut Ui) {
 }
 
 /// The tools, in strip order: the tool, its icon, its name and its key.
-pub(super) const TOOLS: [(Tool, char, &str, &str); 5] = [
+/// Measure's key is its command's, which Preferences can change; the strip
+/// reads it from there.
+pub(super) const TOOLS: [(Tool, char, &str, &str); 6] = [
     (Tool::Select, lucide::MOUSE_POINTER_2, "Select", "V"),
     (Tool::Move, lucide::MOVE_3D, "Move", "G"),
     (Tool::Rotate, lucide::ROTATE_3D, "Rotate", "R"),
     (Tool::Paint, lucide::PAINT_BUCKET, "Colour", "C"),
     (Tool::Delete, lucide::TRASH_2, "Delete", "Del"),
+    (Tool::Measure, lucide::RULER, "Measure", "M"),
 ];
 
 /// The other glyphs this file draws, for the font test.
@@ -533,7 +562,11 @@ pub(super) fn tool_strip(ui: &mut Ui, active: Tool, build: &mut BuildSettings) -
         ui.vertical(|ui| {
             for (tool, glyph, name, key) in TOOLS {
                 let name = t(name);
-                let tip = format!("{name} · {key}");
+                let tip = if tool == Tool::Measure {
+                    super::command::Command::Measure.with_key(name)
+                } else {
+                    format!("{name} · {key}")
+                };
                 if tool_button(ui, glyph, name, &tip, active == tool, true).clicked() {
                     picked = Some(tool);
                 }
@@ -745,6 +778,11 @@ struct Segment<'a> {
 /// A segment track: radius 8, 2 of padding, items of radius 6. Returns the
 /// index clicked.
 fn segment_track(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> Option<usize> {
+    segment_track_responses(ui, id, items).0
+}
+
+/// The same, with each segment's response, for a menu to hang off one.
+fn segment_track_responses(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> (Option<usize>, Vec<egui::Response>) {
     const PAD: f32 = theme::space::XXS;
     let font = egui::FontId::proportional(theme::text::BODY);
     let galleys: Vec<_> = items
@@ -758,6 +796,7 @@ fn segment_track(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> Option<usize> 
     ui.painter().rect_filled(track, theme::radius::FIELD, theme::CANVAS);
 
     let mut clicked = None;
+    let mut responses = Vec::with_capacity(items.len());
     let mut x = track.left() + PAD;
     for (index, (item, galley)) in items.iter().zip(galleys).enumerate() {
         let rect = Rect::from_min_size(pos2(x, track.top() + PAD), vec2(widths[index], theme::metric::SEGMENT));
@@ -794,8 +833,9 @@ fn segment_track(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> Option<usize> 
         if response.clicked() {
             clicked = Some(index);
         }
+        responses.push(response);
     }
-    clicked
+    (clicked, responses)
 }
 
 /// One choice out of several, as a segment track.
@@ -823,11 +863,94 @@ fn bar_label(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::text::BODY).color(theme::INK_MUTED));
 }
 
-/// The grid step, as a select inside a track: "1 stud" and a chevron.
+/// A number of the builder's own in a step menu, indented as the menu's
+/// items are: [`crate::ui::kit::typed_field`].
+fn custom_field(ui: &mut Ui, salt: &str, name: &str, unit: &str, hint: &str, seed: String) -> Option<String> {
+    let id = ui.make_persistent_id(("litor.custom_step", salt));
+    ui.horizontal(|ui| {
+        ui.add_space(theme::space::MD);
+        crate::ui::kit::typed_field(ui, id, name, unit, hint, seed)
+    })
+    .inner
+}
+
+/// A muted line under a field: what the number comes to, or why not.
+fn menu_note(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(theme::space::MD);
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+    });
+}
+
+/// The grid step's menu: across, then up and down, each with its presets
+/// and a custom step. Returns whether a step changed.
+fn grid_menu(ui: &mut Ui, build: &mut BuildSettings) -> bool {
+    let mut changed = false;
+    ui.spacing_mut().item_spacing.y = theme::space::XXS;
+    let custom_across = build.grid_is_custom();
+    for step in BuildSettings::GRID_PRESETS {
+        let on = !custom_across && (build.grid_studs - step).abs() < 1e-3;
+        if ui.add(ultima_egui::MenuItem::new(grid_label(step)).selected(on)).clicked() {
+            build.set_grid_preset(step);
+            changed = true;
+            ui.close();
+        }
+    }
+    let remembered = build.custom_grid_studs.map(grid_label).unwrap_or_default();
+    let item = ultima_egui::MenuItem::new(t("Custom…")).selected(custom_across).hint(remembered);
+    if ui.add(item).clicked() && build.use_custom_grid() {
+        changed = true;
+    }
+    let seed = if custom_across { build.grid_studs } else { build.custom_grid_studs.unwrap_or(0.0) };
+    let seed = if seed > 0.0 { short_number(seed) } else { String::new() };
+    if let Some(text) = custom_field(ui, "across", t("Width"), "st", "1.5", seed)
+        && let Some(ldu) = parse_length(&text, 20.0)
+    {
+        build.set_custom_grid(ldu.min(MAX_CUSTOM_ACROSS));
+        changed = true;
+    }
+    let ldu = build.across_ldu();
+    menu_note(ui, &tf("= {ldu} LDU · from 1 LDU; type st, pl or LDU", &[("ldu", &ldu)]));
+
+    ui.separator();
+    let custom_up = build.vertical_ldu.is_some();
+    for plates in BuildSettings::VERTICAL_PRESETS {
+        let on = !custom_up && build.grid_plates == plates;
+        if ui.add(ultima_egui::MenuItem::new(vertical_label(plates * 8)).selected(on)).clicked() {
+            build.set_vertical_preset(plates);
+            changed = true;
+            ui.close();
+        }
+    }
+    let remembered = build.custom_vertical_ldu.map(vertical_label).unwrap_or_default();
+    let item = ultima_egui::MenuItem::new(t("Custom…")).selected(custom_up).hint(remembered);
+    if ui.add(item).clicked() && build.use_custom_vertical() {
+        changed = true;
+    }
+    let seed = build.vertical_ldu.or(build.custom_vertical_ldu).map(|l| l.to_string()).unwrap_or_default();
+    if let Some(text) = custom_field(ui, "up", t("Height"), "LDU", "4", seed) {
+        if let Some(ldu) = parse_length(&text, 1.0) {
+            build.set_custom_vertical(ldu.min(MAX_CUSTOM_UP));
+            changed = true;
+        }
+    }
+    let up = build.vertical_ldu();
+    let plates = short_number(up as f32 / 8.0);
+    menu_note(ui, &tf("= {plates} plate(s) · 8 LDU is a plate, 24 a brick", &[("plates", &plates)]));
+    changed
+}
+
+/// The grid step, as a select inside a track: "1 stud" and a chevron, with
+/// the vertical step after it when it is not a plate.
 fn grid_select(ui: &mut Ui, build: &mut BuildSettings) -> bool {
     const PAD: f32 = theme::space::XXS;
     let mut changed = false;
-    let text = grid_label(build.grid_studs);
+    let up = build.vertical_ldu();
+    let text = if up == 8 {
+        grid_label(build.grid_studs)
+    } else {
+        format!("{} · {}", grid_label(build.grid_studs), vertical_label(up))
+    };
     let font = egui::FontId::proportional(theme::text::BODY);
     let galley = ui.painter().layout_no_wrap(text.clone(), font, theme::INK);
     let item_w = theme::space::MD + galley.size().x + theme::space::XS + theme::metric::ICON_SM + theme::space::SM;
@@ -851,17 +974,68 @@ fn grid_select(ui: &mut Ui, build: &mut BuildSettings) -> bool {
     ultima_egui::tooltip(&response, t("How far a drag or an arrow key moves"));
     egui::Popup::menu(&response)
         .gap(theme::space::XS)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(ultima_egui::popup_frame(ui.ctx()))
-        .width(140.0)
-        .show(|ui| {
-            for step in GRID_STEPS {
-                let on = (build.grid_studs - step).abs() < 1e-3;
-                if ui.add(ultima_egui::MenuItem::new(grid_label(step)).selected(on)).clicked() {
-                    build.grid_studs = step;
-                    changed = true;
-                    ui.close();
-                }
+        .width(240.0)
+        .show(|ui| changed |= grid_menu(ui, build));
+    changed
+}
+
+/// Rotate's step: the presets and Custom in one track. Custom opens a box
+/// for the angle; once one is typed the segment shows it, and a click on it
+/// is back to that angle.
+fn turn_step_select(ui: &mut Ui, step: &mut TurnStep, build: &mut BuildSettings) -> bool {
+    let mut changed = false;
+    let custom_on = matches!(*step, TurnStep::Custom(_));
+    let custom_label = match (*step, build.custom_turn_degrees) {
+        (TurnStep::Custom(_), _) => step.label(),
+        (_, Some(d)) => TurnStep::custom(d).label(),
+        (_, None) => t("Custom…").to_owned(),
+    };
+    let labels: Vec<String> = TurnStep::PRESETS.iter().map(|s| s.label()).chain([custom_label]).collect();
+    let items: Vec<Segment<'_>> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| Segment {
+            label,
+            on: if i < TurnStep::PRESETS.len() { TurnStep::PRESETS[i] == *step } else { custom_on },
+            blocked: None,
+        })
+        .collect();
+    let (clicked, responses) = segment_track_responses(ui, "step", &items);
+    match clicked {
+        Some(i) if i < TurnStep::PRESETS.len() => {
+            if TurnStep::PRESETS[i] != *step {
+                *step = TurnStep::PRESETS[i];
+                changed = true;
             }
+        }
+        Some(_) => {
+            let custom = TurnStep::custom(build.custom_turn());
+            if custom != *step {
+                *step = custom;
+                changed = true;
+            }
+        }
+        None => {}
+    }
+    let Some(custom) = responses.last() else { return changed };
+    ultima_egui::tooltip(custom, t("A step of your own · click to type the angle"));
+    egui::Popup::menu(custom)
+        .gap(theme::space::XS)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(ultima_egui::popup_frame(ui.ctx()))
+        .width(220.0)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing.y = theme::space::XXS;
+            let seed = build.custom_turn_degrees.map(short_number).unwrap_or_default();
+            if let Some(text) = custom_field(ui, "turn", t("Custom step"), "°", "7.5", seed)
+                && let Some(d) = parse_degrees(&text).and_then(|d| build.set_custom_turn(d.abs()))
+            {
+                *step = TurnStep::custom(d);
+                changed = true;
+            }
+            menu_note(ui, t("0.1° to 180° · the ring snaps to it, R turns by it"));
         });
     changed
 }
@@ -931,7 +1105,7 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                         changed |=
                             choose(ui, "pivot", &mut opts.pivot, &Pivot::ALL, Pivot::label, |p| p.blocked(part));
                         bar_label(ui, increment_word());
-                        changed |= choose(ui, "step", &mut opts.step, &TurnStep::ALL, TurnStep::label, |_| None);
+                        changed |= turn_step_select(ui, &mut opts.step, build);
                     }
                     Bar::Colour { swatch, name } => {
                         let side = theme::metric::ICON;
@@ -1081,6 +1255,13 @@ impl LitorApp {
     }
 
     fn build_option_bar(&mut self, ctx: &egui::Context, lane: TopLane) {
+        // A custom step changed in Preferences is the one Rotate turns by.
+        if matches!(self.tool_options.step, TurnStep::Custom(_)) {
+            self.tool_options.step = TurnStep::custom(self.settings.build.custom_turn());
+        }
+        if self.tool == Tool::Measure {
+            return self.measure_option_bar(ctx, lane);
+        }
         let placing_name;
         let colour_name;
         let bar = match self.tool {
@@ -1098,6 +1279,7 @@ impl LitorApp {
                 Bar::Colour { swatch: Color32::from_rgb(r, g, b), name: &colour_name }
             }
             Tool::Delete => Bar::Delete,
+            Tool::Measure => return,
         };
         let opts = &mut self.tool_options;
         let build = &mut self.settings.build;
@@ -1106,10 +1288,27 @@ impl LitorApp {
         egui::Area::new(id).pivot(pivot).fixed_pos(at).show(ctx, |ui| option_bar(ui, &bar, opts, build));
     }
 
+    /// Measure's bar, where the other tools' option bar goes.
+    fn measure_option_bar(&mut self, ctx: &egui::Context, lane: TopLane) {
+        let bar = self.measure_bar();
+        let id = egui::Id::unique("litor.viewport.options");
+        let (pivot, at) = lane.place(ctx, id, theme::space::XL);
+        let action = egui::Area::new(id).pivot(pivot).fixed_pos(at).show(ctx, |ui| super::measure::measure_bar(ui, &bar)).inner;
+        if let Some(action) = action {
+            self.measure_action(ctx, action);
+        }
+    }
+
     /// Pick up a tool from the strip or its key.
     pub(super) fn set_tool(&mut self, tool: Tool) {
         if self.tool == Tool::Place && tool != Tool::Place {
             self.status = t("Stopped placing.").into();
+        }
+        // A measurement is for while the tool is in hand; Keep is what
+        // outlasts it.
+        if tool != Tool::Measure {
+            self.measure.points.clear();
+            self.measure.hover = None;
         }
         self.tool = tool;
         if tool != Tool::Place {
@@ -1827,7 +2026,7 @@ mod tests {
 
     #[test]
     fn only_move_and_rotate_carry_a_gizmo() {
-        for tool in [Tool::Select, Tool::Paint, Tool::Delete, Tool::Place] {
+        for tool in [Tool::Select, Tool::Paint, Tool::Delete, Tool::Measure, Tool::Place] {
             assert_eq!(handles_for(tool, MoveAxis::Free), Handles::NONE, "{tool:?}");
         }
         assert_eq!(handles_for(Tool::Move, MoveAxis::Free).axes, [true; 3]);
@@ -1869,10 +2068,102 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_turn_step_snaps_the_ring_and_turns_the_key_by_itself() {
+        let step = TurnStep::custom(7.5);
+        assert_eq!(step, TurnStep::Custom(75));
+        assert!((step.drag_radians() - 7.5f32.to_radians()).abs() < 1e-6, "the ring snaps to it");
+        assert_eq!(step.key_radians(), step.drag_radians(), "R turns by it");
+        assert_eq!(step.label(), "7.5°");
+        assert_eq!(step.key_label(), "7.5°");
+        assert_eq!(TurnStep::custom(0.0), TurnStep::Custom(1), "never below a tenth of a degree");
+        assert_eq!(TurnStep::custom(500.0), TurnStep::Custom(1800), "never past a half turn");
+        // Twelve 7.5° steps make a quarter turn, back on the lattice.
+        let was = Placement::Grid { pos: Pos::new(0, 8, 0), orient: Orientation::IDENTITY };
+        let mut p = was;
+        for _ in 0..12 {
+            p = turned(p, Vec3::ZERO, step.key_radians());
+        }
+        assert_eq!(p, Placement::Grid { pos: Pos::new(0, 8, 0), orient: Orientation::IDENTITY.yaw_cw() });
+    }
+
+
+
+    #[test]
     fn the_grid_step_reads_in_studs() {
         assert_eq!(grid_label(1.0), "1 stud");
         assert_eq!(grid_label(2.0), "2 studs");
         assert_eq!(grid_label(0.5), "0.5 stud");
+        assert_eq!(grid_label(1.5), "1.5 studs");
+        assert_eq!(grid_label(0.05), "0.05 stud");
+        assert_eq!(vertical_label(8), "1 plate");
+        assert_eq!(vertical_label(24), "1 brick");
+        assert_eq!(vertical_label(4), "4 LDU");
+    }
+
+    /// Type `text` into the field labelled `name` and press Enter.
+    fn type_into<State>(harness: &mut Harness<'_, State>, name: &str, text: &str) {
+        harness.get_by_label(name).focus();
+        harness.run();
+        harness.get_by_label(name).type_text(text);
+        harness.run();
+        harness.key_press(egui::Key::Enter);
+        harness.run();
+    }
+
+    #[test]
+    fn a_custom_grid_step_is_typed_in_the_menu_and_presets_stay_one_click() {
+        struct State {
+            opts: ToolOptions,
+            build: BuildSettings,
+        }
+        let mut harness = themed().build_ui_state(
+            |ui, s: &mut State| {
+                option_bar(ui, &Bar::Move, &mut s.opts, &mut s.build);
+            },
+            State { opts: ToolOptions::default(), build: BuildSettings::default() },
+        );
+        harness.run();
+        harness.get_by_label("1 stud").click();
+        harness.run();
+        type_into(&mut harness, "Width", "1.5");
+        assert_eq!(harness.state().build.across_ldu(), 30, "a stud and a half");
+        assert_eq!(harness.state().build.custom_grid_studs, Some(1.5), "remembered");
+        // Up and down, in LDU.
+        type_into(&mut harness, "Height", "4");
+        assert_eq!(harness.state().build.vertical_ldu(), 4);
+        // A preset is still one click, and the custom step is kept.
+        harness.get_by_label("2 studs").click();
+        harness.run();
+        assert_eq!(harness.state().build.across_ldu(), 40);
+        assert_eq!(harness.state().build.custom_grid_studs, Some(1.5));
+    }
+
+    #[test]
+    fn a_custom_turn_step_is_typed_in_the_bar_and_remembered() {
+        struct State {
+            opts: ToolOptions,
+            build: BuildSettings,
+        }
+        let mut harness = themed().build_ui_state(
+            |ui, s: &mut State| {
+                option_bar(ui, &Bar::Rotate { part: true }, &mut s.opts, &mut s.build);
+            },
+            State { opts: ToolOptions::default(), build: BuildSettings::default() },
+        );
+        harness.run();
+        harness.get_by_label("Custom…").click();
+        harness.run();
+        type_into(&mut harness, "Custom step", "7.5");
+        assert_eq!(harness.state().opts.step, TurnStep::Custom(75));
+        assert_eq!(harness.state().build.custom_turn_degrees, Some(7.5), "kept in settings");
+        // A preset is one click; the custom segment now names its angle and
+        // is one click back.
+        harness.get_by_label("45°").click();
+        harness.run();
+        assert_eq!(harness.state().opts.step, TurnStep::Eighth);
+        harness.get_by_label("7.5°").click();
+        harness.run();
+        assert_eq!(harness.state().opts.step, TurnStep::Custom(75));
     }
 
     #[test]
@@ -1886,7 +2177,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_has_five_tools_and_three_toggles_by_name() {
+    fn the_strip_has_six_tools_and_three_toggles_by_name() {
         let mut harness = themed().build_ui_state(
             |ui, build: &mut BuildSettings| {
                 tool_strip(ui, Tool::Select, build);
@@ -1894,7 +2185,7 @@ mod tests {
             BuildSettings::default(),
         );
         harness.run();
-        for name in ["Select", "Move", "Rotate", "Colour", "Delete", "Snap", "Connect", "Collision"] {
+        for name in ["Select", "Move", "Rotate", "Colour", "Delete", "Measure", "Snap", "Connect", "Collision"] {
             assert!(harness.query_by_label(name).is_some(), "{name} is missing");
         }
         // Snap is a toggle: clicking it turns it off.

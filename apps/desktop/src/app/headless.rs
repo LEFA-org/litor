@@ -550,6 +550,57 @@ impl LitorApp {
         self.tool_options.pivot = super::viewport_chrome::Pivot::ALL[index];
     }
 
+    /// Whether Measure is the tool in hand.
+    pub fn headless_measuring(&self) -> bool {
+        self.tool == super::Tool::Measure
+    }
+
+    /// Measure's points, each with what it snapped to, and what its bar
+    /// reads.
+    pub fn headless_measure(&self) -> (Vec<(glam::Vec3, &'static str)>, String) {
+        let points = self.measure.points.iter().map(|p| (p.at, p.snap.label())).collect();
+        (points, self.measure_bar().reading)
+    }
+
+    /// How many measurements Keep has pinned.
+    pub fn headless_measure_kept(&self) -> usize {
+        self.measure.kept.len()
+    }
+
+    /// Measure's bar: 0 Copy, 1 Keep, 2 Clear, as a click on it does.
+    /// Returns what Copy would put on the clipboard.
+    pub fn headless_measure_bar(&mut self, ctx: &egui::Context, index: usize) -> Option<String> {
+        use super::measure::MeasureAction;
+        let text = self.measure_text();
+        let action = [MeasureAction::Copy, MeasureAction::Keep, MeasureAction::Clear][index];
+        self.measure_action(ctx, action);
+        text
+    }
+
+    /// The world points of a part's studs, for a pointer to aim at.
+    pub fn headless_studs(&self, id: litor_model::PartInstanceId) -> Vec<glam::Vec3> {
+        let Some(inst) = self.workspace.model().get(id) else { return Vec::new() };
+        let local = <litor_parts::Catalog as litor_build::connect::PartConnectors>::connectors(&self.catalog, inst.part);
+        litor_build::connect::world_sockets(inst, &local)
+            .into_iter()
+            .filter(|s| s.kind.label() == "Stud")
+            .map(|s| s.pos)
+            .collect()
+    }
+
+    /// Rotate's custom step, typed as its box in the option bar does, and
+    /// chosen.
+    pub fn headless_custom_turn(&mut self, degrees: f32) {
+        if let Some(d) = self.settings.build.set_custom_turn(degrees) {
+            self.tool_options.step = super::viewport_chrome::TurnStep::custom(d);
+        }
+    }
+
+    /// The build settings, as Preferences keeps them.
+    pub fn headless_build_settings(&self) -> &crate::settings::Build {
+        &self.settings.build
+    }
+
     /// What the status bar says now.
     pub fn headless_status(&self) -> &str {
         &self.status

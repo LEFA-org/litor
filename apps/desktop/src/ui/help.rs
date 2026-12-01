@@ -24,6 +24,8 @@ pub enum Viewport {
     BuildPaint,
     /// Build, with the Delete tool: a click removes.
     BuildDelete,
+    /// Build, with the Measure tool: clicks pick points.
+    BuildMeasure,
     Pose,
     /// Pose, with a hand or a foot armed to pull.
     PoseReach,
@@ -34,11 +36,12 @@ pub enum Viewport {
 }
 
 impl Viewport {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::BuildSelect,
         Self::BuildPlace,
         Self::BuildPaint,
         Self::BuildDelete,
+        Self::BuildMeasure,
         Self::Pose,
         Self::PoseReach,
         Self::Analyze,
@@ -52,6 +55,7 @@ impl Viewport {
             Self::BuildPlace => t("Build, placing a part"),
             Self::BuildPaint => t("Build, painting"),
             Self::BuildDelete => t("Build, deleting"),
+            Self::BuildMeasure => t("Build, measuring"),
             Self::Pose => t("Pose"),
             Self::PoseReach => t("Pose, pulling a hand or foot"),
             Self::Analyze => t("Analyze"),
@@ -92,6 +96,15 @@ impl Viewport {
                 ("Esc", "back to Select"),
             ],
             Self::BuildDelete => &[("Click", "delete"), ("Drag", "orbit"), PAN, ZOOM, ("Esc", "back to Select")],
+            Self::BuildMeasure => &[
+                ("Click", "measure from a point"),
+                ("Shift-click", "go on from the last point"),
+                ("Alt-click", "the surface point, no snapping"),
+                ("Drag", "orbit"),
+                PAN,
+                ZOOM,
+                ("Esc", "clear"),
+            ],
             Self::Pose => &[("Click", "pick a part"), ("Drag", "orbit"), PAN, ZOOM, ("Right-click", "part menu")],
             Self::PoseReach => &[
                 ("Drag", "pull the hand or foot"),
@@ -127,6 +140,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
     ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
     ("Bend a hose", "Double-click it and drag an end; arrow keys turn the end, Shift finer"),
+    ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
+    ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];

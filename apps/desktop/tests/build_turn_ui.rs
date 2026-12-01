@@ -141,3 +141,21 @@ fn tab_in_the_box_moves_the_turn_to_the_next_axis() {
     let [x, y, z] = litor_build::turn::angles(&harness.state().headless_placement(ids[0]).unwrap());
     assert!(x.abs() < 0.01 && y.abs() < 0.01 && (z.abs() - 90.0).abs() < 0.01, "about Z: {x} {y} {z}");
 }
+
+#[test]
+fn r_turns_by_a_custom_step_and_it_is_kept_in_the_settings() {
+    let Some((mut harness, ids)) = ready(&[(0, 0)]) else { return };
+    harness.state_mut().headless_select(&ids);
+    harness.state_mut().headless_tool(2);
+    harness.state_mut().headless_custom_turn(7.5);
+    harness.run_steps(2);
+    harness.key_press(Key::R);
+    harness.run_steps(3);
+    let once = yaw(harness.state(), ids[0]);
+    assert!((once.abs() - 7.5).abs() < 0.01, "one press, one custom step: {once} · {}", harness.state().headless_status());
+    assert!(harness.state().headless_status().contains("7.5°"), "{}", harness.state().headless_status());
+    harness.key_press(Key::R);
+    harness.run_steps(3);
+    assert!((yaw(harness.state(), ids[0]).abs() - 15.0).abs() < 0.01);
+    assert_eq!(harness.state().headless_build_settings().custom_turn_degrees, Some(7.5));
+}

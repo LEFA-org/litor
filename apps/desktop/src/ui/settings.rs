@@ -19,7 +19,7 @@ use crate::app::command::Command;
 use crate::app::keymap;
 use crate::i18n::{plural, t, tf};
 use super::shortcuts::{self, Scope, ShortcutRow};
-use crate::settings::{AddTo, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
+use crate::settings::{AddTo, Build, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
 use crate::theme;
 
 /// The window's width, from the board.
@@ -495,7 +495,7 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
         }
     });
     let a = &mut settings.analyze;
-    setting(ui, t("Length"), t("How ANALYZE writes sizes. Balance margin is always in millimetres."), |ui| {
+    setting(ui, t("Length"), t("How ANALYZE and Measure write sizes. Balance margin is always in millimetres."), |ui| {
         segments(ui, &mut a.length, Length::ALL.map(|u| (u, u.label().to_owned())));
     });
     setting(ui, t("Weight"), t("How ANALYZE writes weights"), |ui| {
@@ -518,21 +518,50 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
         t("Off, a part is only placed where the rotation you chose already fits. On, it may turn itself — the only way a pin enters a sideways hole."),
     );
     switch_row(ui, &mut b.fallback_to_grid, t("Fall back to the grid"), t("When no connector is in reach"));
-    setting(ui, t("Horizontal step"), t("One press of an arrow key moves the selection this far"), |ui| {
-        let steps = [0.25f32, 0.5, 1.0, 2.0, 4.0, 8.0];
-        let mut at = steps.iter().position(|s| (b.grid_studs - s).abs() < 0.001).unwrap_or(2);
+    let short = |v: f32| {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    setting(
+        ui,
+        t("Horizontal step"),
+        t("One press of an arrow key moves the selection this far. Custom takes any length from 1 LDU; type st, pl or LDU after the number."),
+        |ui| {
+            let steps = Build::GRID_PRESETS;
+            let custom = b.grid_is_custom();
+            let mut at = (!custom).then(|| steps.iter().position(|s| (b.grid_studs - s).abs() < 0.001)).flatten();
+            let before = at;
+            segments(ui, &mut at, steps.iter().enumerate().map(|(i, s)| (Some(i), format!("{} st", short(*s)))));
+            if at != before
+                && let Some(i) = at
+            {
+                b.set_grid_preset(steps[i]);
+            }
+            let seed = if custom { short(b.grid_studs) } else { b.custom_grid_studs.map(short).unwrap_or_default() };
+            let id = Id::unique("litor.prefs.custom_across");
+            if let Some(text) = kit::typed_field(ui, id, t("Custom"), "st", "1.5", seed)
+                && let Some(ldu) = crate::settings::parse_length(&text, 20.0)
+            {
+                b.set_custom_grid(ldu.min(crate::settings::MAX_CUSTOM_ACROSS));
+            }
+        },
+    );
+    setting(ui, t("Vertical step"), t("Up and down: a plate, a brick, or a custom number of LDU (8 is a plate)"), |ui| {
+        let mut at = if b.vertical_ldu.is_some() { None } else { Some(b.grid_plates) };
         let before = at;
-        segments(
-            ui,
-            &mut at,
-            steps.iter().enumerate().map(|(i, s)| (i, if s.fract() == 0.0 { format!("{s:.0} st") } else { format!("{s} st") })),
-        );
-        if at != before {
-            b.grid_studs = steps[at];
+        segments(ui, &mut at, [(Some(1), t("1 plate").to_owned()), (Some(3), t("1 brick").to_owned())]);
+        if at != before
+            && let Some(plates) = at
+        {
+            b.set_vertical_preset(plates);
         }
-    });
-    setting(ui, t("Vertical step"), t("Up and down, in plates"), |ui| {
-        segments(ui, &mut b.grid_plates, [(1, t("1 plate").to_owned()), (3, t("1 brick").to_owned())]);
+        let seed = b.vertical_ldu.or(b.custom_vertical_ldu).map(|l| l.to_string()).unwrap_or_default();
+        let id = Id::unique("litor.prefs.custom_up");
+        if let Some(text) = kit::typed_field(ui, id, t("Custom"), "LDU", "4", seed)
+            && let Some(ldu) = crate::settings::parse_length(&text, 1.0)
+        {
+            b.set_custom_vertical(ldu.min(crate::settings::MAX_CUSTOM_UP));
+        }
     });
     setting(ui, t("When parts collide"), t("What placing a part where another already is does"), |ui| {
         segments(ui, &mut b.collision, Collision::ALL.map(|c| (c, c.label().to_owned())));
@@ -540,12 +569,20 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
     setting(
         ui,
         t("Rotation step"),
-        t("Quarter turns only: the model stores one of the 24 lattice rotations, which is what keeps placement exact"),
-        |ui| fixed(ui, "90°"),
+        t("Rotate's bar offers 90°, 45°, 22.5°, Free and this step of your own, from 0.1° to 180°. Quarter turns keep a part on the lattice."),
+        |ui| {
+            let seed = short(b.custom_turn());
+            let id = Id::unique("litor.prefs.custom_turn");
+            if let Some(text) = kit::typed_field(ui, id, t("Custom"), "°", "7.5", seed)
+                && let Ok(d) = text.trim().trim_end_matches('°').trim().replace(',', ".").parse::<f32>()
+            {
+                b.set_custom_turn(d.abs());
+            }
+        },
     );
     note(
         ui,
-        t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it a quarter at a time. Hold Shift for single LDU; Opt-drag drags a copy. Esc puts it back."),
+        t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it one rotation step at a time. Hold Shift for single LDU; Opt-drag drags a copy. Esc puts it back."),
     );
 }
 

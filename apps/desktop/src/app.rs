@@ -64,6 +64,7 @@ mod background;
 mod file_notes;
 mod flexible;
 mod flex_bend;
+mod measure;
 mod reasons;
 pub mod lefa;
 mod inspector;
@@ -388,6 +389,8 @@ enum Tool {
     Paint,
     /// Click a part to delete it.
     Delete,
+    /// Click two points on parts to read the distance between them.
+    Measure,
     /// A part is armed and follows the cursor. Esc puts it down.
     Place,
 }
@@ -400,6 +403,7 @@ impl Tool {
             Self::Rotate => t("Drag the ring or press R to turn the selection"),
             Self::Paint => t("Click parts to paint · Alt-click picks a colour"),
             Self::Delete => t("Click a part to delete it · Esc stops"),
+            Self::Measure => t("Click two points on parts to measure · Shift-click chains, Esc clears"),
             Self::Place => t("Click to place; Esc to stop placing"),
         }
     }
@@ -513,6 +517,8 @@ pub struct LitorApp {
     gizmo_drag: Option<GizmoDrag>,
     /// A hose's ends in hand: see `app/flex_bend.rs`.
     bend: Option<flex_bend::Bend>,
+    /// BUILD's Measure tool: the points picked, and what Keep pinned.
+    measure: measure::Measure,
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
@@ -882,6 +888,7 @@ impl LitorApp {
             gizmo_hover: None,
             gizmo_drag: None,
             bend: None,
+            measure: measure::Measure::default(),
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             turn_entry: viewport_chrome::TurnEntry::default(),
             fine_drag: false,
@@ -2556,6 +2563,7 @@ impl LitorApp {
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
         self.connector_overlay(ui.painter(), frame, view_proj);
+        self.measure_overlay(ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
         self.feedback_overlay(ui, frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
@@ -2594,6 +2602,7 @@ impl LitorApp {
                 Tool::Place => Viewport::BuildPlace,
                 Tool::Paint => Viewport::BuildPaint,
                 Tool::Delete => Viewport::BuildDelete,
+                Tool::Measure => Viewport::BuildMeasure,
                 Tool::Select | Tool::Move | Tool::Rotate => Viewport::BuildSelect,
             },
             Tab::Pose if self.pose_draft.ik_armed.is_some() => Viewport::PoseReach,
@@ -2889,6 +2898,12 @@ impl LitorApp {
             return;
         }
 
+        // Measure: what a click would take, under the pointer.
+        if self.tab == Tab::Build && self.tool == Tool::Measure {
+            let ray = response.hover_pos().map(|p| ray_at(self, p));
+            self.measure_hover(ray, rect.height(), alt);
+        }
+
         // An armed effector in POSE takes the primary drag from the camera.
         if self.tab == Tab::Pose && self.ik_input(response, rect, aspect) {
             self.handle_keys(ui);
@@ -3058,6 +3073,9 @@ impl LitorApp {
                 // Alt, read this frame: Colour picks the colour up.
                 self.tool_click(tool, hit.map(|h| h.id), self.alt_held);
             }
+            Tool::Measure => {
+                self.measure_click(&ray, rect.height(), mode == SelectMode::Toggle, self.alt_held);
+            }
             Tool::Select | Tool::Move | Tool::Rotate => {
                 match (mode, hit) {
                     // Shift on empty space keeps what is selected. Missing is
@@ -3169,6 +3187,8 @@ impl LitorApp {
                     // builder expects. A hose being bent is put down first.
                     if self.bend.is_some() {
                         self.stop_bend();
+                    } else if self.tool == Tool::Measure && !self.measure.points.is_empty() {
+                        self.measure_clear(false);
                     } else if self.tool == Tool::Place {
                         self.tool = Tool::Select;
                         self.status = t("Stopped placing.").into();
@@ -3216,10 +3236,11 @@ impl LitorApp {
         };
         let n = self.selection.len();
         let r = self.shift_selection(delta).map(|_| ());
+        let distance = if delta.y != 0 { step_words(up, true) } else { step_words(across, false) };
         let ok = if n == 1 {
-            tf("Moved {distance}.", &[("distance", &self.step_label())])
+            tf("Moved {distance}.", &[("distance", &distance)])
         } else {
-            tf("Moved {n} parts {distance}.", &[("n", &n), ("distance", &self.step_label())])
+            tf("Moved {n} parts {distance}.", &[("n", &n), ("distance", &distance)])
         };
         self.report(r, &ok);
     }
@@ -3700,16 +3721,7 @@ impl LitorApp {
 
     /// The grid step in LDU: across, and up.
     fn nudge_step(&self) -> (i32, i32) {
-        nudge_step(self.settings.build.grid_studs)
-    }
-
-    fn step_label(&self) -> String {
-        let studs = self.settings.build.grid_studs;
-        if (studs - 1.0).abs() < 0.001 {
-            t("one stud").into()
-        } else {
-            tf("{studs} studs", &[("studs", &studs)])
-        }
+        nudge_step(&self.settings.build)
     }
 
     // -- gpu sync ------------------------------------------------------------
@@ -5074,10 +5086,31 @@ fn groups_of(offered: &[&litor_parts::PaletteColor]) -> Vec<(ColorGroup, usize)>
 /// How far one press of an arrow key moves a part, in LDU: across, and up.
 ///
 /// Horizontally it is the toolbar's grid size, a stud by default. Vertically
-/// it is one plate, which is the smallest height the system has.
-fn nudge_step(grid_studs: f32) -> (i32, i32) {
-    let across = (grid_studs * LDU_PER_STUD).round() as i32;
-    (across.max(1), LDU_PER_PLATE as i32)
+/// it is a plate, a brick or the custom step the same menu sets. Neither is
+/// ever less than one LDU. A drag on the gizmo steps by the same.
+fn nudge_step(build: &crate::settings::Build) -> (i32, i32) {
+    (build.across_ldu(), build.vertical_ldu())
+}
+
+/// A step's length as the status line says it: studs across, plates up, and
+/// LDU for a height that is not whole plates.
+fn step_words(ldu: i32, vertical: bool) -> String {
+    let trim = |v: f32| {
+        let s = format!("{v:.2}");
+        s.trim_end_matches('0').trim_end_matches('.').to_owned()
+    };
+    if vertical {
+        let plates = ldu as f32 / LDU_PER_PLATE;
+        match ldu {
+            8 => t("one plate").into(),
+            _ if ldu % LDU_PER_PLATE as i32 == 0 => tf("{n} plates", &[("n", &trim(plates))]),
+            _ => tf("{n} LDU", &[("n", &ldu)]),
+        }
+    } else if ldu == 20 {
+        t("one stud").into()
+    } else {
+        tf("{studs} studs", &[("studs", &trim(ldu as f32 / LDU_PER_STUD))])
+    }
 }
 
 /// Which way, along the world's X or Z, an arrow key moves on the screen
@@ -5375,10 +5408,53 @@ mod tests {
         // The model stores LDU, so a step of 1 is 0.4 mm — a fortieth of a
         // stud. Nothing in building is measured that way, and moving a brick
         // that far reads as the grid having been lost.
-        assert_eq!(nudge_step(1.0), (20, 8), "one stud across, one plate up");
-        assert_eq!(nudge_step(2.0), (40, 8));
-        assert_eq!(nudge_step(0.5), (10, 8), "half a stud is a real offset");
-        assert_eq!(nudge_step(0.25), (5, 8));
+        let grid = |studs: f32| crate::settings::Build { grid_studs: studs, ..Default::default() };
+        assert_eq!(nudge_step(&grid(1.0)), (20, 8), "one stud across, one plate up");
+        assert_eq!(nudge_step(&grid(2.0)), (40, 8));
+        assert_eq!(nudge_step(&grid(0.5)), (10, 8), "half a stud is a real offset");
+        assert_eq!(nudge_step(&grid(0.25)), (5, 8));
+    }
+
+    #[test]
+    fn a_custom_step_moves_the_arrows_the_gizmo_and_says_how_far() {
+        let mut b = crate::settings::Build::default();
+        b.set_custom_grid(30.0);
+        b.set_custom_vertical(4.0);
+        assert_eq!(nudge_step(&b), (30, 4), "a stud and a half across, half a plate up");
+        b.set_vertical_preset(3);
+        assert_eq!(nudge_step(&b), (30, 24), "a brick");
+        assert_eq!(step_words(30, false), "1.5 studs");
+        assert_eq!(step_words(20, false), "one stud");
+        assert_eq!(step_words(1, false), "0.05 studs");
+        assert_eq!(step_words(8, true), "one plate");
+        assert_eq!(step_words(24, true), "3 plates");
+        assert_eq!(step_words(4, true), "4 LDU");
+        // The gizmo's drag rounds to the same step the arrows take.
+        assert_eq!(quantise(44.0, 30.0), 1);
+        assert_eq!(quantise(46.0, 30.0), 2);
+    }
+
+    #[test]
+    fn the_arrow_keys_nudge_by_the_custom_steps() {
+        let Some(mut app) = super::p1photo::tests::app() else { return };
+        app.home_open = false;
+        app.tab = Tab::Build;
+        let brick = app.catalog.find("3005").expect("the library has the brick");
+        let id = app
+            .workspace
+            .add_part(&app.catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST)
+            .expect("room");
+        app.selection.set_one(Some(id));
+        app.settings.build.set_custom_grid(30.0);
+        app.settings.build.set_custom_vertical(4.0);
+        app.camera.yaw = 0.0;
+        app.nudge(egui::Key::ArrowRight, false);
+        let at = |app: &LitorApp| app.workspace.model().get(id).expect("there").placement.grid().expect("on the grid").0;
+        assert_eq!(at(&app), Pos::new(30, 0, 0), "{}", app.status);
+        assert!(app.status.contains("1.5 studs"), "{}", app.status);
+        app.nudge(egui::Key::ArrowUp, true);
+        assert_eq!(at(&app), Pos::new(30, 4, 0), "{}", app.status);
+        assert!(app.status.contains("4 LDU"), "{}", app.status);
     }
 
     #[test]
@@ -5413,8 +5489,9 @@ mod tests {
     #[test]
     fn a_step_is_never_nothing() {
         // A grid size small enough to round to zero would freeze the arrows.
-        assert_eq!(nudge_step(0.0), (1, 8));
-        assert_eq!(nudge_step(0.01), (1, 8));
+        let grid = |studs: f32| crate::settings::Build { grid_studs: studs, ..Default::default() };
+        assert_eq!(nudge_step(&grid(0.0)), (1, 8));
+        assert_eq!(nudge_step(&grid(0.01)), (1, 8));
     }
 
     #[test]
@@ -5533,6 +5610,7 @@ mod tests {
         ("app/pose_docks.rs", include_str!("app/pose_docks.rs")),
         ("app/undo.rs", include_str!("app/undo.rs")),
         ("app/viewport_chrome.rs", include_str!("app/viewport_chrome.rs")),
+        ("app/measure.rs", include_str!("app/measure.rs")),
         ("app/lefa/mod.rs", include_str!("app/lefa/mod.rs")),
         ("app/lefa/connect.rs", include_str!("app/lefa/connect.rs")),
         ("app/lefa/remote.rs", include_str!("app/lefa/remote.rs")),

@@ -589,6 +589,12 @@ fn viewport(ui: &mut Ui, settings: &mut Settings) {
     group(ui, t("Performance"));
     switch_row(
         ui,
+        &mut v.smooth_edges,
+        t("Smooth edges"),
+        t("Anti-aliasing. Photos and instruction pictures are always smooth"),
+    );
+    switch_row(
+        ui,
         &mut v.dynamic_resolution,
         t("Lower the resolution while frames are slow"),
         t("Parts out of view are never drawn, and far ones with less detail"),

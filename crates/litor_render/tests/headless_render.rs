@@ -388,13 +388,16 @@ fn render_stacked_trans(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Fr
 /// of their horizontal neighbours.
 ///
 /// A silhouette or an outline is a run — a pixel there differs from one side
-/// and matches the other — so it does not count. Two surfaces arguing about
-/// which is in front alternate pixel by pixel, and every pixel in the argument
-/// is a spike.
+/// and matches the other, or, with edges smoothed, lies between the two — so
+/// it does not count. Two surfaces arguing about which is in front alternate
+/// pixel by pixel, and every pixel in the argument is a spike: lighter than
+/// both its neighbours, or darker than both.
 fn speckle(frame: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
     let channel_diff = |a: usize, b: usize| -> u32 {
         (0..3).map(|c| frame.pixels[a + c].abs_diff(frame.pixels[b + c]) as u32).sum()
     };
+    let sum = |a: usize| -> i32 { (0..3).map(|c| i32::from(frame.pixels[a + c])).sum() };
+    let spike = |here: usize, left: usize, right: usize| (sum(here) - sum(left)) * (sum(here) - sum(right)) > 0;
     let mut spikes = 0.0f32;
     let mut total = 0.0f32;
     for y in y0..y1 {
@@ -402,7 +405,7 @@ fn speckle(frame: &Frame, x0: u32, y0: u32, x1: u32, y1: u32) -> f32 {
             let here = ((y * W + x) * 4) as usize;
             let left = ((y * W + x - 1) * 4) as usize;
             let right = ((y * W + x + 1) * 4) as usize;
-            if channel_diff(here, left) > 24 && channel_diff(here, right) > 24 {
+            if channel_diff(here, left) > 24 && channel_diff(here, right) > 24 && spike(here, left, right) {
                 spikes += 1.0;
             }
             total += 1.0;
@@ -427,7 +430,8 @@ fn a_transparent_brick_resting_on_another_does_not_shimmer() {
     // contact covers a small part of the frame, and this metric moved from
     // 0.24% to 0.19% when the bias went in. It would catch the pattern coming
     // back across the whole surface, which is what a lost depth bias or a
-    // dropped blend order would look like.
+    // dropped blend order would look like. (Counting only true spikes, it
+    // reads 0.19% drawn one sample a pixel and 0.23% smoothed.)
     assert!(
         noise < 0.005,
         "surfaces are arguing about depth: {:.2}% of pixels disagree with both neighbours",

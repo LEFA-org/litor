@@ -2191,6 +2191,8 @@ impl LitorApp {
     /// PHOTO wants the opposite — a seamless sweep, a cast shadow and no
     /// construction lines at all.
     fn configure_renderer(&mut self) {
+        // Free when it has not changed; the pipelines are made again when it has.
+        self.renderer.set_samples(if self.settings.viewport.smooth_edges { litor_render::DEFAULT_SAMPLES } else { 1 });
         match self.tab {
             // BUILD, POSE and ANALYZE all want a drawing to work on.
             Tab::Build | Tab::Pose | Tab::Analyze | Tab::Instructions => {

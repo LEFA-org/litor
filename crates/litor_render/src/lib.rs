@@ -658,14 +658,17 @@ struct Targets {
 }
 
 pub struct Renderer {
-    solid: wgpu::RenderPipeline,
-    ghost: wgpu::RenderPipeline,
-    ghost_front: wgpu::RenderPipeline,
-    edges: wgpu::RenderPipeline,
-    lines: wgpu::RenderPipeline,
-    sky: wgpu::RenderPipeline,
-    sweep: wgpu::RenderPipeline,
+    /// Kept to make the multisampled targets of whatever size a frame asks
+    /// for, and to rebuild the pipelines when the sample count changes.
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    pipes: Pipelines,
     shadow: wgpu::RenderPipeline,
+    /// Samples per pixel in the main pass: 1, or more to smooth edges.
+    samples: u32,
+    /// The multisampled frame, when `samples` is more than one.
+    msaa: Option<Msaa>,
 
     camera_buf: wgpu::Buffer,
     photo_buf: wgpu::Buffer,
@@ -849,6 +852,8 @@ fn shadow_bind_group(
 /// Pictures on planes: reference images to build against (PRD §10).
 struct Decals {
     pipeline: wgpu::RenderPipeline,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     slots: Vec<Option<DecalSlot>>,
@@ -870,7 +875,7 @@ struct DecalUniform {
 }
 
 impl Decals {
-    fn new(device: &wgpu::Device, camera_layout: &wgpu::BindGroupLayout) -> Self {
+    fn new(device: &wgpu::Device, camera_layout: &wgpu::BindGroupLayout, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("litor.decal"),
             source: wgpu::ShaderSource::Wgsl(include_str!("decal.wgsl").into()),
@@ -911,11 +916,24 @@ impl Decals {
             bind_group_layouts: &[Some(camera_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = Self::pipeline(device, &shader, &pipeline_layout, samples);
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("litor.decal.sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { pipeline, shader, pipeline_layout, layout, sampler, slots: Vec::new() }
+    }
+
+    fn pipeline(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, samples: u32) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("litor.decal"),
-            layout: Some(&pipeline_layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("vs_decal"),
                 compilation_options: Default::default(),
                 buffers: &[],
@@ -928,9 +946,9 @@ impl Decals {
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
-                module: &shader,
+                module: shader,
                 entry_point: Some("fs_decal"),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -941,16 +959,7 @@ impl Decals {
             }),
             multiview_mask: None,
             cache: None,
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("litor.decal.sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        Self { pipeline, layout, sampler, slots: Vec::new() }
+        })
     }
 }
 
@@ -964,8 +973,11 @@ struct Post {
 }
 
 struct PostTarget {
+    /// The frame, one sample a pixel: drawn into, or resolved into.
     view: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    /// Its own depth, when the frame is drawn one sample a pixel; with more
+    /// it is drawn into the multisampled depth, which this then reads.
+    depth: Option<wgpu::TextureView>,
     bind: wgpu::BindGroup,
     size: (u32, u32),
 }
@@ -985,10 +997,18 @@ struct PostUniform {
 }
 
 impl Post {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, samples: u32) -> Self {
+        let source = include_str!("post.wgsl");
+        // The frame's depth is the multisampled one when there is more than
+        // one sample: the same `textureLoad`, of sample 0, on another type.
+        let source = if samples > 1 {
+            source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
+        } else {
+            source.to_owned()
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("litor.post"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("litor.post.layout"),
@@ -1026,7 +1046,7 @@ impl Post {
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+                        multisampled: samples > 1,
                     },
                     count: None,
                 },
@@ -1079,11 +1099,9 @@ impl Post {
         Self { pipeline, layout, sampler, uniform, target: None }
     }
 
-    /// A frame of `size` to draw into before finishing it.
-    fn prepare(&mut self, device: &wgpu::Device, size: (u32, u32)) {
-        if self.target.as_ref().is_some_and(|t| t.size == size) {
-            return;
-        }
+    /// A frame of `size` to draw into before finishing it, reading its depth
+    /// from `msaa_depth` when the frame is multisampled.
+    fn prepare(&mut self, device: &wgpu::Device, size: (u32, u32), msaa_depth: Option<&wgpu::TextureView>) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("litor.post.source"),
             size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
@@ -1097,17 +1115,24 @@ impl Post {
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         // Its own depth, readable: depth of field needs to know how far away
         // every pixel is.
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("litor.post.depth"),
-            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let depth = depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth = match msaa_depth {
+            Some(_) => None,
+            None => Some(
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some("litor.post.depth"),
+                        size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: DEPTH_FORMAT,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    })
+                    .create_view(&wgpu::TextureViewDescriptor::default()),
+            ),
+        };
+        let Some(read_depth) = msaa_depth.or(depth.as_ref()) else { return };
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("litor.post.bind"),
             layout: &self.layout,
@@ -1115,10 +1140,201 @@ impl Post {
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 2, resource: self.uniform.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(read_depth) },
             ],
         });
         self.target = Some(PostTarget { view, depth, bind, size });
+    }
+}
+
+/// How many samples a pixel is drawn with when nothing says otherwise.
+///
+/// Four is what smooths a brick's silhouette and its outlines without
+/// costing a frame: WebGPU guarantees it for every format drawn here, and a
+/// tiled GPU resolves it on chip.
+pub const DEFAULT_SAMPLES: u32 = 4;
+
+/// The most samples per pixel, up to `wanted`, that `device` can draw the
+/// frame's colour and depth with. Always at least 1.
+pub fn supported_samples(device: &wgpu::Device, wanted: u32) -> u32 {
+    let features = device.features();
+    samples_within(wanted, |n| {
+        [COLOR_FORMAT, DEPTH_FORMAT]
+            .iter()
+            .all(|f| f.guaranteed_format_features(features).flags.sample_count_supported(n))
+    })
+}
+
+/// The largest power of two up to `wanted` that `ok` accepts; 1 always is.
+fn samples_within(wanted: u32, ok: impl Fn(u32) -> bool) -> u32 {
+    let mut n = wanted.clamp(1, 16).next_power_of_two();
+    if n > wanted.max(1) {
+        n /= 2;
+    }
+    while n > 1 && !ok(n) {
+        n /= 2;
+    }
+    n.max(1)
+}
+
+/// The multisampled colour and depth a frame is drawn into before it is
+/// resolved to one sample a pixel.
+///
+/// One pair serves the plain frame and the one Real Photo finishes, since a
+/// frame is one or the other: the colour resolves into whichever target the
+/// frame ends in, and the depth stays readable for depth of field.
+struct Msaa {
+    color: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    size: (u32, u32),
+    samples: u32,
+}
+
+impl Msaa {
+    fn new(device: &wgpu::Device, size: (u32, u32), samples: u32) -> Self {
+        let make = |label, format, usage| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        Self {
+            color: make("litor.msaa.color", COLOR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            depth: make(
+                "litor.msaa.depth",
+                DEPTH_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            ),
+            size,
+            samples,
+        }
+    }
+
+    /// Bytes it holds: four of colour and four of depth per sample.
+    fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * u64::from(self.samples) * 8
+    }
+}
+
+/// Everything drawn in the main pass. Rebuilt whole when the number of
+/// samples changes, since a pipeline is made for one.
+struct Pipelines {
+    solid: wgpu::RenderPipeline,
+    ghost: wgpu::RenderPipeline,
+    ghost_front: wgpu::RenderPipeline,
+    edges: wgpu::RenderPipeline,
+    lines: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+    sweep: wgpu::RenderPipeline,
+}
+
+impl Pipelines {
+    fn build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> Self {
+        let vertex_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GpuVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        };
+        let instance_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Instance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![
+                2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
+                6 => Float32x4, 7 => Uint32, 8 => Uint32
+            ],
+        };
+        let line_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LineVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+        };
+
+        let solid = make_pipeline(
+            device, samples, layout, shader, "litor.solid",
+            &[Some(vertex_layout.clone()), Some(instance_layout.clone())],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            true, None,
+        );
+
+        // The blended pass, in two halves.
+        //
+        // A transparent brick is a shell: its far wall, its tubes, and its near
+        // wall all end up in the same pixel, and blending is order-dependent.
+        // Drawing the back faces first and the front faces after puts them in
+        // depth order for any convex-ish part, which is what a brick is — and
+        // it costs one extra draw call per part rather than a per-triangle
+        // sort. Without it the inside of a trans brick reads as a smear.
+        let instance_layout_for_edges = instance_layout.clone();
+        let vertex_layout_for_front = vertex_layout.clone();
+        let instance_layout_for_front = instance_layout.clone();
+        let ghost = make_pipeline_with(
+            device, samples, layout, shader, "litor.blended.back",
+            &[Some(vertex_layout), Some(instance_layout)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Front),
+            CONTACT_BIAS,
+        );
+        let ghost_front = make_pipeline_with(
+            device, samples, layout, shader, "litor.blended.front",
+            &[Some(vertex_layout_for_front), Some(instance_layout_for_front)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Back),
+            CONTACT_BIAS,
+        );
+
+        // Edges sit exactly on the surface they outline; `vs_edge` offsets
+        // them in clip space, because WebGPU rejects `DepthBiasState` on line
+        // topology.
+        let edges = make_pipeline(
+            device, samples, layout, shader, "litor.edges",
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }),
+                Some(instance_layout_for_edges),
+            ],
+            wgpu::PrimitiveTopology::LineList, "vs_edge", "fs_edge",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        // The sky is a single oversized triangle at the far plane; it needs no
+        // vertex data at all.
+        let sky = make_pipeline_with(
+            device, samples, layout, shader, "litor.sky",
+            &[],
+            wgpu::PrimitiveTopology::TriangleList, "vs_sky", "fs_sky",
+            false, None, None, wgpu::DepthBiasState::default(),
+        );
+
+        let sweep = make_pipeline(
+            device, samples, layout, shader, "litor.sweep",
+            &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            })],
+            wgpu::PrimitiveTopology::TriangleList, "vs_sweep", "fs_sweep",
+            true, None,
+        );
+
+        let lines = make_pipeline(
+            device, samples, layout, shader, "litor.lines",
+            &[Some(line_layout)],
+            wgpu::PrimitiveTopology::LineList, "vs_line", "fs_line",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        Self { solid, ghost, ghost_front, edges, lines, sky, sweep }
     }
 }
 
@@ -1130,7 +1346,16 @@ struct InstanceBatchless {
 }
 
 impl Renderer {
+    /// A renderer that smooths edges with [`DEFAULT_SAMPLES`], or as many as
+    /// the device can.
     pub fn new(device: &wgpu::Device) -> Self {
+        Self::with_samples(device, DEFAULT_SAMPLES)
+    }
+
+    /// A renderer drawing `samples` samples a pixel, or as many below that
+    /// as the device can; 1 draws without smoothing.
+    pub fn with_samples(device: &wgpu::Device, samples: u32) -> Self {
+        let samples = supported_samples(device, samples);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("litor.viewport"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -1276,101 +1501,7 @@ impl Renderer {
                 6 => Float32x4, 7 => Uint32, 8 => Uint32
             ],
         };
-        let vertex_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<GpuVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-        };
-        let instance_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Instance>() as u64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4,
-                6 => Float32x4, 7 => Uint32, 8 => Uint32
-            ],
-        };
-        let line_layout = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LineVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
-        };
-
-        let solid = make_pipeline(
-            device, &layout, &shader, "litor.solid",
-            &[Some(vertex_layout.clone()), Some(instance_layout.clone())],
-            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
-            true, None,
-        );
-
-        // The blended pass, in two halves.
-        //
-        // A transparent brick is a shell: its far wall, its tubes, and its near
-        // wall all end up in the same pixel, and blending is order-dependent.
-        // Drawing the back faces first and the front faces after puts them in
-        // depth order for any convex-ish part, which is what a brick is — and
-        // it costs one extra draw call per part rather than a per-triangle
-        // sort. Without it the inside of a trans brick reads as a smear.
-        let instance_layout_for_edges = instance_layout.clone();
-        let vertex_layout_for_front = vertex_layout.clone();
-        let instance_layout_for_front = instance_layout.clone();
-        let ghost = make_pipeline_with(
-            device, &layout, &shader, "litor.blended.back",
-            &[Some(vertex_layout), Some(instance_layout)],
-            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
-            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Front),
-            CONTACT_BIAS,
-        );
-        let ghost_front = make_pipeline_with(
-            device, &layout, &shader, "litor.blended.front",
-            &[Some(vertex_layout_for_front), Some(instance_layout_for_front)],
-            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
-            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Back),
-            CONTACT_BIAS,
-        );
-
-        // Edges sit exactly on the surface they outline; `vs_edge` offsets
-        // them in clip space, because WebGPU rejects `DepthBiasState` on line
-        // topology.
-        let edges = make_pipeline(
-            device, &layout, &shader, "litor.edges",
-            &[
-                Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<[f32; 3]>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-                }),
-                Some(instance_layout_for_edges),
-            ],
-            wgpu::PrimitiveTopology::LineList, "vs_edge", "fs_edge",
-            false, Some(wgpu::BlendState::ALPHA_BLENDING),
-        );
-
-        // The sky is a single oversized triangle at the far plane; it needs no
-        // vertex data at all.
-        let sky = make_pipeline_with(
-            device, &layout, &shader, "litor.sky",
-            &[],
-            wgpu::PrimitiveTopology::TriangleList, "vs_sky", "fs_sky",
-            false, None, None, wgpu::DepthBiasState::default(),
-        );
-
-        let sweep = make_pipeline(
-            device, &layout, &shader, "litor.sweep",
-            &[Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<[f32; 3]>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
-            })],
-            wgpu::PrimitiveTopology::TriangleList, "vs_sweep", "fs_sweep",
-            true, None,
-        );
-
-        let lines = make_pipeline(
-            device, &layout, &shader, "litor.lines",
-            &[Some(line_layout)],
-            wgpu::PrimitiveTopology::LineList, "vs_line", "fs_line",
-            false, Some(wgpu::BlendState::ALPHA_BLENDING),
-        );
+        let pipes = Pipelines::build(device, &layout, &shader, samples);
 
         // Depth only: the shadow pass has no colour target and no fragment
         // stage at all. It also needs its *own* layout without the shadow bind
@@ -1417,19 +1548,18 @@ impl Renderer {
 
         let grid = build_ground_grid(device);
         let sweep_quad = build_sweep_quad(device);
-        let post = Post::new(device);
-        let decals = Decals::new(device, &camera_layout);
+        let post = Post::new(device, samples);
+        let decals = Decals::new(device, &camera_layout, samples);
 
         Self {
+            device: device.clone(),
+            shader,
+            pipeline_layout: layout,
+            pipes,
+            samples,
+            msaa: None,
             post,
             decals,
-            solid,
-            ghost,
-            ghost_front,
-            edges,
-            lines,
-            sky,
-            sweep,
             shadow,
             camera_buf,
             photo_buf,
@@ -1466,6 +1596,45 @@ impl Renderer {
             photo: PhotoParams::default(),
             show_backdrop: false,
         }
+    }
+
+    /// Draw `samples` samples a pixel, or as many below that as the device
+    /// can; 1 draws without smoothing. The pipelines and the multisampled
+    /// frame are made again when it changes, and nothing else is.
+    pub fn set_samples(&mut self, samples: u32) {
+        let samples = supported_samples(&self.device, samples);
+        if samples == self.samples {
+            return;
+        }
+        self.samples = samples;
+        self.pipes = Pipelines::build(&self.device, &self.pipeline_layout, &self.shader, samples);
+        self.decals.pipeline =
+            Decals::pipeline(&self.device, &self.decals.shader, &self.decals.pipeline_layout, samples);
+        self.post = Post::new(&self.device, samples);
+        self.msaa = None;
+        if let Some(size) = self.targets.as_ref().map(|t| (t.width, t.height)) {
+            self.ensure_msaa(size);
+            self.post.prepare(&self.device, size, self.msaa.as_ref().map(|m| &m.depth));
+        }
+    }
+
+    /// Samples a pixel is drawn with: 1 when edges are not smoothed.
+    pub fn samples(&self) -> u32 {
+        self.samples
+    }
+
+    /// Make the multisampled frame for `size` if it is not there already.
+    /// Whether it was made.
+    fn ensure_msaa(&mut self, size: (u32, u32)) -> bool {
+        if self.samples <= 1 {
+            self.msaa = None;
+            return false;
+        }
+        if self.msaa.as_ref().is_some_and(|m| m.size == size && m.samples == self.samples) {
+            return false;
+        }
+        self.msaa = Some(Msaa::new(&self.device, size, self.samples));
+        true
     }
 
     /// Lighting, exposure and backdrop for the frame.
@@ -1627,7 +1796,11 @@ impl Renderer {
             .sum();
         // Colour 4 bytes and depth 4 a pixel; the post frame the same again.
         let frame = self.targets.as_ref().map_or(0, |t| u64::from(t.width) * u64::from(t.height) * 8);
-        let post = self.post.target.as_ref().map_or(0, |t| u64::from(t.size.0) * u64::from(t.size.1) * 8);
+        // The post frame's depth is the multisampled one's when there is one.
+        let post = self.post.target.as_ref().map_or(0, |t| {
+            u64::from(t.size.0) * u64::from(t.size.1) * if t.depth.is_some() { 8 } else { 4 }
+        });
+        let frame = frame + self.msaa.as_ref().map_or(0, Msaa::bytes);
         let shadow = u64::from(SHADOW_RESOLUTION) * u64::from(SHADOW_RESOLUTION) * 4;
         // Half-float RGBA, and a third more for the mips.
         let env = self.env.as_ref().map_or(0, |e| {
@@ -1676,7 +1849,8 @@ impl Renderer {
         let depth =
             make("litor.viewport.depth", DEPTH_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
 
-        self.post.prepare(device, (width, height));
+        self.ensure_msaa((width, height));
+        self.post.prepare(device, (width, height), self.msaa.as_ref().map(|m| &m.depth));
         self.targets = Some(Targets {
             color: color_texture.create_view(&wgpu::TextureViewDescriptor::default()),
             color_texture,
@@ -1991,6 +2165,13 @@ impl Renderer {
             }
         }
 
+        // A frame of another size than the last — a thumbnail's — needs its
+        // own multisampled frame; and the post frame of this size reads the
+        // new one's depth.
+        if self.ensure_msaa(size) && self.post.target.as_ref().is_some_and(|t| t.size == size) {
+            self.post.prepare(&self.device, size, self.msaa.as_ref().map(|m| &m.depth));
+        }
+
         let mut stats = FrameStats::default();
         // With Real Photo's camera half on, the frame is drawn into the post
         // source and finished into `color` at the end. Only for a target the
@@ -1999,23 +2180,31 @@ impl Renderer {
             && self.post.target.as_ref().is_some_and(|t| t.size == size);
         let source = if finish { self.post.target.as_ref().map(|t| (t.view.clone(), t.depth.clone())) } else { None };
         let draw_into = source.as_ref().map_or(color, |s| &s.0);
-        let depth = source.as_ref().map_or(depth, |s| &s.1);
+        let depth = source.as_ref().and_then(|s| s.1.as_ref()).unwrap_or(depth);
+        // Smoothed: drawn into the multisampled frame and resolved into the
+        // one-sample target at the end of the pass. Its colour is not needed
+        // after that, and its depth only for depth of field.
+        let msaa = self.msaa.as_ref().filter(|_| self.samples > 1).map(|m| (m.color.clone(), m.depth.clone()));
+        let (attach, resolve, depth) = match &msaa {
+            Some((c, d)) => (c, Some(draw_into), d),
+            None => (draw_into, None, depth),
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("litor.viewport"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: draw_into,
+                view: attach,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: resolve,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(self.clear),
-                    store: wgpu::StoreOp::Store,
+                    store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+                    store: if resolve.is_some() && !finish { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                 }),
                 stencil_ops: None,
             }),
@@ -2030,9 +2219,9 @@ impl Renderer {
         // The backdrop goes down before anything else: a gradient at the far
         // plane, then the sweep it stands on.
         if self.show_backdrop {
-            pass.set_pipeline(&self.sky);
+            pass.set_pipeline(&self.pipes.sky);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.sweep);
+            pass.set_pipeline(&self.pipes.sweep);
             pass.set_vertex_buffer(0, self.sweep_quad.slice(..));
             pass.draw(0..6, 0..1);
             stats.draw_calls += 2;
@@ -2041,7 +2230,7 @@ impl Renderer {
         // Ground grid first — it is opaque and cheap, and gives the depth
         // buffer something to reject against.
         if self.show_grid {
-            pass.set_pipeline(&self.lines);
+            pass.set_pipeline(&self.pipes.lines);
             pass.set_vertex_buffer(0, self.grid.0.slice(..));
             pass.draw(0..self.grid.1, 0..1);
             stats.draw_calls += 1;
@@ -2054,7 +2243,7 @@ impl Renderer {
         let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
 
         // Opaque parts.
-        pass.set_pipeline(&self.solid);
+        pass.set_pipeline(&self.pipes.solid);
         for (part, batch) in &self.batches {
             if batch.len == 0 {
                 continue;
@@ -2083,7 +2272,7 @@ impl Renderer {
 
         // Part outlines, instanced exactly like the surfaces they belong to.
         if self.show_edges {
-            pass.set_pipeline(&self.edges);
+            pass.set_pipeline(&self.pipes.edges);
             for (part, batch) in self.batches.iter().chain(&self.blended_batches) {
                 if batch.len == 0 {
                     continue;
@@ -2131,7 +2320,7 @@ impl Renderer {
 
         // Overlays sit on top of the model but under the ghost.
         if self.overlay.len > 0 {
-            pass.set_pipeline(&self.lines);
+            pass.set_pipeline(&self.pipes.lines);
             pass.set_vertex_buffer(0, self.overlay.buffer.slice(..));
             pass.draw(0..self.overlay.len, 0..1);
             stats.draw_calls += 1;
@@ -2146,7 +2335,7 @@ impl Renderer {
         // opaque ones — and wrong only where trans meets trans.
         if !self.blended_batches.is_empty() {
             // Far side first, near side second: see the pipeline's note.
-            for (index, pipeline) in [&self.ghost, &self.ghost_front].into_iter().enumerate() {
+            for (index, pipeline) in [&self.pipes.ghost, &self.pipes.ghost_front].into_iter().enumerate() {
                 pass.set_pipeline(pipeline);
                 for (part, batch) in &self.blended_batches {
                     if batch.len == 0 {
@@ -2181,7 +2370,7 @@ impl Renderer {
         if !self.ghost_batches.is_empty() {
             // The cursor preview is a hint, not a photograph: one pass, both
             // faces, drawn last so it reads as sitting over everything.
-            pass.set_pipeline(&self.ghost_front);
+            pass.set_pipeline(&self.pipes.ghost_front);
             for (part, batch) in &self.ghost_batches {
                 let Some(geo) = self.geometry.get(part) else { continue };
                 pass.set_vertex_buffer(0, geo.vertices.slice(..));
@@ -2434,6 +2623,7 @@ fn build_ground_grid(device: &wgpu::Device) -> (wgpu::Buffer, u32) {
 #[allow(clippy::too_many_arguments)]
 fn make_pipeline(
     device: &wgpu::Device,
+    samples: u32,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     label: &str,
@@ -2448,7 +2638,7 @@ fn make_pipeline(
     let cull = (topology == wgpu::PrimitiveTopology::TriangleList && blend.is_none())
         .then_some(wgpu::Face::Back);
     make_pipeline_with(
-        device, layout, shader, label, buffers, topology, vs, fs, depth_write, blend, cull,
+        device, samples, layout, shader, label, buffers, topology, vs, fs, depth_write, blend, cull,
         wgpu::DepthBiasState::default(),
     )
 }
@@ -2457,6 +2647,7 @@ fn make_pipeline(
 #[allow(clippy::too_many_arguments)]
 fn make_pipeline_with(
     device: &wgpu::Device,
+    samples: u32,
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     label: &str,
@@ -2494,7 +2685,7 @@ fn make_pipeline_with(
             stencil: Default::default(),
             bias,
         }),
-        multisample: wgpu::MultisampleState::default(),
+        multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(fs),
@@ -2513,6 +2704,16 @@ fn make_pipeline_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_fall_back_to_what_the_device_can() {
+        assert_eq!(samples_within(4, |_| true), 4);
+        assert_eq!(samples_within(4, |n| n <= 2), 2, "a device without 4x gets 2x");
+        assert_eq!(samples_within(4, |_| false), 1, "and one without either draws plain");
+        assert_eq!(samples_within(1, |_| true), 1, "off is off");
+        assert_eq!(samples_within(0, |_| true), 1);
+        assert_eq!(samples_within(6, |_| true), 4, "never more than asked");
+    }
 
     #[test]
     fn instance_is_gpu_aligned() {

@@ -81,6 +81,8 @@
 "How solid the steps not built yet are" = "아직 조립하지 않은 단계의 불투명도예요"
 "Lower the resolution while frames are slow" = "화면이 느릴 때 해상도 낮추기"
 "Parts out of view are never drawn, and far ones with less detail" = "보이지 않는 부품은 그리지 않고, 먼 부품은 덜 자세히 그려요"
+"Smooth edges" = "가장자리 매끄럽게"
+"Anti-aliasing. Photos and instruction pictures are always smooth" = "안티에일리어싱이에요. 사진과 설명서 그림은 늘 매끄럽게 그려요"
 
 # Pose
 "Show bodies" = "강체 표시"

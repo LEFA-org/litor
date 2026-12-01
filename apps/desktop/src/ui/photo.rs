@@ -2520,7 +2520,9 @@ pub fn render_photo_staged(
     let (grouped, bounds) = subject;
     let Some(b) = bounds else { return Err(t("nothing to photograph").into()) };
 
-    let mut renderer = litor_render::Renderer::new(device);
+    // Edges smoothed whatever the viewport does: a picture is kept. Not past
+    // 4K, where the multisampled frame would cost more than it shows.
+    let mut renderer = litor_render::Renderer::with_samples(device, litor_render::export::samples_for(width, height));
     if let Some(env) = env {
         renderer.set_environment(device, queue, Some((&env.pixels, env.width, env.height)));
     }

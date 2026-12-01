@@ -189,6 +189,9 @@ connect.
 - *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
   the file; older recovery copies in the support folder's `recovery`.
 - *LEFA refused the saved token*: Share › Reconnect to LEFA….
+- *The viewport is slow on a very large model*: Preferences › Viewport ›
+  Performance. Turning off **Smooth edges** makes outlines a little jagged
+  and frames 10–15% faster; photos and manual pictures stay smooth.
 - *"The graphics card was reset while rendering"*: the render's own device
   was lost (a driver reset); Litor has started a new one and the window was
   not affected. Take the photo again.

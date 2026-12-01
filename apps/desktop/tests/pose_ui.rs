@@ -405,6 +405,28 @@ fn a_card_click_loads_it_and_rest_goes_back_to_the_build() {
     assert_eq!(harness.state().action, Some(LibraryAction::Rest));
 }
 
+#[test]
+fn a_cards_menu_keeps_its_width_however_long_it_stays_open() {
+    // Its name and note fields once asked for all the width there was, and
+    // the menu grew a little every frame until it spanned the window.
+    let mut harness = builder(egui::vec2(1600.0, 700.0)).build_ui_state(
+        |ui, state: &mut CardState| {
+            if let Some(action) = library::cards(ui, &state.cards, &mut state.hovered, &mut state.rename) {
+                state.action = Some(action);
+            }
+        },
+        CardState { cards: cards(), hovered: None, rename: String::new(), action: None },
+    );
+    harness.run();
+    harness.get_by_label("Glide").click_secondary();
+    harness.run_steps(60);
+    for label in ["Pose name", "Pose note"] {
+        let b = harness.get_by_label(label).accesskit_node().bounding_box().expect("drawn");
+        let width = (b.x1 - b.x0) as f32;
+        assert!(width < 300.0, "{label} is {width} wide after a second open");
+    }
+}
+
 struct BarState {
     bar: Bar,
     save_as: String,

@@ -447,6 +447,16 @@ impl LitorApp {
         self.bend_ends().map(|[a, b]| [a.at, b.at])
     }
 
+    /// The control points shown on the hose being bent, world LDU, and
+    /// whether each is locked; and which is picked.
+    pub fn headless_bend_points(&self) -> Vec<(glam::Vec3, bool)> {
+        self.bend_points().into_iter().map(|p| (p.at, p.locked)).collect()
+    }
+
+    pub fn headless_bend_picked(&self) -> Option<usize> {
+        self.bend_point()
+    }
+
     /// A part of the library by its number, for a scenario to build with.
     pub fn headless_find_part(&self, designation: &str) -> Option<litor_model::PartId> {
         self.catalog.find(designation)

@@ -36,6 +36,7 @@ pub fn from_import(model: &mut Model, imported: &Imported, placed: &[Option<Part
             members: Vec::new(),
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: 0.0,
             element: flex.element.clone(),
             absent: 0,

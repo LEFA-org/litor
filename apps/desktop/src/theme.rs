@@ -134,6 +134,12 @@ pub mod viewport {
     pub const LINK_TOUCHING: Color32 = Color32::from_rgb(120, 170, 120);
     /// POSE's pieces view: a part the rig put in no piece.
     pub const NO_PIECE: Color32 = Color32::from_rgb(158, 158, 164);
+    /// A hose's control point being bent through: a small light ball...
+    pub const FLEX_POINT: Color32 = Color32::from_rgb(236, 236, 240);
+    /// ...its shaded side...
+    pub const FLEX_POINT_SHADE: Color32 = Color32::from_rgb(150, 150, 158);
+    /// ...and dark grey when it is locked, as Studio draws one.
+    pub const FLEX_POINT_LOCKED: Color32 = Color32::from_rgb(72, 72, 78);
     /// ANALYZE's heatmap, lightest body to heaviest: blue, green, yellow, red.
     pub const HEAT: [Color32; 4] = [
         Color32::from_rgb(26, 64, 230),

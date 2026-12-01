@@ -127,6 +127,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
     ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
     ("Bend a hose", "Double-click it and drag an end; arrow keys turn the end, Shift finer"),
+    ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),
+    ("Lock or delete a point", "Pick it, then L locks it and Delete removes it"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];

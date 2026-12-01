@@ -157,6 +157,7 @@ mod tests {
             members: vec![ids[1], ids[2]],
             holds: Vec::new(),
             controls: Vec::new(),
+            locked: Vec::new(),
             length_ldu: 0.0,
             element: None,
             absent: 0,

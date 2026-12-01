@@ -2556,6 +2556,7 @@ impl LitorApp {
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
         self.connector_overlay(ui.painter(), frame, view_proj);
+        self.bend_overlay(ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
         self.feedback_overlay(ui, frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
@@ -2957,14 +2958,18 @@ impl LitorApp {
                 self.act_at(pos, rect, aspect, mode);
             }
         }
-        // A double-click on a hose takes up its ends to bend it.
+        // A double-click on a hose takes up its ends to bend it, and on it
+        // again while it is being bent puts them down.
         if self.tab == Tab::Build
             && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
-            && self.bend.is_none()
             && response.double_clicked()
             && self.selected_flexible().is_some_and(|f| litor_build::bend::bends(f.kind))
         {
-            self.start_bend();
+            if self.bend.is_none() {
+                self.start_bend();
+            } else if self.bend.as_ref().is_some_and(|b| b.drag.is_none()) {
+                self.stop_bend();
+            }
         }
         // PHOTO: with depth of field on, a click focuses where it lands.
         if self.tab.is_photo()

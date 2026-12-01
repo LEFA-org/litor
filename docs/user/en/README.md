@@ -132,9 +132,19 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   last took hold of (`Shift` finer). Each drag or key is one undo; `Esc`
   during a drag puts the hose back, and `Esc` again ends bending. The body
   honours the collision setting, except against what its ends plug into.
-  An exported LDraw file has the new shape, and an LSynth hose's end
-  control points move with it. Bands, chains and treads follow what they go
-  round and are not bent here; middle control points are not editable yet.
+  Between the ends, its control points show as small balls — an LSynth
+  hose's own, or for a hose with none, one offered every four studs or so.
+  Drag one and the hose flexes through every point at the same length;
+  click one to pick it and drag its X/Y/Z arrows or the squares between
+  them to keep it to an axis or a plane. `Option`-click the centre line to
+  add a point there; `Delete` removes the picked point (not the hose); `L`,
+  or the lock beside a point, locks it — dark grey, it stays put when an
+  end moves, while the unlocked points between that end and it follow
+  along. Each drag, add, delete or lock is one undo, and double-clicking the
+  hose again ends bending. An exported LDraw file has the new shape, and an
+  LSynth hose writes every control point, middle ones too; a plain run of
+  segments keeps its points (and locks) in the project only. Bands, chains
+  and treads follow what they go round and are not bent here.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
   model.

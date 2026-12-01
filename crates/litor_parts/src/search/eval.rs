@@ -139,7 +139,7 @@ pub fn run(finder: &dyn PartFinder, catalog: &Catalog, cases: &[Case]) -> Vec<Ou
         .iter()
         .map(|case| {
             let started = Instant::now();
-            let found = finder.find(catalog, &Request { text: &case.query, category: None, limit: DEPTH });
+            let found = finder.find(catalog, &Request { text: &case.query, within: None, limit: DEPTH });
             let took = started.elapsed();
             let top: Vec<String> = found.hits.iter().map(|h| catalog.designation(h.part).to_owned()).collect();
             let rank = top.iter().position(|d| case.accepts(d)).map(|i| i + 1);

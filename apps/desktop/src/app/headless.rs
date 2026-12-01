@@ -119,7 +119,7 @@ impl LitorApp {
     pub fn headless_search_parts(&mut self, text: &str) {
         self.build_draft.left_tab = LeftTab::Parts;
         self.build_draft.source = crate::ui::parts::Source::Library;
-        self.category_filter = None;
+        self.settings.parts.scope.clear();
         self.search = text.to_owned();
     }
 
@@ -478,6 +478,24 @@ impl LitorApp {
         let Some(part) = self.catalog.find(designation) else { return false };
         self.arm_part(part);
         true
+    }
+
+    /// Whether a part is in hand to place: Place is the tool.
+    pub fn headless_placing(&self) -> bool {
+        self.tool == super::Tool::Place
+    }
+
+    /// The Parts tab's place in the category tree, by key; empty for every
+    /// part.
+    pub fn headless_parts_scope(&self) -> &str {
+        &self.settings.parts.scope
+    }
+
+    /// The library list the Parts tab shows, in its order: each part's
+    /// number and name.
+    pub fn headless_results(&mut self) -> Vec<(String, String)> {
+        self.refresh_results();
+        self.results.iter().map(|id| (self.catalog.designation(*id).to_owned(), self.catalog.description(*id).to_owned())).collect()
     }
 
     /// Settings ▸ Build's collision policy.

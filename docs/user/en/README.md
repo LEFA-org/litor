@@ -114,7 +114,13 @@ parts draw in their plain colour.
 Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
 `Cmd+K` is the command palette, `Tab` moves keyboard focus.
 
-- **Build** — find parts in the Parts tab (`Cmd+F`) and click to place them;
+- **Build** — find parts in the Parts tab (`Cmd+F`) and click to place them,
+  or drag a tile onto the model (let go elsewhere, or `Esc`, and nothing is
+  placed). The select over the grid holds a category tree — Bricks, Plates,
+  Technic › Beams, Gears…, Minifig › Heads, Torsos… — that the search keeps
+  to; **Sort** lists by relevance, number, name or size; **Only parts made in
+  <colour>** keeps to what the colour list says was made in the colour in hand
+  (parts it says nothing about stay, marked);
   select, move, rotate (`R`), colour, delete; lock parts; steps in the
   bottom panel; submodels in Structure. `F` frames the selection, `Shift+F`
   everything; **View › Orthographic view** draws without perspective.

@@ -88,6 +88,27 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, keys: &str) -> e
     response
 }
 
+/// The category tree under the select's sources: LDraw's categories in
+/// `litor_parts::taxonomy`'s groups. Which node is chosen and which groups
+/// are folded open are the caller's, so they last.
+pub struct CategoryTree<'a> {
+    pub heading: &'a str,
+    pub nodes: &'a [ultima_egui::TreeNode],
+    /// The chosen node's id, if the library is shown in one.
+    pub selected: &'a mut Option<String>,
+    /// The groups folded open, by id.
+    pub expanded: &'a mut Vec<String>,
+}
+
+/// What the select picked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picked<T> {
+    /// One of the entries.
+    Entry(T),
+    /// A place in the tree, by id.
+    Node(String),
+}
+
 /// The one filter control the Parts tab shows: a field naming the source,
 /// and a menu of every source under it. Returns what was picked.
 pub fn source_select<T: Clone>(
@@ -96,6 +117,22 @@ pub fn source_select<T: Clone>(
     current: &str,
     entries: &[MenuEntry<T>],
 ) -> Option<T> {
+    match source_select_with(ui, id_salt, current, entries, None) {
+        Some(Picked::Entry(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// [`source_select`] with the category tree after the entries. A group
+/// picked folds open and leaves the menu open, to go on into it; a leaf
+/// picked closes it.
+pub fn source_select_with<T: Clone>(
+    ui: &mut Ui,
+    id_salt: &str,
+    current: &str,
+    entries: &[MenuEntry<T>],
+    tree: Option<CategoryTree<'_>>,
+) -> Option<Picked<T>> {
     let width = ui.available_width();
     let (rect, response) =
         ui.allocate_exact_size(vec2(width, theme::metric::FIELD), egui::Sense::click());
@@ -127,11 +164,29 @@ pub fn source_select<T: Clone>(
     ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
 
     let mut picked = None;
-    ultima_egui::dropdown_menu(&response, width, |ui| {
+    let mut tree = tree;
+    // A group folded open or shut changes the menu's height, and a popup
+    // keeps last frame's: one sizing pass lets it fit again.
+    let resize_id = egui::Id::unique((id_salt, "litor.parts.tree_resize"));
+    let resize = ui.ctx().data_mut(|d| d.remove_temp::<bool>(resize_id)).unwrap_or(false);
+    // Ultima's dropdown menu, kept open by a click inside it: a group of the
+    // tree folds open in place. The items close it themselves.
+    egui::Popup::menu(&response)
+        .sizing_pass(resize)
+        .frame(ultima_egui::popup_frame(ui.ctx()))
+        .style(|s: &mut egui::Style| {
+            s.spacing.item_spacing = vec2(0.0, 2.0);
+            s.spacing.menu_margin = egui::Margin::same(4);
+        })
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .gap(4.0)
+        .width(width - 8.0)
+        .align(egui::RectAlign::BOTTOM_START)
+        .show(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
             egui::ScrollArea::vertical()
                 .id_salt((id_salt, "menu"))
-                .max_height(360.0)
+                .max_height(420.0)
                 .show(ui, |ui| {
                     for entry in entries {
                         match entry {
@@ -141,7 +196,7 @@ pub fn source_select<T: Clone>(
                                     item = item.hint(count);
                                 }
                                 if ui.add(item).clicked() {
-                                    picked = Some(value.clone());
+                                    picked = Some(Picked::Entry(value.clone()));
                                     ui.close();
                                 }
                             }
@@ -152,23 +207,104 @@ pub fn source_select<T: Clone>(
                             MenuEntry::Separator => ultima_egui::menu_separator(ui),
                         }
                     }
+                    if let Some(tree) = tree.as_mut() {
+                        ultima_egui::menu_separator(ui);
+                        ui.add_space(theme::space::XS);
+                        theme::label(ui, tree.heading);
+                        let before = tree.selected.clone();
+                        let folded = tree.expanded.clone();
+                        let _ = ultima_egui::TreeView::new((id_salt, "tree"), tree.nodes, tree.selected, tree.expanded).show(ui);
+                        if *tree.expanded != folded {
+                            ui.ctx().data_mut(|d| d.insert_temp(resize_id, true));
+                            ui.ctx().request_repaint();
+                        }
+                        if *tree.selected != before
+                            && let Some(id) = tree.selected.clone()
+                        {
+                            // A leaf is where the builder was going; a group
+                            // is open now, to look inside.
+                            let leaf = tree.nodes.iter().any(|n| n.id == id && n.children.is_empty())
+                                || tree.nodes.iter().any(|n| n.children.iter().any(|c| c.id == id));
+                            if leaf {
+                                ui.close();
+                            }
+                            picked = Some(Picked::Node(id));
+                        }
+                    }
                 });
         });
     picked
 }
 
-/// "20 parts" and, when asked, a small menu at the right of it.
-pub fn caption(ui: &mut Ui, text: &str, menu: Option<&mut dyn FnMut(&mut Ui)>) {
+/// The orders the grid can be in, as the sort menu names them.
+pub fn sort_label(sort: litor_parts::browse::Sort) -> &'static str {
+    use litor_parts::browse::Sort;
+    match sort {
+        Sort::Relevance => t("Relevance"),
+        Sort::Number => t("Number"),
+        Sort::Name => t("Name"),
+        Sort::Size => t("Size"),
+    }
+}
+
+/// What each order does, for its tooltip.
+fn sort_tip(sort: litor_parts::browse::Sort) -> &'static str {
+    use litor_parts::browse::Sort;
+    match sort {
+        Sort::Relevance => t("Best match first. With no search, the plainest parts first, or a list's own order"),
+        Sort::Number => t("By part number, counting as a person does: 3001 before 3010"),
+        Sort::Name => t("By name, numbers in it counted: 1 x 2 before 1 x 10"),
+        Sort::Size => t("By the stud footprint the name gives, smallest first; parts with no size in their name last"),
+    }
+}
+
+/// "20 parts" and, when asked, the order they are in and a small menu at
+/// the right of it. Returns whether the order changed.
+pub fn caption(
+    ui: &mut Ui,
+    text: &str,
+    sort: Option<&mut litor_parts::browse::Sort>,
+    menu: Option<&mut dyn FnMut(&mut Ui)>,
+) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::ROW);
         theme::label(ui, text);
-        if let Some(menu) = menu {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(menu) = menu {
                 let trigger = icon_button(ui, lucide::ELLIPSIS, t("Palette actions"), true);
                 ultima_egui::dropdown_menu(&trigger, 240.0, |ui| menu(ui));
-            });
+            }
+            if let Some(sort) = sort {
+                changed = sort_menu(ui, sort);
+            }
+        });
+    });
+    changed
+}
+
+/// A quiet "Sort: Name" with the four orders under it.
+fn sort_menu(ui: &mut Ui, sort: &mut litor_parts::browse::Sort) -> bool {
+    let label = tf("Sort: {order}", &[("order", &sort_label(*sort))]);
+    let trigger = ui.add(
+        ultima_egui::Button::new(label.as_str())
+            .ghost()
+            .size(ultima_egui::Size::Sm)
+            .trailing_icon(lucide::CHEVRON_DOWN),
+    );
+    let trigger = trigger.tip(t("The order the parts are listed in"));
+    let mut changed = false;
+    ultima_egui::dropdown_menu(&trigger, 200.0, |ui| {
+        for option in litor_parts::browse::Sort::ALL {
+            let item = ultima_egui::MenuItem::new(sort_label(option)).selected(*sort == option);
+            if ui.add(item).tip(sort_tip(option)).clicked() {
+                changed = *sort != option;
+                *sort = option;
+                ui.close();
+            }
         }
     });
+    changed
 }
 
 /// What a tile shows.
@@ -186,6 +322,9 @@ pub struct Tile {
     /// Why a search found it: "2 × 4 · Brick". A third line, and part of
     /// its name for a screen reader.
     pub reason: Option<String>,
+    /// A quiet mark in the corner, and why: a part shown under "only made
+    /// in" that the colour list says nothing about.
+    pub marker: Option<String>,
 }
 
 /// What happened in the grid this frame.
@@ -193,6 +332,8 @@ pub struct Tile {
 pub struct GridOutput {
     /// The tile clicked.
     pub picked: Option<usize>,
+    /// The tile a drag started on, this frame.
+    pub dragged: Option<usize>,
     /// Every tile laid out, so the caller can ask for their thumbnails.
     pub visible: Vec<usize>,
 }
@@ -292,7 +433,8 @@ pub fn tile_grid_with(
                     );
                     out.visible.push(index);
                     let data = tile(index);
-                    let response = ui.interact(rect, ui.scope_id().with((id_salt, index)), egui::Sense::click());
+                    // A click arms the part; a drag carries it to the viewport.
+                    let response = ui.interact(rect, ui.scope_id().with((id_salt, index)), egui::Sense::click_and_drag());
                     let name = match &data.reason {
                         Some(reason) => format!("{} {} · {reason}", data.name, data.number),
                         None => format!("{} {}", data.name, data.number),
@@ -302,13 +444,18 @@ pub fn tile_grid_with(
                     let response = if data.unofficial {
                         response.tip(t("Not in the official LDraw library — supplied by another parts library on this machine"))
                     } else {
-                        match &data.reason {
-                            Some(reason) => response.tip(format!("{} · {}\n{reason}", data.name, data.number)),
-                            None => response.tip(format!("{} · {}", data.name, data.number)),
+                        let mut text = format!("{} · {}", data.name, data.number);
+                        for line in [&data.reason, &data.marker].into_iter().flatten() {
+                            text.push('\n');
+                            text.push_str(line);
                         }
+                        response.tip(text)
                     };
                     if response.clicked() {
                         out.picked = Some(index);
+                    }
+                    if response.drag_started_by(egui::PointerButton::Primary) {
+                        out.dragged = Some(index);
                     }
                     ultima_egui::context_menu(&response, 240.0, |ui| menu(ui, index));
                 }
@@ -350,6 +497,13 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lin
             egui::Stroke::new(1.5, theme::ACCENT),
             egui::StrokeKind::Inside,
         );
+    }
+    if data.marker.is_some() {
+        let mark = Rect::from_min_size(
+            pos2(picture.left() + theme::space::SM, picture.top() + theme::space::SM),
+            Vec2::splat(theme::metric::ICON_SM),
+        );
+        glyph(painter, mark, lucide::CIRCLE_HELP, theme::INK_MUTED.gamma_multiply(0.7));
     }
     if data.favourite {
         let star = Rect::from_min_size(
@@ -579,6 +733,28 @@ pub fn more_colours(ui: &mut Ui, open: &mut bool) -> egui::Response {
         *open = !*open;
     }
     response
+}
+
+/// The part being dragged off the grid, small, beside the pointer: shown
+/// while it is over the dock, before the viewport's ghost takes over.
+pub fn drag_ghost(ctx: &egui::Context, at: egui::Pos2, texture: Option<egui::TextureId>) {
+    const SIDE: f32 = 56.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("litor.parts.drag_ghost")));
+    let rect = Rect::from_min_size(at + vec2(theme::space::MD, theme::space::MD), Vec2::splat(SIDE));
+    painter.rect(rect, theme::radius::CARD, theme::RAISED, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+    match texture {
+        Some(texture) => {
+            painter.image(
+                texture,
+                rect.shrink(theme::space::XS),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE.gamma_multiply(0.85),
+            );
+        }
+        None => {
+            painter.rect_filled(rect.shrink(SIDE / 4.0), theme::radius::FIELD, theme::SLOT);
+        }
+    }
 }
 
 /// Run `add` with the dock's 16 px inset on either side.

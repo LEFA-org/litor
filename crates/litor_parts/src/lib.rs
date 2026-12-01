@@ -25,12 +25,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod availability;
 pub mod bricklink;
+pub mod browse;
 pub mod geometry;
 pub mod joints;
 pub mod ldraw_source;
 pub mod length;
 pub mod palette;
 pub mod search;
+pub mod taxonomy;
 
 /// For tests that need the LDraw library; see [`litor_ldraw::skip`].
 pub use litor_ldraw::skip;
@@ -169,6 +171,8 @@ pub struct Catalog {
     search_index: std::sync::OnceLock<search::Index>,
     /// BrickLink's numbers against these parts, built on first use.
     bricklink_map: std::sync::OnceLock<bricklink::BrickLinkMap>,
+    /// Where each part is in the browser's tree, worked out on first use.
+    tree: std::sync::OnceLock<taxonomy::Tree>,
 }
 
 /// The BrickLink numbers in a part's `!KEYWORDS`: `Bricklink 3070`, however
@@ -275,6 +279,7 @@ impl Catalog {
             release: None,
             search_index: std::sync::OnceLock::new(),
             bricklink_map: std::sync::OnceLock::new(),
+            tree: std::sync::OnceLock::new(),
         }
     }
 
@@ -409,6 +414,7 @@ impl Catalog {
             release,
             search_index: std::sync::OnceLock::new(),
             bricklink_map: std::sync::OnceLock::new(),
+            tree: std::sync::OnceLock::new(),
         }
     }
 
@@ -490,6 +496,7 @@ impl Catalog {
             release: self.release.clone(),
             search_index: std::sync::OnceLock::new(),
             bricklink_map: std::sync::OnceLock::new(),
+            tree: std::sync::OnceLock::new(),
         };
         Some((catalog, added))
     }
@@ -605,6 +612,16 @@ impl Catalog {
         category: Option<CategoryId>,
         limit: usize,
     ) -> (Vec<PartId>, usize) {
+        self.search_within(query, category.map(taxonomy::Within::Category), limit)
+    }
+
+    /// [`Catalog::search`] in one category or one place in the tree.
+    pub fn search_within(
+        &self,
+        query: &str,
+        within: Option<taxonomy::Within>,
+        limit: usize,
+    ) -> (Vec<PartId>, usize) {
         let needle = Query::new(query);
         // Category names are searched too, and there are ninety of them
         // against twenty thousand parts: normalised once, not per part.
@@ -617,7 +634,7 @@ impl Catalog {
             // A part the browser does not offer is not found by searching for
             // it either, by any of its names.
             .filter(|(_, e)| !e.hidden)
-            .filter(|(id, _)| category.is_none_or(|c| c == self.category(*id)))
+            .filter(|(id, _)| within.is_none_or(|w| w.admits(self, *id)))
             .filter_map(|(id, e)| {
                 let (designation, description) = (e.designation.as_str(), e.description.as_str());
                 let hay = Haystack {

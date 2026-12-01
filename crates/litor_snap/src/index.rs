@@ -21,11 +21,20 @@ pub struct Socket {
     /// than a direction — a pin enters from either end — and the engine
     /// compares it with `abs`.
     pub axis: Vec3,
+    /// A hole's depth along its axis, 0 when nothing measured it, and its
+    /// middle along it from `pos`; see [`litor_ldraw::Connector::depth`].
+    pub depth: f32,
+    pub middle: f32,
 }
 
 impl Socket {
     pub fn new(owner: PartInstanceId, kind: ConnectorKind, pos: Vec3, axis: Vec3) -> Self {
-        Self { owner, kind, pos, axis: axis.normalize_or(Vec3::Y) }
+        Self { owner, kind, pos, axis: axis.normalize_or(Vec3::Y), depth: 0.0, middle: 0.0 }
+    }
+
+    /// The same, a hole `depth` deep with its middle `middle` along its axis.
+    pub fn with_hole(self, depth: f32, middle: f32) -> Self {
+        Self { depth, middle, ..self }
     }
 }
 
@@ -109,6 +118,13 @@ impl Index {
         let reach = (radius / CELL_LDU).ceil() as i32;
         let centre = cell_of(pos);
         let mut found = Vec::new();
+        // Far enough out that there are more cells to look in than
+        // connectors in the whole model: look at the connectors instead.
+        // A long beam's search for the pins it lands on reaches that far.
+        let cells = (2 * i64::from(reach) + 1).pow(3);
+        if cells > self.sockets.len() as i64 {
+            return self.iter().filter(|(_, s)| s.pos.distance(pos) <= radius).collect();
+        }
         for dx in -reach..=reach {
             for dy in -reach..=reach {
                 for dz in -reach..=reach {

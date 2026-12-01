@@ -74,6 +74,8 @@ pub fn derive(mesh: &Mesh, studs: &[Connector]) -> Vec<Connector> {
                     kind: ConnectorKind::StudTube,
                     position: Vec3::new(x, min.y, z),
                     axis: Vec3::NEG_Y,
+                    depth: 0.0,
+                    middle: 0.0,
                 });
             }
             z += LATTICE;
@@ -166,7 +168,7 @@ mod tests {
     }
 
     fn stud(x: f32, z: f32) -> Connector {
-        Connector { kind: ConnectorKind::Stud, position: Vec3::new(x, 0.0, z), axis: Vec3::Y }
+        Connector { kind: ConnectorKind::Stud, position: Vec3::new(x, 0.0, z), axis: Vec3::Y, depth: 0.0, middle: 0.0 }
     }
 
     #[test]

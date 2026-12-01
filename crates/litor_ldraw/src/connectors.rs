@@ -152,6 +152,20 @@ pub struct Connector {
     pub kind: ConnectorKind,
     pub position: Vec3,
     pub axis: Vec3,
+    /// How far it runs along its axis, in LDU: a hole's depth, measured
+    /// between the mouths the library draws it with (see [`merge_holes`]).
+    /// 0 where nothing measures it — a stud, a pin, a hole drawn from one
+    /// end only — and a reader takes a beam's thickness then.
+    pub depth: f32,
+    /// Where the middle of that depth is, along `axis` from `position`.
+    ///
+    /// A hole's `position` is the mean of every primitive it is drawn with,
+    /// which is its middle when it is drawn the same at both faces and a
+    /// third of the way along when it is not — a bush's, a thin liftarm's.
+    /// The connection graph has always matched pins and axles against that
+    /// point, and the rig is pinned to what it finds; seating a part goes
+    /// by the middle, so a pin's collar lands flush on the face.
+    pub middle: f32,
 }
 
 /// Classify a primitive from its description line.
@@ -212,6 +226,8 @@ pub fn place(kind: ConnectorKind, transform: Mat4) -> Connector {
             .transform_vector3(kind.local_axis())
             .try_normalize()
             .unwrap_or(Vec3::Y),
+        depth: 0.0,
+        middle: 0.0,
     }
 }
 
@@ -248,7 +264,10 @@ pub fn dedup(mut connectors: Vec<Connector>, tolerance: f32) -> Vec<Connector> {
 /// two will never meet: a pin seated at a mouth is a pin sticking half out.
 /// The library describes holes from both ends — `peghole.dat` twice, once per
 /// face — and sometimes from the middle as well, so holes that lie on one line
-/// are merged and placed at their midpoint.
+/// are merged and placed at their mean. How far apart the two mouths
+/// furthest apart are is the hole's depth, and midway between them its
+/// middle, which is not the mean when a hole is drawn with more primitives
+/// at one face than at the other; see [`Connector::middle`].
 pub fn merge_holes(connectors: Vec<Connector>, tolerance: f32) -> Vec<Connector> {
     let mut holes: Vec<Vec<Connector>> = Vec::new();
     let mut rest = Vec::new();
@@ -275,8 +294,13 @@ pub fn merge_holes(connectors: Vec<Connector>, tolerance: f32) -> Vec<Connector>
     }
 
     for group in holes {
+        let (origin, axis) = (group[0].position, group[0].axis);
+        let along = |c: &Connector| (c.position - origin).dot(axis);
+        let lo = group.iter().map(along).fold(f32::INFINITY, f32::min);
+        let hi = group.iter().map(along).fold(f32::NEG_INFINITY, f32::max);
+        let mean = group.iter().map(along).sum::<f32>() / group.len() as f32;
         let centre = group.iter().map(|c| c.position).sum::<Vec3>() / group.len() as f32;
-        rest.push(Connector { kind: group[0].kind, position: centre, axis: group[0].axis });
+        rest.push(Connector { kind: group[0].kind, position: centre, axis, depth: hi - lo, middle: (lo + hi) * 0.5 - mean });
     }
     rest
 }
@@ -320,10 +344,26 @@ mod tests {
             kind: ConnectorKind::PinHole,
             position: Vec3::new(0.0, y, 40.0),
             axis,
+            depth: 0.0,
+            middle: 0.0,
         };
         let merged = merge_holes(vec![mouth(-10.0, Vec3::Y), mouth(10.0, Vec3::NEG_Y)], 0.5);
         assert_eq!(merged.len(), 1, "one hole, not two");
         assert_eq!(merged[0].position, Vec3::new(0.0, 0.0, 40.0), "at the centre");
+        assert_eq!(merged[0].depth, 20.0, "as deep as its mouths are apart");
+    }
+
+    #[test]
+    fn a_hole_drawn_more_at_one_end_is_still_centred_between_its_mouths() {
+        // A bush, as the library draws its hole: three primitives at one
+        // face and two at the other. The mean of them is a third of the way
+        // along, and stays the hole's position, which the rig reads.
+        let mouth = |z: f32| Connector { kind: ConnectorKind::AxleHole, position: Vec3::new(0.0, 9.0, z), axis: Vec3::Z, depth: 0.0, middle: 0.0 };
+        let merged = merge_holes(vec![mouth(-10.0), mouth(-10.0), mouth(10.0), mouth(-10.0), mouth(10.0)], 0.5);
+        assert_eq!(merged.len(), 1);
+        let middle = merged[0].position + merged[0].axis * merged[0].middle;
+        assert!(middle.distance(Vec3::new(0.0, 9.0, 0.0)) < 1e-4, "{middle}");
+        assert_eq!(merged[0].depth, 20.0);
     }
 
     #[test]
@@ -334,6 +374,8 @@ mod tests {
             kind: ConnectorKind::PinHole,
             position: Vec3::new(0.0, 0.0, z),
             axis: Vec3::Y,
+            depth: 0.0,
+            middle: 0.0,
         };
         assert_eq!(merge_holes(vec![hole(-20.0), hole(0.0), hole(20.0)], 0.5).len(), 3);
     }
@@ -341,8 +383,8 @@ mod tests {
     #[test]
     fn merging_leaves_studs_and_pins_alone() {
         let stud =
-            Connector { kind: ConnectorKind::Stud, position: Vec3::ZERO, axis: Vec3::Y };
-        let pin = Connector { kind: ConnectorKind::Pin, position: Vec3::ZERO, axis: Vec3::X };
+            Connector { kind: ConnectorKind::Stud, position: Vec3::ZERO, axis: Vec3::Y, depth: 0.0, middle: 0.0 };
+        let pin = Connector { kind: ConnectorKind::Pin, position: Vec3::ZERO, axis: Vec3::X, depth: 0.0, middle: 0.0 };
         assert_eq!(merge_holes(vec![stud, pin], 0.5).len(), 2);
     }
 
@@ -465,7 +507,7 @@ mod tests {
 
     #[test]
     fn coincident_connectors_collapse() {
-        let at = |x: f32| Connector { kind: ConnectorKind::Stud, position: Vec3::new(x, 0.0, 0.0), axis: Vec3::Y };
+        let at = |x: f32| Connector { kind: ConnectorKind::Stud, position: Vec3::new(x, 0.0, 0.0), axis: Vec3::Y, depth: 0.0, middle: 0.0 };
         // A plain stud and a logo stud in the same place are one feature.
         let merged = dedup(vec![at(0.0), at(0.2), at(20.0)], 1.0);
         assert_eq!(merged.len(), 2);
@@ -473,8 +515,8 @@ mod tests {
 
     #[test]
     fn different_kinds_in_one_place_are_kept_apart() {
-        let stud = Connector { kind: ConnectorKind::Stud, position: Vec3::ZERO, axis: Vec3::Y };
-        let tube = Connector { kind: ConnectorKind::StudTube, position: Vec3::ZERO, axis: Vec3::NEG_Y };
+        let stud = Connector { kind: ConnectorKind::Stud, position: Vec3::ZERO, axis: Vec3::Y, depth: 0.0, middle: 0.0 };
+        let tube = Connector { kind: ConnectorKind::StudTube, position: Vec3::ZERO, axis: Vec3::NEG_Y, depth: 0.0, middle: 0.0 };
         assert_eq!(dedup(vec![stud, tube], 1.0).len(), 2);
     }
 }

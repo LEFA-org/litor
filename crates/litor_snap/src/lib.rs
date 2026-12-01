@@ -8,7 +8,9 @@
 pub mod engine;
 pub mod index;
 pub mod mating;
+pub mod technic;
 
 pub use engine::{Allowed, LocalSocket, Params, Snap, candidates, solve};
 pub use index::{CELL_LDU, Index, Socket};
+pub use litor_ldraw::ConnectorKind;
 pub use mating::{Freedom, Grip, Mating, compatible, mating};

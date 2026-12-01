@@ -348,6 +348,8 @@
 "Delete tool, with nothing selected" = "삭제 도구, 선택한 것이 없을 때"
 "Nudge the selection" = "선택 조금씩 옮기기"
 "Arrow keys, as the screen faces; Shift for up and down" = "방향키, 화면에서 보이는 방향으로; 위아래는 Shift"
+"Slide along an axle" = "축을 따라 밀기"
+"Left and Right, on the part being placed or the one part selected" = "좌우 방향키, 놓고 있는 부품이나 고른 부품 하나에"
 "Fine drag" = "세밀하게 끌기"
 "Hold Shift while dragging" = "끄는 동안 Shift 누르기"
 "Drag a copy" = "복사본 끌기"

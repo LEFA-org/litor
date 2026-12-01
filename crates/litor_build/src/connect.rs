@@ -38,7 +38,7 @@ pub fn world_sockets(inst: &PartInstance, local: &[LocalSocket]) -> Vec<Socket> 
     local
         .iter()
         .map(|s| {
-            Socket::new(inst.id, s.kind, t.transform_point(s.pos), t.transform_vector(s.axis))
+            Socket::new(inst.id, s.kind, t.transform_point(s.pos), t.transform_vector(s.axis)).with_hole(s.depth, s.middle)
         })
         .collect()
 }
@@ -1037,6 +1037,8 @@ mod tests {
                 kind: ConnectorKind::Stud,
                 pos: Vec3::new(10.0, 24.0, 0.0),
                 axis: Vec3::Y,
+                depth: 0.0,
+                middle: 0.0,
             }]
         }
     }

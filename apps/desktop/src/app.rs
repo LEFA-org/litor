@@ -72,6 +72,7 @@ mod onboarding;
 mod pose_docks;
 mod headless;
 mod texmaps;
+mod technic;
 #[doc(hidden)]
 pub use headless::Layout as HeadlessLayout;
 mod instructions;
@@ -347,6 +348,7 @@ fn blocked(e: &BuildError) -> String {
             "Blocked — {a} has a locked connection to {b}. Move both, or unlock the connection.",
             &[("a", &format!("#P-{:04}", a.0)), ("b", &format!("#P-{:04}", b.0))],
         ),
+        BuildError::DoesNotSlide(_) => t("Blocked — it slides no further: that is off the end of the axle.").into(),
         e => tf("Blocked — {e}", &[("e", e)]),
     }
 }
@@ -447,6 +449,14 @@ pub struct LitorApp {
     /// How many connectors the part being placed would seat right now; 0
     /// when it lands on the grid or nowhere.
     snap_joints: usize,
+    /// The joint it would make, for the note by the pointer: "Pin into pin
+    /// hole". See `app/technic.rs`.
+    snap_joint: Option<litor_build::SnapJoint>,
+    /// Half studs the part being placed is slid along the axle under the
+    /// pointer, by Left and Right, and the part that axle or hole is on:
+    /// aimed at another, the slide starts again.
+    place_slide: i32,
+    place_slide_onto: Option<PartInstanceId>,
     active_part: PartId,
     active_color: u16,
     active_orient: Orientation,
@@ -870,6 +880,9 @@ impl LitorApp {
             tool: Tool::Select,
             tool_options: viewport_chrome::ToolOptions::default(),
             snap_joints: 0,
+            snap_joint: None,
+            place_slide: 0,
+            place_slide_onto: None,
             active_part,
             active_color: 4,
             active_orient: Orientation::IDENTITY,
@@ -2702,12 +2715,14 @@ impl LitorApp {
         if self.tab != Tab::Build || self.tool != Tool::Place {
             self.preview_orient = None;
             self.snap_joints = 0;
+            self.keep_slide(None);
             return None;
         }
         let found = self.placement_for(&ray);
-        self.preview_orient = found.as_ref().and_then(|(_, orient, _)| *orient);
-        self.snap_joints = found.as_ref().map_or(0, |(_, _, joints)| *joints);
-        found.map(|(p, _, _)| p)
+        self.preview_orient = found.as_ref().and_then(|(_, orient, ..)| *orient);
+        self.snap_joints = found.as_ref().map_or(0, |(_, _, joints, _)| *joints);
+        self.keep_slide(found.as_ref().and_then(|(.., joint)| *joint));
+        found.map(|(p, ..)| p)
     }
 
     /// What the cursor is over, tested against the parts' real geometry.
@@ -2737,36 +2752,34 @@ impl LitorApp {
     /// what it cannot reach — an empty table, or a part with no connector
     /// data — so building never simply stops working.
     ///
-    /// The last number is how many connectors seat, for the snap chip; 0 on
-    /// the grid.
+    /// The last two are how many connectors seat and the joint they make,
+    /// for the snap chip; 0 and none on the grid.
+    #[allow(clippy::type_complexity)]
     fn placement_for(
         &self,
         ray: &pick::Ray,
-    ) -> Option<(litor_build::Placement, Option<Orientation>, usize)> {
+    ) -> Option<(litor_build::Placement, Option<Orientation>, usize, Option<litor_build::SnapJoint>)> {
         if self.settings.build.snap {
             // The rotation the builder chose comes first. Only when nothing in
             // reach will take the part that way is it allowed to turn itself —
             // which is what a pin going into a sideways hole needs, and what
             // the Connect tool used to be a whole mode for. Whether it may
-            // turn at all is Settings ▸ Build.
-            let mut attempts = vec![litor_snap::Allowed::Only(self.active_orient)];
-            if self.settings.build.rotate_to_connector {
-                attempts.push(litor_snap::Allowed::Any);
-            }
-            for allow in attempts {
-                if let Some(snap) =
-                    self.workspace.resolve_snap(&self.catalog, ray, self.active_part, allow)
-                {
-                    return Some((
-                        litor_build::Placement {
-                            pos: snap.pos,
-                            valid: snap.valid,
-                            supported: true,
-                        },
-                        Some(snap.orient),
-                        snap.joints,
-                    ));
-                }
+            // turn at all is Settings ▸ Build. Slid along an axle by Left
+            // and Right, the slide goes with it.
+            if let Some(snap) = self.workspace.resolve_snap_turning(
+                &self.catalog,
+                ray,
+                self.active_part,
+                self.active_orient,
+                self.settings.build.rotate_to_connector,
+                self.place_slide,
+            ) {
+                return Some((
+                    litor_build::Placement { pos: snap.pos, valid: snap.valid, supported: true },
+                    Some(snap.orient),
+                    snap.joints,
+                    snap.joint,
+                ));
             }
         }
         if !self.settings.build.fallback_to_grid && self.settings.build.snap {
@@ -2774,7 +2787,7 @@ impl LitorApp {
         }
         self.workspace
             .resolve_placement(&self.catalog, ray, self.active_part, self.active_orient)
-        .map(|p| (p, None, 0))
+        .map(|p| (p, None, 0, None))
     }
 
     /// Select everything whose box shows inside a screen rectangle.
@@ -3050,7 +3063,7 @@ impl LitorApp {
         let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
         match tool {
             Tool::Place => {
-                let Some((p, snapped, _)) = self.placement_for(&ray) else {
+                let Some((p, snapped, ..)) = self.placement_for(&ray) else {
                     self.status = t("Nothing under the cursor to build on.").into();
                     return;
                 };
@@ -3226,6 +3239,9 @@ impl LitorApp {
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if self.bend.is_some() => {
                     self.bend_turn(key, modifiers.shift);
                 }
+                // Left and Right on a part that slides along an axle slide
+                // it; see `app/technic.rs`.
+                Key::ArrowLeft | Key::ArrowRight if !modifiers.shift && self.slide_key(key) => {}
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
                     self.nudge(key, modifiers.shift);
                 }

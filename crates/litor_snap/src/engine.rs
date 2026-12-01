@@ -21,6 +21,11 @@
 //! along it. And one is only seated where the builder points at it, where
 //! nothing named is nearer the cursor ([`AIM_LDU`]), because a few shapes
 //! read as one that are not.
+//!
+//! Pins, axles and their holes are seated along their lines rather than
+//! point on point — a pin's collar flush on the face, an axle as deep as the
+//! hole — and a pin, an axle or a hole pointed at wins over studs beside it;
+//! see [`crate::technic`].
 
 use glam::Vec3;
 use litor_ldraw::{Connector, ConnectorKind};
@@ -28,6 +33,7 @@ use litor_model::Orientation;
 
 use crate::index::{Index, Socket};
 use crate::mating::{Freedom, Grip, mating};
+use crate::technic;
 
 /// A connector of the part being placed, in the part's own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,11 +41,15 @@ pub struct LocalSocket {
     pub kind: ConnectorKind,
     pub pos: Vec3,
     pub axis: Vec3,
+    /// A hole's depth, 0 when nothing measured it, and its middle along
+    /// its axis; see [`litor_ldraw::Connector::depth`].
+    pub depth: f32,
+    pub middle: f32,
 }
 
 impl From<Connector> for LocalSocket {
     fn from(c: Connector) -> Self {
-        Self { kind: c.kind, pos: c.position, axis: c.axis }
+        Self { kind: c.kind, pos: c.position, axis: c.axis, depth: c.depth, middle: c.middle }
     }
 }
 
@@ -87,13 +97,31 @@ pub struct Params {
     /// a box is coarse — a handle at a plate's end is under the box's top.
     /// Whether a bar or a clip is pointed at is asked of the line instead.
     pub sight: Option<(Vec3, Vec3)>,
+    /// The middle of the part's box, in its own space, when the caller
+    /// knows it. A part going onto a pin or an axle goes where its middle is
+    /// nearest the cursor — a beam over a pin takes it in the hole under the
+    /// pointer — and a pin going into a hole the way that leaves most of it
+    /// out towards the builder: in at the face looked at, a 3L pin by its
+    /// short side.
+    pub centre: Option<Vec3>,
+    /// Half studs to slide along an axle from where the seat would be —
+    /// what the arrow keys add while a part is being placed.
+    pub slide: i32,
 }
 
 impl Default for Params {
     fn default() -> Self {
         // Three studs of reach, a tenth of a stud of slop. LDraw geometry is
         // exact, so the tolerance is for float error, not for guessing.
-        Self { allow: Allowed::Any, radius: 60.0, seat_tolerance: 2.0, axis_tolerance: 0.99, sight: None }
+        Self {
+            allow: Allowed::Any,
+            radius: 60.0,
+            seat_tolerance: 2.0,
+            axis_tolerance: 0.99,
+            sight: None,
+            centre: None,
+            slide: 0,
+        }
     }
 }
 
@@ -110,6 +138,23 @@ pub struct Snap {
     pub freedom: Freedom,
     pub grip: Grip,
     pub score: f32,
+    /// The primary pair's kinds: the part's connector, then the model's.
+    pub kinds: (ConnectorKind, ConnectorKind),
+    /// Which way the part slides along an axle from here, in world space,
+    /// when the joint is one that slides that way: an axle in a hole, a hole
+    /// on an axle. [`Params::slide`] moves it along this.
+    pub slide_axis: Option<Vec3>,
+}
+
+/// Where a candidate's joint came from, for who is pointed at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// Point on point, as the library names it: a stud.
+    Named,
+    /// Read off a round shape.
+    Read,
+    /// A pin, an axle or a hole, along its line.
+    Technic,
 }
 
 /// Whether two connectors can be seated against each other.
@@ -317,9 +362,27 @@ pub fn candidates(
     } else {
         Vec::new()
     };
-    if (nearby.is_empty() && model_bars.is_empty()) || local.is_empty() {
+    // The model's pins, axles and holes, out as far as the part reaches
+    // from a joint in reach of the cursor, so that a beam counts every pin
+    // it lands on.
+    let technic = local.iter().any(|s| technic::is_technic(s.kind));
+    let model_lines: technic::Lines<u32> = if technic {
+        let reach = local.iter().map(|s| s.pos.length()).fold(0.0, f32::max) * 2.0 + technic::PIN_HALF;
+        technic::model_lines(index, cursor, params.radius + reach)
+    } else {
+        technic::Lines::default()
+    };
+    if (nearby.is_empty() && model_bars.is_empty() && model_lines.is_empty()) || local.is_empty() {
         return Vec::new();
     }
+    let pointer = technic::Pointer {
+        cursor,
+        eye: params.sight.map_or(cursor, |(eye, _)| eye),
+        sight: params.sight,
+        slide: params.slide,
+        axis_tolerance: params.axis_tolerance,
+    };
+    let targets = technic::targets(&model_lines, &pointer, params.radius);
     // How far a joint is from what the builder points at: the pointer's line
     // when there is one, the cursor otherwise.
     let aim = |p: Vec3| match params.sight {
@@ -335,9 +398,9 @@ pub fn candidates(
     );
 
     let mut found: Vec<Snap> = Vec::new();
-    // For each of `found`: how far its joint is from the cursor, and whether
-    // it is read off a shape.
-    let mut aimed: Vec<(f32, bool)> = Vec::new();
+    // For each of `found`: how far its joint is from the pointer, and where
+    // it came from.
+    let mut aimed: Vec<(f32, Source)> = Vec::new();
     for orientation in params.allow.orientations() {
         // The part's connectors, turned but not yet moved.
         let turned: Vec<(Vec3, Vec3)> = local
@@ -345,7 +408,14 @@ pub fn candidates(
             .map(|s| (orientation.apply_f32(s.pos), orientation.apply_f32(s.axis)))
             .collect();
         let turned_bars: Vec<Bar<usize>> = own_bars.iter().map(|b| b.turned(orientation)).collect();
-        let part = Turned { local, turned: &turned, bars: &turned_bars };
+        let lines = if technic {
+            technic::Lines::of(local.iter().zip(&turned).enumerate().filter(|(_, (s, _))| technic::is_technic(s.kind)).map(
+                |(i, (s, (pos, axis)))| technic::Piece { id: i, owner: None, kind: s.kind, pos: *pos, axis: *axis, depth: s.depth, middle: s.middle },
+            ))
+        } else {
+            technic::Lines::default()
+        };
+        let part = Turned { local, turned: &turned, bars: &turned_bars, lines: &lines, sphere: lines.sphere(), model_lines: &model_lines };
 
         // Seat this pair, then see what else lands. `at` is where the joint
         // is; a joint read off a round shape is only offered where the
@@ -370,15 +440,19 @@ pub fn candidates(
                 freedom: rule.freedom,
                 grip: rule.grip,
                 score,
+                kinds: (local[primary.0].kind, index.get(primary.1).map_or(local[primary.0].kind.mate(), |s| s.kind)),
+                slide_axis: None,
             });
-            aimed.push((aimed_at, read));
+            aimed.push((aimed_at, if read { Source::Read } else { Source::Named }));
         };
 
         for (i, socket) in local.iter().enumerate() {
             let (pos, axis) = turned[i];
             match socket.kind {
-                // Its bars as wholes, below.
+                // Its bars as wholes, and its pins, axles and holes along
+                // their lines, below.
                 ConnectorKind::Bar => {}
+                kind if technic::is_technic(kind) => {}
                 // A clip or a hole goes on a bar where the cursor is along it.
                 kind if takes_a_bar(kind) => {
                     let Some(rule) = mating(kind, ConnectorKind::Bar) else { continue };
@@ -423,12 +497,46 @@ pub fn candidates(
                 }
             }
         }
+        // Pins, axles and holes, seated along their lines.
+        for o in technic::offers(&lines, &targets, pointer) {
+            let joints = part.seated(o.translation, index, &model_bars, params);
+            // Where the part's middle ends up: nearest the cursor for a part
+            // going onto a pin or an axle, which tells which of its holes;
+            // out towards the builder for a pin going into a hole, which
+            // tells which face and which side of the pin.
+            let middle = params.centre.map(|c| orientation.apply_f32(c) + o.translation);
+            let placed = match (middle, o.side) {
+                (Some(m), Some((at, out))) => (m - at).dot(out).clamp(-40.0, 40.0) * 0.05,
+                (Some(m), None) => -m.distance(cursor) * 0.02,
+                (None, _) => 0.0,
+            };
+            let score = joints as f32 * 10.0 + 1.0 - o.distance * 0.05 + placed;
+            found.push(Snap {
+                orientation,
+                translation: o.translation,
+                primary: o.primary,
+                joints,
+                freedom: o.rule.freedom,
+                grip: o.rule.grip,
+                score,
+                kinds: o.kinds,
+                slide_axis: o.slide,
+            });
+            aimed.push((technic::aim(&o.target, &pointer), Source::Technic));
+        }
     }
     // A named joint nearer the cursor than a read one is the one pointed at.
-    let named = aimed.iter().filter(|(_, read)| !read).map(|(d, _)| *d).fold(f32::INFINITY, f32::min);
-    for (snap, (distance, read)) in found.iter_mut().zip(&aimed) {
-        if *read && *distance > named {
-            snap.score -= AIMED;
+    let nearest = |of: &[Source]| aimed.iter().filter(|(_, s)| of.contains(s)).map(|(d, _)| *d).fold(f32::INFINITY, f32::min);
+    let named = nearest(&[Source::Named, Source::Technic]);
+    // And a pin, an axle or a hole pointed at is what is meant, more than
+    // the studs a part could land on beside it: a Technic brick aimed at a
+    // pin standing out of another goes on the pin, not on the studs above.
+    let studs = nearest(&[Source::Named]);
+    for (snap, (distance, source)) in found.iter_mut().zip(&aimed) {
+        match source {
+            Source::Read if *distance > named => snap.score -= AIMED,
+            Source::Technic if *distance <= AIM_LDU && *distance <= studs => snap.score += AIMED,
+            _ => {}
         }
     }
 
@@ -450,6 +558,10 @@ struct Turned<'a> {
     local: &'a [LocalSocket],
     turned: &'a [(Vec3, Vec3)],
     bars: &'a [Bar<usize>],
+    lines: &'a technic::Lines<usize>,
+    /// Round `lines`, for what of the model they could reach.
+    sphere: (Vec3, f32),
+    model_lines: &'a technic::Lines<u32>,
 }
 
 impl Turned<'_> {
@@ -466,6 +578,8 @@ impl Turned<'_> {
                 let at = *pos + translation;
                 match socket.kind {
                     ConnectorKind::Bar => false,
+                    // Along their lines, below.
+                    kind if technic::is_technic(kind) => false,
                     kind if takes_a_bar(kind) => model_bars.iter().any(|b| b.holds(at, *axis, params)),
                     kind => index.near(at, params.seat_tolerance).iter().any(|(_, other)| {
                         mating(kind, other.kind).is_some() && axes_meet(socket, *axis, other, params.axis_tolerance)
@@ -486,7 +600,8 @@ impl Turned<'_> {
                     .count()
             })
             .sum();
-        points + along
+        let lines = technic::seated(self.lines, self.sphere, translation, self.model_lines, params.axis_tolerance);
+        points + along + lines
     }
 }
 
@@ -517,6 +632,8 @@ mod tests {
                 kind: ConnectorKind::StudTube,
                 pos: Vec3::new(i as f32 * STUD_SPACING, 0.0, 0.0),
                 axis: Vec3::NEG_Y,
+                depth: 0.0,
+                middle: 0.0,
             })
             .collect()
     }
@@ -601,7 +718,7 @@ mod tests {
             Vec3::new(40.0, 10.0, 0.0),
             Vec3::X,
         ));
-        let pin = [LocalSocket { kind: ConnectorKind::Pin, pos: Vec3::ZERO, axis: Vec3::Y }];
+        let pin = [LocalSocket { kind: ConnectorKind::Pin, pos: Vec3::ZERO, axis: Vec3::Y, depth: 0.0, middle: 0.0 }];
 
         let snap = solve(&pin, &index, Vec3::new(40.0, 10.0, 0.0), Params::default())
             .expect("a pin goes into a hole");
@@ -609,7 +726,96 @@ mod tests {
         // The part's own up axis now points along the hole.
         let turned = snap.orientation.apply_f32(Vec3::Y);
         assert!(turned.dot(Vec3::X).abs() > 0.99, "the pin should now lie along X, got {turned}");
-        assert!(snap.translation.distance(Vec3::new(40.0, 10.0, 0.0)) < 0.01);
+        // Its collar — where the pin starts — flush on a face of the beam, a
+        // beam's thickness either side of the hole's centre, and the pin
+        // running into the hole from there.
+        let collar = snap.translation;
+        assert!((collar - Vec3::new(40.0, 10.0, 0.0)).abs().distance(Vec3::new(10.0, 0.0, 0.0)) < 0.01, "{collar}");
+        assert!(turned.dot(Vec3::new(40.0, 10.0, 0.0) - collar) > 0.0, "into the hole");
+    }
+
+    #[test]
+    fn a_pin_aimed_from_one_side_goes_in_at_that_side() {
+        let mut index = Index::new();
+        index.insert(Socket::new(PartInstanceId(1), ConnectorKind::PinHole, Vec3::new(0.0, 10.0, 0.0), Vec3::Y).with_hole(20.0, 0.0));
+        // A pin with its collar at its middle, as 2780 is: two halves.
+        let pin = [
+            one(ConnectorKind::Pin, Vec3::new(0.0, 8.0, 0.0), Vec3::X),
+            one(ConnectorKind::Pin, Vec3::new(0.0, 8.0, 0.0), Vec3::NEG_X),
+        ];
+        for (eye, face) in [(Vec3::new(30.0, 200.0, 50.0), 20.0), (Vec3::new(30.0, -200.0, 50.0), 0.0)] {
+            let cursor = Vec3::new(0.0, face, 0.0);
+            let params = Params { sight: Some((eye, cursor - eye)), centre: Some(Vec3::new(0.0, 8.0, 0.0)), ..Params::default() };
+            let snap = solve(&pin, &index, cursor, params).expect("a pin goes into a hole");
+            let collar = snap.orientation.apply_f32(pin[0].pos) + snap.translation;
+            assert!(collar.distance(cursor) < 0.01, "collar flush on the face aimed at, y {face}: {collar}");
+        }
+    }
+
+    #[test]
+    fn a_beam_over_a_standing_pin_sits_on_its_collar_and_over_two_takes_both() {
+        // Two pins standing up out of a beam, collars at y 20, a beam's
+        // thickness apart times two.
+        let mut index = Index::new();
+        for z in [-20.0, 20.0] {
+            index.insert(Socket::new(PartInstanceId(1), ConnectorKind::Pin, Vec3::new(0.0, 20.0, z), Vec3::Y));
+            index.insert(Socket::new(PartInstanceId(1), ConnectorKind::Pin, Vec3::new(0.0, 20.0, z), Vec3::NEG_Y));
+            index.insert(Socket::new(PartInstanceId(2), ConnectorKind::PinHole, Vec3::new(0.0, 10.0, z), Vec3::Y).with_hole(20.0, 0.0));
+        }
+        // A five-hole beam, flat.
+        let beam: Vec<LocalSocket> = (-2..=2)
+            .map(|i| LocalSocket { kind: ConnectorKind::PinHole, pos: Vec3::new(0.0, 10.0, i as f32 * 20.0), axis: Vec3::Y, depth: 20.0, middle: 0.0 })
+            .collect();
+        let held = Params { allow: Allowed::Only(Orientation::IDENTITY), centre: Some(Vec3::new(0.0, 10.0, 0.0)), ..Params::default() };
+        let snap = solve(&beam, &index, Vec3::new(0.0, 40.0, 20.0), held).expect("over the pins");
+        assert_eq!(snap.joints, 2, "both pins through it");
+        assert!((snap.translation.y - 20.0).abs() < 1e-4, "on the collars, not sunk to them: {snap:?}");
+        assert!((snap.translation.z - 20.0).abs() < 1e-4, "its middle under the pointer: {snap:?}");
+    }
+
+    #[test]
+    fn an_axle_fills_the_hole_from_the_builders_side_and_slides_in_half_studs() {
+        let mut index = Index::new();
+        index.insert(Socket::new(PartInstanceId(1), ConnectorKind::AxleHole, Vec3::new(0.0, 10.0, 0.0), Vec3::Y).with_hole(20.0, 0.0));
+        let axle = [one(ConnectorKind::Axle, Vec3::new(-40.0, 6.0, 0.0), Vec3::NEG_X), one(ConnectorKind::Axle, Vec3::new(40.0, 6.0, 0.0), Vec3::X)];
+        let eye = Vec3::new(40.0, 200.0, 80.0);
+        let cursor = Vec3::new(0.0, 20.0, 0.0);
+        let ends = |snap: &Snap| {
+            let mut ys: Vec<f32> = axle.iter().map(|s| (snap.orientation.apply_f32(s.pos) + snap.translation).y).collect();
+            ys.sort_by(f32::total_cmp);
+            ys
+        };
+        let params = Params { sight: Some((eye, cursor - eye)), ..Params::default() };
+        let snap = solve(&axle, &index, cursor, params).expect("in");
+        assert_eq!(ends(&snap), vec![0.0, 80.0], "its far end flush with the far face");
+        assert_eq!(snap.slide_axis, Some(Vec3::Y), "it slides out towards the builder");
+        let slid = solve(&axle, &index, cursor, Params { slide: 1, ..params }).expect("in");
+        assert_eq!(ends(&slid), vec![10.0, 90.0]);
+        // Not off the end: the hole's middle stays on the axle.
+        let far = solve(&axle, &index, cursor, Params { slide: 20, ..params }).expect("in");
+        assert_eq!(ends(&far), vec![10.0, 90.0]);
+        let deep = solve(&axle, &index, cursor, Params { slide: -20, ..params }).expect("in");
+        assert_eq!(ends(&deep), vec![-70.0, 10.0]);
+    }
+
+    #[test]
+    fn a_hole_goes_onto_an_axle_where_the_pointer_is_along_it_on_the_half_stud_lattice() {
+        // An axle standing from y 0 to 80.
+        let mut index = Index::new();
+        index.insert(Socket::new(PartInstanceId(1), ConnectorKind::Axle, Vec3::new(0.0, 0.0, 0.0), Vec3::NEG_Y));
+        index.insert(Socket::new(PartInstanceId(1), ConnectorKind::Axle, Vec3::new(0.0, 80.0, 0.0), Vec3::Y));
+        let bush = [LocalSocket { kind: ConnectorKind::AxleHole, pos: Vec3::new(0.0, 9.0, 0.0), axis: Vec3::Z, depth: 20.0, middle: 0.0 }];
+        let eye = Vec3::new(200.0, 57.0, 60.0);
+        let cursor = Vec3::new(4.0, 57.0, 1.0);
+        let params = Params { sight: Some((eye, Vec3::new(0.0, 57.0, 0.0) - eye)), ..Params::default() };
+        let snap = solve(&bush, &index, cursor, params).expect("onto the axle");
+        let centre = snap.orientation.apply_f32(bush[0].pos) + snap.translation;
+        assert!(centre.distance(Vec3::new(0.0, 60.0, 0.0)) < 1e-3, "on the lattice nearest 57: {centre}");
+        assert_eq!(snap.slide_axis.map(|a| a.y.abs()), Some(1.0));
+        // At the top it stops with its face flush on the tip.
+        let top = solve(&bush, &index, Vec3::new(4.0, 95.0, 1.0), Params { sight: None, ..params }).expect("onto the axle");
+        let centre = top.orientation.apply_f32(bush[0].pos) + top.translation;
+        assert!(centre.distance(Vec3::new(0.0, 70.0, 0.0)) < 1e-3, "{centre}");
     }
 
     #[test]
@@ -621,7 +827,7 @@ mod tests {
             Vec3::ZERO,
             Vec3::Y,
         ));
-        let axle = [LocalSocket { kind: ConnectorKind::Axle, pos: Vec3::ZERO, axis: Vec3::NEG_Y }];
+        let axle = [LocalSocket { kind: ConnectorKind::Axle, pos: Vec3::ZERO, axis: Vec3::NEG_Y, depth: 0.0, middle: 0.0 }];
         let snap = solve(&axle, &index, Vec3::ZERO, Params::default()).expect("a snap");
         assert!(snap.freedom.slides(), "axle glide");
         assert!(!snap.freedom.rotates(), "the cross-section stops it turning");
@@ -663,7 +869,7 @@ mod tests {
     }
 
     fn one(kind: ConnectorKind, pos: Vec3, axis: Vec3) -> LocalSocket {
-        LocalSocket { kind, pos, axis }
+        LocalSocket { kind, pos, axis, depth: 0.0, middle: 0.0 }
     }
 
     #[test]

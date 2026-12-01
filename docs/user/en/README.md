@@ -130,6 +130,22 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   bottom panel; submodels in Structure. `F` frames the selection, `Shift+F`
   everything; **View › Orthographic view** draws without perspective.
   The arrow keys nudge the whole selection the way the screen faces.
+  **Technic joints:** a pin brought to a hole goes in by one half, its
+  collar flush on the face the pointer came from and the rest standing out
+  of it — a 3L pin by its short side, the long one out for two more beams. A
+  beam brought over a standing pin takes it through the hole under the
+  pointer and sits flush on the collar or the beam below; two pins a hole
+  spacing apart go through both. Turned onto a pin sticking out sideways, a
+  beam keeps as much of how it was held as it can and lies down rather than
+  standing up into the air. An axle goes in from the pointer's side until
+  its far end is flush with the hole's far face (in the middle of a hole
+  deeper than it is long); a bush, a gear or a beam goes onto an axle where
+  the pointer is along it, on the half-stud lattice, and along to the
+  nearest place it fits when something is there. `←`/`→` slide it half a
+  stud along the axle, before the click and after it with that one part
+  selected (`→` is towards the right of the screen, up it for an axle seen
+  standing). The chip by the pointer names the joint: "Pin into pin hole",
+  "Axle into axle hole · Left and Right slide it".
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.

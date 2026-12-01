@@ -542,6 +542,18 @@
 "Snaps on {n} connectors of {name}" = "{name}의 커넥터 {n}개에 끼워져요"
 "Snaps on {n} connector" = "커넥터 {n}개에 끼워져요"
 "Snaps on {n} connectors" = "커넥터 {n}개에 끼워져요"
+# Technic joints named in the snap chip, and sliding along an axle (app/technic.rs).
+"Pin into pin hole" = "핀이 핀 구멍에 들어가요"
+"Pin into axle hole" = "핀이 축 구멍에 들어가요"
+"Axle into axle hole" = "축이 축 구멍에 들어가요"
+"Axle through pin hole" = "축이 핀 구멍을 지나가요"
+"Pin hole onto pin" = "핀 구멍이 핀에 끼워져요"
+"Axle hole onto pin" = "축 구멍이 핀에 끼워져요"
+"Axle hole onto axle" = "축 구멍이 축에 끼워져요"
+"Pin hole onto axle" = "핀 구멍이 축에 끼워져요"
+"{joint} · Left and Right slide it" = "{joint} · 좌우 방향키로 밀어요"
+"Slid along the axle half a stud." = "축을 따라 반 스터드 밀었어요."
+"Blocked — it slides no further: that is off the end of the axle." = "할 수 없어요 — 더는 밀 수 없어요. 축 끝을 벗어나요."
 # Connector kinds (litor_build::pivot::PivotKind), named in the chips.
 "Stud" = "스터드"
 "Tube" = "튜브"

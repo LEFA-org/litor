@@ -286,8 +286,8 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
         if s.hi - s.lo >= MIN_BAR && s.wrap() >= BAR_WRAP {
             // Both ends, so the bar is the stretch between them, as an
             // axle is its two tips.
-            out.push(Connector { kind: ConnectorKind::Bar, position: s.at(s.lo), axis: s.axis });
-            out.push(Connector { kind: ConnectorKind::Bar, position: s.at(s.hi), axis: s.axis });
+            out.push(Connector { kind: ConnectorKind::Bar, position: s.at(s.lo), axis: s.axis, depth: 0.0, middle: 0.0 });
+            out.push(Connector { kind: ConnectorKind::Bar, position: s.at(s.hi), axis: s.axis, depth: 0.0, middle: 0.0 });
         }
     }
     for s in stretches(&inward) {
@@ -302,7 +302,7 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
         } else {
             continue;
         };
-        out.push(Connector { kind, position: s.at((s.lo + s.hi) * 0.5), axis: s.axis });
+        out.push(Connector { kind, position: s.at((s.lo + s.hi) * 0.5), axis: s.axis, depth: 0.0, middle: 0.0 });
     }
     for (centre, _, inside, wrapped) in spheres {
         let kind = match inside {
@@ -310,7 +310,7 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
             true if wrapped >= SOCKET_WRAP => ConnectorKind::Socket,
             _ => continue,
         };
-        out.push(Connector { kind, position: centre, axis: Vec3::Y });
+        out.push(Connector { kind, position: centre, axis: Vec3::Y, depth: 0.0, middle: 0.0 });
     }
     out.extend(hinges(&hinge_points));
     out
@@ -353,7 +353,7 @@ fn hinges(points: &[(bool, Vec3, Vec3)]) -> Vec<Connector> {
 
 fn hinge_at(kind: ConnectorKind, origin: Vec3, axis: Vec3, ts: &[f32]) -> Connector {
     let mid = (ts[0] + ts[ts.len() - 1]) * 0.5;
-    Connector { kind, position: origin + axis * mid, axis }
+    Connector { kind, position: origin + axis * mid, axis, depth: 0.0, middle: 0.0 }
 }
 
 #[cfg(test)]

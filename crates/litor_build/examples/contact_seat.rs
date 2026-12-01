@@ -28,7 +28,7 @@ fn main() {
         // has to find the move, in the one orientation it is in.
         let local: Vec<litor_snap::LocalSocket> = <litor_parts::Catalog as litor_build::connect::PartConnectors>::connectors(catalog, inst.part)
             .into_iter()
-            .map(|s| litor_snap::LocalSocket { kind: s.kind, pos: t.transform_vector(s.pos), axis: t.transform_vector(s.axis).normalize_or(glam::Vec3::Y) })
+            .map(|s| litor_snap::LocalSocket { kind: s.kind, pos: t.transform_vector(s.pos), axis: t.transform_vector(s.axis).normalize_or(glam::Vec3::Y), depth: s.depth, middle: s.middle })
             .collect();
         let at = t.transform_point(glam::Vec3::ZERO);
         let mut index = litor_build::connect::index_of(model, catalog);

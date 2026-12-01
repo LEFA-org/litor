@@ -114,11 +114,18 @@ fn a_pin_goes_into_a_technic_bricks_hole() {
     assert_eq!(snap.freedom, Freedom::Rotate, "a pin turns in its hole");
 
     // What has to land in the hole is the pin's *connector*, not the part's
-    // origin: 3673's origin is on its underside, 8 LDU below its axis.
-    let seated = snap.translation + snap.orientation.apply_f32(pin[snap.primary.0].pos);
+    // origin: 3673's origin is on its underside, 8 LDU below its axis. The
+    // connector is where the pin starts, its collar, and that goes flush on
+    // the brick's face — half a brick's depth from the hole's centre — with
+    // the half it starts running into the hole.
+    let primary = pin[snap.primary.0];
+    let collar = snap.translation + snap.orientation.apply_f32(primary.pos);
+    let into = snap.orientation.apply_f32(primary.axis);
+    let middle = collar + into * hole.depth * 0.5;
+    assert!(hole.depth > 19.0, "the brick is a stud deep: {}", hole.depth);
     assert!(
-        seated.distance(hole.pos) < 1.0,
-        "the pin should seat in the hole it was aimed at: {seated} vs {}",
+        middle.distance(hole.pos) < 1.0,
+        "the pin should seat in the hole it was aimed at, collar flush: {collar} along {into} vs {}",
         hole.pos
     );
 }

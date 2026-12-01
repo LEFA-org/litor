@@ -1963,7 +1963,11 @@ impl LitorApp {
             (lucide::SHIELD_ALERT, blocked, tf("Overlaps a part · {what}", &[("what", &what)]))
         } else {
             let n = self.snap_joints;
+            // A Technic joint says which: what goes into what, and that it
+            // slides when it does.
+            let technic = self.snap_joint.as_ref().and_then(super::technic::joint_words);
             let text = match (below, n == 1) {
+                _ if technic.is_some() => technic.unwrap_or_default(),
                 (Some(name), true) => tf("Snaps on {n} connector of {name}", &[("n", &n), ("name", &name)]),
                 (Some(name), false) => tf("Snaps on {n} connectors of {name}", &[("n", &n), ("name", &name)]),
                 (None, true) => tf("Snaps on {n} connector", &[("n", &n)]),

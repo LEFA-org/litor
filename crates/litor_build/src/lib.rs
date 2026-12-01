@@ -75,6 +75,40 @@ impl PartMetrics for Catalog {
     }
 }
 
+/// How far a turn that makes a Technic joint is from how the part was held,
+/// lowest best, compared in order: whether its length stays where it was
+/// (as far as the joint, along `joint`, leaves it free to), whether it lies
+/// flat rather than standing up, and how much turning it takes.
+///
+/// A part's length is the longest side of its box, `lo` to `hi`, when one
+/// side is longest; a pin turned about itself has none to keep.
+fn turn_kept(held: Option<Orientation>, lo: glam::Vec3, hi: glam::Vec3) -> impl Fn(Orientation, glam::Vec3) -> (f32, f32, f32) {
+    let size = hi - lo;
+    let longest = size.max_element();
+    let length = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z]
+        .into_iter()
+        .zip(size.to_array())
+        .filter(|(_, s)| *s >= longest - 1.0)
+        .map(|(axis, _)| axis)
+        .collect::<Vec<_>>();
+    let length = (length.len() == 1).then(|| length[0]);
+    move |turn: Orientation, joint: glam::Vec3| {
+        let Some(held) = held else { return (0.0, 0.0, 0.0) };
+        let (kept, flat) = match length {
+            Some(length) => {
+                let now = turn.apply_f32(length);
+                let was = held.apply_f32(length);
+                let free = was - joint * joint.dot(was);
+                let kept = if free.length() > 0.5 { -now.dot(free.normalize()) } else { 0.0 };
+                (kept, now.y.abs())
+            }
+            None => (0.0, 0.0),
+        };
+        let turned = 3.0 - [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z].iter().map(|e| held.apply_f32(*e).dot(turn.apply_f32(*e))).sum::<f32>();
+        (kept, flat, turned)
+    }
+}
+
 /// A placement the connection engine proposed.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnapPlacement {
@@ -86,6 +120,25 @@ pub struct SnapPlacement {
     pub joints: usize,
     /// What the joint can still do: a pin turns, an axle slides.
     pub freedom: litor_snap::Freedom,
+    /// The joint the part makes: its own connector's kind, then the kind it
+    /// goes onto or into, and whose that is. For the note beside the part:
+    /// "Pin into pin hole".
+    pub joint: Option<SnapJoint>,
+}
+
+/// The joint a [`SnapPlacement`] makes, as the builder would name it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapJoint {
+    /// The placed part's connector.
+    pub mine: litor_ldraw::ConnectorKind,
+    /// What it goes onto or into.
+    pub theirs: litor_ldraw::ConnectorKind,
+    /// Whose that is.
+    pub onto: PartInstanceId,
+    /// Which way the part slides along an axle from here, in world space,
+    /// when it does; [`Workspace::resolve_snap_turning`] moves it along this
+    /// in half studs.
+    pub slide_axis: Option<glam::Vec3>,
 }
 
 /// Why a placement was refused.
@@ -104,6 +157,9 @@ pub enum BuildError {
     NotFound(PartInstanceId),
     /// No such assembly, or the model itself where an assembly was wanted.
     NoSubmodel,
+    /// Nothing the part is joined to lets it slide that far: it is on no
+    /// axle, or the slide would take it off the end.
+    DoesNotSlide(PartInstanceId),
 }
 
 impl std::fmt::Display for BuildError {
@@ -112,6 +168,7 @@ impl std::fmt::Display for BuildError {
             Self::Collision(ids) => write!(f, "blocked by {} part(s)", ids.len()),
             Self::NotFound(id) => write!(f, "no part with id {}", id.0),
             Self::NoSubmodel => write!(f, "pick an assembly first"),
+            Self::DoesNotSlide(id) => write!(f, "#P-{:04} does not slide that way: it is on no axle, or that is off the end", id.0),
             Self::Reparent(e) => write!(f, "{e}"),
             Self::Locked(ids) if ids.len() == 1 => write!(f, "#P-{:04} is locked: unlock it to edit it", ids[0].0),
             Self::Locked(ids) => write!(f, "{} parts are locked: unlock them to edit them", ids.len()),
@@ -364,9 +421,39 @@ impl Workspace {
         let mut blockers = self.occ.blockers(inst, catalog.size(inst.part).extent());
         if !blockers.is_empty() {
             let joined = self.joined_at(catalog, inst);
-            blockers.retain(|b| !joined.contains(b));
+            blockers.retain(|b| !joined.contains(b) && !self.threaded(catalog, inst, &joined, *b));
         }
         blockers
+    }
+
+    /// Whether `inst` only touches `other` where both are on one pin or one
+    /// axle, face to face: a beam put over a pin standing in another beam,
+    /// a bush pushed along an axle against the beam it goes through.
+    ///
+    /// Occupancy's boxes are whole plates tall, and a beam is two and a half:
+    /// its box is a plate taller than the beam, and two beams on one pin
+    /// overlap by the difference. That overlap is not the parts running into
+    /// each other, and a seat the snap made was refused for it. Anything
+    /// more than that slack still counts — a beam sunk into another is.
+    fn threaded(&self, catalog: &Catalog, inst: &PartInstance, joined: &[PartInstanceId], other: PartInstanceId) -> bool {
+        /// Half a plate: what rounding a part's height to plates adds to it,
+        /// once for each of the two.
+        const SLACK: i32 = 6;
+        let Some(o) = self.model.get(other) else { return false };
+        let (lo, hi) = inst.bounds(catalog.size(inst.part).extent());
+        let (olo, ohi) = o.bounds(catalog.size(o.part).extent());
+        let overlap = (hi.x.min(ohi.x) - lo.x.max(olo.x))
+            .min(hi.y.min(ohi.y) - lo.y.max(olo.y))
+            .min(hi.z.min(ohi.z) - lo.z.max(olo.z));
+        if overlap > SLACK {
+            return false;
+        }
+        let threads = |m: &connect::Mate| matches!(m.male.1, litor_ldraw::ConnectorKind::Pin | litor_ldraw::ConnectorKind::Axle);
+        let theirs: Vec<litor_snap::Socket> = self.sockets.of_owner(other).map(|(_, s)| *s).collect();
+        connect::joins(&self.sockets, &theirs).iter().filter(|m| threads(m)).any(|m| {
+            let partner = if m.male.0 == other { m.female.0 } else { m.male.0 };
+            joined.contains(&partner)
+        })
     }
 
     /// The parts `inst` would be joined to by a connector, where it is: a
@@ -404,6 +491,48 @@ impl Workspace {
         part: PartId,
         allow: litor_snap::Allowed,
     ) -> Option<SnapPlacement> {
+        self.resolve_snap_with(catalog, ray, part, allow, None, 0)
+    }
+
+    /// Where a part held as `held` would snap: held that way first, and only
+    /// when nothing in reach takes it so, turned to meet a joint — when
+    /// `may_turn`, which is Settings › Build's to say. This is what the
+    /// pointer does in BUILD.
+    ///
+    /// Turned, a pin or a beam keeps as much of how it was held as the joint
+    /// leaves it: of the turns that make the same joint equally well, the
+    /// one that runs least into the model, then the one that keeps its
+    /// length where it was, then the one that lies flat rather than stands
+    /// up, then the least turn from `held`. A beam put onto a pin sticking
+    /// out of a brick's side lies along the brick, not up into the air.
+    ///
+    /// `slide` is half studs along an axle from where the seat would be — an
+    /// axle in a hole, a part on an axle; the arrow keys, while placing.
+    pub fn resolve_snap_turning(
+        &self,
+        catalog: &Catalog,
+        ray: &pick::Ray,
+        part: PartId,
+        held: Orientation,
+        may_turn: bool,
+        slide: i32,
+    ) -> Option<SnapPlacement> {
+        self.resolve_snap_with(catalog, ray, part, litor_snap::Allowed::Only(held), Some(held), slide).or_else(|| {
+            may_turn
+                .then(|| self.resolve_snap_with(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide))
+                .flatten()
+        })
+    }
+
+    fn resolve_snap_with(
+        &self,
+        catalog: &Catalog,
+        ray: &pick::Ray,
+        part: PartId,
+        allow: litor_snap::Allowed,
+        held: Option<Orientation>,
+        slide: i32,
+    ) -> Option<SnapPlacement> {
         let extent_of = |p| catalog.size(p).extent();
         let cursor = match self.pick_box(catalog, ray) {
             Some(hit) => ray.origin + ray.dir * hit.t,
@@ -411,13 +540,23 @@ impl Workspace {
         };
 
         let local = connect::PartConnectors::connectors(catalog, part);
-        let params = litor_snap::Params { allow, sight: Some((ray.origin, ray.dir)), ..Default::default() };
+        let (lo, hi) = catalog.mesh(part).bounds();
+        let (lo, hi) = (glam::Vec3::from(lo), glam::Vec3::from(hi));
+        let params = litor_snap::Params {
+            allow,
+            sight: Some((ray.origin, ray.dir)),
+            centre: Some((lo + hi) * 0.5),
+            slide,
+            ..Default::default()
+        };
         let found = litor_snap::candidates(&local, &self.sockets, cursor, params);
         let best = found.first()?;
 
         // With how far into what is already there it runs: the volume its box
         // shares with theirs, in cubic LDU.
-        let place = |snap: &litor_snap::Snap| {
+        // Whether it is valid is asked only when `check`: it is the dear
+        // part, and of the ties only the one chosen needs it.
+        let place = |snap: &litor_snap::Snap, check: bool| {
             // Connectors sit on the lattice, so a seated placement is a whole
             // number of LDU; rounding here turns float arithmetic back into
             // the exact position the model stores.
@@ -448,13 +587,19 @@ impl Workspace {
             // Valid when all it runs into is what it is joined to; the
             // volume above still counts that, which is what tells a hinge
             // folded into its fork from one laid out flat.
-            let valid = blockers.is_empty() || self.blockers_of(catalog, &probe).is_empty();
+            let valid = blockers.is_empty() || (check && self.blockers_of(catalog, &probe).is_empty());
             let placement = SnapPlacement {
                 pos,
                 orient: snap.orientation,
                 valid,
                 joints: snap.joints,
                 freedom: snap.freedom,
+                joint: self.sockets.get(snap.primary.1).map(|theirs| SnapJoint {
+                    mine: snap.kinds.0,
+                    theirs: snap.kinds.1,
+                    onto: theirs.owner,
+                    slide_axis: snap.slide_axis,
+                }),
             };
             (placement, into)
         };
@@ -464,12 +609,75 @@ impl Workspace {
         // into what is there is the one a builder means — the hinge laid out
         // flat, not folded into its other half. A clip and a pin run into
         // their part's box whichever way, so it is the least, not the none.
-        found
+        let technic = litor_snap::technic::is_technic(best.kinds.0);
+        let ties = found
             .iter()
-            .take_while(|s| s.joints == best.joints && (s.score - best.score).abs() < 1e-4)
-            .map(place)
-            .min_by_key(|(_, into)| *into)
-            .map(|(placement, _)| placement)
+            .take_while(|s| s.joints == best.joints && (s.score - best.score).abs() < if technic { 1e-3 } else { 1e-4 });
+        let chosen = if technic {
+            // Then, a Technic joint being turned to be made: what keeps
+            // most of how the part was held.
+            let keep = turn_kept(held, lo, hi);
+            ties.map(|s| {
+                let (_, into) = place(s, false);
+                let joint = s.orientation.apply_f32(local[s.primary.0].axis);
+                (s, into, keep(s.orientation, joint))
+            })
+            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)))
+            .map(|(s, ..)| s)
+        } else {
+            ties.map(|s| (s, place(s, false).1)).min_by_key(|(_, into)| *into).map(|(s, _)| s)
+        }?;
+        let chosen = place(chosen, true).0;
+        // A part on an axle that would run into something there slides
+        // along it, to the nearest place it fits: what is meant by aiming at
+        // the axle beside the beam it is in.
+        if !chosen.valid && best.slide_axis.is_some() {
+            let along = found
+                .iter()
+                .filter(|s| s.primary.1 == best.primary.1 && s.orientation == best.orientation && s.joints == best.joints)
+                // The nearest few: each is asked whether it fits, which costs.
+                .take(6)
+                .map(|s| place(s, true).0)
+                .find(|p| p.valid);
+            if let Some(fits) = along {
+                return Some(fits);
+            }
+        }
+        Some(chosen)
+    }
+
+    /// Slide a part `steps` half studs along the axle it is on, or the axle
+    /// through the hole it is in: the arrow keys on a part that slides.
+    ///
+    /// Refused, as a move is, when it would run into anything it is not
+    /// joined to — and when it would come off what it slides on, which a
+    /// slide never does: past the end, it is a move, and the Move tool's.
+    pub fn slide_part(&mut self, catalog: &Catalog, id: PartInstanceId, steps: i32) -> Result<(), BuildError> {
+        let inst = self.model.get(id).ok_or(BuildError::NotFound(id))?.clone();
+        let (axis, partner) = self.slide_of(catalog, &inst).ok_or(BuildError::DoesNotSlide(id))?;
+        let by = axis * steps as f32 * litor_snap::technic::SLIDE_STEP;
+        let to = litor_model::Placement::from_transform(inst.transform().translated(by));
+        let moved = PartInstance { placement: to, ..inst.clone() };
+        if !self.joined_at(catalog, &moved).contains(&partner) {
+            return Err(BuildError::DoesNotSlide(id));
+        }
+        self.transform_many(catalog, &[(id, to)])
+    }
+
+    /// The axle a part slides along where it is, and the part it slides on:
+    /// a world direction on the lattice and that part. `None` when nothing
+    /// it is joined to lets it slide.
+    pub fn slide_of(&self, catalog: &Catalog, inst: &PartInstance) -> Option<(glam::Vec3, PartInstanceId)> {
+        let local = connect::PartConnectors::connectors(catalog, inst.part);
+        let sockets = connect::world_sockets(inst, &local);
+        connect::joins(&self.sockets, &sockets)
+            .into_iter()
+            .filter(|m| m.freedom.slides() && m.male.1 == litor_ldraw::ConnectorKind::Axle)
+            .filter_map(|m| {
+                let other = if m.male.0 == inst.id { m.female.0 } else { m.male.0 };
+                (other != inst.id).then_some((m.axis.normalize_or_zero(), other))
+            })
+            .find(|(axis, _)| axis.length() > 0.5)
     }
 
     pub fn history(&self) -> &History {
@@ -1283,7 +1491,8 @@ impl Workspace {
         let mut probe = self.occ.clone();
         probe.remove(&inst, extent);
         let moved = PartInstance { placement: to, ..inst.clone() };
-        let blockers = probe.blockers(&moved, extent);
+        let mut blockers = probe.blockers(&moved, extent);
+        self.spare_joined(catalog, &moved, &[inst.id], &mut blockers);
         if !blockers.is_empty() && !self.allow_overlap {
             return Err(BuildError::Collision(blockers));
         }
@@ -1333,6 +1542,7 @@ impl Workspace {
             let moved = PartInstance { placement: *to, ..inst.clone() };
             let mut blockers = probe.blockers(&moved, extent);
             self.spare_flexible(&flex, inst, extent, &mut blockers);
+            self.spare_joined(catalog, &moved, &moving, &mut blockers);
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -1342,6 +1552,24 @@ impl Workspace {
         let Some(e) = Edit::of(edits) else { return Ok(()) };
         self.commit(catalog, e);
         Ok(())
+    }
+
+    /// Take out of what a moving part runs into what it is joined to where
+    /// it goes and is not moving with it, as [`Workspace::add_part`] does: an
+    /// axle slid along through the beam it is in, a pin turned in its hole.
+    /// Boxes are all occupancy sees, and an axle's box is in its beam's.
+    fn spare_joined(
+        &self,
+        catalog: &Catalog,
+        moved: &PartInstance,
+        moving: &[PartInstanceId],
+        blockers: &mut Vec<PartInstanceId>,
+    ) {
+        if blockers.is_empty() {
+            return;
+        }
+        let joined = self.joined_at(catalog, moved);
+        blockers.retain(|b| moving.contains(b) || (!joined.contains(b) && !self.threaded(catalog, moved, &joined, *b)));
     }
 
     /// Take out of what a moving part runs into what a hose is: its own

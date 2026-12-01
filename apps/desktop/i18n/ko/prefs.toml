@@ -352,6 +352,8 @@
 "Drag a copy" = "복사본 끌기"
 "Opt-drag a part or a gizmo arrow" = "부품이나 기즈모 화살표를 Opt-드래그"
 "Turn by a typed angle" = "각도를 입력해 돌리기"
+"Bend a hose" = "호스 구부리기"
+"Double-click it and drag an end; arrow keys turn the end, Shift finer" = "더블클릭하고 끝을 끌어요. 화살표 키로 끝을 돌리고, Shift를 누르면 더 잘게 돌려요"
 "Rotate, then type in the box by the ring and press Enter" = "회전 도구에서 고리 옆 칸에 입력하고 Enter"
 "Stop placing / deselect / close" = "배치 멈추기 / 선택 해제 / 닫기"
 "Pan" = "화면 이동"

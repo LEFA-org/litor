@@ -7,7 +7,7 @@
 //! Every variant addresses parts by [`PartInstanceId`], never by index — see
 //! v0.2 §9.1 for why that matters for undo.
 
-use litor_model::{Group, Link, Locks, PartId, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
+use litor_model::{Flexible, Group, Link, Locks, PartId, PartInstance, PartInstanceId, Placement, Step, StepId, Submodel, SubmodelId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
@@ -116,6 +116,13 @@ pub enum Edit {
         from: Option<f32>,
         to: Option<f32>,
     },
+    /// A flexible part's record before and after its shape was edited: its
+    /// control points and the lines it goes back out as. Its segments move
+    /// by [`Edit::Transform`]s beside this, in the same batch.
+    SetFlexible {
+        from: Box<Flexible>,
+        to: Box<Flexible>,
+    },
     /// Several edits that happened as one gesture and must come back as one.
     ///
     /// Dragging twenty parts is twenty [`Edit::Transform`]s, and a builder who
@@ -146,6 +153,7 @@ impl Edit {
             Self::SetLocks { .. } => "Lock",
             Self::SetGroups { .. } => "Group parts",
             Self::SetWeight { .. } => "Set part weight",
+            Self::SetFlexible { .. } => "Bend",
             // Named for what it is made of. A batch is one gesture, and the
             // gesture is whatever its edits were.
             Self::Batch(edits) => edits.first().map_or("Edit", Self::label),
@@ -186,6 +194,7 @@ impl Edit {
             Self::SetLocks { from, to } => Self::SetLocks { from: to, to: from },
             Self::SetGroups { from, to } => Self::SetGroups { from: to, to: from },
             Self::SetWeight { part, from, to } => Self::SetWeight { part, from: to, to: from },
+            Self::SetFlexible { from, to } => Self::SetFlexible { from: to, to: from },
             // **Reversed**, not merely inverted one by one. Adding a part and
             // then moving it undoes as "move it back, then take it away"; the
             // other order tries to move a part that is no longer there.

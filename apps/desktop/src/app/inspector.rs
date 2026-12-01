@@ -566,6 +566,11 @@ impl LitorApp {
             super::kv(ui, t("Pivot"), &pivot);
         }
 
+        // A hose: its shape, bent by its ends.
+        if self.selected_flexible().is_some_and(|f| litor_build::bend::bends(f.kind)) {
+            self.shape_rows(ui, locked < n);
+        }
+
         // Placement.
         dock::group_label(ui, t("Placement"));
         self.parent_select(ui, &insts);
@@ -648,6 +653,29 @@ impl LitorApp {
                 self.many_details(ui, &insts);
             }
         });
+    }
+
+    /// Shape, for a selected hose: Bend takes its ends in hand, Done puts
+    /// them down, and the line under it says how.
+    fn shape_rows(&mut self, ui: &mut egui::Ui, editable: bool) {
+        dock::group_label(ui, t("Shape"));
+        let bending = self.bend.is_some();
+        let mut pressed = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::SM;
+            let label = if bending { t("Done") } else { t("Bend") };
+            pressed = ui
+                .add_enabled_ui(editable, |ui| kit::button(ui, label))
+                .inner
+                .tip(t("Take the hose by its ends and drag one onto a connector"))
+                .disabled_tip(t("Unlock it to bend it"))
+                .clicked();
+        });
+        ui.add_space(theme::space::XS);
+        dock::quiet(ui, if bending { t("Drag an end · arrow keys turn it · Esc when done") } else { t("Double-click to bend") });
+        if pressed {
+            self.run(Command::BendFlexible);
+        }
     }
 
     /// The chooser under a colour field, open while the field is.

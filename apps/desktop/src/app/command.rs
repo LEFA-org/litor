@@ -234,6 +234,8 @@ pub enum Command {
     ReplaceColour,
     /// Steps worked out from the model, previewed before they are applied.
     GenerateSteps,
+    /// The selected hose's ends taken in hand to bend it, or put down.
+    BendFlexible,
     NewDocument,
     Open,
     Import,
@@ -293,7 +295,7 @@ impl Command {
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps]);
+        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible]);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -354,6 +356,7 @@ impl Command {
             Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::ReplaceColour => t("Replace colour…").into(),
             Self::GenerateSteps => t("Generate steps…").into(),
+            Self::BendFlexible => t("Edit flexible shape").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -543,6 +546,7 @@ impl Command {
             Self::TurnByAngle => "turn_by_angle",
             Self::ReplaceColour => "replace_colour",
             Self::GenerateSteps => "generate_steps",
+            Self::BendFlexible => "edit_flexible_shape",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -591,7 +595,8 @@ impl Command {
             | Self::Replace
             | Self::TurnByAngle
             | Self::ReplaceColour
-            | Self::GenerateSteps => Scope::Build,
+            | Self::GenerateSteps
+            | Self::BendFlexible => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -680,6 +685,14 @@ impl LitorApp {
                     ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
+            Command::BendFlexible => {
+                if !building {
+                    Some(t("Only in Build"))
+                } else {
+                    let hose = self.selected_flexible().is_some_and(|f| litor_build::bend::bends(f.kind));
+                    ok(hose || self.bend.is_some(), "Select a hose first, then bend it")
+                }
+            }
             Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
             Command::RenderShots => {
                 if self.batch.is_some() {
@@ -740,6 +753,13 @@ impl LitorApp {
             }
             Command::ReplaceColour => self.open_replace_colour(None),
             Command::GenerateSteps => self.open_generate_steps(),
+            Command::BendFlexible => {
+                if self.bend.is_some() {
+                    self.stop_bend();
+                } else {
+                    self.start_bend();
+                }
+            }
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),

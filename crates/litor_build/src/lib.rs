@@ -6,6 +6,7 @@
 
 pub mod analyze;
 pub mod autostep;
+pub mod bend;
 pub mod bom;
 pub mod carry;
 pub mod clip;
@@ -1162,6 +1163,9 @@ impl Workspace {
             Edit::SetWeight { part, to, .. } => {
                 self.model.set_weight_override(part, to);
             }
+            Edit::SetFlexible { to, .. } => {
+                self.model.replace_flexible(*to);
+            }
             Edit::Batch(edits) => {
                 for e in edits {
                     self.apply_structural(e);
@@ -1667,6 +1671,7 @@ impl Workspace {
                 | Edit::SetLocks { .. }
                 | Edit::SetGroups { .. }
                 | Edit::SetWeight { .. }
+                | Edit::SetFlexible { .. }
         ) {
             self.note(&edit);
         }
@@ -1718,7 +1723,8 @@ impl Workspace {
             | Edit::SetSubmodelParent { .. }
             | Edit::SetLocks { .. }
             | Edit::SetGroups { .. }
-            | Edit::SetWeight { .. }) => {
+            | Edit::SetWeight { .. }
+            | Edit::SetFlexible { .. }) => {
                 self.apply_structural(e);
                 // `apply_structural` already counted it.
                 self.revision -= 1;

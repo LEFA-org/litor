@@ -63,6 +63,7 @@ mod open_flow;
 mod background;
 mod file_notes;
 mod flexible;
+mod flex_bend;
 mod reasons;
 pub mod lefa;
 mod inspector;
@@ -510,6 +511,8 @@ pub struct LitorApp {
     photo_draft: ui::photo::Draft,
     gizmo_hover: Option<Handle>,
     gizmo_drag: Option<GizmoDrag>,
+    /// A hose's ends in hand: see `app/flex_bend.rs`.
+    bend: Option<flex_bend::Bend>,
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
@@ -878,6 +881,7 @@ impl LitorApp {
             photo_draft: ui::photo::Draft::default(),
             gizmo_hover: None,
             gizmo_drag: None,
+            bend: None,
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             turn_entry: viewport_chrome::TurnEntry::default(),
             fine_drag: false,
@@ -2831,6 +2835,11 @@ impl LitorApp {
         // Rotate about a connector: a click on one of the part's connectors
         // picks it as the pivot instead of picking a part.
         let connector_click = self.connector_input(response, rect, aspect, shift);
+        // A hose being bent: its end handles take the primary drag first.
+        if self.tab == Tab::Build && self.bend_input(ui, response, rect, aspect) {
+            self.handle_keys(ui);
+            return;
+        }
         if self.tab == Tab::Build && !self.selection.is_empty() {
             let pointer = response.hover_pos().or_else(|| response.interact_pointer_pos());
             if self.gizmo_drag.is_none() {
@@ -2947,6 +2956,15 @@ impl LitorApp {
             } else if !connector_click && !self.reference_click(&ray) {
                 self.act_at(pos, rect, aspect, mode);
             }
+        }
+        // A double-click on a hose takes up its ends to bend it.
+        if self.tab == Tab::Build
+            && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
+            && self.bend.is_none()
+            && response.double_clicked()
+            && self.selected_flexible().is_some_and(|f| litor_build::bend::bends(f.kind))
+        {
+            self.start_bend();
         }
         // PHOTO: with depth of field on, a click focuses where it lands.
         if self.tab.is_photo()
@@ -3148,8 +3166,10 @@ impl LitorApp {
                 Key::Escape => {
                     // Whichever is in hand: the part being placed, then the
                     // selection, then the tool. One key, in the order a
-                    // builder expects.
-                    if self.tool == Tool::Place {
+                    // builder expects. A hose being bent is put down first.
+                    if self.bend.is_some() {
+                        self.stop_bend();
+                    } else if self.tool == Tool::Place {
                         self.tool = Tool::Select;
                         self.status = t("Stopped placing.").into();
                     } else if !self.selection.is_empty() {
@@ -3157,6 +3177,10 @@ impl LitorApp {
                     } else if self.tool != Tool::Select {
                         self.set_tool(Tool::Select);
                     }
+                }
+                // Bending, the arrows turn the end last taken hold of.
+                Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown if self.bend.is_some() => {
+                    self.bend_turn(key, modifiers.shift);
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown => {
                     self.nudge(key, modifiers.shift);
@@ -4073,6 +4097,7 @@ impl LitorApp {
         }
 
         lines.extend(self.gizmo_lines());
+        lines.extend(self.bend_lines());
 
         // The support area and the centre of mass. See `app/p1analyze.rs`.
         lines.extend(self.balance_lines());
@@ -4159,6 +4184,10 @@ impl LitorApp {
     /// than where it is drawn, which is a bug nobody can describe and
     /// everybody feels.
     fn gizmo(&self) -> Option<Gizmo> {
+        // A hose being bent is held by its ends, not by the gizmo.
+        if self.bend.is_some() {
+            return None;
+        }
         // Only Move and Rotate carry one: Select is for choosing, and a
         // handle on every selection was a thing to miss-click.
         if self.gizmo_handles() == viewport_chrome::Handles::NONE {

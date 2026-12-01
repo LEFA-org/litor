@@ -433,6 +433,20 @@ impl LitorApp {
         self.leave_home();
     }
 
+    /// Make the model an LDraw file holds the document, read as an import
+    /// reads it: hoses and all.
+    pub fn headless_use_ldraw(&mut self, text: &str) {
+        let mut read = litor_build::Workspace::new();
+        litor_build::import::into_workspace(&mut read, &self.catalog, &litor_io::from_ldr(text));
+        self.headless_use_model(read.model().clone());
+    }
+
+    /// The handles of the hose being bent, start and finish, world LDU; or
+    /// `None` when no hose is.
+    pub fn headless_bend_ends(&self) -> Option<[glam::Vec3; 2]> {
+        self.bend_ends().map(|[a, b]| [a.at, b.at])
+    }
+
     /// A part of the library by its number, for a scenario to build with.
     pub fn headless_find_part(&self, designation: &str) -> Option<litor_model::PartId> {
         self.catalog.find(designation)

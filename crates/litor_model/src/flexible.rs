@@ -222,6 +222,20 @@ impl Model {
         id
     }
 
+    /// Put back a flexible part's record — its control points and lines —
+    /// as an edit of its shape or the undo of one has it. The one with the
+    /// same id is replaced; one that is not here is left out. Returns whether
+    /// it was.
+    pub fn replace_flexible(&mut self, flexible: Flexible) -> bool {
+        match self.flexibles.iter_mut().find(|f| f.id == flexible.id) {
+            Some(slot) => {
+                *slot = flexible;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Replace the whole set: loading a project. Ids are kept, and the
     /// counter never goes back.
     pub fn set_flexibles(&mut self, flexibles: Vec<Flexible>) {

@@ -1959,6 +1959,7 @@ dependencies = [
  "litor_build",
  "litor_io",
  "litor_lefa",
+ "litor_mesh_export",
  "litor_model",
  "litor_parts",
  "litor_photo",
@@ -2025,6 +2026,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "litor_mesh_export"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "gltf",
+ "litor_build",
+ "litor_model",
+ "litor_parts",
+ "serde_json",
+]
+
+[[package]]
 name = "litor_model"
 version = "0.1.0"
 dependencies = [
@@ -2043,6 +2056,7 @@ dependencies = [
  "litor_io",
  "litor_ldraw",
  "litor_lefa",
+ "litor_mesh_export",
  "litor_model",
  "litor_parts",
  "litor_photo",

@@ -10,6 +10,8 @@ litor_parts.workspace = true
 litor_build.workspace = true
 litor_io.workspace = true
 litor_ldraw.workspace = true
+# The glTF container: the same writer as the desktop's 3D model export.
+litor_mesh_export.workspace = true
 # Only for reading saved shots; litor_build must not depend on it (§15),
 # a leaf like this one may.
 litor_photo.workspace = true

@@ -21,6 +21,7 @@ litor_io.workspace = true
 litor_photo.workspace = true
 litor_render.workspace = true
 litor_lefa.workspace = true
+litor_mesh_export.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true

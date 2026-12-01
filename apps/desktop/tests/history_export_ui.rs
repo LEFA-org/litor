@@ -4,7 +4,7 @@
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use litor_build::bom::Scope;
-use litor_desktop::ui::export::{self, ExportAction, ExportForm, ExportView, Kind, ListSummary, Progress};
+use litor_desktop::ui::export::{self, ExportAction, ExportForm, ExportView, Kind, ListSummary, MeshFormat, Progress};
 use litor_desktop::ui::history::{
     self, CompareView, Detail, DiffSummary, HistoryAction, HistoryView, RevisionRow, WorkingCopy,
 };
@@ -192,6 +192,7 @@ struct Export {
     scopes: [Option<String>; 3],
     list: Option<ListSummary>,
     action: Option<ExportAction>,
+    progress: Progress,
 }
 
 /// The sample's list as the app works it out: 473 lines, 10 of them custom
@@ -208,8 +209,9 @@ fn export_with(shots: usize, placeholders: usize, kind: Kind, list: Option<ListS
     let ext = kind.extension().unwrap_or("ldr");
     let form = ExportForm { kind, path: format!("~/Models/Export/Voltron.{ext}"), ..ExportForm::default() };
     let scopes = [Some("2,317 parts".to_owned()), None, Some("Chest".to_owned())];
-    harness(Export { form, shots, placeholders, scopes, list, action: None }, |ui, state: &mut Export| {
-        let progress = Progress::NotStarted;
+    let progress = Progress::NotStarted;
+    harness(Export { form, shots, placeholders, scopes, list, action: None, progress }, |ui, state: &mut Export| {
+        let progress = state.progress.clone();
         let view = ExportView {
             under: "Voltron · rev 16",
             placeholders: state.placeholders,
@@ -220,6 +222,7 @@ fn export_with(shots: usize, placeholders: usize, kind: Kind, list: Option<ListS
             list: state.list.clone(),
             has_model: true,
             analysis_state: "Takeoff",
+            hidden: 4,
             progress: &progress,
         };
         if let Some(action) = export::export_center(ui.ctx(), &mut state.form, &view) {
@@ -434,4 +437,86 @@ fn the_analysis_results_pick_a_format_and_results_and_say_they_stay_here() {
     }
     assert!(!harness.state().form.sections.any());
     assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").accesskit_node().is_disabled());
+}
+
+#[test]
+fn the_3d_model_picks_a_format_and_says_its_units_and_axes() {
+    let mut harness = export(0, 0);
+    harness.get_by_label("3D model · GLB / STL / OBJ").click();
+    harness.run();
+    assert_eq!(harness.state().form.kind, Kind::Model3d);
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.glb", "GLB first");
+    harness.run();
+    for label in [
+        "3D model",
+        "Format",
+        "GLB",
+        "STL",
+        "OBJ + MTL",
+        "Parts",
+        "All parts in model",
+        "Current submodel",
+        "Include 4 hidden parts",
+        "Meshes",
+        "One mesh per part",
+        "Merged",
+        "Units",
+        "Metres",
+        "Millimetres",
+        "Axes",
+        "Y up, right-handed · front facing +Z",
+    ] {
+        assert!(has(&harness, label), "{label} is missing");
+    }
+    assert!(!has(&harness, "Submodels"), "no LDraw options for a 3D model");
+    harness.get_by_label("Merged").click();
+    harness.run();
+    assert!(harness.state().form.model.merged);
+    harness.get_by_label("Include 4 hidden parts").click();
+    harness.run();
+    assert!(harness.state().form.model.include_hidden);
+
+    // STL: millimetres, Z up, a choice of files, and the watertight note.
+    harness.get_by_label("STL").click();
+    harness.run();
+    harness.run();
+    assert_eq!(harness.state().form.model.format, MeshFormat::Stl);
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.stl", "the extension follows the format");
+    for label in [
+        "Files",
+        "Whole model",
+        "One file per colour",
+        "Z up · as slicers expect",
+        "Library parts are not always watertight; a slicer may need to repair them.",
+    ] {
+        assert!(has(&harness, label), "{label} is missing");
+    }
+    assert!(!has(&harness, "Metres"), "STL is always millimetres");
+    harness.get_by_label("One file per colour").click();
+    harness.run();
+    assert!(harness.state().form.model.per_colour);
+
+    harness.get_by_label("OBJ + MTL").click();
+    harness.run();
+    harness.run();
+    assert_eq!(harness.state().form.path, "~/Models/Export/Voltron.obj");
+}
+
+#[test]
+fn a_3d_model_being_written_can_be_stopped_and_once_written_shown() {
+    let mut harness = export_with(0, 0, Kind::Model3d, None);
+    harness.state_mut().progress = Progress::Running { stage: "Writing GLB", fraction: Some(0.42) };
+    harness.run();
+    assert!(has(&harness, "Writing GLB · 42%"));
+    assert!(harness.get_by_role_and_label(egui::accesskit::Role::Button, "Export").accesskit_node().is_disabled());
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(ExportAction::Stop), "Cancel stops the work, not the dialog");
+
+    harness.state_mut().progress = Progress::Done { file: "Voltron.glb".into(), bytes: 14_200_000 };
+    harness.run();
+    assert!(has(&harness, "Written · Voltron.glb · about 14 MB"));
+    harness.get_by_label("Open folder").click();
+    harness.run();
+    assert_eq!(harness.state().action, Some(ExportAction::Reveal));
 }

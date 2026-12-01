@@ -1,0 +1,22 @@
+[package]
+name = "litor_mesh_export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Triangles out of Litor: GLB, STL and OBJ. The desktop's 3D model export and
+# litor_pack's model.glb both write through this crate's glTF container, so
+# there is one binary writer, not two.
+#
+# Geometry and colours only: no rig, no connections, no photo. It sits beside
+# litor_build, not on top of it.
+[dependencies]
+litor_model.workspace = true
+litor_parts.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+gltf = "1"
+# Only to load the shipped sample in a test.
+litor_build.workspace = true

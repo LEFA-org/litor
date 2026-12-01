@@ -8,6 +8,12 @@
 //! the document stays where it was. The analysis results are
 //! `litor_build::report`, made from what ANALYZE shows; what LEFA would take
 //! of them is not decided, so they go to a file and nowhere else.
+//!
+//! A 3D model (`litor_mesh_export`) is the one kind written on a worker
+//! ([`crate::jobs`]): a large model is a hundred megabytes of triangles. The
+//! worker gets a copy of the parts and the shared catalog, says how far it
+//! is, and stops at Cancel; each file it writes goes to a temporary name
+//! first and is renamed into place, as every export here is.
 
 use std::path::{Path, PathBuf};
 
@@ -15,9 +21,11 @@ use super::LitorApp;
 use super::command::Command;
 use super::shell::BottomTab;
 use crate::i18n::{plural, t, tf};
-use crate::ui::export::{self as view, ExportAction, ExportForm, ExportView, Kind, ListSummary, Progress};
+use crate::jobs::{self, Job, Poll, Ticket};
+use crate::ui::export::{self as view, ExportAction, ExportForm, ExportView, Kind, ListSummary, MeshFormat, ModelExport, Progress};
 use litor_build::bom::{self, Scope};
-use litor_model::{PartInstanceId, SubmodelId};
+use litor_model::{PartInstance, PartInstanceId, SubmodelId};
+use litor_parts::Catalog;
 
 /// Everything the dialog keeps while the app runs.
 #[derive(Default)]
@@ -28,6 +36,24 @@ pub(super) struct ExportCenter {
     /// revision and the parts a list's scope reads.
     estimate: Option<(EstimateKey, Estimate)>,
     progress: Progress,
+    /// A 3D model being written on a worker.
+    job: Option<Job<Result<Written, String>>>,
+    /// What the last export wrote, for Open folder: the file, or the folder
+    /// a per-colour STL export filled.
+    written: Option<PathBuf>,
+}
+
+/// What a 3D model export wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Written {
+    /// The name to show: `Voltron.glb`, `Voltron/`.
+    pub(super) name: String,
+    pub(super) bytes: u64,
+    pub(super) files: usize,
+    /// What Open folder shows.
+    pub(super) reveal: PathBuf,
+    /// Parts left out for having no geometry: parts no library here has.
+    pub(super) without_geometry: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -37,6 +63,8 @@ struct Estimate {
     steps: usize,
     /// For a parts list: what it holds.
     list: Option<ListSummary>,
+    /// For a 3D model: what it comes to.
+    model: Option<litor_mesh_export::Tally>,
 }
 
 /// What an estimate was worked out for. The selection and the submodel are
@@ -47,7 +75,12 @@ impl LitorApp {
     /// **The hook the menu and the shortcut call.**
     pub(super) fn open_export(&mut self) {
         self.export.open = true;
-        self.export.progress = Progress::NotStarted;
+        if self.export.job.is_none() {
+            self.export.progress = Progress::NotStarted;
+        }
+        // The 3D model's choices as they were last time, this launch or the
+        // one before.
+        self.export.form.model = self.settings.model_export;
         if self.export.form.path.is_empty() || self.export_target_moved() {
             let ext = self.export.form.extension().unwrap_or("ldr");
             self.export.form.path = self.export_folder().join(format!("{}.{ext}", self.export_name())).display().to_string();
@@ -131,10 +164,98 @@ impl LitorApp {
         self.export.progress = Progress::NotStarted;
     }
 
-    /// For `headless.rs`: Export pressed.
+    /// For `headless.rs`: Export pressed. A 3D model is waited for.
     pub(super) fn headless_export_press(&mut self) -> Progress {
         self.export_now();
+        if let Some(job) = self.export.job.take() {
+            let result = job.wait();
+            self.land_model_export(result);
+        }
         self.export.progress.clone()
+    }
+
+    /// The parts a 3D model export takes: the scope's, less the hidden ones
+    /// unless they are asked for.
+    fn model_parts(&self, form: &ExportForm) -> Vec<&PartInstance> {
+        let selection: Vec<PartInstanceId> = self.selection.iter().collect();
+        bom::scoped(self.workspace.model(), form.scope, &selection, self.parts_submodel())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| form.model.include_hidden || !p.hidden)
+            .collect()
+    }
+
+    /// Start writing the 3D model on a worker.
+    fn start_model_export(&mut self, form: &ExportForm, path: PathBuf) {
+        let parts: Vec<PartInstance> = self.model_parts(form).into_iter().cloned().collect();
+        if parts.is_empty() {
+            self.export.progress = Progress::Failed(t("there are no parts to export").into());
+            return;
+        }
+        let catalog = self.catalog.clone();
+        let name = self.export_name();
+        let choices = form.model;
+        self.export.written = None;
+        self.export.progress = Progress::Running { stage: "Gathering the parts", fraction: None };
+        self.export.job = Some(jobs::spawn("model-export", move |ticket| {
+            write_model(&catalog, &parts, &name, choices, &path, ticket)
+        }));
+    }
+
+    /// Take the worker's result: what it wrote, or why it did not.
+    fn land_model_export(&mut self, result: Option<Result<Written, String>>) {
+        match result {
+            Some(Ok(written)) => {
+                let mut status = tf(
+                    "Exported {path} · {size} · nothing was uploaded.",
+                    &[("path", &written.reveal.display()), ("size", &view::size_words(written.bytes))],
+                );
+                if written.without_geometry > 0 {
+                    status.push_str(&plural(
+                        written.without_geometry,
+                        " {n} part no library here has was left out.",
+                        " {n} parts no library here has were left out.",
+                    ));
+                }
+                self.status = status;
+                self.export.progress = Progress::Done { file: written.name.clone(), bytes: written.bytes };
+                self.export.written = Some(written.reveal);
+            }
+            Some(Err(why)) => {
+                self.status = tf("Export failed — {e}", &[("e", &why)]);
+                self.export.progress = Progress::Failed(why);
+            }
+            None => self.export.progress = Progress::Failed(t("cancelled").into()),
+        }
+    }
+
+    /// Follow the worker: its stage while it runs, its result when done.
+    fn poll_model_export(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.export.job else { return };
+        match job.poll() {
+            Poll::Running => {
+                let fraction = job.progress().map(|(done, of)| done as f32 / of as f32);
+                self.export.progress = Progress::Running { stage: job.stage(), fraction };
+                ctx.request_repaint_after(std::time::Duration::from_millis(60));
+            }
+            Poll::Done(result) => {
+                self.export.job = None;
+                self.land_model_export(Some(result));
+            }
+            Poll::Gone => {
+                self.export.job = None;
+                self.land_model_export(None);
+            }
+        }
+    }
+
+    /// Cancel: stop the worker. Whatever it had not written stays unwritten.
+    fn stop_model_export(&mut self) {
+        if let Some(mut job) = self.export.job.take() {
+            job.cancel();
+            self.export.progress = Progress::Failed(t("cancelled").into());
+            self.status = t("Export cancelled · nothing more was written.").into();
+        }
     }
 
     /// The model's name, for the file and its header.
@@ -236,9 +357,19 @@ impl LitorApp {
             return estimate.clone();
         }
         let form = self.export.form.clone();
-        let estimate = if form.kind == Kind::Analysis {
+        let estimate = if form.kind == Kind::Model3d {
+            let parts = self.model_parts(&form);
+            let tally = litor_mesh_export::Tally::of(&self.catalog, &parts);
+            Estimate {
+                bytes: tally.bytes(form.model.format()),
+                parts: tally.placed,
+                steps: 0,
+                list: None,
+                model: Some(tally),
+            }
+        } else if form.kind == Kind::Analysis {
             let bytes = self.export_bytes(&form).map_or(0, |b| b.len() as u64);
-            Estimate { bytes, parts: self.workspace.model().len(), steps: 0, list: None }
+            Estimate { bytes, parts: self.workspace.model().len(), steps: 0, list: None, model: None }
         } else if form.kind.is_list() {
             match self.export_bom(&form) {
                 Some(list) => {
@@ -258,7 +389,7 @@ impl LitorApp {
                     } else {
                         bom::to_csv(&list).len()
                     };
-                    Estimate { bytes: bytes as u64, parts: summary.parts, steps: 0, list: Some(summary) }
+                    Estimate { bytes: bytes as u64, parts: summary.parts, steps: 0, list: Some(summary), model: None }
                 }
                 None => Estimate::default(),
             }
@@ -271,7 +402,7 @@ impl LitorApp {
                 }
                 _ => (self.workspace.model().len(), self.workspace.model().steps().len()),
             };
-            Estimate { bytes, parts, steps, list: None }
+            Estimate { bytes, parts, steps, list: None, model: None }
         };
         self.export.estimate = Some((key, estimate.clone()));
         estimate
@@ -282,6 +413,7 @@ impl LitorApp {
         if !self.export.open {
             return;
         }
+        self.poll_model_export(ctx);
         // A list's scope that can no longer take anything falls back to all,
         // as Get parts' does.
         let scopes = self.parts_scope_words();
@@ -295,15 +427,30 @@ impl LitorApp {
         } else {
             tf("{name} · not saved yet", &[("name", &self.export_name())])
         };
-        let result_name = Path::new(&self.export.form.path)
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let result_name = model_result_name(&self.export.form).unwrap_or_else(|| {
+            Path::new(&self.export.form.path)
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        });
         let state = self.analysis_state();
         let mut detail = match &estimate.list {
             _ if self.export.form.kind == Kind::Analysis => {
                 let s = self.export.form.sections;
                 let n = [s.collisions, s.support, s.balance, s.coverage].iter().filter(|on| **on).count();
                 format!("{} · {} · {}", view::size_words(estimate.bytes), plural(n, "{n} result", "{n} results"), state)
+            }
+            _ if self.export.form.kind == Kind::Model3d => {
+                let tally = estimate.model.unwrap_or_default();
+                let mut words = format!(
+                    "{} · {} · {}",
+                    view::size_words(estimate.bytes),
+                    plural(tally.placed, "{n} part", "{n} parts"),
+                    plural(tally.triangles, "{n} triangle", "{n} triangles"),
+                );
+                if tally.without_geometry > 0 {
+                    words.push_str(&plural(tally.without_geometry, " · {n} without geometry", " · {n} without geometry"));
+                }
+                words
             }
             Some(list) => {
                 let lines = if self.export.form.kind == Kind::BrickLinkXml { list.items } else { list.lines };
@@ -336,15 +483,25 @@ impl LitorApp {
             list: estimate.list.clone(),
             has_model: !self.workspace.model().is_empty(),
             analysis_state: &state,
+            hidden: self.workspace.model().iter().filter(|p| p.hidden).count(),
             progress: &progress,
         };
         let action = view::export_center(ctx, &mut form, &view);
         self.export.form = form;
+        // Remembered for next time.
+        self.settings.model_export = self.export.form.model;
         match action {
-            Some(ExportAction::Close) => self.export.open = false,
-            Some(ExportAction::Changed) => self.export.progress = Progress::NotStarted,
+            Some(ExportAction::Close) => {
+                // Closing is giving up on a model still being written.
+                self.stop_model_export();
+                self.export.open = false;
+            }
+            Some(ExportAction::Changed) if self.export.job.is_none() => self.export.progress = Progress::NotStarted,
+            Some(ExportAction::Changed) => {}
             Some(ExportAction::Browse) => self.browse_export(),
             Some(ExportAction::Export) => self.export_now(),
+            Some(ExportAction::Stop) => self.stop_model_export(),
+            Some(ExportAction::Reveal) => self.reveal_export(),
             None => {}
         }
     }
@@ -369,9 +526,28 @@ impl LitorApp {
         }
     }
 
+    /// Open folder: what the last export wrote, shown in its folder.
+    fn reveal_export(&mut self) {
+        let Some(path) = self.export.written.clone() else { return };
+        if let Err(e) = crate::reveal::reveal(&path) {
+            self.status = tf("Could not open the folder — {e}", &[("e", &e)]);
+        }
+    }
+
     /// Write the file, or hand the shots to PHOTO.
     fn export_now(&mut self) {
         let form = self.export.form.clone();
+        if self.export.job.is_some() {
+            return;
+        }
+        if form.kind == Kind::Model3d {
+            if form.path.trim().is_empty() {
+                self.export.progress = Progress::Failed(t("choose where to save it first").into());
+                return;
+            }
+            self.start_model_export(&form, PathBuf::from(&form.path));
+            return;
+        }
         if form.kind == Kind::Shots {
             self.export.open = false;
             self.run(Command::RenderShots);
@@ -387,6 +563,7 @@ impl LitorApp {
                     "Exported {path} · {size} · nothing was uploaded.",
                     &[("path", &path.display()), ("size", &view::size_words(bytes))],
                 );
+                self.export.written = Some(path.clone());
                 Progress::Done { file, bytes }
             }
             Err(why) => {
@@ -409,5 +586,182 @@ impl LitorApp {
         }
         crate::storage::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
         Ok(bytes.len() as u64)
+    }
+}
+
+/// For a per-colour STL export, the folder it fills, as the dialog names it:
+/// `Voltron/`. `None` for every other kind, which writes the file named.
+fn model_result_name(form: &ExportForm) -> Option<String> {
+    let per_colour = form.kind == Kind::Model3d && form.model.format == MeshFormat::Stl && form.model.per_colour;
+    if !per_colour {
+        if form.kind == Kind::Model3d && form.model.format == MeshFormat::Obj {
+            let path = Path::new(&form.path);
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let mtl = path.with_extension("mtl");
+            return Some(format!("{name} + {}", mtl.file_name()?.to_string_lossy()));
+        }
+        return None;
+    }
+    let folder = litor_mesh_export::plan::folder_for(Path::new(&form.path));
+    Some(format!("{}/", folder.file_name()?.to_string_lossy()))
+}
+
+/// The worker's half of a 3D model export: the scene, the files, then each
+/// written to a temporary name and renamed into place. `None` once
+/// cancelled, which can happen between any two steps; once the first file is
+/// being written the rest follow, so an export is never left half written
+/// over files that were there before.
+pub(super) fn write_model(
+    catalog: &Catalog,
+    parts: &[PartInstance],
+    name: &str,
+    choices: ModelExport,
+    path: &Path,
+    ticket: &Ticket,
+) -> Option<Result<Written, String>> {
+    ticket.stage("Gathering the parts");
+    let refs: Vec<&PartInstance> = parts.iter().collect();
+    let mut follow = |done: usize, of: usize| {
+        ticket.progress(done as u64, of as u64);
+        !ticket.cancelled()
+    };
+    let scene = litor_mesh_export::Scene::build(catalog, &refs, name, &mut follow)?;
+    if scene.placed.is_empty() {
+        return Some(Err(t("none of these parts has geometry").into()));
+    }
+    ticket.stage(match choices.format {
+        MeshFormat::Glb => "Writing GLB",
+        MeshFormat::Stl => "Writing STL",
+        MeshFormat::Obj => "Writing OBJ",
+    });
+    let generator = format!("Litor {}", env!("CARGO_PKG_VERSION"));
+    let files = litor_mesh_export::files(&scene, choices.format(), path, &generator, &mut follow)?;
+    ticket.check().ok()?;
+    ticket.stage("Saving");
+    let count = files.len();
+    let mut bytes = 0;
+    for (k, file) in files.iter().enumerate() {
+        ticket.progress(k as u64, count as u64);
+        if let Some(parent) = file.path.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return Some(Err(e.to_string()));
+        }
+        if let Err(e) = crate::storage::write_atomic(&file.path, &file.bytes) {
+            return Some(Err(format!("{}: {e}", file.path.display())));
+        }
+        bytes += file.bytes.len() as u64;
+    }
+    let per_colour = choices.format == MeshFormat::Stl && choices.per_colour;
+    let reveal = if per_colour { litor_mesh_export::plan::folder_for(path) } else { path.to_path_buf() };
+    let shown = reveal.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Some(Ok(Written {
+        name: if per_colour { format!("{shown}/ · {}", plural(count, "{n} file", "{n} files")) } else { shown },
+        bytes,
+        files: count,
+        reveal,
+        without_geometry: scene.without_geometry,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use litor_model::{Placement, Pos, StepId};
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("litor-model-export-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A red 1 x 1 brick and a printed head, from the real library.
+    fn parts(catalog: &Catalog) -> Vec<PartInstance> {
+        ["3005", "3626bp01"]
+            .iter()
+            .enumerate()
+            .map(|(k, d)| PartInstance {
+                id: PartInstanceId(k as u64 + 1),
+                part: catalog.find(d).unwrap(),
+                color: 4,
+                placement: Placement::Grid { pos: Pos { x: k as i32 * 40, y: 0, z: 0 }, orient: litor_model::Orientation::IDENTITY },
+                step: StepId::FIRST,
+                submodel: SubmodelId::ROOT,
+                hidden: false,
+                slot: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_3d_model_is_written_in_every_format_and_says_where() {
+        let catalog: &'static Catalog = Catalog::shared();
+        if !catalog.has_ldraw() {
+            litor_parts::skip::no_library();
+            return;
+        }
+        let dir = scratch("formats");
+        let parts = parts(catalog);
+        for (format, per_colour, expect) in [
+            (MeshFormat::Glb, false, vec!["m.glb"]),
+            (MeshFormat::Obj, false, vec!["m.obj", "m.mtl"]),
+            (MeshFormat::Stl, false, vec!["m.stl"]),
+            (MeshFormat::Stl, true, vec!["m/m_4_Red.stl", "m/m_0_Black.stl"]),
+        ] {
+            let choices = ModelExport { format, per_colour, ..ModelExport::default() };
+            let path = dir.join(format!("m.{}", format.extension()));
+            let written = write_model(catalog, &parts, "m", choices, &path, &Ticket::detached()).unwrap().unwrap();
+            let mut total = 0;
+            for name in &expect {
+                let file = dir.join(name);
+                assert!(file.is_file(), "{format:?}: {name} written");
+                total += std::fs::metadata(&file).unwrap().len();
+            }
+            if per_colour {
+                assert_eq!(written.reveal, dir.join("m"), "Open folder shows the folder");
+                assert!(written.name.starts_with("m/ · "), "{}", written.name);
+            } else {
+                assert_eq!(written.bytes, total, "{format:?}: the size said is the size written");
+                assert_eq!(written.reveal, path);
+            }
+            assert_eq!(written.without_geometry, 0);
+        }
+        // No temporary file is left beside them.
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .count();
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_3d_model_writes_nothing() {
+        let catalog: &'static Catalog = Catalog::shared();
+        if !catalog.has_ldraw() {
+            litor_parts::skip::no_library();
+            return;
+        }
+        let dir = scratch("cancel");
+        let ticket = Ticket::detached();
+        ticket.cancel();
+        let path = dir.join("m.glb");
+        assert!(write_model(catalog, &parts(catalog), "m", ModelExport::default(), &path, &ticket).is_none());
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_dialog_names_the_folder_or_both_files() {
+        let mut form = ExportForm { kind: Kind::Model3d, path: "/M/Voltron.stl".into(), ..ExportForm::default() };
+        form.model.format = MeshFormat::Stl;
+        assert_eq!(model_result_name(&form), None, "one STL is the file named");
+        form.model.per_colour = true;
+        assert_eq!(model_result_name(&form).as_deref(), Some("Voltron/"));
+        form.model.format = MeshFormat::Obj;
+        form.path = "/M/Voltron.obj".into();
+        assert_eq!(model_result_name(&form).as_deref(), Some("Voltron.obj + Voltron.mtl"));
     }
 }

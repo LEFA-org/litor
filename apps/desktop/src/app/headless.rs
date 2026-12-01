@@ -376,6 +376,12 @@ impl LitorApp {
         self.headless_export_form(kind, scope, path);
     }
 
+    /// The kind Export has chosen and the path it will write, as the dialog
+    /// shows them.
+    pub fn headless_export_target(&self) -> (crate::ui::export::Kind, String) {
+        self.headless_export_target_inner()
+    }
+
     /// Press Export, and say what came of it.
     pub fn headless_export_now(&mut self) -> crate::ui::export::Progress {
         self.headless_export_press()

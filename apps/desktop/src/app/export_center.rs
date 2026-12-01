@@ -1,6 +1,8 @@
 //! The export center (U07), as the app runs it. The drawing is
 //! `ui/export.rs`; the LDraw writing is `litor_io::write`, fed by
-//! `litor_build::export`; the parts lists are `litor_build::bom`.
+//! `litor_build::export`; a Studio file is the same model put in the plain
+//! ZIP current Studio saves, by `litor_io::studio`; the parts lists are
+//! `litor_build::bom`.
 //!
 //! Every kind writes one file on this Mac, or — for shots — hands the work
 //! to PHOTO's render queue, which writes its own. Nothing is uploaded, and
@@ -51,7 +53,24 @@ impl LitorApp {
         if self.export.form.path.is_empty() || self.export_target_moved() {
             let ext = self.export.form.extension().unwrap_or("ldr");
             self.export.form.path = self.export_folder().join(format!("{}.{ext}", self.export_name())).display().to_string();
+            if self.export.form.kind == Kind::Studio {
+                self.studio_export_path();
+            }
         }
+    }
+
+    /// A Studio file starts in the folder the last one went to, when there
+    /// was one and it is still there: Studio files are usually kept
+    /// together, apart from the projects they came from.
+    fn studio_export_path(&mut self) {
+        let folder = PathBuf::from(&self.settings.general.studio_export_directory);
+        if folder.as_os_str().is_empty() || !folder.is_dir() {
+            return;
+        }
+        let file = Path::new(&self.export.form.path)
+            .file_name()
+            .map_or_else(|| format!("{}.io", self.export_name()), |n| n.to_string_lossy().into_owned());
+        self.export.form.path = folder.join(file).display().to_string();
     }
 
     /// Open it on the analysis results, as ANALYZE's Export results does.
@@ -131,6 +150,11 @@ impl LitorApp {
         self.export.progress = Progress::NotStarted;
     }
 
+    /// For `headless.rs`: the kind chosen and where it will be written.
+    pub(super) fn headless_export_target_inner(&self) -> (Kind, String) {
+        (self.export.form.kind, self.export.form.path.clone())
+    }
+
     /// For `headless.rs`: Export pressed.
     pub(super) fn headless_export_press(&mut self) -> Progress {
         self.export_now();
@@ -175,14 +199,29 @@ impl LitorApp {
             &self.export_name(),
             &carried,
         );
-        if form.kind != Kind::Mpd {
+        if !matches!(form.kind, Kind::Mpd | Kind::Studio) {
             exchange.part_files.clear();
             exchange.images.clear();
         }
         exchange
     }
 
+    /// The Studio file: the model as an MPD, its own parts and images
+    /// beside it, and a picture of it as BUILD shows it.
+    fn studio_bytes(&self, form: &ExportForm) -> Result<Vec<u8>, String> {
+        let options = litor_io::IoOptions {
+            name: self.export_name(),
+            thumbnail: self.log_thumbnail(),
+            modified: Some(std::time::SystemTime::now()),
+        };
+        litor_io::to_io(&self.exchange(form), &options).map_err(|e| e.to_string())
+    }
+
     fn write_options(&self, form: &ExportForm) -> litor_io::WriteOptions {
+        // A Studio file is the whole model as it is built.
+        if form.kind == Kind::Studio {
+            return litor_io::WriteOptions { name: self.export_name(), assemblies: litor_io::Assemblies::Keep, steps: true };
+        }
         let assemblies = if form.kind == Kind::Mpd && !form.mpd_flatten {
             litor_io::Assemblies::Keep
         } else {
@@ -216,6 +255,8 @@ impl LitorApp {
             Kind::Ldr | Kind::Mpd => {
                 Some(litor_io::to_ldr(&self.exchange(form), &self.write_options(form)).into_bytes())
             }
+            // The estimate's size; a failure is said when it is written.
+            Kind::Studio => self.studio_bytes(form).ok(),
             Kind::LitorCopy => {
                 let name = Path::new(&form.path)
                     .file_stem()
@@ -265,7 +306,7 @@ impl LitorApp {
         } else {
             let bytes = self.export_bytes(&form).map_or(0, |b| b.len() as u64);
             let (parts, steps) = match form.kind {
-                Kind::Ldr | Kind::Mpd => {
+                Kind::Ldr | Kind::Mpd | Kind::Studio => {
                     let exchange = self.exchange(&form);
                     (exchange.parts.len(), litor_io::write::written_steps(&exchange, &self.write_options(&form)))
                 }
@@ -339,7 +380,11 @@ impl LitorApp {
             progress: &progress,
         };
         let action = view::export_center(ctx, &mut form, &view);
+        let became_studio = form.kind == Kind::Studio && self.export.form.kind != Kind::Studio;
         self.export.form = form;
+        if became_studio {
+            self.studio_export_path();
+        }
         match action {
             Some(ExportAction::Close) => self.export.open = false,
             Some(ExportAction::Changed) => self.export.progress = Progress::NotStarted,
@@ -403,11 +448,19 @@ impl LitorApp {
         if form.kind == Kind::LitorCopy && self.document.as_deref() == Some(path) {
             return Err(t("that is the open project · choose another name for the copy").into());
         }
-        let bytes = self.export_bytes(form).ok_or_else(|| t("this kind writes no file").to_owned())?;
+        let bytes = match form.kind {
+            Kind::Studio => self.studio_bytes(form)?,
+            _ => self.export_bytes(form).ok_or_else(|| t("this kind writes no file").to_owned())?,
+        };
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         crate::storage::write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+        if form.kind == Kind::Studio
+            && let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        {
+            self.settings.general.studio_export_directory = folder.display().to_string();
+        }
         Ok(bytes.len() as u64)
     }
 }

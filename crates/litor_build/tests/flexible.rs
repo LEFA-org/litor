@@ -294,3 +294,32 @@ fn a_copied_hose_is_one_hose_where_it_lands() {
     assert_eq!(w.model().whole(&[made[3]]).len(), 10);
     assert_eq!(w.analyze(catalog()).part_count, 7, "one more hose");
 }
+
+#[test]
+fn a_hose_sent_to_studio_comes_back_the_same_hose() {
+    let (w, _) = import(LSYNTH);
+    let c = catalog();
+    let exchange = litor_build::export::to_exchange(w.model(), c, &[], "hoses");
+    let options = litor_io::IoOptions { name: "hoses".into(), ..Default::default() };
+    let back = litor_io::from_io(&litor_io::to_io(&exchange, &options).expect("writes")).expect("reads");
+    let mut again = Workspace::new();
+    let report = litor_build::import::into_workspace(&mut again, c, &back);
+    assert_eq!(report.missing(), 0, "{:?}", report.unknown_parts);
+    let shape = |w: &Workspace| -> Vec<_> {
+        w.model()
+            .flexibles()
+            .iter()
+            .map(|f| (f.name.clone(), f.color, f.members.len(), f.holds.len(), f.controls.len(), f.absent))
+            .collect()
+    };
+    assert_eq!(shape(&again), shape(&w));
+    // And its lines go out again as the file had them, to the byte.
+    let text = exported(&again);
+    for (first, last) in [
+        ("0 SYNTH BEGIN TECHNIC_RIBBED_HOSE", "0 SYNTH END"),
+        ("0 SYNTH BEGIN RUBBER_BAND", "0 SYNTH END"),
+        ("0 SYNTH BEGIN TECHNIC_PNEUMATIC_HOSE", "0 SYNTH END"),
+    ] {
+        assert_eq!(block(&text, first, last), block(LSYNTH, first, last), "{text}");
+    }
+}

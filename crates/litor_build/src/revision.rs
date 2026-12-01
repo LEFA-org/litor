@@ -234,6 +234,9 @@ pub fn to_delta(edit: &Edit, designation: &impl Fn(PartId) -> String) -> Vec<Del
         // Nor do weights, for the same reason: the checkpoint the marker
         // asks for carries them.
         Edit::SetWeight { .. } => vec![DeltaOp::SubmodelChange { what: "weight set".into() }],
+        // A hose's record has no op either: its segments' moves are ops,
+        // and the checkpoint the marker asks for carries its lines.
+        Edit::SetFlexible { .. } => vec![DeltaOp::SubmodelChange { what: "bent".into() }],
         _ => Vec::new(),
     }
 }

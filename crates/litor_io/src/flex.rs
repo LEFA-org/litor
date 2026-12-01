@@ -141,6 +141,55 @@ pub fn moved_text(line: &str, m: &Mat4, color: u16) -> String {
     }
 }
 
+/// A part line of a flexible part — shown (`1 …`) or behind a `0 ` or
+/// `0 GHOST ` — put at `to`, an LDraw placement in the model's frame: its
+/// twelve numbers written again, its colour, its file and what stands before
+/// the `1` kept as they were. `None` for a line that is no part line.
+///
+/// For a shape edited: the segments where they now are, the control points
+/// where the new shape says they go.
+pub fn placed_text(line: &str, to: &[[f32; 3]; 4]) -> Option<String> {
+    let (prefix, part) = match behind_meta(line) {
+        Some((prefix, part)) => (prefix, part),
+        None => ("", line.trim()),
+    };
+    let tokens: Vec<&str> = part.split_whitespace().collect();
+    if tokens.len() < 15 || tokens[0] != "1" {
+        return None;
+    }
+    let [x, y, z, t] = *to;
+    let numbers = [t[0], t[1], t[2], x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+    let mut out = format!("{prefix}1 {}", tokens[1]);
+    for n in numbers {
+        out.push(' ');
+        out.push_str(&crate::write::number(n));
+    }
+    for token in &tokens[14..] {
+        out.push(' ');
+        out.push_str(token);
+    }
+    Some(out)
+}
+
+/// Whether a line of an LSynth block is one of its control points: a part
+/// line, shown or hidden, before `0 SYNTH SYNTHESIZED BEGIN`. The reader
+/// takes them so (see `crate::ldr`); `before_synthesized` says which side
+/// of that line this one is on.
+pub fn is_control_line(line: &str, before_synthesized: bool) -> bool {
+    if !before_synthesized {
+        return false;
+    }
+    let trimmed = line.trim_start();
+    behind_meta(line).is_some() || (trimmed.starts_with("1 ") && trimmed.split_whitespace().count() >= 15)
+}
+
+/// Whether a line is `0 SYNTH SYNTHESIZED BEGIN`: the generated segments
+/// come after it.
+pub fn opens_synthesized(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    synth_word(&tokens).as_deref() == Some("SYNTHESIZED") && tokens.get(3).is_some_and(|t| t.eq_ignore_ascii_case("BEGIN"))
+}
+
 /// `[partName=73590b.dat]` and the like: the value of a `[key=value]` in an
 /// LDCad meta line.
 pub(crate) fn ldcad_value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
@@ -183,6 +232,25 @@ mod tests {
         assert_eq!(moved_text(line, &m, 16), "0 1 16 10 0 0 1 0 0 0 1 0 0 0 1 LS02.dat");
         assert_eq!(moved_text("0 GHOST 1 4 0 0 0 1 0 0 0 1 0 0 0 1 LS02.dat", &m, 16), "0 GHOST 1 4 10 0 0 1 0 0 0 1 0 0 0 1 LS02.dat");
         assert_eq!(moved_text("0 SYNTH SHOW", &m, 16), "0 SYNTH SHOW");
+    }
+
+    #[test]
+    fn a_line_is_put_somewhere_else_keeping_its_colour_file_and_prefix() {
+        let to = [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [10.0, -8.5, 0.25]];
+        assert_eq!(
+            placed_text("0 1 16 40.0000 -60.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 LS02.dat", &to).as_deref(),
+            Some("0 1 16 10 -8.5 0.25 0 0 1 0 1 0 -1 0 0 LS02.dat")
+        );
+        assert_eq!(
+            placed_text("1 4 0 0 0 1 0 0 0 1 0 0 0 1 parts\\80.dat", &to).as_deref(),
+            Some("1 4 10 -8.5 0.25 0 0 1 0 1 0 -1 0 0 parts\\80.dat")
+        );
+        assert_eq!(placed_text("0 SYNTH SHOW", &to), None);
+        assert!(is_control_line("0 1 16 0 0 0 1 0 0 0 1 0 0 0 1 LS02.dat", true));
+        assert!(is_control_line("1 16 0 0 0 1 0 0 0 1 0 0 0 1 LS01.dat", true));
+        assert!(!is_control_line("1 16 0 0 0 1 0 0 0 1 0 0 0 1 LS01.dat", false));
+        assert!(!is_control_line("0 SYNTH SHOW", true));
+        assert!(opens_synthesized("0 SYNTH SYNTHESIZED BEGIN") && !opens_synthesized("0 SYNTH SYNTHESIZED END"));
     }
 
     #[test]

@@ -283,6 +283,7 @@ impl LitorApp {
 
     /// The viewport's right-click menu.
     pub(super) fn context_menu(&mut self, ui: &mut egui::Ui) {
+        let hose = self.selected_flexible().is_some_and(|f| litor_build::bend::bends(f.kind));
         let mut pressed: Option<Command> = None;
         let mut item = |app: &Self, ui: &mut egui::Ui, command: Command| {
             if app.command_item(ui, command) {
@@ -308,6 +309,9 @@ impl LitorApp {
             });
             item(self, ui, Command::Replace);
             item(self, ui, Command::ReplaceColour);
+            if hose {
+                item(self, ui, Command::BendFlexible);
+            }
             kit::separator(ui);
             item(self, ui, Command::Duplicate);
             item(self, ui, Command::Copy);

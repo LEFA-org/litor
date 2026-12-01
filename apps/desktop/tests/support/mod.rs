@@ -72,6 +72,13 @@ fn render_state() -> Option<egui_wgpu::RenderState> {
 /// The app in a `size` window, its part library read and its welcome tour
 /// put away, on Home as a first launch opens — or `None` without a GPU.
 pub fn app(size: egui::Vec2) -> Option<Harness<'static, LitorApp>> {
+    app_stepping(size, 1.0 / 4.0)
+}
+
+/// The same, each frame `step_dt` seconds after the last: short enough,
+/// and two clicks a frame apart are a double click.
+#[allow(dead_code)]
+pub fn app_stepping(size: egui::Vec2, step_dt: f32) -> Option<Harness<'static, LitorApp>> {
     isolate();
     let Some(state) = render_state() else {
         eprintln!("no wgpu adapter here — skipping");
@@ -79,6 +86,7 @@ pub fn app(size: egui::Vec2) -> Option<Harness<'static, LitorApp>> {
     };
     let mut harness = Harness::builder()
         .with_size(size)
+        .with_step_dt(step_dt)
         .with_context_setup(litor_desktop::theme::apply)
         .build_eframe(move |_| LitorApp::with_render_state(&state));
     let start = Instant::now();

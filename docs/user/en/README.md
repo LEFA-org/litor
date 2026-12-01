@@ -120,6 +120,19 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
+  **Bending hoses:** double-click a hose (or **Shape › Bend** in the
+  inspector, or "Edit flexible shape" in the palette) and a handle sits on
+  each end. Drag one: over a connector its end fits — a pin hole, an axle
+  hole, a stud — it plugs in; elsewhere it follows the pointer, and the
+  other end stays put. The body is worked out again between the ends at the
+  same length, with the same segments; an end pulled past the hose's reach
+  stops there and the status line says so. The arrow keys turn the end you
+  last took hold of (`Shift` finer). Each drag or key is one undo; `Esc`
+  during a drag puts the hose back, and `Esc` again ends bending. The body
+  honours the collision setting, except against what its ends plug into.
+  An exported LDraw file has the new shape, and an LSynth hose's end
+  control points move with it. Bands, chains and treads follow what they go
+  round and are not bent here; middle control points are not editable yet.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
   model.

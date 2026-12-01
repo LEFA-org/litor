@@ -346,6 +346,23 @@ impl ConnectorTurn {
     }
 }
 
+/// The angle typed beside Rotate's ring: what is in the box, and whether
+/// the box is to take the keyboard on the next frame (the palette's "Turn by
+/// an angle…").
+#[derive(Debug, Default)]
+pub(super) struct TurnEntry {
+    pub text: String,
+    pub focus: bool,
+}
+
+/// What a builder types as an angle: "45", "-22.5", "90°", "22,5".
+/// `None` for anything that is not a finite number of degrees.
+pub(super) fn parse_degrees(text: &str) -> Option<f32> {
+    let t = text.trim().trim_end_matches('\u{b0}').trim().replace(',', ".");
+    let t = t.strip_prefix('+').unwrap_or(&t);
+    t.parse::<f32>().ok().filter(|d| d.is_finite())
+}
+
 /// Rotate's connector pivot, as the viewport has it.
 #[derive(Debug, Default)]
 pub(super) struct ConnectorPivot {
@@ -1039,6 +1056,7 @@ impl LitorApp {
             if self.preview.is_none() {
                 let lane = TopLane::between(viewport, strip.response.rect, view);
                 self.build_option_bar(ctx, lane);
+                self.turn_entry_chip(ctx, viewport);
             }
             self.step_chip(ctx, viewport);
         }
@@ -1368,6 +1386,174 @@ impl LitorApp {
         }
     }
 
+    /// The angle box beside Rotate's ring: type degrees, Enter turns the
+    /// selection by them about the pivot the option bar names — a connector,
+    /// the part centre or the selection's — as one undo step, held to the
+    /// collision setting as a drag is. Esc empties it and gives the keyboard
+    /// back; Tab moves the ring to the next axis, when no connector is picked.
+    fn turn_entry_chip(&mut self, ctx: &egui::Context, viewport: Rect) {
+        let shown = self.tab == Tab::Build
+            && self.tool == Tool::Rotate
+            && !self.selection.is_empty()
+            && self.gizmo_drag.is_none()
+            && self.playback.is_none();
+        if !shown {
+            self.turn_entry.focus = false;
+            return;
+        }
+        let Some(g) = self.gizmo() else { return };
+        // Beside the ring, to its right on the screen, kept in the viewport.
+        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
+        let to_screen = |p: Vec3| {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+            (clip.w > 1e-4).then(|| {
+                let ndc = clip.truncate() / clip.w;
+                pos2(
+                    viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
+                    viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
+                )
+            })
+        };
+        let forward = (self.camera.target - self.camera.eye()).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let (Some(centre), Some(rim)) = (to_screen(g.centre), to_screen(g.centre + right * g.radius)) else { return };
+        let inset = theme::space::XL;
+        let at = pos2(
+            (centre.x + (rim.x - centre.x).abs() + theme::space::XL)
+                .clamp(viewport.left() + inset, (viewport.right() - 260.0).max(viewport.left() + inset)),
+            centre.y.clamp(viewport.top() + 80.0, (viewport.bottom() - inset).max(viewport.top() + 80.0)),
+        );
+        let about = match self.picked_connector() {
+            Some(c) => tf("about {name}", &[("name", &connector_name_lower(&c))]),
+            None => tf("about {axis}", &[("axis", &axis_word(self.turn_axis()))]),
+        };
+        let id = egui::Id::unique("litor.viewport.turn_entry.field");
+        let mut text = std::mem::take(&mut self.turn_entry.text);
+        let focus = std::mem::take(&mut self.turn_entry.focus);
+        let mut submit = false;
+        let mut cancel = false;
+        let mut next_axis = false;
+        egui::Area::new(egui::Id::unique("litor.viewport.turn_entry"))
+            .pivot(egui::Align2::LEFT_CENTER)
+            .fixed_pos(at)
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(theme::PANEL)
+                    .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                    .corner_radius(theme::radius::ITEM)
+                    .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::space::SM;
+                            let name = ui.label(RichText::new(t("Turn by")).size(theme::text::LABEL).color(theme::INK_MUTED));
+                            let field = ui.add(crate::ui::kit::TextEdit::singleline(&mut text).id(id).hint_text("0").desired_width(64.0));
+                            let field = field.labelled_by(name.id);
+                            ultima_egui::tooltip(&field, t("Type an angle and press Enter · Tab: next axis · Esc cancels"));
+                            if focus {
+                                field.request_focus();
+                            }
+                            if field.has_focus() {
+                                // Tab is the next axis here, not the next field;
+                                // and Esc is the box's, so it is not also the
+                                // viewport's, which would drop the selection.
+                                ui.memory_mut(|m| {
+                                    m.set_focus_lock_filter(
+                                        id,
+                                        egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true },
+                                    )
+                                });
+                                next_axis = ui.input(|i| i.key_pressed(egui::Key::Tab));
+                            }
+                            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+                            if field.has_focus() || field.lost_focus() {
+                                submit = enter;
+                                cancel = esc;
+                            }
+                            ui.label(RichText::new("\u{b0}").size(theme::text::BODY).color(theme::INK));
+                            ui.label(RichText::new(&about).size(theme::text::LABEL).color(theme::INK_MUTED));
+                        });
+                    });
+            });
+        if cancel {
+            text.clear();
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            self.status = t("Cancelled.").into();
+        } else if submit {
+            match parse_degrees(&text) {
+                Some(degrees) => self.turn_by(degrees),
+                None => {
+                    self.status = t("Type an angle in degrees, like 45 or -22.5").into();
+                    self.turn_entry.focus = true;
+                }
+            }
+        } else if next_axis && self.picked_connector().is_none() {
+            let next = (self.tool_options.turn_axis.index() + 1) % 3;
+            self.tool_options.turn_axis = TurnAxis::ALL[next];
+            self.turn_entry.focus = true;
+        } else if next_axis {
+            self.turn_entry.focus = true;
+        }
+        self.turn_entry.text = text;
+    }
+
+    /// Turn the selection by `typed` degrees about Rotate's pivot, as one undoable
+    /// edit: about the picked connector, to the nearest step its parts hold
+    /// to; otherwise about the part centre or the selection's, on the ring's
+    /// axis, exactly. Refused whole when it would run into something under
+    /// Prevent, as a drag stops.
+    pub(super) fn turn_by(&mut self, typed: f32) {
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        if ids.is_empty() {
+            self.status = t("Select the parts to turn first.").into();
+            return;
+        }
+        if let Err(e) = self.workspace.guard(&ids, true) {
+            self.status = super::blocked(&e);
+            return;
+        }
+        if let Some(turn) = self.connector_turn() {
+            let angle = turn.kind.typed_radians(typed);
+            if angle.abs() < 1e-6 {
+                self.status = tf("{kind} turns in steps of {step}", &[("kind", &kind_word(turn.kind)), ("step", &step_words(turn.kind))]);
+                return;
+            }
+            let r = self.workspace.turn_about(&self.catalog, &ids, turn.at, turn.axis, angle, 1);
+            if r.steps == 0 {
+                self.connector_blocked(&r.blocked_by, None);
+                return;
+            }
+            let name = self.picked_connector().map(|c| connector_name_lower(&c)).unwrap_or_default();
+            let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(angle)), ("name", &name)];
+            self.status = if (angle.to_degrees() - typed).abs() > 0.05 {
+                tf("Turned {n} part(s) by {deg} about {name}, the nearest step it holds to.", &args)
+            } else {
+                tf("Turned {n} part(s) by {deg} about {name}.", &args)
+            };
+            self.connector_turned();
+            return;
+        }
+        let Some(pivot) = self.turn_pivot() else {
+            self.status = t("Select the parts to turn first.").into();
+            return;
+        };
+        if typed.abs() < 1e-6 {
+            return;
+        }
+        // Whole LDU, as the gizmo's own drag pivot is, so a quarter turn
+        // lands back on the grid.
+        let pivot = pivot.round();
+        let axis = self.turn_axis();
+        let angle = typed.to_radians();
+        let model = self.workspace.model();
+        let moves: Vec<(PartInstanceId, Placement)> = ids
+            .iter()
+            .filter_map(|id| model.get(*id).map(|i| (*id, litor_build::pivot::turned_about(i.placement, pivot, axis, angle))))
+            .collect();
+        let r = self.workspace.transform_many(&self.catalog, &moves);
+        let ok = tf("Turned {n} part(s) by {deg}.", &[("n", &moves.len()), ("deg", &degrees(angle))]);
+        self.report(r, &ok);
+    }
+
     /// What the inspector says Rotate turns about, while Rotate is in hand.
     pub(super) fn pivot_line(&self) -> Option<String> {
         if self.tab != Tab::Build || self.tool != Tool::Rotate {
@@ -1595,6 +1781,17 @@ mod tests {
 
     fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
         Harness::<State>::builder().with_context_setup(crate::theme::apply)
+    }
+
+    #[test]
+    fn a_typed_angle_reads_as_a_builder_writes_it() {
+        assert_eq!(parse_degrees("45"), Some(45.0));
+        assert_eq!(parse_degrees(" -22.5 "), Some(-22.5));
+        assert_eq!(parse_degrees("+90\u{b0}"), Some(90.0));
+        assert_eq!(parse_degrees("22,5"), Some(22.5));
+        assert_eq!(parse_degrees(""), None);
+        assert_eq!(parse_degrees("abc"), None);
+        assert_eq!(parse_degrees("inf"), None);
     }
 
     #[test]

@@ -507,6 +507,8 @@ pub struct LitorApp {
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
+    /// The angle typed beside Rotate's ring.
+    turn_entry: viewport_chrome::TurnEntry,
     /// Shift, this frame: a drag moves by single LDU instead of by the grid
     /// step. (Alt is taken: Alt-drag drags a copy, as Studio's does.)
     fine_drag: bool,
@@ -862,6 +864,7 @@ impl LitorApp {
             gizmo_hover: None,
             gizmo_drag: None,
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
+            turn_entry: viewport_chrome::TurnEntry::default(),
             fine_drag: false,
             alt_held: false,
             hover: None,

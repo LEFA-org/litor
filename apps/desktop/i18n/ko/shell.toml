@@ -279,6 +279,7 @@
 "Select a part to start from first" = "먼저 시작할 부품을 선택하세요"
 "Still reading the part library" = "아직 부품 라이브러리를 읽는 중이에요"
 "Only in Build" = "빌드에서만 돼요"
+"Turn by an angle…" = "각도로 돌리기…"
 "Move a joint first: the pose is the rest pose" = "먼저 관절을 움직이세요. 지금은 기본 포즈예요"
 "A batch is already rendering" = "이미 일괄 렌더링 중이에요"
 "Save a shot first" = "먼저 샷을 저장하세요"

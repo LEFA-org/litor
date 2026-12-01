@@ -228,6 +228,8 @@ pub enum Command {
     /// Mirror the selection itself, where it stands.
     MirrorInPlace(Axis),
     Replace,
+    /// Rotate, with the angle box beside the ring taking the keyboard.
+    TurnByAngle,
     NewDocument,
     Open,
     Import,
@@ -288,6 +290,7 @@ impl Command {
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.push(Self::Replace);
+        out.push(Self::TurnByAngle);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -345,6 +348,7 @@ impl Command {
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
+            Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -531,6 +535,7 @@ impl Command {
             Self::MirrorInPlace(Axis::Y) => "mirror_in_place.y",
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
+            Self::TurnByAngle => "turn_by_angle",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -576,7 +581,8 @@ impl Command {
             Self::SelectThroughStep
             | Self::MirrorCopy(_)
             | Self::MirrorInPlace(_)
-            | Self::Replace => Scope::Build,
+            | Self::Replace
+            | Self::TurnByAngle => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -626,6 +632,7 @@ impl LitorApp {
                     | Command::MirrorCopy(_)
                     | Command::MirrorInPlace(_)
                     | Command::Replace
+                    | Command::TurnByAngle
             )
         {
             return Some(t("Instructions never change the model · Edit in BUILD"));
@@ -647,7 +654,7 @@ impl LitorApp {
             }
             Command::Select(by) => ok(!by.needs_seed() || any, "Select a part to start from first"),
             Command::ShowAll => ok(self.workspace.hidden_count() > 0, "Nothing is hidden"),
-            Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
+            Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace | Command::TurnByAngle => {
                 if self.loading.is_some() {
                     Some(t("Still reading the part library"))
                 } else if !building {
@@ -708,6 +715,12 @@ impl LitorApp {
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),
+            Command::TurnByAngle => {
+                if self.tool != Tool::Rotate {
+                    self.set_tool(Tool::Rotate);
+                }
+                self.turn_entry.focus = true;
+            }
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),

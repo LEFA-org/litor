@@ -111,6 +111,7 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   The arrow keys nudge the whole selection the way the screen faces.
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
+  With Rotate in hand, type an angle in the box by the ring and press `Enter`.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
   model.

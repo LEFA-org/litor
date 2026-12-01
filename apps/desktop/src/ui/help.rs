@@ -125,6 +125,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Nudge the selection", "Arrow keys, as the screen faces; Shift for up and down"),
     ("Fine drag", "Hold Shift while dragging"),
     ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
+    ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];

@@ -484,6 +484,12 @@ impl LitorApp {
         self.set_tool(super::viewport_chrome::TOOLS[index].0);
     }
 
+    /// What Rotate turns about: 0 a connector, 1 the part centre, 2 the
+    /// selection's centre.
+    pub fn headless_turn_pivot(&mut self, index: usize) {
+        self.tool_options.pivot = super::viewport_chrome::Pivot::ALL[index];
+    }
+
     /// What the status bar says now.
     pub fn headless_status(&self) -> &str {
         &self.status

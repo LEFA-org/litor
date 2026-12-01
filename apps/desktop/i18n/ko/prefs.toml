@@ -345,6 +345,8 @@
 "Hold Shift while dragging" = "끄는 동안 Shift 누르기"
 "Drag a copy" = "복사본 끌기"
 "Opt-drag a part or a gizmo arrow" = "부품이나 기즈모 화살표를 Opt-드래그"
+"Turn by a typed angle" = "각도를 입력해 돌리기"
+"Rotate, then type in the box by the ring and press Enter" = "회전 도구에서 고리 옆 칸에 입력하고 Enter"
 "Stop placing / deselect / close" = "배치 멈추기 / 선택 해제 / 닫기"
 "Pan" = "화면 이동"
 "Middle-drag, or Shift + right-drag" = "가운데 드래그, 또는 Shift + 오른쪽 드래그"

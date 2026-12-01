@@ -966,6 +966,14 @@ fn files(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Ac
             actions.push(Action::NoParts);
         }
     });
+    // Which Studio files open, and the names in that sentence are not ours.
+    let studio = if litor_io::OPENS_OLDER_STUDIO_FILES {
+        t("Opens Studio (.io) files you made, including ones saved by older Studio versions.")
+    } else {
+        t("Opens Studio (.io) files saved by a current version of Studio.")
+    };
+    let notice = t("BrickLink and Studio are trademarks of their respective owners. Litor is not affiliated with or endorsed by them.");
+    setting(ui, t("Studio files"), &format!("{studio} {notice}"), |_| ());
 }
 
 /// Files › Library version, and the rows an update adds under it.

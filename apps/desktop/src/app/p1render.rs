@@ -214,13 +214,13 @@ pub struct Running {
 }
 
 impl LitorApp {
-    fn render_budget(&self) -> Budget {
+    pub(super) fn render_budget(&self) -> Budget {
         Budget { limits: self.export_gpu.limits(), memory: memory_budget() }
     }
 
     /// What the model holds on the GPU: the viewport has the same shapes up
     /// that a render of it will put up.
-    fn model_bytes(&self) -> u64 {
+    pub(super) fn model_bytes(&self) -> u64 {
         let memory = self.renderer.memory();
         memory.geometry + memory.instances
     }
@@ -228,10 +228,15 @@ impl LitorApp {
     /// `Err` with the sentence to show when a picture of `scene` at its
     /// export size will not fit.
     pub(super) fn check_render(&self, scene: &Scene) -> Result<(), String> {
+        self.check_render_size(scene.export_resolution(), scene.aspect)
+    }
+
+    /// The same for a picture of `size` in the frame shape `aspect`: an
+    /// animation's frames are not the photograph's size.
+    pub(super) fn check_render_size(&self, size: (u32, u32), aspect: AspectRatio) -> Result<(), String> {
         let budget = self.render_budget();
         let model = self.model_bytes();
-        let size = scene.export_resolution();
-        check(&budget, size, model).map_err(|refusal| refusal_text(refusal, size, scene.aspect, largest_size(&budget, scene.aspect, model)))
+        check(&budget, size, model).map_err(|refusal| refusal_text(refusal, size, aspect, largest_size(&budget, aspect, model)))
     }
 
     /// Whether Take photo may start now: one render at a time, and one that
@@ -240,6 +245,9 @@ impl LitorApp {
     pub(super) fn can_take_photo(&self) -> Result<(), String> {
         if self.photo_render.is_some() {
             return Err(t("Still rendering the last photo — wait for it, or cancel it first.").into());
+        }
+        if self.anim.is_rendering() {
+            return Err(t("Still rendering the animation — wait for it, or cancel it first.").into());
         }
         self.check_render(&self.scene)
     }
@@ -266,6 +274,9 @@ impl LitorApp {
     ) {
         let ready = match self.photo_render {
             Some(_) => Err(t("Still rendering the last photo — wait for it, or cancel it first.").to_owned()),
+            None if self.anim.is_rendering() => {
+                Err(t("Still rendering the animation — wait for it, or cancel it first.").to_owned())
+            }
             None => self.check_render(scene),
         };
         if let Err(refused) = ready {
@@ -315,7 +326,7 @@ impl LitorApp {
 
     /// After a lost device: let it go and ask for the next one now, so the
     /// sentence that says it was started again is true.
-    fn recover_from(&self, failure: &Failure) {
+    pub(super) fn recover_from(&self, failure: &Failure) {
         if matches!(failure, Failure::Gpu(GpuError::Lost(_))) {
             self.export_gpu.forget();
             let _ = self.export_gpu.gpu();

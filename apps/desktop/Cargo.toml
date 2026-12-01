@@ -21,6 +21,7 @@ litor_io.workspace = true
 litor_photo.workspace = true
 litor_render.workspace = true
 litor_lefa.workspace = true
+litor_video.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
@@ -49,6 +50,9 @@ pollster = "0.4"
 # The library-update tests write a release archive. Already in the tree
 # through `litor_io`, with these features.
 zip = { version = "6", default-features = false, features = ["deflate"] }
+# Reads back the animations PHOTO writes (`app/p1anim.rs`). Already in the
+# tree through `litor_video`, with these features.
+gif = { version = "0.14", default-features = false, features = ["std"] }
 
 # The traffic lights, moved to the middle of the 56 px top bar (`macos.rs`),
 # the menu bar at the top of the screen (`macos/menu.rs`), and how much memory

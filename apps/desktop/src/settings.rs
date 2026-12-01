@@ -340,6 +340,9 @@ pub struct Photo {
     pub batch_outputs: Vec<String>,
     /// A batch puts each output in a folder of its own.
     pub folder_per_output: bool,
+    /// The Animation tab: what moves, for how long, into what. Kept for
+    /// every document, as the export settings are.
+    pub animation: litor_photo::animation::Animation,
 }
 
 impl Photo {

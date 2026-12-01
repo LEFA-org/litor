@@ -108,6 +108,21 @@ fn the_sample_converts_into_a_package_a_viewer_can_trust() {
     }
     assert_eq!(drawn, parts.instances.len(), "every instance drawn");
 
+    // Every mesh says how many of its indices draw each level, each a prefix
+    // of the next, the whole shape all of them; bricks have a smaller body.
+    let mut smaller = 0;
+    for mesh in doc["meshes"].as_array().unwrap() {
+        let levels: Vec<u64> = mesh["extras"]["levels"].as_array().expect("levels").iter().map(|v| v.as_u64().unwrap()).collect();
+        let count = doc["accessors"][mesh["primitives"][0]["indices"].as_u64().unwrap() as usize]["count"].as_u64().unwrap();
+        assert_eq!(levels[0], count, "level 0 is the whole shape");
+        assert!(levels[2] <= levels[1] && levels[1] <= levels[0], "each level a prefix of the next");
+        assert!(levels.iter().all(|l| l % 3 == 0), "whole triangles");
+        if levels[2] < levels[0] {
+            smaller += 1;
+        }
+    }
+    assert!(smaller > 0, "some parts have a simpler body");
+
     // A second export against the first is a revision with nothing changed.
     let again = out.join("again");
     convert(

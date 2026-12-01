@@ -188,6 +188,39 @@ pub fn drag_rect(start: RectMm, grip: Grip, delta: [f32; 2], lines: &SnapLines, 
     Snapped { rect: RectMm::new(x0, y0, x1 - x0, y1 - y0), guides }
 }
 
+/// [`drag_rect`] for a block that keeps its shape, `aspect` wide to one
+/// high. A corner follows whichever side the drag changed more, the corner
+/// across from it staying put; a side handle drags its side, and the other
+/// two sides grow about the middle.
+pub fn drag_rect_keeping(start: RectMm, grip: Grip, delta: [f32; 2], lines: &SnapLines, tol: f32, aspect: f32) -> Snapped {
+    let free = drag_rect(start, grip, delta, lines, tol);
+    if matches!(grip, Grip::Move | Grip::Start | Grip::End) || !(aspect.is_finite() && aspect > 0.0) {
+        return free;
+    }
+    let r = free.rect;
+    let least_w = MIN_MM.max(MIN_MM * aspect);
+    let by_width = match grip {
+        Grip::E | Grip::W => true,
+        Grip::N | Grip::S => false,
+        _ => (r.w - start.w).abs() / start.w.max(1e-3) >= (r.h - start.h).abs() / start.h.max(1e-3),
+    };
+    let w = if by_width { r.w } else { r.h * aspect }.max(least_w);
+    let h = w / aspect;
+    let [left, _, top, _] = grip.edges();
+    let x = match grip {
+        Grip::N | Grip::S => start.x + (start.w - w) / 2.0,
+        _ if left => start.x + start.w - w,
+        _ => start.x,
+    };
+    let y = match grip {
+        Grip::E | Grip::W => start.y + (start.h - h) / 2.0,
+        _ if top => start.y + start.h - h,
+        _ => start.y,
+    };
+    let guides = free.guides.into_iter().filter(|g| g.vertical == by_width).collect();
+    Snapped { rect: RectMm::new(x, y, w, h), guides }
+}
+
 /// A point snapped to the lines, each axis on its own.
 pub fn snap_point(p: [f32; 2], lines: &SnapLines, tol: f32) -> ([f32; 2], Vec<Guide>) {
     let mut out = p;
@@ -247,7 +280,11 @@ impl InstructionDocument {
     pub fn remove_block(&mut self, id: BlockId) -> Option<PageBlock> {
         let page = self.pages.iter_mut().find(|p| p.block(id).is_some())?;
         let at = page.blocks.iter().position(|b| b.id == id)?;
-        Some(page.blocks.remove(at))
+        let gone = page.blocks.remove(at);
+        if matches!(gone.kind, BlockKind::ImageFile { .. }) {
+            self.prune_images();
+        }
+        Some(gone)
     }
 
     /// Move or resize a block. An arrow's ends go with its box.
@@ -362,6 +399,27 @@ mod tests {
         let again = doc.add_block(page, BlockKind::Shape, RectMm::new(10.0, 10.0, 1.0, 1.0)).unwrap();
         assert_ne!(again, text);
         assert_eq!(doc.pages[2].block(again).unwrap().rect.w, MIN_MM, "a box is never smaller than the least");
+    }
+
+    #[test]
+    fn a_shape_kept_resize_follows_the_side_dragged_most() {
+        let lines = SnapLines::default();
+        let start = RectMm::new(40.0, 40.0, 60.0, 30.0);
+        // The bottom right corner pulled out mostly sideways: two to one.
+        let corner = drag_rect_keeping(start, Grip::SE, [30.0, 2.0], &lines, 0.0, 2.0);
+        assert_eq!(corner.rect, RectMm::new(40.0, 40.0, 90.0, 45.0));
+        // The top left corner, mostly down: the bottom right stays.
+        let nw = drag_rect_keeping(start, Grip::NW, [1.0, 10.0], &lines, 0.0, 2.0);
+        assert_eq!(nw.rect, RectMm::new(60.0, 50.0, 40.0, 20.0));
+        // A side handle: the other sides grow about the middle.
+        let east = drag_rect_keeping(start, Grip::E, [20.0, 0.0], &lines, 0.0, 2.0);
+        assert_eq!(east.rect, RectMm::new(40.0, 35.0, 80.0, 40.0));
+        let south = drag_rect_keeping(start, Grip::S, [0.0, -10.0], &lines, 0.0, 2.0);
+        assert_eq!(south.rect, RectMm::new(50.0, 40.0, 40.0, 20.0));
+        // A move is a move, and nothing goes below the least.
+        assert_eq!(drag_rect_keeping(start, Grip::Move, [5.0, 5.0], &lines, 0.0, 2.0).rect, RectMm::new(45.0, 45.0, 60.0, 30.0));
+        let tiny = drag_rect_keeping(start, Grip::SE, [-200.0, -200.0], &lines, 0.0, 2.0).rect;
+        assert!(tiny.h >= MIN_MM - 1e-4 && (tiny.w / tiny.h - 2.0).abs() < 1e-4, "{tiny:?}");
     }
 
     #[test]

@@ -7,11 +7,11 @@
 //! file saved by an older Litor still opens, and saving it again loses
 //! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
 //! poses, the scene and its shots, the manual — its sub-build frames and
-//! parts pages too — the weights, the link, and the part files, textures
-//! and images a model carries.
+//! parts pages, its grid, turn signs and images too — the weights, the
+//! link, and the part files, textures and images a model carries.
 //!
 //! They are made from the procedural catalog, so no library is needed:
-//! `v15` is the procedural tower with one of everything a project holds
+//! `v16` is the procedural tower with one of everything a project holds
 //! (and one part no catalog has, which has to be carried, with its part
 //! file), and each older one is the newer without what its version added. `v3-steps` is steps and
 //! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
@@ -119,8 +119,17 @@ fn survives(name: &str) -> (Catalog, Loaded) {
     (catalog, first)
 }
 
-const FIXTURES: [&str; 8] =
-    ["v1.litor", "v3-steps.litor", "v10.litor", "v11.litor", "v12.litor", "v13.litor", "v14.litor", "v15.litor"];
+const FIXTURES: [&str; 9] = [
+    "v1.litor",
+    "v3-steps.litor",
+    "v10.litor",
+    "v11.litor",
+    "v12.litor",
+    "v13.litor",
+    "v14.litor",
+    "v15.litor",
+    "v16.litor",
+];
 
 #[test]
 fn every_fixture_is_there() {
@@ -280,13 +289,64 @@ fn a_version_fifteen_project_keeps_its_sub_build_frame_and_parts_pages() {
     let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
     let file: serde_json::Value = serde_json::from_str(&read("v15.litor")).unwrap();
     assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
-    // Nothing older pretends to read it: this build reads 15 and no more.
-    assert_eq!(project::SCHEMA_VERSION, 15);
+    // Cut and drawn as it was: no grid, no page of its own, no signs, no
+    // images.
+    assert!(doc.images.is_empty());
+    assert!(doc.pages.iter().all(|p| !matches!(p.layout, PageLayout::Steps { template: Some(_), .. })));
+    assert!(doc.pages.iter().flat_map(|p| &p.blocks).all(|b| !matches!(b.kind, BlockKind::Turn { .. } | BlockKind::ImageFile { .. })));
+}
+
+#[test]
+fn a_version_sixteen_project_keeps_its_grid_signs_and_image() {
+    use litor_build::instructions::{BlockKind, PageGrid, PageLayout, Template};
+    let (catalog, loaded) = survives("v16.litor");
+    let doc = &loaded.instructions[0];
+    assert_eq!(doc.template, Template::Grid(PageGrid::new(2, 2)));
+    assert!(doc.pages.iter().any(|p| matches!(p.layout, PageLayout::Steps { template: Some(Template::Auto), .. })));
+    let kinds: Vec<&BlockKind> = doc.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.kind).collect();
+    assert!(kinds.iter().any(|k| matches!(k, BlockKind::Turn { clockwise: true, .. })));
+    let image = kinds.iter().find_map(|k| match k {
+        BlockKind::ImageFile { image } => Some(*image),
+        _ => None,
+    });
+    let image = doc.image(image.expect("an image block")).expect("its picture is carried");
+    assert_eq!((image.name.as_str(), image.width, image.height), ("dot.png", 1, 1));
+    assert_eq!(&image.data.bytes()[..4], b"\x89PNG");
+    let stretched = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| matches!(b.kind, BlockKind::ImageFile { .. })).unwrap();
+    assert!(!stretched.style.keep_aspect);
+    let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v16.litor")).unwrap();
+    assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
+    // Nothing older pretends to read it: this build reads 16 and no more.
+    assert_eq!(project::SCHEMA_VERSION, 16);
 }
 
 // ---------------------------------------------------------------------------
 // how they were made
 // ---------------------------------------------------------------------------
+
+/// Version 15's document, its manual set to cut its pages two by two, one
+/// page cut by Auto, a turn sign by its last step and a one-pixel image
+/// stretched over the cover.
+fn version_16(catalog: &Catalog) -> serde_json::Value {
+    use litor_build::instructions::{BlockKind, ImageData, InstructionDocument, PageGrid, PageLayout, RectMm, Template};
+    let mut value = version_15(catalog);
+    value["schema_version"] = 16.into();
+    let mut doc: InstructionDocument = serde_json::from_value(value["instructions"][0].clone()).unwrap();
+    doc.template = Template::Grid(PageGrid::new(2, 2));
+    let page = doc.pages.iter_mut().find(|p| p.layout.is_steps()).unwrap();
+    page.layout = PageLayout::Steps { per_page: 2, template: Some(Template::Auto) };
+    let last = *doc.source.steps.last().map(|s| &s.id).unwrap();
+    let at = doc.pages.iter().find(|p| p.steps().any(|s| s == last)).unwrap().id;
+    doc.add_block(at, BlockKind::Turn { step: last, clockwise: true }, RectMm::new(120.0, 30.0, 14.0, 14.0)).unwrap();
+    let dot = litor_io::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==").unwrap();
+    let cover = doc.pages[0].id;
+    let block = doc.add_image(cover, "dot.png", (1, 1), ImageData::new(dot), RectMm::new(200.0, 20.0, 30.0, 30.0)).unwrap();
+    doc.set_keep_aspect(block, false);
+    doc.resize_block(block, 40.0, 20.0);
+    value["instructions"][0] = serde_json::to_value(&doc).unwrap();
+    value
+}
 
 /// The richest document: version 14's, with its manual framing sub-builds,
 /// a frame round the cap's step, and the parts list going on over a second
@@ -465,6 +525,7 @@ fn write(name: &str, value: &serde_json::Value) {
 #[ignore = "writes the fixtures; only for adding one"]
 fn write_fixtures() {
     let catalog = Catalog::new();
+    write("v16.litor", &version_16(&catalog));
     write("v15.litor", &version_15(&catalog));
     let mut v = version_14(&catalog);
     v["instructions"][0].as_object_mut().unwrap().remove("sub_builds");

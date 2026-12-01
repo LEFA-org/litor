@@ -292,6 +292,22 @@ impl<'m> Boxes<'m> {
         Self { model, by_step, placing }
     }
 
+    /// The same before there are pages: the sub-builds about to be framed
+    /// say which steps place them.
+    pub(super) fn of_subs(model: &'m Model, subs: &[SubBuild]) -> Self {
+        let mut by_step: HashMap<StepId, Vec<&PartInstance>> = HashMap::new();
+        for inst in model.iter() {
+            by_step.entry(inst.step).or_default().push(inst);
+        }
+        let mut placing = HashMap::new();
+        for sub in subs {
+            if !sub.copies.is_empty() {
+                placing.entry(sub.placed).or_insert_with(|| sub.copies.clone());
+            }
+        }
+        Self { model, by_step, placing }
+    }
+
     fn parts(&self, step: StepId) -> impl Iterator<Item = &'m PartInstance> + '_ {
         self.by_step.get(&step).into_iter().flatten().copied()
     }

@@ -14,6 +14,13 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 
 pub use crate::carry::{SavedTexture, TexturedPart};
 
+/// Version 16 lets a manual cut its step pages in rows × columns or by
+/// Auto (`Grid`, `Auto`), a step page have a template of its own, and its
+/// pages hold a turn sign (`turn`) and an image from a file (`image_file`)
+/// whose bytes the manual carries in base64 (`images`), an image keeping
+/// its shape unless told not to (`keep_aspect`). A build that reads 15
+/// would stop at the first of them, so the number moves; a version 15 file
+/// opens as it was, with no grids, signs or images.
 /// Version 15 lets a manual's pages hold a sub-build's frame — an assembly
 /// built once and placed several times, its steps framed once with "×N" —
 /// and a parts list that goes on from one page to the next (`from`), and
@@ -56,7 +63,7 @@ pub use crate::carry::{SavedTexture, TexturedPart};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -1591,7 +1598,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 15"), "{json}");
+        assert!(json.contains("\"schema_version\": 16"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -1605,7 +1612,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 15", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -2033,7 +2040,7 @@ mod tests {
             &[],
             std::slice::from_ref(&doc),
         );
-        assert!(json.contains("\"schema_version\": 15"), "{json}");
+        assert!(json.contains("\"schema_version\": 16"), "{json}");
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.instructions, vec![doc.clone()]);
         // The steps it points at are the model's, by id, after the load too.
@@ -2046,7 +2053,7 @@ mod tests {
     #[test]
     fn a_version_10_file_loads_with_no_instructions() {
         // What version 10 wrote: no `instructions` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 15", "\"schema_version\": 10");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 10");
         assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
         assert!(loaded.instructions.is_empty());
@@ -2061,7 +2068,7 @@ mod tests {
         assert!(m.set_weight_override(PartId(1), Some(3.25)));
         let name = |p: PartId| if p.0 == 0 { "3001".to_owned() } else { "3003".to_owned() };
         let json = to_json(&m, "weighed", name);
-        assert!(json.contains("\"schema_version\": 15"), "{json}");
+        assert!(json.contains("\"schema_version\": 16"), "{json}");
         assert!(json.contains("\"weights\"") && json.contains("\"3003\": 3.25"), "by designation: {json}");
 
         // Loaded into a library that numbers its parts differently.
@@ -2082,7 +2089,7 @@ mod tests {
     #[test]
     fn a_version_11_file_loads_with_every_part_at_its_catalog_weight() {
         // What version 11 wrote: no `weights` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 15", "\"schema_version\": 11");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 11");
         assert!(json.contains("\"schema_version\": 11") && !json.contains("weights"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 11 loads");
         assert!(loaded.model.weight_overrides().is_empty());
@@ -2110,7 +2117,7 @@ mod tests {
         assert!(!json.contains("lefa"), "{json}");
         assert_eq!(json, to_json(&m, "linked", |_| "3001".into()));
         // Byte for byte what 12 wrote, but for the number.
-        let v12 = json.replace("\"schema_version\": 15", "\"schema_version\": 12");
+        let v12 = json.replace("\"schema_version\": 16", "\"schema_version\": 12");
         let back = from_json_full(&v12, |_| Some(PartId(0)), extent_of).expect("version 12 loads");
         assert_eq!(back.lefa, None, "an older file is not linked");
         assert_eq!(back.model.len(), 2);
@@ -2127,7 +2134,7 @@ mod tests {
             ..LefaLink::new("http://localhost:3000", "8a3c7d2e-0000-4000-8000-000000000001")
         };
         let json = linked(&model(), Some(&link));
-        assert!(json.contains("\"schema_version\": 15"), "{json}");
+        assert!(json.contains("\"schema_version\": 16"), "{json}");
         assert!(json.contains("\"lefa\": {"), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(link.clone()));
@@ -2148,7 +2155,7 @@ mod tests {
         // it knew how to use.
         let now = old.owned_by("u-17", "mira");
         let json = linked(&model(), Some(&now));
-        assert!(json.contains("\"schema_version\": 15") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        assert!(json.contains("\"schema_version\": 16") && json.contains("\"user_id\": \"u-17\""), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(now));
     }

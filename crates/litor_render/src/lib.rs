@@ -47,6 +47,27 @@ pub const FLAG_HOVERED: u32 = 2;
 pub const FLAG_INVALID: u32 = 4;
 /// A part this step adds, while steps are being reviewed.
 pub const FLAG_NEW: u32 = 8;
+/// Draw the whole part in the instance's colour, print and all: for a
+/// colour that stands for something else — a rig body, a heat map.
+pub const FLAG_PLAIN: u32 = 16;
+/// Push a printed face back the way [`dimmed`] pushes the part's colour,
+/// for a part whose colour was dimmed with it.
+pub const FLAG_DIMMED: u32 = 32;
+/// Fade a printed face with the instance's alpha. Set by
+/// [`Renderer::set_ghosts`] on everything it is given: a ghost is see-through
+/// all over, where a transparent part with an opaque print is not.
+pub const FLAG_GHOST: u32 = 64;
+
+/// The grey [`dimmed`] pushes a colour toward, linear, and how far.
+const DIM_GREY: f32 = 0.32;
+const DIM_AMOUNT: f32 = 0.55;
+
+/// A colour pushed back toward grey, as INSTRUCTIONS draws what earlier steps
+/// built. With [`FLAG_DIMMED`] a part's print is pushed back the same way.
+pub fn dimmed(c: [f32; 4]) -> [f32; 4] {
+    let d = |v: f32| v + (DIM_GREY - v) * DIM_AMOUNT;
+    [d(c[0]), d(c[1]), d(c[2]), c[3]]
+}
 
 // ---------------------------------------------------------------------------
 // GPU types
@@ -179,11 +200,48 @@ fn light_view_proj(p: PhotoParams) -> Mat4 {
     projection * view
 }
 
+/// One vertex as the GPU reads it: 24 bytes, as plain position and normal
+/// were, with the colour of a printed face folded into them.
+///
+/// The normal is four signed 16-bit values, ample for a direction; the
+/// fourth says whose colour the face is ([`paint`]). `paint` is the face's
+/// fixed colour as sRGB and alpha, read only when the fourth says so. A plain
+/// part costs nothing more than it did.
 #[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Pod, Zeroable, Debug, PartialEq)]
 struct GpuVertex {
     position: [f32; 3],
-    normal: [f32; 3],
+    normal: [i16; 4],
+    paint: [u8; 4],
+}
+
+/// Whose colour a face is drawn in: the value in the fourth component of
+/// [`GpuVertex::normal`].
+mod paint {
+    /// The instance's colour (LDraw 16) — every face of a plain part.
+    pub const OWN: i16 = 0;
+    /// The instance's edge colour (LDraw 24).
+    pub const EDGE: i16 = 1;
+    /// A fixed colour, in the vertex's own `paint`; the material class of
+    /// that colour is added to this.
+    pub const FIXED: i16 = 2;
+}
+
+/// A face colour code as the vertex carries it: whose colour, and the fixed
+/// colour's sRGB and alpha when it is one.
+fn paint_of(code: u16, catalog: &Catalog) -> (i16, [u8; 4]) {
+    match code {
+        litor_parts::geometry::MAIN_COLOUR => (paint::OWN, [0; 4]),
+        litor_parts::geometry::EDGE_COLOUR => (paint::EDGE, [0; 4]),
+        code => {
+            let c = catalog.color(code);
+            (paint::FIXED + material_of(c.material) as i16, [c.rgb[0], c.rgb[1], c.rgb[2], c.alpha])
+        }
+    }
+}
+
+fn snorm16(v: f32) -> i16 {
+    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
 }
 
 /// Per-instance data. The `group` field of v0.2 §11 will join this once
@@ -521,6 +579,9 @@ struct PartGeometry {
     lod_edges: [u32; litor_parts::geometry::LOD_LEVELS],
     /// The geometry's box in part space, for culling.
     bounds: (Vec3, Vec3),
+    /// Some face is printed in a colour that is not opaque, so the part is
+    /// drawn with the transparent ones whatever its own colour.
+    translucent_paint: bool,
 }
 
 /// An instance buffer that grows but never shrinks, so steady-state editing
@@ -1241,7 +1302,7 @@ impl Pipelines {
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 9 => Unorm8x4],
         };
         let instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Instance>() as u64,
@@ -1491,7 +1552,7 @@ impl Renderer {
         let shadow_vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 9 => Unorm8x4],
         };
         let shadow_instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Instance>() as u64,
@@ -1939,7 +2000,7 @@ impl Renderer {
     fn ensure_geometry(&mut self, device: &wgpu::Device, catalog: &Catalog, part: PartId) {
         self.geometry
             .entry(part.0)
-            .or_insert_with(|| upload_mesh(device, &catalog.mesh(part)));
+            .or_insert_with(|| upload_mesh(device, &catalog.mesh(part), catalog));
     }
 
     /// Drop every part's geometry and instance batch. A part id names a part
@@ -1979,8 +2040,11 @@ impl Renderer {
             // A part is drawn in the solid pass or the blended one according to
             // its colour, so a model can hold both — a trans-clear windscreen
             // on a red brick — without the caller sorting anything.
+            // A part printed in a transparent colour goes with the
+            // transparent parts too, so what is behind the print shows.
+            let translucent = self.geometry.get(&part.0).is_some_and(|g| g.translucent_paint);
             let (opaque, blended): (Vec<Instance>, Vec<Instance>) =
-                instances.iter().partition(|i| i.is_opaque());
+                instances.iter().partition(|i| i.is_opaque() && !translucent);
 
             let bounds = self.geometry.get(&part.0).map_or((Vec3::ZERO, Vec3::ZERO), |g| g.bounds);
             upload(device, queue, &mut self.batches, part.0, &opaque, bounds);
@@ -2024,7 +2088,9 @@ impl Renderer {
         let mut grouped: BTreeMap<u16, Vec<Instance>> = BTreeMap::new();
         for (part, instance) in ghosts {
             self.ensure_geometry(device, catalog, *part);
-            grouped.entry(part.0).or_default().push(*instance);
+            let mut instance = *instance;
+            instance.flags |= FLAG_GHOST;
+            grouped.entry(part.0).or_default().push(instance);
         }
         for (part, instances) in grouped {
             let batch = InstanceBatch {
@@ -2516,12 +2582,8 @@ fn fill_mapped(buffer: &wgpu::Buffer, bytes: &[u8]) {
     buffer.unmap();
 }
 
-fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry {
-    let vertices: Vec<GpuVertex> = mesh
-        .vertices
-        .iter()
-        .map(|v| GpuVertex { position: v.position, normal: v.normal })
-        .collect();
+fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh, catalog: &Catalog) -> PartGeometry {
+    let (vertices, translucent_paint) = gpu_vertices(mesh, catalog);
 
     let vbuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("litor.part.vertices"),
@@ -2561,7 +2623,33 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh) -> PartGeometry 
             let (lo, hi) = mesh.bounds();
             (Vec3::from(lo), Vec3::from(hi))
         },
+        translucent_paint,
     }
+}
+
+/// A mesh's vertices as the GPU reads them, and whether a face is printed
+/// in a colour that is not opaque.
+///
+/// A face colour is looked up once per code rather than once per vertex: a
+/// printed head has a handful of codes over thousands of vertices.
+fn gpu_vertices(mesh: &litor_parts::Mesh, catalog: &Catalog) -> (Vec<GpuVertex>, bool) {
+    let mut seen: HashMap<u16, (i16, [u8; 4])> = HashMap::new();
+    let mut translucent = false;
+    let vertices = mesh
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let (tag, rgba) = match mesh.vertex_colors.get(i) {
+                Some(code) => *seen.entry(*code).or_insert_with(|| paint_of(*code, catalog)),
+                None => (paint::OWN, [0; 4]),
+            };
+            translucent |= tag >= paint::FIXED && rgba[3] < 255;
+            let [x, y, z] = v.normal;
+            GpuVertex { position: v.position, normal: [snorm16(x), snorm16(y), snorm16(z), tag], paint: rgba }
+        })
+        .collect();
+    (vertices, translucent)
 }
 
 /// A unit quad in the XZ plane. `vs_sweep` scales it, so the subject's size
@@ -2785,9 +2873,73 @@ mod tests {
 
     #[test]
     fn flags_do_not_overlap() {
-        assert_eq!(FLAG_SELECTED & FLAG_HOVERED, 0);
-        assert_eq!(FLAG_SELECTED & FLAG_INVALID, 0);
-        assert_eq!(FLAG_HOVERED & FLAG_INVALID, 0);
+        let all = [FLAG_SELECTED, FLAG_HOVERED, FLAG_INVALID, FLAG_NEW, FLAG_PLAIN, FLAG_DIMMED, FLAG_GHOST];
+        for (i, a) in all.iter().enumerate() {
+            assert_eq!(a.count_ones(), 1);
+            for b in &all[i + 1..] {
+                assert_eq!(a & b, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_vertex_is_no_larger_for_carrying_a_print() {
+        // Position and normal as three floats each were 24 bytes; so is this.
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 24);
+    }
+
+    fn triangle() -> Vec<litor_parts::geometry::Vertex> {
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+            .map(|position| litor_parts::geometry::Vertex { position, normal: [0.0, 1.0, 0.0] })
+            .to_vec()
+    }
+
+    #[test]
+    fn a_plain_part_is_all_its_own_colour() {
+        let catalog = Catalog::new();
+        let mesh = litor_parts::Mesh::from_triangles(triangle(), vec![0, 1, 2]);
+        let (vertices, translucent) = gpu_vertices(&mesh, &catalog);
+        assert!(!translucent);
+        for v in vertices {
+            assert_eq!(v.normal, [0, 32767, 0, paint::OWN]);
+            assert_eq!(v.paint, [0; 4]);
+        }
+    }
+
+    #[test]
+    fn a_printed_face_carries_its_colour_and_its_material() {
+        let catalog = Catalog::new();
+        let mut verts = triangle();
+        verts.extend(triangle());
+        verts.extend(triangle());
+        verts.extend(triangle());
+        let mut mesh = litor_parts::Mesh::from_triangles(verts, (0..12).collect());
+        // Own colour, edge colour, black, trans-clear.
+        mesh.vertex_colors = [16u16, 24, 0, 47].iter().flat_map(|c| [*c; 3]).collect();
+        let (v, translucent) = gpu_vertices(&mesh, &catalog);
+        assert_eq!(v[0].normal[3], paint::OWN);
+        assert_eq!(v[3].normal[3], paint::EDGE);
+
+        let black = catalog.color(0);
+        assert_eq!(v[6].normal[3], paint::FIXED + material_of(black.material) as i16);
+        assert_eq!(v[6].paint, [black.rgb[0], black.rgb[1], black.rgb[2], 255]);
+
+        let clear = catalog.color(47);
+        assert!(clear.alpha < 255, "trans-clear is see-through");
+        assert_eq!(v[9].normal[3], paint::FIXED + material::TRANSPARENT as i16);
+        assert_eq!(v[9].paint[3], clear.alpha);
+        assert!(translucent, "a see-through print sends the part to the blended pass");
+        // Every tag fits what the shader reads back.
+        assert!(v.iter().all(|v| (0..paint::FIXED + material::COUNT as i16).contains(&v.normal[3])));
+    }
+
+    #[test]
+    fn dimming_pushes_toward_grey_and_keeps_alpha() {
+        let d = dimmed([1.0, 0.0, 0.32, 0.5]);
+        assert!((d[0] - (1.0 - 0.68 * 0.55)).abs() < 1e-6);
+        assert!((d[1] - 0.32 * 0.55).abs() < 1e-6);
+        assert!((d[2] - 0.32).abs() < 1e-6);
+        assert_eq!(d[3], 0.5);
     }
 }
 

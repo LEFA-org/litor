@@ -150,10 +150,22 @@ const FLAG_SELECTED: u32 = 1u;
 const FLAG_HOVERED: u32 = 2u;
 const FLAG_INVALID: u32 = 4u;
 const FLAG_NEW: u32 = 8u;
+const FLAG_PLAIN: u32 = 16u;
+const FLAG_DIMMED: u32 = 32u;
+const FLAG_GHOST: u32 = 64u;
+
+// Whose colour a face is, from the normal's fourth component (`paint` in
+// lib.rs): the instance's, its edge colour, or a fixed colour of the print
+// with that colour's material class added.
+const PAINT_EDGE: u32 = 1u;
+const PAINT_FIXED: u32 = 2u;
 
 struct VsIn {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
+    // xyz the normal, w whose colour the face is.
+    @location(1) normal: vec4<f32>,
+    // A printed face's own colour, sRGB and alpha.
+    @location(9) paint: vec4<f32>,
     // Instance data.
     @location(2) m0: vec4<f32>,
     @location(3) m1: vec4<f32>,
@@ -182,11 +194,46 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip = camera.view_proj * world;
     out.world = world.xyz;
     // Rotation-only model matrices, so the upper 3x3 transforms normals directly.
-    out.normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.normal = (model * vec4<f32>(in.normal.xyz, 0.0)).xyz;
     out.color = in.color;
     out.flags = in.flags;
     out.material = in.material;
+
+    // A printed face: the print's own colour and material, unless the
+    // instance's colour stands for something else and paints it all.
+    let tag = u32(round(in.normal.w * 32767.0));
+    if tag != 0u && (in.flags & FLAG_PLAIN) == 0u {
+        if tag == PAINT_EDGE {
+            out.color = vec4<f32>(edge_colour(in.color.rgb), in.color.a);
+        } else {
+            var rgb = srgb_to_linear(in.paint.rgb);
+            if (in.flags & FLAG_DIMMED) != 0u {
+                rgb = mix(rgb, vec3<f32>(0.32), 0.55);
+            }
+            // An opaque print on a transparent part stays opaque; on a
+            // ghost it fades with the rest of it.
+            var a = in.paint.a;
+            if (in.flags & FLAG_GHOST) != 0u {
+                a = a * in.color.a;
+            }
+            out.color = vec4<f32>(rgb, a);
+            out.material = tag - PAINT_FIXED;
+        }
+    }
     return out;
+}
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let low = c / 12.92;
+    let high = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(high, low, c <= vec3<f32>(0.04045));
+}
+
+/// LDraw's "complement" edge colour: dark on a light part, light on a dark
+/// one. The outlines use it, and so does a face painted in code 24.
+fn edge_colour(base: vec3<f32>) -> vec3<f32> {
+    let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return select(vec3<f32>(0.72), vec3<f32>(0.04), luma > 0.06);
 }
 
 // ACES filmic curve (Narkowicz's fit). Without it, a key light bright enough to
@@ -649,8 +696,7 @@ fn vs_edge(in: EdgeIn) -> EdgeOut {
     var out: EdgeOut;
     out.clip = camera.view_proj * vec4<f32>(world + to_eye * EDGE_OFFSET_LDU, 1.0);
 
-    let luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-    var edge = select(vec3<f32>(0.72), vec3<f32>(0.04), luma > 0.06);
+    var edge = edge_colour(in.color.rgb);
     if (in.flags & FLAG_SELECTED) != 0u {
         edge = vec3<f32>(0.20, 0.65, 1.0);
     }

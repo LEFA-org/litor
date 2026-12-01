@@ -74,6 +74,12 @@ never replace an official part. A part the library lacks is drawn as a
 placeholder and keeps its part number; **Project › Missing parts…** lists
 them.
 
+Printed parts — minifig faces, printed tiles — show their print in its own
+colours wherever the model is drawn: the viewport, photos and the manual's
+pictures. The print keeps its colours whatever colour the part is placed in.
+Prints the library draws as an image (`TEXMAP`) are not shown yet; those
+parts draw in their plain colour.
+
 ## Open, import, save
 
 - `.litor` is a Litor project (model, steps, rig, poses, shots, manuals).

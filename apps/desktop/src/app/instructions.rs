@@ -60,8 +60,6 @@ const PRINT_PICTURE_MAX: f32 = 3200.0;
 const PRINT_PART: u32 = 160;
 /// The cover picture on a document's card.
 const COVER: (u32, u32) = (600, 340);
-/// How much an earlier step's parts are pushed back in Steps.
-const DIM: f32 = 0.55;
 /// A frozen picture is never out of date: it is of a revision, not of the
 /// model as it moves.
 const FROZEN: u64 = u64::MAX;
@@ -191,8 +189,9 @@ impl ManualView {
 
 /// A colour as an earlier step's parts are drawn in Steps: towards grey.
 pub fn dimmed(c: [f32; 4]) -> [f32; 4] {
-    let grey = 0.32;
-    [c[0] + (grey - c[0]) * DIM, c[1] + (grey - c[1]) * DIM, c[2] + (grey - c[2]) * DIM, c[3]]
+    // The renderer's own, so that a printed part's print is pushed back by
+    // exactly as much (`litor_render::FLAG_DIMMED`).
+    litor_render::dimmed(c)
 }
 
 fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {

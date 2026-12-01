@@ -3507,12 +3507,17 @@ impl LitorApp {
                 // In POSE a builder is looking at the rig, not at the model:
                 // which piece a part belongs to is the thing being judged,
                 // and the model's own colours say nothing about it.
+                // A colour that stands for something else paints the whole
+                // part, print and all; a dimmed part's print is dimmed with it.
                 let color = if key.9 && self.tab == Tab::Analyze {
+                    flags |= litor_render::FLAG_PLAIN;
                     heat_color(heat.get(&self.rig.segment_of(inst.id)).copied().unwrap_or(0.0))
                 } else if key.9 {
+                    flags |= litor_render::FLAG_PLAIN;
                     piece_color(self.rig.segment_of(inst.id))
                 } else if self.manual_dims(inst) {
                     // INSTRUCTIONS: what earlier steps built, pushed back.
+                    flags |= litor_render::FLAG_DIMMED;
                     instructions::dimmed(self.catalog.color(inst.color).linear())
                 } else {
                     self.catalog.color(inst.color).linear()

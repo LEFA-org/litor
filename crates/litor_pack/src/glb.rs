@@ -19,13 +19,9 @@ pub struct Part {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub indices: Vec<u32>,
-    /// The `parts.json` part this is a shape of — `extras.part`. The same as
-    /// its index in the slice, except for a part's simpler levels.
-    pub kind: u32,
-    /// A simpler level of an earlier part whose triangles start the same:
-    /// written as that part's vertices and the first `indices.len()` of its
-    /// indices, so it costs one accessor, not another copy.
-    pub prefix_of: Option<u32>,
+    /// How many of `indices` draw each level: whole, without the underside
+    /// tubes, body only (no studs or tubes). Each is a prefix of the next.
+    pub levels: [u32; 3],
 }
 
 /// One copy of a part.
@@ -62,13 +58,6 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
     for part in parts {
         if part.indices.is_empty() {
             geometry.push(None);
-            continue;
-        }
-        if let Some(Some((pos, nor, idx))) = part.prefix_of.and_then(|p| geometry.get(p as usize).copied()) {
-            let mut shorter = buf.accessors[idx].clone();
-            shorter["count"] = serde_json::json!(part.indices.len());
-            buf.accessors.push(shorter);
-            geometry.push(Some((pos, nor, buf.accessors.len() - 1)));
             continue;
         }
         let flat = |v: &[[f32; 3]]| v.iter().flatten().copied().collect::<Vec<f32>>();
@@ -129,7 +118,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
         });
         meshes.push(json!({
             "name": parts[part as usize].designation,
-            "extras": { "part": parts[part as usize].kind },
+            "extras": { "part": part, "levels": parts[part as usize].levels },
             "primitives": [{ "attributes": { "POSITION": pos, "NORMAL": nor }, "indices": idx, "material": material }],
         }));
         mesh_of.insert((part, look), meshes.len() - 1);
@@ -186,7 +175,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
         nodes.push(json!({
             "name": parts[*part as usize].designation,
             "mesh": mesh,
-            "extras": { "part": parts[*part as usize].kind, "instances": copies.iter().map(|(i, _)| i.index).collect::<Vec<_>>() },
+            "extras": { "part": part, "levels": parts[*part as usize].levels, "instances": copies.iter().map(|(i, _)| i.index).collect::<Vec<_>>() },
             "extensions": { "EXT_mesh_gpu_instancing": { "attributes": attributes } },
         }));
     }
@@ -204,7 +193,7 @@ pub fn write(name: &str, generator: &str, parts: &[Part], instances: &[Instance]
             "name": parts[inst.part as usize].designation,
             "mesh": mesh,
             "matrix": inst.matrix.to_cols_array(),
-            "extras": { "part": parts[inst.part as usize].kind, "instances": [inst.index] },
+            "extras": { "part": inst.part, "levels": parts[inst.part as usize].levels, "instances": [inst.index] },
         }));
     }
 
@@ -240,8 +229,7 @@ mod tests {
             positions: vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
             normals: vec![[0., 0., 1.]; 3],
             indices: vec![0, 1, 2],
-            kind: 0,
-            prefix_of: None,
+            levels: [3; 3],
         }
     }
 

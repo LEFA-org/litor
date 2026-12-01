@@ -729,7 +729,7 @@ mod tests {
             [0, 2, 6, 4],
             [1, 5, 7, 3],
         ];
-        let indices = quads
+        let indices: Vec<u32> = quads
             .iter()
             .flat_map(|q| [q[0], q[1], q[2], q[0], q[2], q[3]])
             .collect();
@@ -737,9 +737,8 @@ mod tests {
             designation: "cube".into(),
             positions,
             normals: vec![[0.0, 1.0, 0.0]; 8],
+            levels: [indices.len() as u32; 3],
             indices,
-            kind: 0,
-            prefix_of: None,
         }
     }
 
@@ -850,8 +849,7 @@ mod tests {
             positions: Vec::new(),
             normals: Vec::new(),
             indices: Vec::new(),
-            kind: 0,
-            prefix_of: None,
+            levels: [0; 3],
         };
         let m = measure(&[empty], &[at(0, 0.0, 0.0, 0.0, 255)]);
         assert_eq!(m.share, [None]);

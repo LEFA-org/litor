@@ -24,94 +24,14 @@ use crate::{diff, glb, visibility};
 /// Millimetres per LDU — the one conversion the package exists to have made.
 pub const MM_PER_LDU: f32 = 0.4;
 
-/// What nobody sees is drawn simply. Parts with any surface seen from
-/// outside keep their whole shape, underside tubes and all, so a model turned
-/// over on Lefa is still bricks. Parts no ray from outside reaches (visibility
-/// 0, measured on the whole shapes) keep only their body — no studs, no
-/// tubes, so a plain brick is a box — at a fraction of the triangles.
-const HIDDEN_LOD: usize = 2;
-
-/// Above this many triangles once the hidden parts are simplified, the parts
-/// that show drop their underside tubes too (level 1), as every part used to.
-const FULL_DETAIL_TRIANGLES: u64 = 2_000_000;
-
-/// A part's shape at a level of detail, in millimetres, with only the
-/// vertices its triangles use.
-fn part_mesh(catalog: &Catalog, part: PartId, kind: u32, lod: usize) -> glb::Part {
-    let mesh = catalog.mesh(part);
-    let count = (mesh.indices_for(lod) as usize).min(mesh.indices.len());
-    let mut remap: HashMap<u32, u32> = HashMap::new();
-    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::with_capacity(count));
-    for &old in &mesh.indices[..count] {
-        let new = *remap.entry(old).or_insert_with(|| {
-            let v = mesh.vertices[old as usize];
-            positions.push((Vec3::from(v.position) * MM_PER_LDU).to_array());
-            normals.push(v.normal);
-            (positions.len() - 1) as u32
-        });
-        indices.push(new);
-    }
-    glb::Part { designation: catalog.designation(part).to_owned(), positions, normals, indices, kind, prefix_of: None }
-}
-
-/// Draw hidden instances with their body only, and — when even that is over
-/// [`FULL_DETAIL_TRIANGLES`] — the visible ones without underside tubes. A
-/// simpler shape is added to `geometry` once per part kind and level; a part
-/// whose simpler level has no triangles keeps the shape it has.
-fn simplify(catalog: &Catalog, kinds: &[PartId], geometry: &mut Vec<glb::Part>, drawn: &mut [glb::Instance], share: &[Option<f32>]) {
-    let hidden = |slot: usize| share.get(slot).copied().flatten() == Some(0.0);
-    let tris = |p: u32, lod: usize| {
-        let m = catalog.mesh(kinds[p as usize]);
-        (m.indices_for(lod) as usize).min(m.indices.len()) as u64 / 3
-    };
-    let total: u64 = drawn.iter().enumerate().map(|(slot, d)| tris(d.part, if hidden(slot) { HIDDEN_LOD } else { 0 })).sum();
-    let shown = if total > FULL_DETAIL_TRIANGLES { 1 } else { 0 };
-    let mut variants: HashMap<(u32, usize), u32> = HashMap::new();
-    for (slot, d) in drawn.iter_mut().enumerate() {
-        let lod = if hidden(slot) { HIDDEN_LOD } else { shown };
-        if lod == 0 {
-            continue;
-        }
-        let p = d.part;
-        d.part = *variants.entry((p, lod)).or_insert_with(|| {
-            let g = part_mesh(catalog, kinds[p as usize], p, lod);
-            if g.indices.is_empty() {
-                return p;
-            }
-            geometry.push(g);
-            (geometry.len() - 1) as u32
-        });
-    }
-    // Every level is the start of the whole shape's triangles, in the same vertex order, so a kind's smaller levels
-    // share the vertices of its largest level that is drawn; a level nothing draws is emptied, so model.glb doesn't carry it
-    let mut used = vec![false; geometry.len()];
-    for d in drawn.iter() {
-        used[d.part as usize] = true;
-    }
-    let mut levels: HashMap<u32, Vec<(usize, u32)>> = HashMap::new();
-    for p in 0..kinds.len() as u32 {
-        levels.entry(p).or_default().push((0, p));
-    }
-    for (&(p, lod), &g) in &variants {
-        if g != p {
-            levels.entry(p).or_default().push((lod, g));
-        }
-    }
-    for (_, mut ls) in levels {
-        ls.retain(|&(_, g)| used[g as usize]);
-        ls.sort_unstable();
-        if let Some(&(_, base)) = ls.first() {
-            for &(_, g) in &ls[1..] {
-                geometry[g as usize].prefix_of = Some(base);
-            }
-        }
-    }
-    for (g, used) in geometry.iter_mut().zip(used) {
-        if !used {
-            (g.positions, g.normals, g.indices) = (Vec::new(), Vec::new(), Vec::new());
-        }
-    }
-}
+/// model.glb carries every part's whole shape, underside tubes and all, and
+/// says on each mesh how many of its indices draw each simpler level
+/// (`extras.levels`: whole, without tubes, body only). Every level is the start
+/// of the whole shape's triangles, so a viewer picks one per copy by drawing a
+/// prefix of the same buffers — the parts nobody sees (`analysis.json`
+/// visibility 0) as their body while the finished model is shown, the whole
+/// shape in build steps and poses, where they come into view.
+const EXPORT_LOD: usize = 0;
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -368,13 +288,13 @@ pub fn convert(
     instances.sort_by_key(|i| i.id);
 
     let mut part_index: HashMap<PartId, u32> = HashMap::new();
-    let mut kinds: Vec<PartId> = Vec::new();
     let mut parts: Vec<PartDef> = Vec::new();
     let mut geometry: Vec<glb::Part> = Vec::new();
     let mut lod_bounds: Vec<Option<(Vec3, Vec3)>> = Vec::new();
     let mut color_seen: BTreeMap<u16, ColorDef> = BTreeMap::new();
     let mut file_instances = Vec::with_capacity(instances.len());
     let mut glb_instances = Vec::with_capacity(instances.len());
+    let mut triangles: u64 = 0;
     let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
 
     for (index, inst) in instances.iter().enumerate() {
@@ -388,15 +308,34 @@ pub fn convert(
                 category: catalog.category_of(inst.part).to_owned(),
                 weight_g: (weight > 0.0).then_some(weight),
             });
-            // The whole shape first; simplify() swaps hidden parts for their body once visibility is measured
-            let full = part_mesh(catalog, inst.part, parts.len() as u32 - 1, 0);
-            let b = catalog.mesh(inst.part).bounds();
+            let mesh = catalog.mesh(inst.part);
+            let count = (mesh.indices_for(EXPORT_LOD) as usize).min(mesh.indices.len());
+            // Keep only the vertices the exported triangles use.
+            let mut remap: HashMap<u32, u32> = HashMap::new();
+            let (mut positions, mut normals, mut indices) =
+                (Vec::new(), Vec::new(), Vec::with_capacity(count));
+            for &old in &mesh.indices[..count] {
+                let new = *remap.entry(old).or_insert_with(|| {
+                    let v = mesh.vertices[old as usize];
+                    positions.push((Vec3::from(v.position) * MM_PER_LDU).to_array());
+                    normals.push(v.normal);
+                    (positions.len() - 1) as u32
+                });
+                indices.push(new);
+            }
+            let b = mesh.bounds();
             lod_bounds.push(
-                (!full.indices.is_empty())
+                (!indices.is_empty())
                     .then(|| (Vec3::from(b.0) * MM_PER_LDU, Vec3::from(b.1) * MM_PER_LDU)),
             );
-            geometry.push(full);
-            kinds.push(inst.part);
+            let levels = [0, 1, 2].map(|l| (mesh.indices_for(l) as usize).min(count) as u32);
+            geometry.push(glb::Part {
+                designation: catalog.designation(inst.part).to_owned(),
+                positions,
+                normals,
+                indices,
+                levels,
+            });
             (parts.len() - 1) as u32
         });
 
@@ -421,6 +360,7 @@ pub fn convert(
             submodel: Some(inst.submodel.0),
         });
         if let Some((bmin, bmax)) = lod_bounds[p as usize] {
+            triangles += geometry[p as usize].indices.len() as u64 / 3;
             for c in 0..8 {
                 let corner = Vec3::new(
                     if c & 1 == 0 { bmin.x } else { bmax.x },
@@ -661,11 +601,6 @@ pub fn convert(
         (None, None)
     };
 
-    // ── what nobody sees is drawn simply (measured on the whole shapes)
-    let measured = visibility::measure(&geometry, &glb_instances);
-    simplify(catalog, &kinds, &mut geometry, &mut glb_instances, &measured.share);
-    let triangles: u64 = glb_instances.iter().map(|d| geometry[d.part as usize].indices.len() as u64 / 3).sum();
-
     // ── analysis.json
     let a = ws.analyze(catalog);
     let analysis = AnalysisFile {
@@ -683,7 +618,7 @@ pub fn convert(
             .filter(|p| p.weight_g.is_none())
             .map(|p| p.designation.clone())
             .collect(),
-        visibility: visibility_of(&measured, &glb_instances, &parts_file.instances),
+        visibility: visibility_of(&geometry, &glb_instances, &parts_file.instances),
     };
 
     // ── shots.json, from a .litor's saved photographs
@@ -800,13 +735,14 @@ pub fn convert(
     Ok(manifest)
 }
 
-/// `analysis.json`'s visibility: measured on the whole shapes, before [`simplify`] gave hidden parts their body only,
+/// `analysis.json`'s visibility: measured on exactly what `model.glb` draws,
 /// keyed by the ids `parts.json` gives the same instances.
 fn visibility_of(
-    measured: &visibility::Measured,
+    geometry: &[glb::Part],
     drawn: &[glb::Instance],
     listed: &[Instance],
 ) -> Option<Visibility> {
+    let measured = visibility::measure(geometry, drawn);
     let instances: BTreeMap<StableId, f32> = drawn
         .iter()
         .zip(&measured.share)

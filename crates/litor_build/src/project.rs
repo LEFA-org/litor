@@ -14,6 +14,13 @@ pub use litor_model::lefa::{LefaLink, SyncPolicy};
 
 pub use crate::carry::{SavedTexture, TexturedPart};
 
+/// Version 17 stores flexible parts — a hose, a cable, a band read as one
+/// (see [`litor_model::flexible`]): which parts are its segments, its
+/// control points and the lines it was read from, to be written back as
+/// they were. Absent when there are none, so a model without any writes
+/// what 16 wrote, and an older file opens with every segment a part on its
+/// own, as it always did. A build that reads 16 would drop them on the next
+/// save, so the number moves.
 /// Version 16 lets a manual cut its step pages in rows × columns or by
 /// Auto (`Grid`, `Auto`), a step page have a template of its own, and its
 /// pages hold a turn sign (`turn`) and an image from a file (`image_file`)
@@ -63,7 +70,7 @@ pub use crate::carry::{SavedTexture, TexturedPart};
 /// Version 3 stores the build's steps and which step each part belongs to.
 /// Version 2 stores positions in LDU and one of the 24 lattice rotations.
 /// Version 1 — whole cells and a yaw — still loads; see `from_json`.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
@@ -158,6 +165,12 @@ pub struct ProjectFile {
     /// base64 — the encoding an MPD's `0 !DATA` uses too. Version 14.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub images: std::collections::BTreeMap<String, String>,
+    /// Hoses, cables and bands read as one, their parts named by id.
+    /// Version 17; absent before, and then there are none. Only those with
+    /// a segment in the model, or with none to begin with (a hose no library
+    /// here has a segment of, kept to be written back).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flexibles: Vec<litor_model::Flexible>,
     pub parts: Vec<SavedInstance>,
 }
 
@@ -822,6 +835,12 @@ pub fn to_json_carrying(
         part_files: Default::default(),
         textures: Vec::new(),
         images: Default::default(),
+        flexibles: model
+            .flexibles()
+            .iter()
+            .filter(|f| f.members.is_empty() || f.members.iter().any(|m| here(*m)))
+            .cloned()
+            .collect(),
         next_part_id: Some(model.next_instance_id()),
         next_step_id: Some(model.next_step_id()),
         revision: None,
@@ -1131,6 +1150,11 @@ fn read_model(
             }
         }
         model.set_weight_overrides(weights.into_iter().collect());
+    }
+    if !file.flexibles.is_empty() {
+        // Kept whole, segments the model does not have included: they are
+        // what an undo or a library that gains the part would bring back.
+        model.set_flexibles(file.flexibles.clone());
     }
     if !file.locks.is_empty() {
         // A lock on a part or submodel the file does not have locks nothing.
@@ -1598,7 +1622,7 @@ mod tests {
         let outer = m.create_group("Edge", &ids[..2]).unwrap();
 
         let json = to_json(&m, "grouped", |_| "3001".into());
-        assert!(json.contains("\"schema_version\": 16"), "{json}");
+        assert!(json.contains("\"schema_version\": 17"), "{json}");
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.groups(), m.groups());
         assert_eq!(back.group(inner).unwrap().parent, Some(outer));
@@ -1612,7 +1636,7 @@ mod tests {
     #[test]
     fn a_file_from_before_groups_loads_with_none() {
         // Schema 9 knew nothing about groups.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 9");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 17", "\"schema_version\": 9");
         assert!(json.contains("\"schema_version\": 9"));
         let (back, _) = from_json(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert!(back.groups().is_empty());
@@ -2040,7 +2064,7 @@ mod tests {
             &[],
             std::slice::from_ref(&doc),
         );
-        assert!(json.contains("\"schema_version\": 16"), "{json}");
+        assert!(json.contains("\"schema_version\": 17"), "{json}");
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(loaded.instructions, vec![doc.clone()]);
         // The steps it points at are the model's, by id, after the load too.
@@ -2053,7 +2077,7 @@ mod tests {
     #[test]
     fn a_version_10_file_loads_with_no_instructions() {
         // What version 10 wrote: no `instructions` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 10");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 17", "\"schema_version\": 10");
         assert!(json.contains("\"schema_version\": 10") && !json.contains("instructions"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 10 loads");
         assert!(loaded.instructions.is_empty());
@@ -2068,7 +2092,7 @@ mod tests {
         assert!(m.set_weight_override(PartId(1), Some(3.25)));
         let name = |p: PartId| if p.0 == 0 { "3001".to_owned() } else { "3003".to_owned() };
         let json = to_json(&m, "weighed", name);
-        assert!(json.contains("\"schema_version\": 16"), "{json}");
+        assert!(json.contains("\"schema_version\": 17"), "{json}");
         assert!(json.contains("\"weights\"") && json.contains("\"3003\": 3.25"), "by designation: {json}");
 
         // Loaded into a library that numbers its parts differently.
@@ -2089,7 +2113,7 @@ mod tests {
     #[test]
     fn a_version_11_file_loads_with_every_part_at_its_catalog_weight() {
         // What version 11 wrote: no `weights` key at all.
-        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 16", "\"schema_version\": 11");
+        let json = to_json(&model(), "old", |_| "3001".into()).replace("\"schema_version\": 17", "\"schema_version\": 11");
         assert!(json.contains("\"schema_version\": 11") && !json.contains("weights"));
         let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("version 11 loads");
         assert!(loaded.model.weight_overrides().is_empty());
@@ -2117,7 +2141,7 @@ mod tests {
         assert!(!json.contains("lefa"), "{json}");
         assert_eq!(json, to_json(&m, "linked", |_| "3001".into()));
         // Byte for byte what 12 wrote, but for the number.
-        let v12 = json.replace("\"schema_version\": 16", "\"schema_version\": 12");
+        let v12 = json.replace("\"schema_version\": 17", "\"schema_version\": 12");
         let back = from_json_full(&v12, |_| Some(PartId(0)), extent_of).expect("version 12 loads");
         assert_eq!(back.lefa, None, "an older file is not linked");
         assert_eq!(back.model.len(), 2);
@@ -2134,7 +2158,7 @@ mod tests {
             ..LefaLink::new("http://localhost:3000", "8a3c7d2e-0000-4000-8000-000000000001")
         };
         let json = linked(&model(), Some(&link));
-        assert!(json.contains("\"schema_version\": 16"), "{json}");
+        assert!(json.contains("\"schema_version\": 17"), "{json}");
         assert!(json.contains("\"lefa\": {"), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(link.clone()));
@@ -2155,7 +2179,7 @@ mod tests {
         // it knew how to use.
         let now = old.owned_by("u-17", "mira");
         let json = linked(&model(), Some(&now));
-        assert!(json.contains("\"schema_version\": 16") && json.contains("\"user_id\": \"u-17\""), "{json}");
+        assert!(json.contains("\"schema_version\": 17") && json.contains("\"user_id\": \"u-17\""), "{json}");
         let back = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
         assert_eq!(back.lefa, Some(now));
     }

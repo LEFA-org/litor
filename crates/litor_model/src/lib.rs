@@ -6,8 +6,10 @@
 //! `Vec` index or ECS entity, so that undo can resurrect a part without
 //! breaking connections.
 
+pub mod flexible;
 pub mod lefa;
 pub mod orientation;
+pub use flexible::{FlexIndex, FlexKind, Flexible, FlexibleId, SourceLine};
 pub use orientation::Orientation;
 
 use std::collections::HashMap;
@@ -820,6 +822,11 @@ pub struct Model {
     /// What the builder locked against editing. See [`Locks`].
     #[serde(default)]
     locks: Locks,
+    /// Hoses, cables and bands read as one. See [`flexible`].
+    #[serde(default)]
+    flexibles: Vec<Flexible>,
+    #[serde(default)]
+    next_flexible: u32,
 }
 
 impl Default for Model {
@@ -846,6 +853,8 @@ impl Model {
             next_group: 0,
             weights: std::collections::BTreeMap::new(),
             locks: Locks::default(),
+            flexibles: Vec::new(),
+            next_flexible: 0,
         }
     }
 

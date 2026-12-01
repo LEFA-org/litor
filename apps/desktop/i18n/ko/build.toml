@@ -629,6 +629,16 @@
 "In step {step} nothing would hold the new part (it replaces {part})" = "{step}단계에서 새 부품을 잡아 줄 것이 없어요 ({part} 대신)"
 "{n} part(s) held only by what is replaced would be held by nothing (from step {step})" = "교체되는 부품에만 붙어 있던 부품 {n}개가 아무것에도 붙지 않게 돼요 ({step}단계부터)"
 
+# Flexible parts: a hose, cable or band read as one
+"Flexible hose" = "유연 호스"
+"Flexible cable" = "유연 케이블"
+"Flexible axle" = "유연 축"
+"String" = "줄"
+"Rubber band" = "고무줄"
+"Chain" = "체인"
+"Tread" = "궤도"
+"{n} segment" = "조각 {n}개"
+"{n} segments" = "조각 {n}개"
 # --- Generate steps (ui/generate_steps.rs, app/generate_steps.rs, ui/steps.rs) ---
 "Generate steps" = "단계 자동 생성"
 "Work the steps out from how the parts hold each other, and preview them before they change" = "부품이 서로 붙은 방식으로 단계를 짜고, 바꾸기 전에 미리 보여 줘요"

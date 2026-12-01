@@ -71,6 +71,13 @@ define_class!(
         fn picked(&self, sender: &NSMenuItem) {
             picked(self.mtm(), sender.tag());
         }
+
+        /// About Litor: the system's panel, with the notice under the
+        /// version.
+        #[unsafe(method(litorAbout:))]
+        fn about(&self, _sender: &NSMenuItem) {
+            about(self.mtm());
+        }
     }
 
     unsafe impl NSObjectProtocol for Target {}
@@ -79,7 +86,7 @@ define_class!(
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
             let key = by_key(self.mtm());
-            row(item.tag()).is_some_and(|row| (key && row.passes_keys) || row.enabled)
+            item.tag() == ABOUT || row(item.tag()).is_some_and(|row| (key && row.passes_keys) || row.enabled)
         }
     }
 );
@@ -89,6 +96,29 @@ impl Target {
         let this = Self::alloc(mtm).set_ivars(());
         // SAFETY: NSObject's plain `init`.
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The tag of About Litor, which is no row of Litor's.
+const ABOUT: isize = -1;
+
+/// The standard About panel, with the trademark notice where the panel puts
+/// a copyright line.
+fn about(mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    // `NSAboutPanelOptionCopyright` is the string "Copyright".
+    let key = NSString::from_str("Copyright");
+    let notice = NSString::from_str(crate::i18n::t(
+        "BrickLink and Studio are trademarks of their respective owners. Litor is not affiliated with or endorsed by them.",
+    ));
+    // SAFETY: `+[NSDictionary dictionaryWithObject:forKey:]` with two
+    // NSStrings returns an autoreleased dictionary, and
+    // `orderFrontStandardAboutPanelWithOptions:` takes one keyed by
+    // NSAboutPanelOptionKey strings.
+    unsafe {
+        let options: Retained<NSObject> =
+            msg_send![objc2::class!(NSDictionary), dictionaryWithObject: &*notice, forKey: &*key];
+        let _: () = msg_send![&app, orderFrontStandardAboutPanelWithOptions: &*options];
     }
 }
 
@@ -355,7 +385,15 @@ fn build(
                     unsafe { item.setAction(Some(selector)) };
                 };
                 match row.action {
-                    Action::System(System::About) => system(sel!(orderFrontStandardAboutPanel:)),
+                    Action::System(System::About) => {
+                        // SAFETY: `Target` implements `litorAbout:`, and
+                        // `State` keeps it alive as long as the items.
+                        unsafe {
+                            item.setTarget(Some(&target));
+                            item.setAction(Some(sel!(litorAbout:)));
+                        }
+                        item.setTag(ABOUT);
+                    }
                     Action::System(System::Hide) => system(sel!(hide:)),
                     Action::System(System::HideOthers) => system(sel!(hideOtherApplications:)),
                     Action::System(System::ShowAll) => system(sel!(unhideAllApplications:)),

@@ -169,6 +169,7 @@ pub fn collisions(
         da.abs_diff_eq(db, 1e-3)
     };
     let present = |id: PartInstanceId| view.model.get(id).is_some();
+    let flex = built.flex_index();
 
     let mut out = PosedCollisions::default();
     for c in assembled {
@@ -197,7 +198,12 @@ pub fn collisions(
         let Some(inst) = view.model.get(id) else { continue };
         for (other, depth) in view.occ.overlapping(inst, catalog.size(inst.part).extent()) {
             let pair = crate::rig::pair(id, other);
-            if together(pair.0, pair.1) || !seen.insert(pair) || exempt.contains(&pair) || joined.contains(&pair) {
+            if together(pair.0, pair.1)
+                || !seen.insert(pair)
+                || exempt.contains(&pair)
+                || joined.contains(&pair)
+                || flex.exempts(pair.0, pair.1)
+            {
                 continue;
             }
             let Some(other_inst) = view.model.get(other) else { continue };

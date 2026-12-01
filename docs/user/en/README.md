@@ -89,8 +89,12 @@ parts draw in their plain colour.
   Model…** (`Cmd+I`) imports; dropping a file on the window works too.
   An import shows a preview first and becomes a new project; the original
   file is never changed. **Project › Import report** says what was read.
-- A **password-protected `.io`** cannot be opened. In Studio, export the
-  model as `.ldr`, or save it as `.io` without a password, and open that.
+- Studio (`.io`) files you made open, including ones saved by older
+  Studio versions. Litor reads them in memory. The only `.io` Litor
+  writes is the one you export (see Export), in the plain layout current
+  Studio saves.
+  If one still cannot be read, open it in a current version of Studio and
+  save it again, or export it as LDraw (File > Export As) and open that.
 - **Save** (`Cmd+S`) keeps the previous version beside the file as a hidden
   `.<name>.litor.bak`. **File › Save revision** adds a note to the build
   log; **Project › History…** lists revisions.
@@ -138,8 +142,18 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
 Exporting writes files on this computer and uploads nothing.
 
 - **File › Export…**: LDraw model (`.ldr`), LDraw multi-part model
-  (`.mpd`), a `.litor` copy, and saved shots via the render queue. Rig, poses
-  and shots are not part of LDraw files. A viewer package is not built yet.
+  (`.mpd`), a Studio file (`.io`), a `.litor` copy, and saved shots via the
+  render queue. Rig, poses and shots are not part of LDraw or Studio files.
+  A viewer package is not built yet.
+- **Studio file (.io)**: for opening in Studio, saved as a current Studio
+  file — a plain ZIP holding `model.ldr` (the whole model as an LDraw MPD:
+  submodels, steps, LDraw colour codes), `thumbnail.png`,
+  `errorPartList.err` and `.info`, with the custom parts the model carries
+  under `CustomParts/parts` and `CustomParts/p` and their texture images
+  under `CustomParts/parts/textures`. Studio's own extra entries
+  (`modelv2.ldr`, `model2.ldr`, `model.ins`) are left out; Studio makes
+  them when it saves the file again. The next Studio file starts in the
+  folder the last one went to.
 - **Parts lists** (also in Export…): one line per part and colour with the
   quantity, for the whole model, the selection or the current submodel — the
   same count Get parts on LEFA sends. Custom parts the model file carries and
@@ -159,6 +173,24 @@ Exporting writes files on this computer and uploads nothing.
   background on a GPU device of its own, with its progress and **Cancel** in
   the footer; a size the graphics card or memory cannot take is refused
   before it starts, with the largest size that will work.
+- **Animations**: PHOTO's **Animation** tab, with the shot's camera, light,
+  backdrop and look. **Turntable** goes once round the shot's target at its
+  height and distance (2–20 s, looping without a seam); **Build up** shows
+  the model's steps one by one under a still camera (frames per step, new
+  parts appear or drop in, a hold at the end; steps without parts are
+  skipped). 10–30 fps. **GIF** at 480 / 720 / 1080 wide, looping for ever,
+  one palette for the whole file and only what changed written after the
+  first frame — warned about before it starts when it would pass 50 MB.
+  **PNG frames** at a photo size, numbered `name_0001.png` on, into a folder
+  of their own. A transparent backdrop stays soft-edged in PNG frames; a
+  GIF has one see-through colour, so its edges are hard. The slider under
+  Preview (and Play) shows any frame in the viewport before rendering. It
+  renders like Take photo: in the background with the frame, the time left
+  and **Cancel**, written beside its name and moved into place only when
+  done, then the file's size and **Open folder**. Defaults (Turntable, 6 s,
+  15 fps, 720 wide GIF) are two clicks: the tab, then **Render GIF**. No
+  MP4 yet: a bundled H.264 encoder carries patent fees; the operating
+  system's own encoder is the plan.
 - **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /
   a section, print (300 dpi) or screen (150 dpi), a credit line. Problems that
   block export are listed first.
@@ -195,8 +227,9 @@ connect.
   Preferences › Files.
 - *Some parts are placeholders*: the library lacks them; see Project ›
   Missing parts…, use a newer complete.zip or the extra parts folder.
-- *An `.io` will not open*: if it is password-protected, re-export from
-  Studio as `.ldr`.
+- *An `.io` will not open* ("This Studio file could not be read"): open
+  it in a current version of Studio and save it again, or export it as
+  LDraw (File > Export As).
 - *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
   the file; older recovery copies in the support folder's `recovery`.
 - *LEFA refused the saved token*: Share › Reconnect to LEFA….
@@ -206,3 +239,8 @@ connect.
 - *"The graphics card was reset while rendering"*: the render's own device
   was lost (a driver reset); Litor has started a new one and the window was
   not affected. Take the photo again.
+
+## Notices
+
+BrickLink and Studio are trademarks of their respective owners. Litor is not
+affiliated with or endorsed by them.

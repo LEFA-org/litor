@@ -340,6 +340,9 @@ pub struct Photo {
     pub batch_outputs: Vec<String>,
     /// A batch puts each output in a folder of its own.
     pub folder_per_output: bool,
+    /// The Animation tab: what moves, for how long, into what. Kept for
+    /// every document, as the export settings are.
+    pub animation: litor_photo::animation::Animation,
 }
 
 impl Photo {
@@ -537,6 +540,10 @@ pub struct General {
     pub tips: Tips,
     /// The interface language. A file from before the setting reads System.
     pub language: Language,
+    /// The folder the last Studio file was exported to, where the next one
+    /// starts. Empty until one has been: beside the project, as every
+    /// export starts.
+    pub studio_export_directory: String,
 }
 
 /// The first-run guidance already seen: the welcome tour, and each concept

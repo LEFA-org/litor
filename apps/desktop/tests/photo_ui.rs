@@ -194,11 +194,11 @@ fn the_eye_on_the_backdrop_makes_it_transparent_and_back() {
 }
 
 #[test]
-fn the_right_dock_names_the_shot_and_has_three_tabs() {
+fn the_right_dock_names_the_shot_and_has_four_tabs() {
     let mut s = state();
     s.draft.info.shots[0].outdated = false;
     let harness = right_dock(s);
-    for wanted in ["Hero", "Shot 1 of 2 · camera unlocked", "Camera", "Look", "Output", "Update shot", "Take photo"] {
+    for wanted in ["Hero", "Shot 1 of 2 · camera unlocked", "Camera", "Look", "Output", "Animation", "Update shot", "Take photo"] {
         assert!(has(&harness, wanted), "{wanted} is missing");
     }
     // Camera: framing, shape, lens, position, depth of field, the lock.
@@ -422,4 +422,103 @@ fn small_rules() {
     assert!(photo::frame_area(viewport).top() > viewport.top());
     let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(150.0, 100.0));
     assert_eq!(photo::frame_area(tiny), tiny);
+}
+
+// -- the Animation tab ---------------------------------------------------------
+
+#[test]
+fn two_clicks_from_photo_to_a_turntable_gif() {
+    let mut harness = right_dock(state());
+    // One: the tab.
+    harness.get_by_label("Animation").click();
+    harness.run();
+    assert_eq!(harness.state().draft.tab, DockTab::Animation);
+    // What the defaults make, before anything is touched.
+    for wanted in ["Turntable", "Build up", "Length", "Frame rate", "GIF", "PNG frames", "720", "Preview", "Folder"] {
+        assert!(has(&harness, wanted), "the Animation tab has no {wanted}");
+    }
+    assert!(has(&harness, "Voltron - Hero turntable.gif · 720 × 404 · 90 frames · about"), "{:?}", words(&harness));
+    assert!(has(&harness, "Frame 1 of 90 · 0 s of 6 s"), "{:?}", words(&harness));
+    assert!(!has(&harness, "Large for a GIF"), "the default is no warning");
+    // Two: the footer's one button.
+    harness.get_by_label("Render GIF").click();
+    harness.run();
+    assert_eq!(harness.state().right.animation, Some(photo::AnimAction::Render));
+    assert!(harness.query_by_label("Take photo").is_none(), "the footer is the animation's on this tab");
+}
+
+#[test]
+fn a_build_up_says_how_many_steps_and_waits_for_some() {
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    s.settings.animation.kind = litor_photo::animation::Kind::BuildUp;
+    let harness = right_dock(s);
+    assert!(has(&harness, "No steps with parts yet"), "{:?}", words(&harness));
+    for wanted in ["Per step", "New parts", "Appear", "Drop in", "Hold at end"] {
+        assert!(has(&harness, wanted), "a build has no {wanted}");
+    }
+    assert!(harness.get_by_label("Render GIF").accesskit_node().is_disabled(), "nothing to render yet");
+
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    s.settings.animation.kind = litor_photo::animation::Kind::BuildUp;
+    s.draft.anim.info.stages = 12;
+    s.draft.anim.frame = 11;
+    let harness = right_dock(s);
+    assert!(has(&harness, "12 steps, in the model's order"));
+    // Twelve steps of three periods at 15 fps, the last held two seconds.
+    assert!(has(&harness, "Frame 12 of 12 · 2.2 s of 4.4 s"), "{:?}", words(&harness));
+    assert!(!harness.get_by_label("Render GIF").accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_huge_gif_is_warned_about_before_it_starts() {
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    s.settings.animation.gif_width = litor_photo::animation::GifWidth::W1080;
+    s.settings.animation.fps = 30;
+    s.settings.animation.seconds = 20.0;
+    let harness = right_dock(s);
+    assert!(has(&harness, "Large for a GIF"), "{:?}", words(&harness));
+}
+
+#[test]
+fn an_animation_being_rendered_says_which_frame_and_can_be_stopped() {
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    s.draft.anim.info.running = Some(photo::AnimProgress { stage: "Rendering frames", done: 29, total: 90, eta: Some(42.0) });
+    let mut harness = right_dock(s);
+    assert!(has(&harness, "Frame 30 of 90 · about 42 s left"), "{:?}", words(&harness));
+    assert!(harness.query_by_label("Render GIF").is_none(), "one render at a time");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().right.animation, Some(photo::AnimAction::Cancel));
+}
+
+#[test]
+fn a_finished_animation_says_how_big_it_came_out_and_opens_its_folder() {
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    s.draft.anim.info.last =
+        Some(photo::AnimDone { path: "/pictures/Voltron - Hero turntable.gif".into(), bytes: 6_400_000, files: 1, seconds: 21.0 });
+    let mut harness = right_dock(s);
+    assert!(has(&harness, "Saved Voltron - Hero turntable.gif · 6.4 MB · 21 s"), "{:?}", words(&harness));
+    harness.get_by_label("Open folder").click();
+    harness.run();
+    assert_eq!(harness.state().right.animation, Some(photo::AnimAction::OpenFolder));
+}
+
+#[test]
+fn the_preview_plays_and_pauses() {
+    let mut s = state();
+    s.draft.tab = DockTab::Animation;
+    let mut harness = right_dock(s);
+    assert!(harness.query_by_label("Animation frame").is_some(), "the slider");
+    harness.get_by_label("Play").click();
+    // Playing keeps asking for frames: step rather than wait to settle.
+    harness.run_steps(3);
+    assert!(harness.state().draft.anim.playing.is_some(), "playing");
+    harness.get_by_label("Pause").click();
+    harness.run_steps(3);
+    assert!(harness.state().draft.anim.playing.is_none(), "paused");
 }

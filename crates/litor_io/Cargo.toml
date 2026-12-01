@@ -4,6 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["studio-legacy-io"]
+# Opening Studio files saved by older versions of Studio, whose archives are
+# enciphered with the container password Studio publishes. Everything it
+# adds is in `src/studio_legacy.rs`. Take it out of `default` and those
+# files are refused as before, with the sentence telling the builder to save
+# them again in a current Studio. `zip/aes-crypto` is for the few such files
+# reported to use AES rather than ZipCrypto (ZipCrypto needs no feature); it
+# adds `pbkdf2` and `constant_time_eq`, the rest (aes, hmac, sha1, zeroize,
+# getrandom) being in the tree already.
+studio-legacy-io = ["zip/aes-crypto"]
+
 [dependencies]
 litor_model.workspace = true
 glam.workspace = true

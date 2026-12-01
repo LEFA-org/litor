@@ -269,3 +269,6 @@ cheaper to avoid now than to rename later.
 
 LEGO® is a trademark of the LEGO Group, which does not sponsor, authorize or
 endorse this software.
+
+BrickLink and Studio are trademarks of their respective owners. Litor is not
+affiliated with or endorsed by them.

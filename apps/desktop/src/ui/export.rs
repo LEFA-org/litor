@@ -23,6 +23,8 @@ use crate::ui::kit::{self, Tip};
 pub enum Kind {
     Ldr,
     Mpd,
+    /// A Studio `.io`, as current Studio saves one.
+    Studio,
     LitorCopy,
     /// The geometry, for other 3D tools: GLB, STL or OBJ.
     Model3d,
@@ -37,7 +39,7 @@ pub enum Kind {
 impl Kind {
     /// The groups of the list, each with its kinds.
     pub const GROUPS: [(&'static str, &'static [Kind]); 5] = [
-        ("Model", &[Kind::Ldr, Kind::Mpd, Kind::LitorCopy, Kind::Model3d]),
+        ("Model", &[Kind::Ldr, Kind::Mpd, Kind::Studio, Kind::LitorCopy, Kind::Model3d]),
         ("Media", &[Kind::Shots]),
         ("Lists", &[Kind::PartsCsv, Kind::BrickLinkXml]),
         ("Analysis", &[Kind::Analysis]),
@@ -48,6 +50,7 @@ impl Kind {
         match self {
             Self::Ldr => ".ldr",
             Self::Mpd => ".mpd",
+            Self::Studio => t("Studio file (.io)"),
             Self::LitorCopy => t(".litor copy"),
             Self::Model3d => t("3D model · GLB / STL / OBJ"),
             Self::Shots => t("Shots · PNG / WebP"),
@@ -73,6 +76,7 @@ impl Kind {
         match self {
             Self::Ldr => t("LDraw model (.ldr)"),
             Self::Mpd => t("LDraw multi-part model (.mpd)"),
+            Self::Studio => t("Studio file (.io)"),
             Self::LitorCopy => t("Litor project copy (.litor)"),
             Self::Model3d => t("3D model"),
             Self::Shots => t("Shots · PNG / WebP"),
@@ -92,6 +96,7 @@ impl Kind {
             Self::Mpd => t(
                 "One file with a section per submodel, the way Studio and LDraw editors nest them. Rig, poses and shots are not included.",
             ),
+            Self::Studio => t("For opening in Studio. Saved as a current Studio file."),
             Self::LitorCopy => t(
                 "The whole project as it is now, with rig, poses and shots. The open project stays where it is and keeps its history.",
             ),
@@ -119,6 +124,7 @@ impl Kind {
         match self {
             Self::Ldr => Some("ldr"),
             Self::Mpd => Some("mpd"),
+            Self::Studio => Some("io"),
             Self::LitorCopy => Some("litor"),
             Self::PartsCsv => Some("csv"),
             Self::BrickLinkXml => Some("xml"),
@@ -402,7 +408,7 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
 /// Whether Export can run for this kind now.
 pub fn can_export(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> bool {
     match kind {
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy => view.has_model,
+        Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy => view.has_model,
         Kind::Model3d => view.has_model && view.scopes[scope_slot(form.scope)].is_some(),
         Kind::Analysis => view.has_model && form.sections.any(),
         Kind::Shots => view.shots > 0,
@@ -416,7 +422,7 @@ fn blocked_reason(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> &'sta
         Kind::Shots if view.shots == 0 => t("Save a shot in PHOTO first"),
         Kind::Analysis if view.has_model && !form.sections.any() => t("Tick at least one result"),
         Kind::Analysis => t("There are no parts to export"),
-        Kind::Ldr | Kind::Mpd | Kind::LitorCopy | Kind::Model3d | Kind::PartsCsv | Kind::BrickLinkXml => {
+        Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy | Kind::Model3d | Kind::PartsCsv | Kind::BrickLinkXml => {
             t("There are no parts to export")
         }
         _ => kind.later().unwrap_or_default(),
@@ -475,6 +481,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     match form.kind {
         Kind::Ldr
         | Kind::Mpd
+        | Kind::Studio
         | Kind::LitorCopy
         | Kind::Model3d
         | Kind::PartsCsv
@@ -533,6 +540,15 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
         field_row(ui, t("Coordinates"), |ui| {
             static_field(ui, t("LDraw (-Y up, LDU) · as the format expects"))
                 .on_hover_text(t("LDraw has one coordinate system; Litor converts to it on the way out."));
+        });
+        if view.placeholders > 0 {
+            placeholder_note(ui, form, view.placeholders);
+        }
+    }
+    if form.kind == Kind::Studio {
+        field_row(ui, t("Includes"), |ui| {
+            static_field(ui, t("Submodels, steps, custom parts and a thumbnail"))
+                .on_hover_text(t("The whole model, in LDraw colours. Rig, poses and shots are Litor data and are not included."));
         });
         if view.placeholders > 0 {
             placeholder_note(ui, form, view.placeholders);
@@ -973,6 +989,9 @@ mod tests {
         form.kind = Kind::BrickLinkXml;
         swap_extension(&mut form);
         assert_eq!(form.path, "/Models/Export/Voltron.xml");
+        form.kind = Kind::Studio;
+        swap_extension(&mut form);
+        assert_eq!(form.path, "/Models/Export/Voltron.io");
         // The analysis results take their format's.
         form.kind = Kind::Analysis;
         swap_extension(&mut form);

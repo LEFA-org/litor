@@ -1180,9 +1180,10 @@ impl LitorApp {
         let step = self.tool_options.step;
         let angle = if back { -step.key_radians() } else { step.key_radians() };
         let model = self.workspace.model();
-        let moves: Vec<(PartInstanceId, Placement)> = self
-            .selection
-            .iter()
+        let picked: Vec<PartInstanceId> = self.selection.iter().collect();
+        let moves: Vec<(PartInstanceId, Placement)> = model
+            .whole(&picked)
+            .into_iter()
             .filter_map(|id| model.get(id).map(|i| (id, turned(i.placement, pivot, angle))))
             .collect();
         let n = moves.len();
@@ -1204,9 +1205,11 @@ impl LitorApp {
             // No connector picked, or the click missed them all: the part
             // centre, and the chip says so.
             Pivot::PartCentre | Pivot::Connector => {
+                // A hose's centre is the hose's, not one segment's.
                 let model = self.workspace.model();
-                let inst = self.selection.primary().and_then(|id| model.get(id))?;
-                Some(centre(inst.aabb(self.catalog.size(inst.part).extent())))
+                let part = model.whole(&[self.selection.primary()?]);
+                let boxes = part.iter().filter_map(|id| model.get(*id)).map(|i| i.aabb(self.catalog.size(i.part).extent()));
+                boxes.reduce(|a, b| a.union(b)).map(centre)
             }
         }
     }
@@ -1502,7 +1505,9 @@ impl LitorApp {
     /// axis, exactly. Refused whole when it would run into something under
     /// Prevent, as a drag stops.
     pub(super) fn turn_by(&mut self, typed: f32) {
-        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        // A hose turns whole, however much of it is selected.
+        let picked: Vec<PartInstanceId> = self.selection.iter().collect();
+        let ids = self.workspace.model().whole(&picked);
         if ids.is_empty() {
             self.status = t("Select the parts to turn first.").into();
             return;
@@ -1665,6 +1670,9 @@ impl LitorApp {
                     self.selection.toggle(inst.id);
                 }
                 let r = self.workspace.remove_part(&self.catalog, inst.id);
+                // A segment takes its hose with it, selected or not.
+                let model = self.workspace.model();
+                self.selection.retain(|id| model.get(id).is_some());
                 self.report(r, &tf("Deleted {name}.", &[("name", &name)]));
             }
             _ => {}

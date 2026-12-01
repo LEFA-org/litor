@@ -103,6 +103,7 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
                 step,
                 submodel: at(inst.submodel),
                 texture: None,
+                flexible: None,
             };
             (step, inst.id.0, part)
         })
@@ -128,11 +129,12 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
             step: steps - 1,
             submodel: at(marker.submodel),
             texture: None,
+            flexible: None,
         });
         ids.push(None);
     }
 
-    let imported = Imported {
+    let mut imported = Imported {
         name: name.to_owned(),
         source: String::new(),
         parts,
@@ -144,7 +146,11 @@ fn exchange(model: &Model, catalog: &Catalog, placeholders: &[MissingPart], name
         textured: Default::default(),
         textures: Vec::new(),
         images: Vec::new(),
+        flexibles: Vec::new(),
+        flex_notes: Vec::new(),
     };
+    let at: HashMap<u64, usize> = ids.iter().enumerate().filter_map(|(i, id)| id.map(|id| (id, i))).collect();
+    crate::flex::into_exchange(model, &mut imported, &at);
     (imported, ids)
 }
 
@@ -251,6 +257,23 @@ mod tests {
     #[test]
     fn an_exported_mpd_imports_as_the_same_parts_steps_and_assemblies() {
         round_trip(Assemblies::Keep);
+    }
+
+    #[test]
+    fn an_exported_studio_file_imports_as_the_same_parts_steps_and_assemblies() {
+        let Some(catalog) = catalog() else { return };
+        let (first, _) = import(BUILD, catalog);
+        let options = litor_io::IoOptions { name: "Round trip".into(), ..Default::default() };
+        let bytes = litor_io::to_io(&to_exchange(first.model(), catalog, &[], "Round trip"), &options).expect("writes");
+        let back = litor_io::from_io(&bytes).expect("reads");
+        assert_eq!(back.source, "model.ldr");
+        assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+        let mut second = Workspace::new();
+        let again = crate::import::into_workspace(&mut second, catalog, &back);
+        assert!(again.unknown_parts.is_empty(), "{again:?}");
+        assert_eq!(again.lifted_ldu, 0.0);
+        assert_eq!(first.model().steps().len(), second.model().steps().len());
+        assert_eq!(fingerprint(first.model(), catalog), fingerprint(second.model(), catalog));
     }
 
     #[test]

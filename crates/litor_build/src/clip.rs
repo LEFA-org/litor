@@ -9,6 +9,9 @@
 //!   parts was copied — as new groups with new ids around the new parts,
 //!   nested as they were. A group only some of whose parts were copied is
 //!   not carried: half a group is not the group.
+//! * The flexible parts held wholly by the copied parts, around the new
+//!   segments, so a pasted hose is one hose. Not the lines it was read
+//!   from: the copy was never in that file, and goes out as its parts.
 //!
 //! **What it does not carry**, and why.
 //!
@@ -45,6 +48,9 @@ pub struct Clip {
     /// Members and parents by the originals' ids; a parent that was not
     /// copied is dropped, so the group lands at the top.
     pub groups: Vec<Group>,
+    /// The flexible parts every segment of which was copied, by the
+    /// originals' ids.
+    pub flexibles: Vec<litor_model::Flexible>,
 }
 
 impl Clip {
@@ -70,7 +76,15 @@ impl Clip {
             .filter(|g| whole.contains(&g.id))
             .map(|g| Group { parent: g.parent.filter(|p| whole.contains(p)), ..g.clone() })
             .collect();
-        Self { parts, groups }
+        let flexibles = model
+            .live_flexibles()
+            .filter(|f| {
+                let live = model.flexible_members(f.id);
+                !live.is_empty() && live.iter().all(|m| set.contains(m))
+            })
+            .cloned()
+            .collect();
+        Self { parts, groups, flexibles }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -112,6 +126,15 @@ impl Workspace {
         let mut made = Vec::with_capacity(clip.parts.len());
         let mut renamed: HashMap<PartInstanceId, PartInstanceId> = HashMap::new();
         let mut edits = Vec::with_capacity(clip.parts.len() + 1);
+        // Which copied hose each part is a segment of, and the copies made
+        // so far of each: a hose's segments lie in each other.
+        let hose_of: HashMap<PartInstanceId, usize> = clip
+            .flexibles
+            .iter()
+            .enumerate()
+            .flat_map(|(n, f)| f.members.iter().map(move |m| (*m, n)))
+            .collect();
+        let mut made_of: HashMap<PartInstanceId, usize> = HashMap::new();
         for part in &clip.parts {
             let placement = match part.placement {
                 // A whole-LDU offset keeps a part on the grid; a part off it
@@ -132,7 +155,11 @@ impl Workspace {
                 ..part.clone()
             };
             let extent = catalog.size(inst.part).extent();
-            let blockers = probe.blockers(&inst, extent);
+            let mut blockers = probe.blockers(&inst, extent);
+            if let Some(hose) = hose_of.get(&part.id) {
+                blockers.retain(|b| made_of.get(b) != Some(hose));
+                made_of.insert(inst.id, *hose);
+            }
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -167,6 +194,11 @@ impl Workspace {
         }
         if let Some(e) = Edit::of(edits) {
             self.commit(catalog, e);
+        }
+        // Not in the history: undone, the copy's segments go, and a hose with
+        // none of its segments in the model is no hose anyone sees.
+        for flex in &clip.flexibles {
+            self.model.add_flexible(crate::flex::copied(flex, &renamed));
         }
         Ok(made)
     }

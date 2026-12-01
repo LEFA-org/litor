@@ -382,10 +382,13 @@ impl Workspace {
             pending.push((inst.clone(), *to));
         }
         let mut out = Vec::new();
+        let flex = self.model.flex_index();
         for (inst, to) in pending {
             let extent = catalog.size(inst.part).extent();
-            let moved = PartInstance { placement: to, ..inst };
-            for b in probe.blockers(&moved, extent) {
+            let moved = PartInstance { placement: to, ..inst.clone() };
+            let mut blockers = probe.blockers(&moved, extent);
+            self.spare_flexible(&flex, &inst, extent, &mut blockers);
+            for b in blockers {
                 if !out.contains(&b) {
                     out.push(b);
                 }
@@ -410,6 +413,8 @@ impl Workspace {
         step: f32,
         steps: u32,
     ) -> Turned {
+        // A segment of a hose turns the hose.
+        let ids = self.model.whole(ids);
         let from: Vec<(PartInstanceId, Placement)> =
             ids.iter().filter_map(|id| self.model.get(*id).map(|i| (*id, i.placement))).collect();
         let at = |k: u32| -> Vec<(PartInstanceId, Placement)> {

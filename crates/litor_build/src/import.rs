@@ -37,6 +37,11 @@ pub struct Report {
     /// The `!TEXMAP`s on the parts placed, bound to their ids. Drawn plain;
     /// kept to be saved and written back (see [`crate::carry`]).
     pub textures: Vec<crate::carry::SavedTexture>,
+    /// Hoses, cables and bands read as one (see [`crate::flex`]).
+    pub flexibles: usize,
+    /// What about them could not be read as one, or not wholly: for the
+    /// file notes.
+    pub flex_notes: Vec<litor_io::FlexNote>,
 }
 
 /// A part reference the catalog could not resolve, and where it belongs.
@@ -188,6 +193,12 @@ pub fn into_workspace(
     for part in &imported.parts {
         let Some(id) = catalog.find_redirecting(&part.designation) else {
             placed.push(None);
+            // A piece of a hose is one of the hose's own lines, written back
+            // with it and counted there; a marker per missing segment would
+            // be forty markers for one hose.
+            if part.flexible.is_some() {
+                continue;
+            }
             *report.unknown_parts.entry(part.designation.clone()).or_default() += 1;
             // No geometry, so no origin offset to apply: the part's own
             // origin is the best this can say about where it is.
@@ -219,6 +230,9 @@ pub fn into_workspace(
     // Before the lift below: a texture is where the file put it, and the
     // export moves it by however far its parts have gone since.
     report.textures = crate::carry::textures_of(imported, &placed);
+    report.flex_notes = imported.flex_notes.clone();
+    report.flex_notes.extend(crate::flex::from_import(&mut model, imported, &placed));
+    report.flexibles = model.flexibles().iter().filter(|f| !f.members.is_empty()).count();
 
     report.lifted_ldu = rest_on_plate(&mut model, catalog);
     // The lift moved every placed part; the markers have to come with it.

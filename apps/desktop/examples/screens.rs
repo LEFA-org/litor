@@ -173,6 +173,20 @@ const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        file: "photo-animation.png",
+        setup: |app| {
+            sample(app);
+            app.headless_command(Command::CreateShot);
+            // A build part way up, its newest step on the way down.
+            let anim = litor_photo::animation::Animation {
+                kind: litor_photo::animation::Kind::BuildUp,
+                arrival: litor_photo::animation::Arrival::Drop,
+                ..Default::default()
+            };
+            app.headless_photo_animation(anim, 1000);
+        },
+    },
+    Scenario {
         file: "instructions_documents.png",
         setup: |app| {
             sample(app);

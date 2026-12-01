@@ -8,10 +8,11 @@
 //! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
 //! poses, the scene and its shots, the manual — its sub-build frames and
 //! parts pages, its grid, turn signs and images too — the weights, the
-//! link, and the part files, textures and images a model carries.
+//! link, the part files, textures and images a model carries, and its
+//! flexible parts.
 //!
 //! They are made from the procedural catalog, so no library is needed:
-//! `v16` is the procedural tower with one of everything a project holds
+//! `v17` is the procedural tower with one of everything a project holds
 //! (and one part no catalog has, which has to be carried, with its part
 //! file), and each older one is the newer without what its version added. `v3-steps` is steps and
 //! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
@@ -104,6 +105,7 @@ fn document(catalog: &Catalog, loaded: &Loaded) -> String {
     out.push_str(&format!("part files {:?}\n", loaded.carried.part_files));
     out.push_str(&format!("textures {:?}\n", loaded.carried.textures));
     out.push_str(&format!("images {:?}\n", loaded.carried.images));
+    out.push_str(&format!("flexibles {:?}\n", m.flexibles()));
     out
 }
 
@@ -119,7 +121,7 @@ fn survives(name: &str) -> (Catalog, Loaded) {
     (catalog, first)
 }
 
-const FIXTURES: [&str; 9] = [
+const FIXTURES: [&str; 10] = [
     "v1.litor",
     "v3-steps.litor",
     "v10.litor",
@@ -129,7 +131,21 @@ const FIXTURES: [&str; 9] = [
     "v14.litor",
     "v15.litor",
     "v16.litor",
+    "v17.litor",
 ];
+
+/// Flexible parts came with version 17: every file written before them
+/// opens with none, every segment a part of its own, and saves without a
+/// word about them.
+#[test]
+fn every_older_fixture_opens_with_no_flexible_part() {
+    for name in FIXTURES.iter().filter(|n| **n != "v17.litor") {
+        let catalog = Catalog::new();
+        let loaded = open(&catalog, &read(name));
+        assert!(loaded.model.flexibles().is_empty(), "{name}");
+        assert!(!save(&catalog, &loaded).contains("\"flexibles\""), "{name}");
+    }
+}
 
 #[test]
 fn every_fixture_is_there() {
@@ -317,13 +333,56 @@ fn a_version_sixteen_project_keeps_its_grid_signs_and_image() {
     let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
     let file: serde_json::Value = serde_json::from_str(&read("v16.litor")).unwrap();
     assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
-    // Nothing older pretends to read it: this build reads 16 and no more.
-    assert_eq!(project::SCHEMA_VERSION, 16);
+    // Nothing older pretends to read it: this build reads 17 and no more.
+    assert_eq!(project::SCHEMA_VERSION, 17);
+}
+
+#[test]
+fn a_version_seventeen_project_keeps_its_flexible_part() {
+    let (catalog, loaded) = survives("v17.litor");
+    let m = &loaded.model;
+    assert_eq!(m.flexibles().len(), 1);
+    let hose = &m.flexibles()[0];
+    assert_eq!(hose.members.iter().map(|p| p.0).collect::<Vec<_>>(), vec![116, 117]);
+    assert_eq!(m.whole(&[litor_model::PartInstanceId(117)]).len(), 2, "one is both");
+    assert_eq!(m.element_count(), 17, "eighteen parts, two of them one hose");
+    let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v17.litor")).unwrap();
+    assert_eq!(saved["flexibles"], file["flexibles"], "written back as the file had it");
+    // And what version 16 added, as it was.
+    assert_eq!(saved["instructions"], file["instructions"]);
 }
 
 // ---------------------------------------------------------------------------
 // how they were made
 // ---------------------------------------------------------------------------
+
+/// The richest document: version 16's, with the two cap tiles read as one
+/// flexible part, the lines it came from kept.
+fn version_17(catalog: &Catalog) -> serde_json::Value {
+    let mut value = version_16(catalog);
+    value["schema_version"] = 17.into();
+    value["flexibles"] = serde_json::json!([{
+        "id": 0,
+        "name": "TECHNIC_RIBBED_HOSE",
+        "kind": "Hose",
+        "color": 0,
+        "members": [116, 117],
+        "controls": [{ "cols": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 16.0, 0.0]] }],
+        "length_ldu": 40.0,
+        "absent": 1,
+        "source": [
+            { "Text": "0 SYNTH BEGIN TECHNIC_RIBBED_HOSE 0" },
+            { "Text": "0 SYNTH SYNTHESIZED BEGIN" },
+            { "Part": { "id": 116, "line": "1 0 0.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 3069b.dat" } },
+            { "Part": { "id": 117, "line": "1 0 20.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 3069b.dat" } },
+            { "Text": "1 0 40.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 80.dat" },
+            { "Text": "0 SYNTH SYNTHESIZED END" },
+            { "Text": "0 SYNTH END" }
+        ]
+    }]);
+    value
+}
 
 /// Version 15's document, its manual set to cut its pages two by two, one
 /// page cut by Auto, a turn sign by its last step and a one-pixel image
@@ -525,6 +584,7 @@ fn write(name: &str, value: &serde_json::Value) {
 #[ignore = "writes the fixtures; only for adding one"]
 fn write_fixtures() {
     let catalog = Catalog::new();
+    write("v17.litor", &version_17(&catalog));
     write("v16.litor", &version_16(&catalog));
     write("v15.litor", &version_15(&catalog));
     let mut v = version_14(&catalog);

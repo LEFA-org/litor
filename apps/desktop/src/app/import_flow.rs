@@ -323,7 +323,7 @@ fn free_name(path: &Path, exists: impl Fn(&Path) -> bool) -> PathBuf {
 
 /// Why a file gave nothing, said so it can be acted on.
 fn failure_of(error: &litor_io::Error) -> Failure {
-    let retry = t("Open it in Studio and save it again, or export .ldr from there.");
+    let retry = t("Open it in a current version of Studio and save it again, or export it as LDraw (File > Export As).");
     // The crate's own words go to the log, in English; the dialog says it
     // in the builder's language.
     eprintln!("import: {error}");
@@ -336,15 +336,13 @@ fn failure_of(error: &litor_io::Error) -> Failure {
             reason: t("The archive has no model in it").into(),
             detail: tf("Litor looks for model.ldr inside a .io file and found none. {retry}", &[("retry", &retry)]),
         },
-        // Not "no model": the model is there, and saving the file again in
-        // Studio the same way would lock it again.
-        litor_io::Error::Encrypted => Failure {
-            reason: t("The file is password-protected").into(),
-            detail: t(
-                "Studio saved it with a password, and Litor cannot open a locked file. In Studio, export the model as .ldr, or save it as .io with no password, and open that.",
-            )
-            .into(),
-        },
+        // Not "no model": the model is there, enciphered the way older
+        // Studio saved it, and this build could not read it (left out of
+        // it, or not the way Studio does it, or damaged). A current Studio
+        // saves the same model as a plain archive.
+        litor_io::Error::Encrypted => {
+            Failure { reason: t("This Studio file could not be read").into(), detail: retry.into() }
+        }
         // Past a limit set so that a hostile or broken file ends in this
         // sentence rather than in the app running out of memory.
         litor_io::Error::TooLarge(limit) => Failure {
@@ -1003,6 +1001,7 @@ impl LitorApp {
         let at = now();
         let (ids, markers) = removals(&read.rows, &read.choices);
         lines.extend(removal_lines(at, &read.rows, &read.choices));
+        lines.extend(read.report.flex_notes.iter().map(|n| line(at, Tone::Info, super::flexible::note_line(n))));
         read.workspace.remove_parts(&self.catalog, &ids);
         let mut missing = read.report.missing_at.clone();
         missing.retain(|m| !markers.contains(&m.designation));
@@ -1026,6 +1025,7 @@ impl LitorApp {
         self.workspace.load_model(&self.catalog, model.clone());
         self.missing_parts = missing;
         self.forget_file_notes();
+        self.note_flexibles(file.clone(), &read.report.flex_notes);
         // Saved with the project from its first save on, which is below.
         self.opened.carried = std::mem::take(&mut read.carried);
         self.undo_log.clear(&self.workspace);
@@ -1596,15 +1596,18 @@ mod tests {
     fn a_failed_read_says_what_to_do() {
         let f = failure_of(&litor_io::Error::NoModel);
         assert_eq!(f.reason, "The archive has no model in it");
-        assert!(f.detail.contains("export .ldr"));
+        assert!(f.detail.contains("export it as LDraw"));
         assert_eq!(empty_failure(3).detail, "3 lines could not be understood. Check that it is an LDraw model.");
     }
 
     #[test]
-    fn a_locked_archive_is_said_to_be_locked_not_empty() {
+    fn an_unreadable_studio_file_says_to_save_it_again_not_that_it_is_empty() {
         let f = failure_of(&litor_io::Error::Encrypted);
-        assert_eq!(f.reason, "The file is password-protected");
-        assert!(f.detail.contains(".ldr") && f.detail.contains("no password"), "{}", f.detail);
+        assert_eq!(f.reason, "This Studio file could not be read");
+        assert_eq!(
+            f.detail,
+            "Open it in a current version of Studio and save it again, or export it as LDraw (File > Export As)."
+        );
         assert_ne!(f, failure_of(&litor_io::Error::NoModel));
     }
 

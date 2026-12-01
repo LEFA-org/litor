@@ -17,13 +17,21 @@
 //! [`ldr::from_ldr`].
 
 pub mod base64;
+pub mod flex;
 pub mod ldr;
 pub mod library;
 mod local;
 pub mod md5;
+pub mod studio;
+mod studio_legacy;
 pub mod write;
 
-pub use ldr::{Imported, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr, parse_ldr};
+pub use ldr::{
+    FlexLine, FlexNote, FlexPart, Imported, ImportedFlexible, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr,
+    parse_ldr,
+};
+pub use studio::{IoOptions, to_io};
+pub use studio_legacy::OPENS_OLDER_FILES as OPENS_OLDER_STUDIO_FILES;
 pub use write::{Assemblies, WriteOptions, to_ldr};
 
 /// Why a file could not be read.
@@ -32,10 +40,13 @@ pub enum Error {
     Zip(String),
     /// The archive had no model in it.
     NoModel,
-    /// The model is there but locked: the archive was saved with a password.
-    /// Told apart from [`Error::NoModel`] because the two want different
-    /// things done about them, and "no model" for a file that plainly has one
-    /// sends the builder looking for a problem that is not there.
+    /// The model is there but enciphered, and this build could not read it:
+    /// opening Studio files saved by older versions of Studio is turned off
+    /// (the `studio-legacy-io` feature), or the cipher is not the one Studio
+    /// used, or the file is damaged. Told apart from [`Error::NoModel`]
+    /// because the two want different things done about them, and "no
+    /// model" for a file that plainly has one sends the builder looking for a
+    /// problem that is not there.
     Encrypted,
     /// Past one of the limits below: the file is read no further, and
     /// nothing of it is used.
@@ -87,7 +98,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::Zip(e) => write!(f, "not a readable .io archive: {e}"),
             Self::NoModel => write!(f, "the archive contains no model.ldr"),
-            Self::Encrypted => write!(f, "the archive is password-protected"),
+            Self::Encrypted => write!(f, "the archive's model is enciphered and could not be read"),
             Self::TooLarge(Limit::File(bytes)) => {
                 write!(f, "the file is {bytes} bytes, past the {} this reads", limits::FILE_BYTES)
             }
@@ -117,6 +128,9 @@ const MODEL_ENTRIES: [&str; 3] = ["model.ldr", "modelv2.ldr", "model2.ldr"];
 const CUSTOM_PARTS: &str = "customparts/";
 
 /// Read a Studio `.io` file.
+///
+/// A file saved by an older version of Studio, whose entries Studio
+/// enciphered, is read the same way, in memory (`studio_legacy`).
 ///
 /// Its custom parts come with it, in [`Imported::part_files`]: a part made
 /// in Studio's part designer is in no library anywhere, and without its file
@@ -152,22 +166,33 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
         Ok(out)
     };
 
-    // An entry saved with a password is still listed under its own name —
-    // only its contents are locked — so a locked model is found and refused,
-    // not missed.
+    // An enciphered entry is still listed under its own name — only its
+    // contents are hidden — so a model that cannot be read is found and
+    // refused, not missed.
     let mut locked = false;
     let mut found = None;
     for name in MODEL_ENTRIES {
-        let mut entry = match archive.by_name(name) {
-            Ok(entry) => entry,
-            Err(zip::result::ZipError::UnsupportedArchive(why)) if why == zip::result::ZipError::PASSWORD_REQUIRED => {
+        let Some(index) = archive.index_for_name(name) else { continue };
+        let (mut entry, protected) = match studio_legacy::entry(&mut archive, index) {
+            Ok(opened) => opened,
+            Err(studio_legacy::Unopened::Protected) => {
                 locked = true;
                 continue;
             }
-            Err(_) => continue,
+            Err(studio_legacy::Unopened::Plain) => continue,
         };
         let declared = entry.size();
-        let raw = take(&mut entry, declared)?;
+        let raw = match take(&mut entry, declared) {
+            Ok(raw) => raw,
+            // An enciphered entry that opens and then does not read whole —
+            // damaged, or not enciphered the way Studio does it — is a file
+            // this cannot read, not a disk that failed.
+            Err(Error::Io(_)) if protected => {
+                locked = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
         found = Some((name, String::from_utf8_lossy(&raw).into_owned()));
         break;
     }
@@ -182,7 +207,7 @@ pub fn from_io(bytes: &[u8]) -> Result<Imported, Error> {
         // A custom part that will not open is a part that stays missing,
         // which the import already reports; it is no reason to refuse the
         // model it is in.
-        let Ok(mut entry) = archive.by_index(index) else { continue };
+        let Ok((mut entry, _)) = studio_legacy::entry(&mut archive, index) else { continue };
         let path = entry.name().replace('\\', "/");
         let Some(rest) = path.get(CUSTOM_PARTS.len()..).filter(|_| {
             path.get(..CUSTOM_PARTS.len()).is_some_and(|head| head.eq_ignore_ascii_case(CUSTOM_PARTS))
@@ -271,10 +296,11 @@ mod tests {
         zip.finish().unwrap().into_inner()
     }
 
-    /// The same archive as if saved with a password: bit 0 of each entry's
+    /// The same archive marked as enciphered: bit 0 of each entry's
     /// general-purpose flags set, in its local header and in the central
-    /// directory. The bytes are not really enciphered — the reader refuses on
-    /// the flag before it reads one, and the refusal is what is tested.
+    /// directory. The bytes are not really enciphered, so no reader can make
+    /// a model of them, and the refusal is what is tested; real enciphered
+    /// archives are tested in `studio_legacy`.
     fn locked(mut bytes: Vec<u8>) -> Vec<u8> {
         const LOCAL: [u8; 4] = [b'P', b'K', 3, 4];
         const CENTRAL: [u8; 4] = [b'P', b'K', 1, 2];
@@ -308,11 +334,11 @@ mod tests {
     }
 
     #[test]
-    fn a_password_protected_archive_is_not_reported_as_empty() {
+    fn an_enciphered_archive_it_cannot_read_is_not_reported_as_empty() {
         let bytes = locked(archive(&[("model.ldr", ONE_BRICK)]));
         let error = from_io(&bytes).expect_err("a locked model cannot be read");
         assert!(matches!(error, Error::Encrypted), "{error:?}");
-        assert!(error.to_string().contains("password"), "{error}");
+        assert!(error.to_string().contains("enciphered"), "{error}");
     }
 
     #[test]

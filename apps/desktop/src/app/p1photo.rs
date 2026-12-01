@@ -49,14 +49,23 @@ impl LitorApp {
     /// Shown as the applied shot has it, where its [`Look`] still holds; as
     /// the model is everywhere else.
     pub(super) fn photo_instances(&self, stage: &Stage) -> Subject {
+        self.with_look(|posed, hidden| self.subject_of(stage, posed, hidden))
+    }
+
+    /// Run `f` with the pose and the notion of hidden PHOTO shows: the
+    /// applied shot's where its look still holds, the model's otherwise.
+    pub(super) fn with_look<R>(
+        &self,
+        f: impl FnOnce(&HashMap<PartInstanceId, litor_model::Transform>, &dyn Fn(&litor_model::PartInstance) -> bool) -> R,
+    ) -> R {
         let posed = self.look_pose().map(|angles| {
             let (pose, _) = self.pose_by_parts(angles);
             litor_build::rig::pose_transforms(self.workspace.model(), &self.rig, &pose)
         });
         let posed = posed.as_ref().unwrap_or(&self.posed);
         match self.look_hidden() {
-            Some(hidden) => self.subject_of(stage, posed, &|part| hidden.contains(&part.id)),
-            None => self.subject_of(stage, posed, &|part| part.hidden),
+            Some(hidden) => f(posed, &|part| hidden.contains(&part.id)),
+            None => f(posed, &|part| part.hidden),
         }
     }
 
@@ -124,6 +133,31 @@ impl LitorApp {
             StepView::Whole => None,
             _ => model.step_index(self.current_step),
         };
+        let mut grouped: HashMap<PartId, Vec<litor_render::Instance>> = HashMap::new();
+        let mut bounds: Option<litor_model::Aabb> = None;
+        self.each_on_stage(stage, current, hidden, &mut |part, instance, b| {
+            if let Some(last) = last
+                && model.part_step_index(part).is_some_and(|i| i > last)
+            {
+                return;
+            }
+            bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
+            grouped.entry(part.part).or_default().push(instance);
+        });
+        (grouped, bounds)
+    }
+
+    /// Every part on the stage, as [`Self::subject_of`] would draw it: the
+    /// model's part, the instance to draw and its box, each instance of the
+    /// model in turn.
+    pub(super) fn each_on_stage(
+        &self,
+        stage: &Stage,
+        current: &HashMap<PartInstanceId, litor_model::Transform>,
+        hidden: &dyn Fn(&litor_model::PartInstance) -> bool,
+        visit: &mut dyn FnMut(&litor_model::PartInstance, litor_render::Instance, litor_model::Aabb),
+    ) {
+        let model = self.workspace.model();
         // Instances turn about the middle of the model, not the world origin.
         let (lo, hi) = model
             .iter()
@@ -133,8 +167,6 @@ impl LitorApp {
             });
         let pivot = if lo.x <= hi.x { Vec3::new((lo.x + hi.x) * 0.5, 0.0, (lo.z + hi.z) * 0.5) } else { Vec3::ZERO };
 
-        let mut grouped: HashMap<PartId, Vec<litor_render::Instance>> = HashMap::new();
-        let mut bounds: Option<litor_model::Aabb> = None;
         for inst in stage.instances() {
             if !inst.visible {
                 continue;
@@ -154,11 +186,6 @@ impl LitorApp {
                 if hidden(part) || !inst.shows(part.id) {
                     continue;
                 }
-                if let Some(last) = last
-                    && model.part_step_index(part).is_some_and(|i| i > last)
-                {
-                    continue;
-                }
                 let t = posed.get(&part.id).copied().unwrap_or_else(|| part.transform());
                 let world = place * glam::Mat4::from_cols_array(&t.to_mat4());
                 let extent = self.catalog.size(part.part).extent();
@@ -175,16 +202,16 @@ impl LitorApp {
                     ..part.clone()
                 };
                 let b = local.aabb(extent);
-                bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
                 let colour = self.catalog.color(inst.color_of(part.color));
-                grouped.entry(part.part).or_default().push(
+                visit(
+                    part,
                     litor_render::Instance::new(world.to_cols_array(), colour.linear(), 0).with_material(
                         inst.material.map_or_else(|| litor_render::material_of(colour.material), |f| f.material()),
                     ),
+                    b,
                 );
             }
         }
-        (grouped, bounds)
     }
 
     pub(super) fn stage_action(&mut self, action: StageAction) {
@@ -942,7 +969,7 @@ struct Look {
 }
 
 /// Today as `YYYYMMDD`, from the Unix clock, in UTC.
-fn today() -> String {
+pub(super) fn today() -> String {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() / 86_400) as i64;

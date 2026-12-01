@@ -47,7 +47,13 @@ pub fn recolour(model: &Model, scope: &Scope, from: u16, to: u16, made_in: impl 
     };
     in_scope.sort_by_key(|i| i.id);
     in_scope.dedup_by_key(|i| i.id);
-    for inst in in_scope.into_iter().filter(|i| i.color == from) {
+    // A hose any segment of which is in the colour is recoloured whole: its
+    // segments are one part, and half of one in each colour is two.
+    let matching: Vec<PartInstanceId> = in_scope.iter().filter(|i| i.color == from).map(|i| i.id).collect();
+    let mut whole: Vec<&litor_model::PartInstance> =
+        model.whole(&matching).into_iter().filter_map(|id| model.get(id)).filter(|i| i.color != to).collect();
+    whole.sort_by_key(|i| i.id);
+    for inst in whole {
         if model.is_locked(inst.id) {
             out.locked += 1;
             continue;
@@ -137,6 +143,27 @@ mod tests {
         let r = recolour(&m, &Scope::Model, BLACK, RED, made_in);
         assert_eq!(r.locked, 1);
         assert!(!r.parts.contains(&ids[0]));
+    }
+
+    #[test]
+    fn a_hose_is_recoloured_whole() {
+        let (mut m, ids) = model();
+        // Its end segment in another colour: still one hose.
+        m.add_flexible(litor_model::Flexible {
+            id: litor_model::FlexibleId(0),
+            name: "Ribbed hose".into(),
+            kind: litor_model::FlexKind::Hose,
+            color: BLACK,
+            members: vec![ids[1], ids[2]],
+            holds: Vec::new(),
+            controls: Vec::new(),
+            length_ldu: 0.0,
+            element: None,
+            absent: 0,
+            source: Vec::new(),
+        });
+        let r = recolour(&m, &Scope::Parts(vec![ids[1]]), BLACK, BLUE, made_in);
+        assert_eq!(r.parts, vec![ids[1], ids[2]]);
     }
 
     #[test]

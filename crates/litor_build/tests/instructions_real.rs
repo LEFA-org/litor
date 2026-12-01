@@ -112,3 +112,76 @@ fn the_samples_turned_views_get_signs_that_survive_a_relayout() {
         assert!(doc.layout_lint(&model, &ins::lint::Approx).is_empty(), "{}", preset.label());
     }
 }
+
+#[test]
+fn a_steps_tiles_carry_the_lengths_of_its_axles_and_beams() {
+    use litor_model::{Model, Orientation, PartInstance, Pos, StepId};
+    let shared = Catalog::shared();
+    if !shared.has_ldraw() {
+        litor_parts::skip::no_library();
+        return;
+    }
+    let mut m = Model::new();
+    let roof = m.add_step("Roof");
+    for (i, (part, step)) in [("3705", StepId::FIRST), ("3705", StepId::FIRST), ("32524", StepId::FIRST), ("3001", StepId::FIRST), ("32278", roof)]
+        .into_iter()
+        .enumerate()
+    {
+        let id = m.allocate_id();
+        let part = shared.find(part).unwrap();
+        m.insert(PartInstance::on_grid(id, part, 4, Pos::from_cells(0, (i * 4) as i32, 0), Orientation::IDENTITY, step));
+    }
+    let doc = ins::create_from_steps(&m, Template::OnePerPage);
+    let labels = |step| -> Vec<(String, Option<String>)> {
+        doc.step_tiles(&m, step)
+            .lines
+            .iter()
+            .map(|l| (shared.designation(l.part).to_owned(), l.length(shared).map(|n| n.label())))
+            .collect()
+    };
+    let first = labels(StepId::FIRST);
+    assert!(first.contains(&("3705".into(), Some("4".into()))), "{first:?}");
+    assert!(first.contains(&("32524".into(), Some("7".into()))), "{first:?}");
+    assert!(first.contains(&("3001".into(), None)), "{first:?}");
+    assert_eq!(labels(roof), vec![("32278".into(), Some("15".into()))]);
+    // The whole build's parts list labels them too.
+    let all: Vec<_> = ins::parts_list(&m, None).iter().filter_map(|l| l.length(shared)).collect();
+    assert_eq!(all.len(), 3, "the axles' line, the 7 and the 15");
+}
+
+#[test]
+fn the_samples_manual_prints_lengths_and_a_ruler_with_nothing_blocking() {
+    let shared = Catalog::shared();
+    if !shared.has_ldraw() {
+        litor_parts::skip::no_library();
+        return;
+    }
+    // The sample carries parts of its own: its ids are its catalog's.
+    let sample = litor_build::demo::sample(shared);
+    let model = sample.workspace.model().clone();
+    let shared = sample.catalog.as_ref().unwrap_or(shared);
+    let mut doc = ins::create_from_steps(&model, Template::Auto);
+    assert!(doc.styles.show_lengths, "on unless turned off");
+    let lines: Vec<ins::PartsLine> = doc.printed_lists(&model).into_iter().flat_map(|(l, _)| l).collect();
+    let labelled = lines.iter().filter(|l| l.length(shared).is_some()).count();
+    println!("{labelled} of {} parts-box tiles carry a length", lines.len());
+    // Voltron has its axles and bars: some tiles, and few (31 of 1559 when
+    // this was written).
+    assert!(labelled > 0 && labelled * 10 < lines.len(), "{labelled} of {}", lines.len());
+    // A ruler on the parts list page, inside its margins.
+    let page = doc.pages.iter().find(|p| p.layout == PageLayout::PartsList).map(|p| p.id).expect("a parts list page");
+    let safe = doc.safe_area();
+    let ruler = doc.add_ruler(page, [safe.x, safe.y], 16).expect("put down");
+    let lint = doc.layout_lint(&model, &ins::lint::Approx);
+    assert!(lint.iter().all(|f| !f.title.contains("ruler")), "{lint:?}");
+    let blocking: Vec<_> = doc.checks(&model, true).into_iter().filter(|f| f.severity == Severity::Blocking).collect();
+    assert!(blocking.is_empty(), "{blocking:?}");
+    assert!(!doc.blocks_export(&model));
+    // Exported as a PDF it is 100%; as PNG pages, a Look at by the ruler.
+    let pages: Vec<usize> = (0..doc.pages.len()).collect();
+    assert!(doc.ruler_scale_findings(&pages, Some(1.0)).is_empty());
+    let png = doc.ruler_scale_findings(&pages, None);
+    assert_eq!(png.len(), 1);
+    assert_eq!(png[0].severity, Severity::LookAt);
+    assert_eq!(png[0].target, Some(ins::Target::Block { page, block: ruler }));
+}

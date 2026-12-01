@@ -7,7 +7,7 @@
 //! snapped to, and hands the rectangle back as one undoable change.
 
 use super::{
-    BlockId, BlockKind, BlockStyle, DocStyles, InstructionDocument, InstructionPage, PageBlock, PageId, PagePreset,
+    layout, BlockId, BlockKind, BlockStyle, DocStyles, InstructionDocument, InstructionPage, PageBlock, PageId, PagePreset,
     RectMm, FOOTER_MM,
 };
 
@@ -287,11 +287,43 @@ impl InstructionDocument {
         Some(gone)
     }
 
-    /// Move or resize a block. An arrow's ends go with its box.
+    /// Put a ruler at actual size on a page, `studs` long, its top left at
+    /// `at` ([`layout::ruler`]).
+    pub fn add_ruler(&mut self, page: PageId, at: [f32; 2], studs: u8) -> Option<BlockId> {
+        let (w, h) = layout::ruler_size(studs);
+        let id = self.add_block(page, BlockKind::Shape, RectMm::new(at[0], at[1], w, h))?;
+        let block = self.block_mut(id)?;
+        block.style.ruler = Some(studs.clamp(1, layout::RULER_MAX_STUDS));
+        Some(id)
+    }
+
+    /// Make a ruler `studs` long, its block fitted to it.
+    pub fn set_ruler_studs(&mut self, id: BlockId, studs: u8) -> bool {
+        let Some(block) = self.block_mut(id) else { return false };
+        if block.style.ruler.is_none() {
+            return false;
+        }
+        let studs = studs.clamp(1, layout::RULER_MAX_STUDS);
+        let (w, h) = layout::ruler_size(studs);
+        block.style.ruler = Some(studs);
+        block.rect = RectMm { w, h, ..block.rect };
+        true
+    }
+
+    /// Move or resize a block. An arrow's ends go with its box; a ruler's
+    /// width is whole studs, so dragging its side makes it longer or
+    /// shorter a stud at a time, and its height is its own.
     pub fn place_block(&mut self, id: BlockId, rect: RectMm) -> bool {
         let Some(block) = self.block_mut(id) else { return false };
         let was = block.rect;
-        if let BlockKind::Arrow { from, to } = &mut block.kind {
+        if let Some(studs) = block.style.ruler {
+            let studs = if (rect.w - was.w).abs() > 1e-3 { layout::ruler_studs_for(rect.w) } else { studs };
+            let (w, h) = layout::ruler_size(studs);
+            // Dragged by its left side, its right end stays put.
+            let x = if (rect.x - was.x).abs() > 1e-3 && (rect.x + rect.w - was.x - was.w).abs() < 1e-3 { rect.x + rect.w - w } else { rect.x };
+            block.style.ruler = Some(studs);
+            block.rect = RectMm::new(x, rect.y, w, h);
+        } else if let BlockKind::Arrow { from, to } = &mut block.kind {
             let carry = |p: &mut [f32; 2]| {
                 let sx = if was.w > 1e-3 { (p[0] - was.x) / was.w } else { 0.0 };
                 let sy = if was.h > 1e-3 { (p[1] - was.y) / was.h } else { 0.0 };
@@ -420,6 +452,35 @@ mod tests {
         assert_eq!(drag_rect_keeping(start, Grip::Move, [5.0, 5.0], &lines, 0.0, 2.0).rect, RectMm::new(45.0, 45.0, 60.0, 30.0));
         let tiny = drag_rect_keeping(start, Grip::SE, [-200.0, -200.0], &lines, 0.0, 2.0).rect;
         assert!(tiny.h >= MIN_MM - 1e-4 && (tiny.w / tiny.h - 2.0).abs() < 1e-4, "{tiny:?}");
+    }
+
+    #[test]
+    fn a_ruler_is_whole_studs_however_its_block_is_dragged() {
+        let m = model(2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let page = doc.pages[2].id;
+        let ruler = doc.add_ruler(page, [20.0, 150.0], 10).unwrap();
+        let block = doc.pages[2].block(ruler).unwrap();
+        assert_eq!((block.style.ruler, block.rect.w), (Some(10), 86.0));
+        assert_eq!(block.kind.label(), "Box");
+        assert_eq!(block.label(), "Ruler");
+        // Its right side dragged out 21 mm: three studs more, near enough.
+        assert!(doc.place_block(ruler, RectMm::new(20.0, 150.0, 107.0, 13.0)));
+        let block = doc.pages[2].block(ruler).unwrap();
+        assert_eq!((block.style.ruler, block.rect), (Some(13), RectMm::new(20.0, 150.0, 110.0, layout::RULER_H_MM)));
+        // By its left side: the right end stays.
+        assert!(doc.place_block(ruler, RectMm::new(60.0, 150.0, 70.0, 20.0)));
+        let block = doc.pages[2].block(ruler).unwrap();
+        assert_eq!(block.style.ruler, Some(8));
+        assert!((block.rect.x + block.rect.w - 130.0).abs() < 1e-4, "{:?}", block.rect);
+        // Moved, it keeps its length; set, it takes the new one.
+        assert!(doc.place_block(ruler, RectMm { x: 30.0, y: 40.0, ..block.rect }));
+        assert_eq!(doc.pages[2].block(ruler).unwrap().style.ruler, Some(8));
+        assert!(doc.set_ruler_studs(ruler, 40));
+        assert_eq!(doc.pages[2].block(ruler).unwrap().style.ruler, Some(layout::RULER_MAX_STUDS));
+        // A plain box is no ruler.
+        let plain = doc.add_block(page, BlockKind::Shape, RectMm::new(10.0, 10.0, 30.0, 30.0)).unwrap();
+        assert!(!doc.set_ruler_studs(plain, 4));
     }
 
     #[test]

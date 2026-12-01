@@ -1293,8 +1293,30 @@ fn part_tiles(ui: &mut Ui, parts: &[PartTile]) {
 // a page, drawn
 // ---------------------------------------------------------------------------
 
-/// A step block's parts box: each part's picture and how many.
-pub type Callout = Vec<(Option<egui::TextureId>, usize)>;
+/// A step block's parts box, or a parts list: a tile a part.
+pub type Callout = Vec<Tile>;
+
+/// One part in a parts box or a parts list: its picture, how many, and the
+/// length circled by it when it is an axle, a beam, a bar or a hose
+/// (`litor_parts::length`) and the document prints lengths.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tile {
+    pub picture: Option<egui::TextureId>,
+    pub count: usize,
+    /// "5", "5.5".
+    pub length: Option<String>,
+}
+
+impl Tile {
+    /// A tile with no length.
+    pub fn new(picture: Option<egui::TextureId>, count: usize) -> Self {
+        Self { picture, count, length: None }
+    }
+
+    pub fn with_length(self, length: impl Into<String>) -> Self {
+        Self { length: Some(length.into()), ..self }
+    }
+}
 
 /// One step inside a sub-build's frame.
 #[derive(Debug, Clone, PartialEq)]
@@ -1336,6 +1358,8 @@ pub enum BlockWhat {
     Arrow { from: [f32; 2], to: [f32; 2], curve: ArrowCurve, weight_pt: f32, ends: ArrowEnds },
     /// A plain box.
     Shape,
+    /// A ruler at actual size, `studs` long.
+    Ruler { studs: u8 },
     /// "Turn the model": a round arrow, `weight_pt` thick.
     Turn { clockwise: bool, weight_pt: f32 },
     /// A picture from a file; `aspect` (width over height) while it keeps
@@ -1359,6 +1383,7 @@ impl BlockWhat {
             Self::Image { .. } => t("Picture").into(),
             Self::Arrow { .. } => tf("Arrow {n}", &[("n", &(index + 1))]),
             Self::Shape => tf("Box {n}", &[("n", &(index + 1))]),
+            Self::Ruler { studs } => tf("Ruler {n} · {studs} studs", &[("n", &(index + 1)), ("studs", studs)]),
             Self::Turn { clockwise: true, .. } => tf("Turn sign {n} · clockwise", &[("n", &(index + 1))]),
             Self::Turn { clockwise: false, .. } => tf("Turn sign {n} · anticlockwise", &[("n", &(index + 1))]),
             Self::ImageFile { .. } => tf("Image file {n}", &[("n", &(index + 1))]),
@@ -1588,6 +1613,7 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
             BlockWhat::Shape => {
                 painter.rect_stroke(area, 1.0, Stroke::new(box_px, paper::INK), StrokeKind::Inside);
             }
+            BlockWhat::Ruler { studs } => paint_ruler(painter, &at, &geometry::ruler(block.rect, *studs), scale, detail),
             BlockWhat::Turn { clockwise, weight_pt } => {
                 paint_turn(painter, area, *clockwise, (weight_pt * PT_MM * scale).max(1.0), paper::TURN);
             }
@@ -1687,14 +1713,14 @@ fn paint_step(
 }
 
 /// A step's parts box: light grey, the parts on dark tiles, "Nx" under each.
-fn paint_callout(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::TextureId>, usize)], columns: usize, scale: f32, detail: bool) {
+fn paint_callout(painter: &egui::Painter, rect: Rect, parts: &[Tile], columns: usize, scale: f32, detail: bool) {
     painter.rect(rect, 2.0 * scale.min(2.0), paper::CALLOUT, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
     paint_parts_grid(painter, rect, parts, columns.max(1), scale, PAD_MM, detail);
 }
 
-fn paint_parts_grid(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::TextureId>, usize)], columns: usize, scale: f32, pad: f32, detail: bool) {
+fn paint_parts_grid(painter: &egui::Painter, rect: Rect, parts: &[Tile], columns: usize, scale: f32, pad: f32, detail: bool) {
     let tile = PART_MM * scale;
-    for (i, (texture, count)) in parts.iter().enumerate() {
+    for (i, Tile { picture: texture, count, length }) in parts.iter().enumerate() {
         let (col, row) = (i % columns, i / columns);
         let x = rect.left() + (pad + col as f32 * (PART_MM + pad)) * scale;
         let y = rect.top() + (pad + row as f32 * (PART_MM + COUNT_MM + pad)) * scale;
@@ -1709,6 +1735,56 @@ fn paint_parts_grid(painter: &egui::Painter, rect: Rect, parts: &[(Option<egui::
                 Align2::CENTER_TOP,
                 format!("{count}x"),
                 FontId::proportional((geometry::count_text_mm() * scale).max(6.0)),
+                paper::INK,
+            );
+        }
+        if let Some(length) = length {
+            paint_length(painter, square, length, scale, detail);
+        }
+    }
+}
+
+/// A part's length circled in its tile's top right corner, as official
+/// manuals print it: ink on paper, a ring round it, so it reads on the dark
+/// tile and over the part. A label too wide for the circle ("12.5") gets a
+/// pill, its text never smaller than the page's least.
+fn paint_length(painter: &egui::Painter, square: Rect, label: &str, scale: f32, detail: bool) {
+    let mm = |r: Rect| RectMm::new(r.left() / scale, r.top() / scale, r.width() / scale, r.height() / scale);
+    let (centre, diameter) = geometry::length_circle(mm(square));
+    let (centre, d) = (pos2(centre[0] * scale, centre[1] * scale), diameter * scale);
+    if !detail {
+        painter.circle_filled(centre, d * 0.3, paper::SHEET);
+        return;
+    }
+    let ring = Stroke::new((0.25 * scale).max(1.0), paper::INK);
+    let galley = painter.layout_no_wrap(label.to_owned(), FontId::proportional((geometry::length_text_mm() * scale).max(6.0)), paper::INK);
+    let w = (galley.size().x + d * 0.45).max(d);
+    let pill = Rect::from_center_size(pos2(centre.x + (d - w) / 2.0, centre.y), vec2(w, d));
+    painter.rect(pill, d / 2.0, paper::SHEET, ring, StrokeKind::Inside);
+    painter.galley(pill.center() - galley.size() / 2.0, galley, paper::INK);
+}
+
+/// A ruler at actual size: its base line, a mark at every stud and a short
+/// one at every half, and each stud's number over its mark. Lines are a
+/// third of a millimetre, as a printed rule's are; never under a pixel.
+fn paint_ruler(painter: &egui::Painter, at: &dyn Fn(f32, f32) -> Pos2, ruler: &geometry::Ruler, scale: f32, detail: bool) {
+    let thick = Stroke::new((0.3 * scale).max(1.0), paper::INK);
+    let thin = Stroke::new((0.2 * scale).max(1.0), paper::INK);
+    let [x0, y] = ruler.start;
+    painter.line_segment([at(x0, y), at(x0 + ruler.length_mm, y)], thick);
+    for i in 0..=ruler.studs {
+        let [x, _] = ruler.mark(f32::from(i));
+        painter.line_segment([at(x, y), at(x, y - ruler.tick_mm)], thick);
+        if i < ruler.studs {
+            let [h, _] = ruler.mark(f32::from(i) + 0.5);
+            painter.line_segment([at(h, y), at(h, y - ruler.tick_mm / 2.0)], thin);
+        }
+        if detail && i > 0 {
+            painter.text(
+                at(x, y - ruler.tick_mm - ruler.gap_mm),
+                Align2::CENTER_BOTTOM,
+                i.to_string(),
+                FontId::proportional((ruler.number_mm * scale).max(6.0)),
                 paper::INK,
             );
         }
@@ -1736,11 +1812,13 @@ pub enum PageTool {
     Turn,
     /// A picture from a PNG or JPEG file.
     File,
+    /// A ruler at actual size, to lay a part on the printed page.
+    Ruler,
 }
 
 impl PageTool {
-    pub const ALL: [Self; 8] =
-        [Self::Select, Self::Text, Self::Arrow, Self::Callout, Self::Image, Self::File, Self::Shape, Self::Turn];
+    pub const ALL: [Self; 9] =
+        [Self::Select, Self::Text, Self::Arrow, Self::Callout, Self::Image, Self::File, Self::Shape, Self::Turn, Self::Ruler];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1752,6 +1830,7 @@ impl PageTool {
             Self::Shape => t("Box"),
             Self::Turn => t("Turn sign"),
             Self::File => t("Image file"),
+            Self::Ruler => t("Ruler"),
         }
     }
 
@@ -1765,6 +1844,7 @@ impl PageTool {
             Self::Shape => lucide::SQUARE,
             Self::Turn => lucide::ROTATE_CW,
             Self::File => lucide::IMAGE_UP,
+            Self::Ruler => lucide::RULER,
         }
     }
 
@@ -1778,6 +1858,7 @@ impl PageTool {
             Self::Shape => t("Box · a plain frame"),
             Self::Turn => t("Turn sign · tell the reader to turn the model"),
             Self::File => t("Image file · a PNG or JPEG, kept in the project"),
+            Self::Ruler => t("Ruler · actual size, 8 mm a stud, to lay a part on the printed page"),
         }
     }
 
@@ -1790,10 +1871,14 @@ impl PageTool {
             Self::Shape => (50.0, 35.0),
             Self::Arrow => (25.0, 15.0),
             Self::Turn => (16.0, 16.0),
+            Self::Ruler => geometry::ruler_size(RULER_STUDS),
             Self::Select => (0.0, 0.0),
         }
     }
 }
+
+/// How long a ruler a click puts down, in studs.
+pub const RULER_STUDS: u8 = 10;
 
 /// The height the object toolbar takes over the canvas.
 pub const TOOLBAR_SPACE: f32 = 56.0;
@@ -2301,6 +2386,8 @@ pub struct BlockProps<'a> {
     pub file: Option<FileProps>,
     /// A step block's new parts lifted out.
     pub lift: Option<LiftProps>,
+    /// A ruler's length, in studs.
+    pub ruler: Option<u8>,
 }
 
 /// A turn sign, as its properties show it.
@@ -2341,6 +2428,7 @@ impl<'a> BlockProps<'a> {
             turn: None,
             file: None,
             lift: None,
+            ruler: None,
         }
     }
 }
@@ -2369,6 +2457,8 @@ pub enum BlockAction {
     TurnWay(bool),
     /// An image keeps its shape, or fills its box.
     KeepAspect(bool),
+    /// A ruler is this many studs long.
+    RulerStuds(u8),
     Lift(LiftAction),
     Delete,
     PageSetup,
@@ -2544,6 +2634,21 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             }
         }
 
+        if let Some(studs) = props.ruler {
+            group_label(ui, t("Ruler"));
+            labelled(ui, t("Length"), |ui| {
+                let mut n = studs;
+                if ui
+                    .add(crate::ui::kit::DragValue::new(&mut n).range(1..=geometry::RULER_MAX_STUDS).suffix(t(" studs")))
+                    .tip(t("Or drag its side on the page, a stud at a time"))
+                    .changed()
+                {
+                    action = Some(BlockAction::RulerStuds(n));
+                }
+            });
+            ui.add(egui::Label::new(muted(tf("Actual size: {mm} mm long, 8 mm a stud. It measures true when the page is printed at 100%.", &[("mm", &(u32::from(studs) * 8))]))).wrap());
+        }
+
         if let Some(arrow) = props.arrow {
             group_label(ui, t("Line"));
             labelled(ui, t("Shape"), |ui| {
@@ -2570,7 +2675,7 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
                     }
                 });
             });
-        } else {
+        } else if props.ruler.is_none() {
             group_label(ui, t("Size"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;

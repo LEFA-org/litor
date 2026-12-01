@@ -97,7 +97,7 @@ fn what(block: &PageBlock, numbers: &super::Numbers) -> String {
     match &block.kind {
         BlockKind::Step { step } => numbers.main.get(step).map_or_else(|| "Step block".to_owned(), |n| format!("Step {n}")),
         kind if kind.text().is_some() => "Text".into(),
-        kind => kind.label().into(),
+        _ => block.label().into(),
     }
 }
 
@@ -118,8 +118,8 @@ impl InstructionDocument {
             let solid: Vec<&PageBlock> = page.blocks.iter().filter(|b| !b.kind.overlays()).collect();
             for (a_at, a) in solid.iter().enumerate() {
                 for b in &solid[a_at + 1..] {
-                    let framed = (matches!(a.kind, BlockKind::Shape) && holds(a.rect, b.rect))
-                        || (matches!(b.kind, BlockKind::Shape) && holds(b.rect, a.rect));
+                    let frame = |x: &PageBlock| matches!(x.kind, BlockKind::Shape) && !x.is_ruler();
+                    let framed = (frame(a) && holds(a.rect, b.rect)) || (frame(b) && holds(b.rect, a.rect));
                     if framed || !overlap(a.rect, b.rect) {
                         continue;
                     }
@@ -196,6 +196,20 @@ impl InstructionDocument {
                             }
                         }
                     }
+                    // -- rulers -----------------------------------------------
+                    BlockKind::Shape if block.is_ruler() => {
+                        let (w, h) = self.preset.dimensions_mm();
+                        let m = self.preset.margin_mm;
+                        let r = block.rect;
+                        if r.x < m - SLACK_MM || r.y < m - SLACK_MM || r.x + r.w > w - m + SLACK_MM || r.y + r.h > h - m + SLACK_MM {
+                            out.push(Finding {
+                                severity: Severity::LookAt,
+                                title: format!("The ruler on page {n} runs past the margins"),
+                                detail: "A printer may not reach the edge of the paper · Move it in or make it shorter".into(),
+                                target: at(block),
+                            });
+                        }
+                    }
                     // -- pictures from files ----------------------------------
                     BlockKind::ImageFile { image } => {
                         if self.image(*image).is_none_or(|i| i.data.is_empty()) {
@@ -212,6 +226,37 @@ impl InstructionDocument {
             }
         }
         out.extend(self.parts_list_gaps(model));
+        out
+    }
+
+    /// What an export at `scale` does to the rulers on `pages` (indices):
+    /// a ruler measures true only on paper printed at 100%. `scale` is the
+    /// printed size over the page's own, `None` when the file says nothing
+    /// a printer is bound to honour — a folder of PNG pages. Nothing when
+    /// the pages hold no ruler, or the scale is 100% to a thousandth.
+    pub fn ruler_scale_findings(&self, pages: &[usize], scale: Option<f32>) -> Vec<Finding> {
+        if scale.is_some_and(|s| (s - 1.0).abs() <= 1e-3) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for &i in pages {
+            let Some(page) = self.pages.get(i) else { continue };
+            for block in page.blocks.iter().filter(|b| b.is_ruler()) {
+                let n = i + 1;
+                let (title, detail) = match scale {
+                    Some(s) => (
+                        format!("The ruler on page {n} prints at {}%", (s * 1000.0).round() / 10.0),
+                        "It measures parts true only at 100% · Export at the page's own size".to_owned(),
+                    ),
+                    None => (
+                        format!("The ruler on page {n} may not print at actual size"),
+                        "PNG pages print true to size only where the program printing them honours their resolution · Export a PDF and print it at 100%"
+                            .to_owned(),
+                    ),
+                };
+                out.push(Finding { severity: Severity::LookAt, title, detail, target: Some(Target::Block { page: page.id, block: block.id }) });
+            }
+        }
         out
     }
 
@@ -296,6 +341,35 @@ mod tests {
         let doc = create_from_steps(&m, Template::ThreePerPage);
         let found = doc.layout_lint(&m, &Approx);
         assert!(found.iter().any(|f| f.title.starts_with("Step 1 shows ") && f.title.contains("of its 120 parts")), "{found:?}");
+    }
+
+    #[test]
+    fn a_ruler_is_no_frame_and_says_when_it_will_not_measure_true() {
+        let m = model(2, 2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let page = doc.pages[2].id;
+        // Over the step block: a ruler hides what is under it, as any block.
+        let over = doc.add_ruler(page, [20.0, 40.0], 4).unwrap();
+        let found = doc.layout_lint(&m, &Approx);
+        assert!(found.iter().any(|f| f.title == "Blocks overlap on page 3" && f.detail.contains("Ruler")), "{found:?}");
+        doc.remove_block(over);
+        // In the foot of the page, past the margin: said.
+        let low = doc.add_ruler(page, [20.0, 200.0], 8).unwrap();
+        let found = doc.layout_lint(&m, &Approx);
+        assert!(
+            found.iter().any(|f| f.title == "The ruler on page 3 runs past the margins" && f.target == Some(Target::Block { page, block: low })),
+            "{found:?}"
+        );
+        // Exported: at 100% nothing; at 97% or as PNG pages, a Look at on
+        // the page with the ruler and no other.
+        let all: Vec<usize> = (0..doc.pages.len()).collect();
+        assert!(doc.ruler_scale_findings(&all, Some(1.0)).is_empty());
+        assert!(doc.ruler_scale_findings(&all, Some(0.9999)).is_empty());
+        let shrunk = doc.ruler_scale_findings(&all, Some(0.97));
+        assert_eq!(shrunk.len(), 1);
+        assert_eq!(shrunk[0].title, "The ruler on page 3 prints at 97%");
+        assert_eq!(doc.ruler_scale_findings(&all, None).len(), 1);
+        assert!(doc.ruler_scale_findings(&[0, 1], None).is_empty(), "not on the pages exported");
     }
 
     #[test]

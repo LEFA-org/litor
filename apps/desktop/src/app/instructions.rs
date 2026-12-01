@@ -1157,7 +1157,10 @@ impl LitorApp {
                         let (weight_pt, ends) = doc.styles.arrow(&block.style);
                         Want::Ready(BlockWhat::Arrow { from: *from, to: *to, curve: block.style.curve, weight_pt, ends })
                     }
-                    BlockKind::Shape => Want::Ready(BlockWhat::Shape),
+                    BlockKind::Shape => Want::Ready(match block.ruler_studs() {
+                        Some(studs) => BlockWhat::Ruler { studs },
+                        None => BlockWhat::Shape,
+                    }),
                     BlockKind::Turn { clockwise, .. } => {
                         let (weight_pt, _) = doc.styles.arrow(&block.style);
                         Want::Ready(BlockWhat::Turn { clockwise: *clockwise, weight_pt })
@@ -1195,9 +1198,9 @@ impl LitorApp {
                             Picture::Ready(texture, _) => Some(texture),
                             Picture::Pending => None,
                         };
-                        tiles.push((made, a.times));
+                        tiles.push(view::Tile::new(made, a.times));
                     }
-                    tiles.extend(parts.into_iter().map(|l| (part(self, l), l.count)));
+                    tiles.extend(parts.into_iter().map(|l| self.tile_of(doc, l, part)));
                     if look.lift != 0 {
                         self.manual.lift_words.entry(look.lift).or_insert_with(|| Arc::new(words));
                     }
@@ -1211,13 +1214,13 @@ impl LitorApp {
                         .into_iter()
                         .map(|(number, step, lines, area)| view::SubStep {
                             number,
-                            parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect(),
+                            parts: lines.into_iter().map(|l| self.tile_of(doc, l, part)).collect(),
                             picture: picture(self, Some(step), None, area, Some(copy), look),
                         })
                         .collect(),
                 },
                 Want::Image { step, camera, rect } => BlockWhat::Image { picture: picture(self, step, camera, rect, None, plain) },
-                Want::PartsList(lines) => BlockWhat::PartsList { parts: lines.into_iter().map(|l| (part(self, l), l.count)).collect() },
+                Want::PartsList(lines) => BlockWhat::PartsList { parts: lines.into_iter().map(|l| self.tile_of(doc, l, part)).collect() },
                 Want::File { image, keep_aspect } => match doc.image(image).filter(|i| !i.data.is_empty()) {
                     Some(found) => BlockWhat::ImageFile {
                         picture: file(self, found, rect),
@@ -1235,6 +1238,16 @@ impl LitorApp {
             safe: doc.safe_area(),
             styles: doc.styles,
             lang: view::manual_lang(&doc.language),
+        }
+    }
+
+    /// A line of a parts box or a parts list as its tile: its picture, asked
+    /// of `part`, its count, and its length when the document prints them.
+    fn tile_of(&mut self, doc: &InstructionDocument, line: PartsLine, part: &mut dyn FnMut(&mut Self, PartsLine) -> Option<egui::TextureId>) -> view::Tile {
+        let tile = view::Tile::new(part(self, line), line.count);
+        match doc.styles.show_lengths.then(|| line.length(&self.catalog)).flatten() {
+            Some(length) => tile.with_length(length.label()),
+            None => tile,
         }
     }
 
@@ -1620,7 +1633,7 @@ impl LitorApp {
             PageTool::Callout => BlockKind::Callout { text: "Note".into() },
             PageTool::Arrow => BlockKind::Arrow { from: new.from, to: new.to },
             PageTool::Image => BlockKind::Image { step },
-            PageTool::Shape => BlockKind::Shape,
+            PageTool::Shape | PageTool::Ruler => BlockKind::Shape,
             PageTool::Turn => match near {
                 Some(step) => BlockKind::Turn { step, clockwise: true },
                 None => {
@@ -1648,7 +1661,12 @@ impl LitorApp {
         let new = view::NewBlock { rect, ..new };
         let words = kind.text().map(str::to_owned);
         let mut made = None;
-        self.manual_edit("Add block", 0, |doc, _| made = doc.add_block(page, kind, new.rect));
+        self.manual_edit("Add block", 0, |doc, _| {
+            made = match new.tool {
+                PageTool::Ruler => doc.add_ruler(page, [new.rect.x, new.rect.y], ins::layout::ruler_studs_for(new.rect.w)),
+                _ => doc.add_block(page, kind, new.rect),
+            };
+        });
         if let Some(id) = made {
             self.manual.block = Some(id);
             self.manual.page = Some(page);
@@ -1695,7 +1713,7 @@ impl LitorApp {
         self.manual_edit("Delete block", 0, |doc, _| gone = doc.remove_block(id));
         if let Some(block) = gone {
             self.manual.block = None;
-            self.status = tf("{what} deleted · Cmd+Z brings it back.", &[("what", &t(block.kind.label()))]);
+            self.status = tf("{what} deleted · Cmd+Z brings it back.", &[("what", &t(block.label()))]);
         }
     }
 
@@ -2142,7 +2160,7 @@ impl LitorApp {
         let action = view::block_props(
             ui,
             view::BlockProps {
-                kind: t(block.kind.label()),
+                kind: t(block.label()),
                 place: tf("Page {n} · {place}", &[("n", &(index + 1)), ("place", &place)]),
                 step: if is_step { step.clone() } else { None },
                 steps: &steps,
@@ -2159,6 +2177,7 @@ impl LitorApp {
                 turn,
                 file,
                 lift: lift.map(|(props, _)| props),
+                ruler: block.ruler_studs(),
             },
         );
         self.manual.text = text;
@@ -2191,6 +2210,11 @@ impl LitorApp {
                     *c = clockwise;
                 }
             }),
+            Some(BlockAction::RulerStuds(studs)) => {
+                self.manual_edit("Ruler length", key, |doc, _| {
+                    doc.set_ruler_studs(id, studs);
+                });
+            }
             Some(BlockAction::KeepAspect(keep)) => {
                 self.manual_edit("Image shape", key, |doc, _| {
                     doc.set_keep_aspect(id, keep);
@@ -2602,7 +2626,7 @@ impl LitorApp {
                     .page(at, pt, &jpeg, (raster.w, raster.h))
                     .map_err(|e| e.to_string())
             }),
-            ExportFormat::Png => crate::print::png(&raster)
+            ExportFormat::Png => crate::print::png(&raster, job.settings.quality.dpi())
                 .and_then(|png| std::fs::write(job.temp.join(format!("page-{:03}.png", index + 1)), png).map_err(|e| e.to_string())),
         };
         if let Err(reason) = written {
@@ -2693,7 +2717,14 @@ impl LitorApp {
                 let stale = self.manual_stale_line(&doc);
                 // The layout check, said here too: a box over a picture or
                 // words too small to print are best seen before the paper is.
-                let lint = doc.layout_lint(self.workspace.model(), &ins::lint::Approx);
+                let mut lint = doc.layout_lint(self.workspace.model(), &ins::lint::Approx);
+                // A ruler measures true only at 100%: said for the pages
+                // going out, by what the file says of its size.
+                let scale = match settings.format {
+                    ExportFormat::Pdf => Some(crate::print::pdf_scale(doc.preset.dimensions_mm())),
+                    ExportFormat::Png => None,
+                };
+                lint.extend(doc.ruler_scale_findings(&self.export_pages(&doc, &settings), scale));
                 let layout: Vec<(String, String)> = lint.iter().map(|f| (f.title.clone(), f.detail.clone())).collect();
                 let shown = print_view::ExportView {
                     under: &under,

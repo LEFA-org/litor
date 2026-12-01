@@ -419,6 +419,10 @@ pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAct
                     ui.add(ultima_egui::Switch::new(&mut setup.styles.lift_new, t("Lifted out, with an arrow")))
                         .tip(t("Every step's picture draws what it adds a little off the model, the way it goes on; a step block can say otherwise"));
                 });
+                row(ui, t("Part lengths"), |ui| {
+                    ui.add(ultima_egui::Switch::new(&mut setup.styles.show_lengths, t("Show part lengths")))
+                        .tip(t("A circled number by every axle, beam, bar and hose in the parts boxes and the parts list, as official manuals print it"));
+                });
             });
         },
         |ui| {

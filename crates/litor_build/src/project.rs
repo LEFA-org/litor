@@ -20,7 +20,12 @@ pub use crate::carry::{SavedTexture, TexturedPart};
 /// they were. Absent when there are none, so a model without any writes
 /// what 16 wrote, and an older file opens with every segment a part on its
 /// own, as it always did. A build that reads 16 would drop them on the next
-/// save, so the number moves.
+/// save, so the number moves. Part lengths and rulers came later inside 17,
+/// with no new number: `show_lengths` in a manual's styles, written only
+/// when turned off, and `ruler` in a block's style, which makes a plain box
+/// (`shape`) a ruler at actual size. A 17 build that predates them prints
+/// no lengths whatever the file says, and shows a ruler as the box it is
+/// kept on — dropping both fields if it saves.
 /// Version 16 lets a manual cut its step pages in rows × columns or by
 /// Auto (`Grid`, `Auto`), a step page have a template of its own, and its
 /// pages hold a turn sign (`turn`) and an image from a file (`image_file`)
@@ -2114,6 +2119,43 @@ mod tests {
         // A manual that lifts nothing writes what it wrote before lifting.
         let plain = create_from_steps(&m, Template::OnePerPage);
         assert!(!save(&plain).contains("lift"));
+    }
+
+    #[test]
+    fn part_lengths_off_and_a_ruler_are_saved_with_no_new_number() {
+        use crate::instructions::{Template, create_from_steps};
+        let m = model();
+        let save = |doc: &crate::instructions::InstructionDocument| {
+            to_json_document(
+                &m,
+                "manual",
+                |_| "3001".into(),
+                &crate::rig::PoseLibrary::default(),
+                &crate::rig::RigEdits::default(),
+                None,
+                &[],
+                std::slice::from_ref(doc),
+            )
+        };
+        // Lengths shown and no ruler, as every manual starts: neither key.
+        let plain = create_from_steps(&m, Template::OnePerPage);
+        assert!(plain.styles.show_lengths);
+        let json = save(&plain);
+        assert!(!json.contains("show_lengths") && !json.contains("ruler"), "{json}");
+        // Turned off, and a ruler put down: both kept, on records a 17 build
+        // already reads, the ruler on a plain box.
+        let mut doc = plain.clone();
+        doc.styles.show_lengths = false;
+        let page = doc.pages[2].id;
+        let ruler = doc.add_ruler(page, [20.0, 150.0], 12).unwrap();
+        let json = save(&doc);
+        assert!(json.contains(&format!("\"schema_version\": {SCHEMA_VERSION}")), "{json}");
+        assert!(json.contains("\"show_lengths\": false") && json.contains("\"ruler\": 12") && json.contains("\"kind\": \"shape\""), "{json}");
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.instructions, vec![doc.clone()]);
+        assert!(!loaded.instructions[0].styles.show_lengths);
+        let block = loaded.instructions[0].pages[2].block(ruler).unwrap();
+        assert_eq!((block.label(), block.ruler_studs()), ("Ruler", Some(12)));
     }
 
     #[test]

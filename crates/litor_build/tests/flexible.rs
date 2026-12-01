@@ -160,6 +160,11 @@ fn a_manuals_parts_lists_count_a_hose_once() {
     let lines = ins::parts_list(m, Some(step));
     assert_eq!(lines.len(), 1);
     assert_eq!((lines[0].count, lines[0].hose), (1, Some(3)));
+    // Its tile prints its length, as a manual prints a hose's; the band,
+    // bought by its size, prints none.
+    assert_eq!(lines[0].length(catalog()).map(|l| l.label()).as_deref(), Some("3"));
+    let band = hoses.iter().find(|l| !l.by_length).expect("the band is not bought by length");
+    assert_eq!(band.length(catalog()), None);
 }
 
 #[test]

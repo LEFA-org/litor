@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use litor_model::{Model, PartId, PartInstance, StepId, SubmodelId};
+use litor_model::{FlexKind, Model, PartId, PartInstance, StepId, SubmodelId};
 use serde::{Deserialize, Serialize};
 
 pub mod checks;
@@ -451,6 +451,13 @@ pub struct BlockStyle {
     /// into place ([`lift`]), when it is not the document's way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lift: Option<bool>,
+    /// A box that is a ruler at actual size, this many studs long
+    /// ([`layout::ruler`]). Kept on a plain box's style rather than as a
+    /// kind of its own so that a 17 build that predates it opens the
+    /// document: it sees a box where the ruler was, and drops the field if
+    /// it saves — as with `lift`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ruler: Option<u8>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -470,6 +477,7 @@ impl Default for BlockStyle {
             ends: None,
             keep_aspect: true,
             lift: None,
+            ruler: None,
         }
     }
 }
@@ -573,6 +581,12 @@ pub struct DocStyles {
     /// asked for: most steps read well without.
     #[serde(default, skip_serializing_if = "is_false")]
     pub lift_new: bool,
+    /// A parts box or a parts list prints the length of an axle, a beam, a
+    /// bar or a hose in a circle by its picture, as official manuals do
+    /// ([`litor_parts::length`]). On unless turned off, and written only
+    /// when off: a 17 build that predates it reads the document as it did.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub show_lengths: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -581,7 +595,15 @@ fn is_false(b: &bool) -> bool {
 
 impl Default for DocStyles {
     fn default() -> Self {
-        Self { text_pt: 12.0, arrow_pt: 2.0, arrow_ends: ArrowEnds::End, box_pt: 0.75, note: NoteTint::Note, lift_new: false }
+        Self {
+            text_pt: 12.0,
+            arrow_pt: 2.0,
+            arrow_ends: ArrowEnds::End,
+            box_pt: 0.75,
+            note: NoteTint::Note,
+            lift_new: false,
+            show_lengths: true,
+        }
     }
 }
 
@@ -601,6 +623,24 @@ pub struct PageBlock {
     pub rect: RectMm,
     #[serde(default)]
     pub style: BlockStyle,
+}
+
+impl PageBlock {
+    /// What the page designer calls it: its kind's name, or "Ruler" for a
+    /// box that is one.
+    pub fn label(&self) -> &'static str {
+        if self.is_ruler() { "Ruler" } else { self.kind.label() }
+    }
+
+    /// A box that is a ruler at actual size ([`BlockStyle::ruler`]).
+    pub fn is_ruler(&self) -> bool {
+        matches!(self.kind, BlockKind::Shape) && self.style.ruler.is_some()
+    }
+
+    /// A ruler's studs, when it is one.
+    pub fn ruler_studs(&self) -> Option<u8> {
+        self.style.ruler.filter(|_| self.is_ruler())
+    }
 }
 
 /// One sheet.
@@ -1412,6 +1452,11 @@ impl InstructionDocument {
                             block.rect = images::fit_aspect(block.rect, *aspect);
                         }
                     }
+                    // A ruler is actual size on any paper.
+                    BlockKind::Shape if block.style.ruler.is_some() => {
+                        let (w, h) = layout::ruler_size(block.style.ruler.unwrap_or(1));
+                        block.rect = RectMm { w, h, ..block.rect };
+                    }
                     _ => {}
                 }
             }
@@ -1527,6 +1572,23 @@ pub struct PartsLine {
     /// A hose, cable or band, its length in studs: the line counts whole
     /// ones, drawn by their first segment, as the parts list counts them.
     pub hose: Option<u32>,
+    /// A hose bought by its length — a hose, a cable, a flexible axle — so
+    /// the length is printed by it; a band, a chain or a tread is bought by
+    /// its size or its links, and is not.
+    pub by_length: bool,
+}
+
+impl PartsLine {
+    /// The length printed by this line's tile, as official manuals and
+    /// Studio print one: a hose's own, or the part's when its family is
+    /// labelled ([`litor_parts::length`]). `None` for everything else.
+    pub fn length(&self, catalog: &litor_parts::Catalog) -> Option<litor_parts::length::Length> {
+        match self.hose {
+            Some(studs) if self.by_length => u16::try_from(studs).ok().filter(|n| *n > 0).map(litor_parts::length::Length::studs),
+            Some(_) => None,
+            None => catalog.part_length(self.part),
+        }
+    }
 }
 
 /// What a step adds, or with `None` the whole build: one line per part and
@@ -1542,18 +1604,19 @@ pub fn lines_of<'a>(model: &Model, parts: impl Iterator<Item = &'a PartInstance>
     let flex = model.flex_index();
     let mut hoses = std::collections::HashSet::new();
     let keys = parts.filter_map(|i| match flex.member_of(i.id) {
-        None => Some((i.part.0, i.color, None)),
+        None => Some((i.part.0, i.color, None, false)),
         Some(f) if hoses.insert(f) => {
             let hose = model.flexible(f)?;
             let members = model.flexible_members(f);
             let first = members.first().and_then(|m| model.get(*m)).unwrap_or(i);
-            Some((first.part.0, first.color, Some(hose.studs())))
+            let by_length = matches!(hose.kind, FlexKind::Hose | FlexKind::Cable | FlexKind::Axle);
+            Some((first.part.0, first.color, Some(hose.studs()), by_length))
         }
         Some(_) => None,
     });
     let mut lines: Vec<PartsLine> = crate::bom::count(keys)
         .into_iter()
-        .map(|((part, color, hose), count)| PartsLine { part: PartId(part), color, count: count as usize, hose })
+        .map(|((part, color, hose, by_length), count)| PartsLine { part: PartId(part), color, count: count as usize, hose, by_length })
         .collect();
     lines.sort_by(|a, b| b.count.cmp(&a.count).then(a.part.0.cmp(&b.part.0)).then(a.color.cmp(&b.color)));
     lines

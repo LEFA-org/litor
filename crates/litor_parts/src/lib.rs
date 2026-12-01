@@ -28,6 +28,7 @@ pub mod bricklink;
 pub mod geometry;
 pub mod joints;
 pub mod ldraw_source;
+pub mod length;
 pub mod palette;
 pub mod search;
 
@@ -697,6 +698,15 @@ impl Catalog {
 
     pub fn mesh(&self, id: PartId) -> Arc<Mesh> {
         self.resolve(id).mesh
+    }
+
+    /// The length printed instructions label this part with — "5" by a
+    /// Technic Axle 5 — when its name states one and its geometry agrees;
+    /// see [`length`]. Loads the part's geometry if it is not loaded yet.
+    pub fn part_length(&self, id: PartId) -> Option<length::Length> {
+        let (length, family) = length::from_description(self.description(id))?;
+        let (lo, hi) = self.mesh(id).bounds();
+        length::agrees(length, family, [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]).then_some(length)
     }
 
     pub fn size(&self, id: PartId) -> GridSize {

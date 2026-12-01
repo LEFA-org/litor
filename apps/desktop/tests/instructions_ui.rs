@@ -11,7 +11,7 @@ use litor_build::instructions::{BlockId, BlockStyle, CalloutAt, DocumentId, Page
 use litor_desktop::ui::instructions::{
     self as view, Bar, BarAction, BlockAction, BlockProps, BlockView, BlockWhat, CanvasAction, DocCard, DocsAction,
     Documents, Mode, OutlineAction, OutlineFooter, OutlineSection, OutlineStep, PageGroup, PageThumb, Picture,
-    ReviewAction, ReviewView, SheetView, StepProps, StepPropsAction,
+    ReviewAction, ReviewView, SheetView, StepProps, StepPropsAction, Tile,
 };
 use litor_model::StepId;
 use litor_build::instructions::{ArrowCurve, ArrowEnds, NoteTint, PageOrientation, Severity};
@@ -314,12 +314,12 @@ fn sheet() -> SheetView {
             BlockView {
                 id: BlockId(1),
                 rect: RectMm::new(12.0, 12.0, 132.0, 178.0),
-                what: BlockWhat::Step { number: 8, style, parts: vec![(None, 2), (None, 4)], picture: Picture::Pending, arrows: Vec::new() },
+                what: BlockWhat::Step { number: 8, style, parts: vec![Tile::new(None, 2), Tile::new(None, 4)], picture: Picture::Pending, arrows: Vec::new() },
             },
             BlockView {
                 id: BlockId(2),
                 rect: RectMm::new(152.0, 12.0, 132.0, 178.0),
-                what: BlockWhat::Step { number: 9, style, parts: vec![(None, 8)], picture: Picture::Pending, arrows: Vec::new() },
+                what: BlockWhat::Step { number: 9, style, parts: vec![Tile::new(None, 8)], picture: Picture::Pending, arrows: Vec::new() },
             },
         ],
         ..SheetView::blank((297.0, 210.0), 10)
@@ -530,7 +530,7 @@ fn a_dragged_block_snaps_to_the_margin() {
     sheet.blocks.push(BlockView {
         id: BlockId(5),
         rect: RectMm::new(40.0, 30.0, 132.0, 100.0),
-        what: BlockWhat::Step { number: 4, style, parts: vec![(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
+        what: BlockWhat::Step { number: 4, style, parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
     });
     let mut h = canvas(sheet, Some(BlockId(5)), PageTool::Select);
     let zoom = h.state().zoom;
@@ -923,6 +923,11 @@ fn page_setup_edits_the_paper_and_the_styles() {
     h.get_by_label("Grey").click();
     h.run();
     assert_eq!(h.state().0.styles.note, NoteTint::Grey);
+    // Part lengths are printed unless turned off here.
+    assert!(h.state().0.styles.show_lengths);
+    h.get_by_label("Show part lengths").click();
+    h.run();
+    assert!(!h.state().0.styles.show_lengths);
     // The manual's language is offered by its own name, whatever the
     // interface is in.
     h.get_by_label(litor_desktop::i18n::Lang::Ko.native_name()).click();
@@ -1068,6 +1073,33 @@ fn an_image_files_properties_say_what_it_is_and_free_its_shape() {
     h.get_by_label("Keep its shape").click();
     h.run();
     assert_eq!(*h.state(), Some(BlockAction::KeepAspect(false)));
+}
+
+#[test]
+fn a_ruler_is_named_by_its_length_and_its_properties_set_it() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView { id: BlockId(4), rect: RectMm::new(20.0, 150.0, 86.0, 13.0), what: BlockWhat::Ruler { studs: 10 } });
+    let h = canvas(sheet, None, PageTool::Select);
+    assert!(has(&h, "Ruler 1 · 10 studs"));
+
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps { ruler: Some(10), ..BlockProps::plain("Ruler", "Page 3 · bottom".into(), &steps) };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "Actual size: 80 mm long, 8 mm a stud. It measures true when the page is printed at 100%."));
+    assert!(!has(&h, "Size"), "a ruler's size is its length");
+
+    let mut bar = harness(egui::vec2(600.0, 120.0), None, |ui, out: &mut Option<PageTool>| {
+        if let Some(t) = view::object_toolbar(ui, PageTool::Select, &[]) {
+            *out = Some(t);
+        }
+    });
+    bar.get_by_label("Ruler").click();
+    bar.run();
+    assert_eq!(*bar.state(), Some(PageTool::Ruler));
 }
 
 #[test]

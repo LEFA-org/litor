@@ -276,9 +276,30 @@ pub fn jpeg(raster: &Raster, quality: u8) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// A page as a PNG.
-pub fn png(raster: &Raster) -> Result<Vec<u8>, String> {
-    crate::ui::photo::encode_png(&raster.rgba(), raster.w, raster.h)
+/// A page as a PNG, saying it was drawn at `dpi` (its `pHYs`), so a program
+/// that honours it prints the page at its paper's size.
+pub fn png(raster: &Raster, dpi: f32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut encoder = ::png::Encoder::new(&mut out, raster.w, raster.h);
+    encoder.set_color(::png::ColorType::Rgba);
+    encoder.set_depth(::png::BitDepth::Eight);
+    let per_metre = (dpi / MM_PER_INCH * 1000.0).round() as u32;
+    encoder.set_pixel_dims(Some(::png::PixelDimensions { xppu: per_metre, yppu: per_metre, unit: ::png::Unit::Meter }));
+    encoder.write_header().and_then(|mut w| w.write_image_data(&raster.rgba())).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// A PDF page's side as the file writes it, in points: two decimals.
+fn written_pt(pt: f32) -> String {
+    format!("{pt:.2}")
+}
+
+/// The size a PDF page of this paper prints at against the paper's own, as
+/// [`PdfWriter::page`] writes its box: 1 to well within a thousandth, its
+/// sides rounded to a hundredth of a point. What a ruler on it measures by.
+pub fn pdf_scale(size_mm: (f32, f32)) -> f32 {
+    let exact = page_pt(size_mm).0;
+    written_pt(exact).parse::<f32>().unwrap_or(exact) / (size_mm.0 / MM_PER_INCH * PT_PER_INCH)
 }
 
 // ---------------------------------------------------------------------------
@@ -351,17 +372,17 @@ impl<W: Write> PdfWriter<W> {
     /// over the whole of it.
     pub fn page(&mut self, index: usize, size_pt: (f32, f32), jpeg: &[u8], px: (u32, u32)) -> io::Result<()> {
         let first = page_object(index);
-        let (w, h) = size_pt;
+        let (w, h) = (written_pt(size_pt.0), written_pt(size_pt.1));
         self.object(
             first,
             format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
                 first + 2,
                 first + 1
             )
             .as_bytes(),
         )?;
-        let content = format!("q\n{w:.2} 0 0 {h:.2} 0 0 cm\n/Im0 Do\nQ\n");
+        let content = format!("q\n{w} 0 0 {h} 0 0 cm\n/Im0 Do\nQ\n");
         self.stream(first + 1, "", content.as_bytes())?;
         self.stream(
             first + 2,
@@ -465,6 +486,95 @@ mod tests {
         assert!(pdf.finish().is_err());
     }
 
+    /// A ruler on an exported PDF page is N × 8 mm on paper, to a tenth of a
+    /// millimetre: measured between its first and last marks in the pixels
+    /// drawn at print resolution, those pixels taken at the size the PDF
+    /// writes its page.
+    #[test]
+    fn a_ruler_on_a_pdf_page_is_eight_millimetres_a_stud() {
+        use crate::ui::instructions::{BlockView, BlockWhat, SheetView, paint_sheet};
+        use litor_build::instructions::{BlockId, RectMm, layout};
+        let dpi = 300.0;
+        let size_mm = (297.0, 210.0);
+        for (studs, x) in [(1u8, 20.0), (8, 31.7), (32, 14.0)] {
+            let (w, h) = layout::ruler_size(studs);
+            let rect = RectMm::new(x, 60.0, w, h);
+            let mut sheet = SheetView::blank(size_mm, 3);
+            sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::Ruler { studs } });
+            let raster = PagePainter::new().draw(page_px(size_mm, dpi), |p, r| paint_sheet(p, r, &sheet, true));
+            // What the PDF makes of a pixel: its page's width, as written,
+            // over the picture's.
+            let mut pdf = PdfWriter::new(Vec::new(), 1, "Ruler").unwrap();
+            pdf.page(0, page_pt(size_mm), &tiny_jpeg(), (raster.w, raster.h)).unwrap();
+            let text = String::from_utf8_lossy(&pdf.finish().unwrap()).into_owned();
+            let at = text.find("/MediaBox [0 0 ").unwrap() + "/MediaBox [0 0 ".len();
+            let page_w_pt: f32 = text[at..].split(' ').next().unwrap().parse().unwrap();
+            let mm_per_px = page_w_pt / PT_PER_INCH * MM_PER_INCH / raster.w as f32;
+            // A row through the whole-stud marks, under the numbers and over
+            // the half-stud marks: one cluster of ink a mark.
+            let ruler = layout::ruler(rect, studs);
+            let row = ((ruler.start[1] - ruler.tick_mm * 0.75) / mm_per_px) as u32;
+            let rgba = raster.rgba();
+            let ink = |x: u32| 1.0 - f32::from(rgba[((row * raster.w + x) * 4) as usize]) / 255.0;
+            let mut marks: Vec<f32> = Vec::new();
+            let (mut sum, mut weight) = (0.0, 0.0);
+            for x in 0..raster.w {
+                let v = ink(x);
+                if v > 0.02 {
+                    sum += v * (x as f32 + 0.5);
+                    weight += v;
+                } else if weight > 0.0 {
+                    marks.push(sum / weight);
+                    (sum, weight) = (0.0, 0.0);
+                }
+            }
+            assert_eq!(marks.len(), usize::from(studs) + 1, "{studs} studs: a mark at each end and between");
+            let length = (marks[marks.len() - 1] - marks[0]) * mm_per_px;
+            let want = f32::from(studs) * 8.0;
+            assert!((length - want).abs() < 0.1, "{studs} studs: {length} mm, not {want}");
+            // And where the page puts it.
+            assert!((marks[0] * mm_per_px - ruler.start[0]).abs() < 0.1);
+        }
+        assert!((pdf_scale(size_mm) - 1.0).abs() < 1e-4, "{}", pdf_scale(size_mm));
+        assert!((pdf_scale((215.9, 279.4)) - 1.0).abs() < 1e-4);
+    }
+
+    /// A tile with a length has it in a white circle in its top right
+    /// corner, in ink; a tile without is its dark ground there.
+    #[test]
+    fn a_part_length_is_circled_in_its_tiles_corner() {
+        use crate::ui::instructions::{BlockView, BlockWhat, SheetView, Tile, paint_sheet};
+        use litor_build::instructions::{BlockId, RectMm, layout};
+        let rect = RectMm::new(20.0, 20.0, 120.0, 60.0);
+        let parts = vec![Tile::new(None, 2).with_length("7"), Tile::new(None, 3), Tile::new(None, 1).with_length("12")];
+        let mut sheet = SheetView::blank((297.0, 210.0), 2);
+        sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::PartsList { parts } });
+        let dpi = 300.0;
+        let mm = dpi / 25.4;
+        let raster = PagePainter::new().draw(page_px(sheet.size_mm, dpi), |p, r| paint_sheet(p, r, &sheet, true));
+        let rgba = raster.rgba();
+        // The tiles of a parts list block, as paint_parts_grid lays them.
+        let pad = layout::PAD_MM * 2.0;
+        let tile = |i: usize| RectMm::new(rect.x + pad + i as f32 * (layout::PART_MM + pad), rect.y + pad, layout::PART_MM, layout::PART_MM);
+        let corner = |i: usize| -> (usize, usize) {
+            let (c, d) = layout::length_circle(tile(i));
+            let (mut white, mut ink) = (0, 0);
+            let r = d / 2.0;
+            for y in ((c[1] - r) * mm) as u32..((c[1] + r) * mm) as u32 {
+                for x in ((c[0] - r) * mm) as u32..((c[0] + r) * mm) as u32 {
+                    let v = rgba[((y * raster.w + x) * 4) as usize];
+                    white += usize::from(v > 240);
+                    ink += usize::from(v < 50);
+                }
+            }
+            (white, ink)
+        };
+        let (white, ink) = corner(0);
+        assert!(white > 200 && ink > 20, "a white circle with ink on it: {white} white, {ink} ink");
+        assert_eq!(corner(1).0, 0, "no length, no circle");
+        assert!(corner(2).0 > 200, "two digits fit too");
+    }
+
     #[test]
     fn a_page_is_as_many_pixels_as_its_paper_at_the_resolution() {
         assert_eq!(page_px((297.0, 210.0), 300.0), (3508, 2480));
@@ -488,9 +598,13 @@ mod tests {
         let mut painter = PagePainter::new();
         let raster = painter.draw(size, |p, rect| paint_sheet(p, rect, &sheet, true));
         assert_eq!((raster.w, raster.h), (842, 595), "A4 landscape at 72 dpi");
-        let bytes = png(&raster).unwrap();
+        let bytes = png(&raster, 72.0).unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), size);
+        // It says its resolution: 72 dpi is 2835 pixels a metre.
+        let reader = ::png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().unwrap();
+        let dims = reader.info().pixel_dims.expect("a pHYs chunk");
+        assert_eq!((dims.xppu, dims.yppu, dims.unit), (2835, 2835, ::png::Unit::Meter));
         let rgba = raster.rgba();
         let px = |x: u32, y: u32| rgba[((y * raster.w + x) * 4) as usize];
         // The box's left edge at 20 mm is ink; the middle of the box is paper.
@@ -509,7 +623,7 @@ mod tests {
         use crate::ui::instructions::{BlockView, BlockWhat, Picture, SheetView, SubStep, paint_sheet};
         use litor_build::instructions::{BlockId, RectMm, layout};
         let rect = RectMm::new(12.0, 12.0, 132.5, 178.0);
-        let steps = (1..=3).map(|number| SubStep { number, parts: vec![(None, 2)], picture: Picture::Pending }).collect();
+        let steps = (1..=3).map(|number| SubStep { number, parts: vec![crate::ui::instructions::Tile::new(None, 2)], picture: Picture::Pending }).collect();
         let mut sheet = SheetView::blank((297.0, 210.0), 4);
         sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::SubBuild { times: 2, steps } });
         let dpi = 150.0;
@@ -552,7 +666,7 @@ mod tests {
         let picture = Picture::Ready(texture, egui::vec2(size.0 as f32, size.1 as f32));
         let mut sheet = SheetView::blank((297.0, 210.0), 2);
         let arrows = vec![[[0.5, 0.2], [0.5, 0.7]]];
-        sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::Step { number: 3, style, parts: vec![(None, 1)], picture, arrows } });
+        sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::Step { number: 3, style, parts: vec![crate::ui::instructions::Tile::new(None, 1)], picture, arrows } });
         let raster = painter.draw(page_px(sheet.size_mm, dpi), |p, r| paint_sheet(p, r, &sheet, true));
         let rgba = raster.rgba();
         let px = |x: f32, y: f32| rgba[((((y * mm) as u32) * raster.w + (x * mm) as u32) * 4) as usize];

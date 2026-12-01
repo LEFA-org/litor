@@ -427,3 +427,15 @@
 "Lift new parts out" = "새 부품 띄우기"
 "Lift a part" = "부품 띄우기"
 
+
+# --- Part lengths and the ruler (08-18) -------------------------------------------
+"Part lengths" = "부품 길이"
+"Show part lengths" = "부품 길이 표시"
+"A circled number by every axle, beam, bar and hose in the parts boxes and the parts list, as official manuals print it" = "부품 상자와 부품 목록의 축, 빔, 바, 호스마다 정식 설명서처럼 동그라미 친 길이 숫자를 붙여요"
+"Ruler" = "자"
+"Ruler {n} · {studs} studs" = "자 {n} · {studs} 스터드"
+"Ruler · actual size, 8 mm a stud, to lay a part on the printed page" = "자 · 실제 크기, 1 스터드에 8 mm. 인쇄한 페이지에 부품을 대 보는 용도예요"
+" studs" = " 스터드"
+"Or drag its side on the page, a stud at a time" = "페이지에서 옆면을 끌어도 한 스터드씩 바뀌어요"
+"Actual size: {mm} mm long, 8 mm a stud. It measures true when the page is printed at 100%." = "실제 크기예요: 길이 {mm} mm, 1 스터드에 8 mm. 페이지를 100%로 인쇄해야 정확히 잴 수 있어요."
+"Ruler length" = "자 길이"

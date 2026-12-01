@@ -49,6 +49,84 @@ pub const fn count_text_mm() -> f32 {
     COUNT_MM * 0.8
 }
 
+/// A part's length, circled in its tile's top right corner as official
+/// manuals print it: the circle's diameter.
+pub const LENGTH_MM: f32 = 4.6;
+
+/// The size a length in its circle is printed at: about 7.4 pt, a "12" or
+/// a "5.5" still inside the circle.
+pub const fn length_text_mm() -> f32 {
+    2.6
+}
+
+/// Where a tile's length circle goes: its centre and diameter, tucked into
+/// the tile's top right corner so it covers the picture's corner, not its
+/// middle.
+pub fn length_circle(tile: RectMm) -> ([f32; 2], f32) {
+    let inset = LENGTH_MM * 0.5 + 0.3;
+    ([tile.x + tile.w - inset, tile.y + inset], LENGTH_MM)
+}
+
+/// One stud at actual size: 8 mm from one stud's centre to the next, the
+/// pitch every LEGO part is built on.
+pub const STUD_MM: f32 = 8.0;
+/// The longest ruler a page offers, in studs: 256 mm, the width of an A4
+/// or Letter sheet laid on its side, inside its margins.
+pub const RULER_MAX_STUDS: u8 = 32;
+/// Room at each end of a ruler for the first and last number.
+pub const RULER_PAD_MM: f32 = 3.0;
+/// A ruler block's height.
+pub const RULER_H_MM: f32 = 13.0;
+
+/// A ruler at actual size, as drawn and as measured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ruler {
+    pub studs: u8,
+    /// The zero mark where it meets the base line, on the page.
+    pub start: [f32; 2],
+    /// From the zero mark to the last: `studs` × [`STUD_MM`], exactly.
+    pub length_mm: f32,
+    /// A whole stud's mark, up from the base line; a half's is half that.
+    pub tick_mm: f32,
+    /// The size its numbers are printed at, their foot `gap_mm` over the
+    /// marks.
+    pub number_mm: f32,
+    pub gap_mm: f32,
+}
+
+impl Ruler {
+    /// Where the mark of stud `i` meets the base line: 0 at the start.
+    pub fn mark(&self, i: f32) -> [f32; 2] {
+        [self.start[0] + i * STUD_MM, self.start[1]]
+    }
+}
+
+/// The size a ruler block of `studs` takes on the page.
+pub fn ruler_size(studs: u8) -> (f32, f32) {
+    let studs = studs.clamp(1, RULER_MAX_STUDS);
+    (f32::from(studs) * STUD_MM + 2.0 * RULER_PAD_MM, RULER_H_MM)
+}
+
+/// The whole studs a ruler block `w` millimetres wide holds: what dragging
+/// its side to that width makes it.
+pub fn ruler_studs_for(w: f32) -> u8 {
+    (((w - 2.0 * RULER_PAD_MM) / STUD_MM).round().max(1.0) as u8).min(RULER_MAX_STUDS)
+}
+
+/// A ruler of `studs` in a block at `rect`: from its left edge in, its
+/// base line near its foot, at actual size whatever the block's width.
+pub fn ruler(rect: RectMm, studs: u8) -> Ruler {
+    let studs = studs.clamp(1, RULER_MAX_STUDS);
+    Ruler {
+        studs,
+        start: [rect.x + RULER_PAD_MM, rect.y + RULER_H_MM - 2.5],
+        length_mm: f32::from(studs) * STUD_MM,
+        tick_mm: 4.0,
+        number_mm: 3.0,
+        gap_mm: 0.8,
+    }
+}
+
 /// The size a step number is printed at, for a number box this high.
 pub fn number_text_mm(box_h: f32) -> f32 {
     box_h * 1.15
@@ -220,6 +298,31 @@ mod tests {
         assert!(count_text_mm() / PT_MM >= MIN_TEXT_PT, "counts at {} pt", count_text_mm() / PT_MM);
         assert!(number_text_mm(SUB_NUMBER_MM) / PT_MM >= MIN_TEXT_PT);
         assert!((count_text_mm() / PT_MM - 9.07).abs() < 0.01);
+        assert!(length_text_mm() / PT_MM >= MIN_TEXT_PT, "lengths at {} pt", length_text_mm() / PT_MM);
+        assert!(ruler(RectMm::default(), 8).number_mm / PT_MM >= MIN_TEXT_PT);
+    }
+
+    #[test]
+    fn a_length_circle_sits_in_its_tiles_corner() {
+        let tile = RectMm::new(10.0, 20.0, PART_MM, PART_MM);
+        let (c, d) = length_circle(tile);
+        assert!(c[0] + d / 2.0 <= tile.x + tile.w && c[1] - d / 2.0 >= tile.y, "inside the tile");
+        assert!(c[0] > tile.x + tile.w / 2.0 && c[1] < tile.y + tile.h / 2.0, "top right");
+    }
+
+    #[test]
+    fn a_ruler_is_eight_millimetres_a_stud_whatever_its_block() {
+        for studs in [1u8, 8, 16, 32] {
+            let (w, h) = ruler_size(studs);
+            let r = ruler(RectMm::new(20.0, 30.0, w, h), studs);
+            assert_eq!(r.length_mm, f32::from(studs) * 8.0);
+            assert!((r.mark(f32::from(studs))[0] - r.start[0] - r.length_mm).abs() < 1e-4);
+            assert!(r.start[0] + r.length_mm <= 20.0 + w, "inside its block");
+            assert_eq!(ruler_studs_for(w), studs, "its own width reads back");
+        }
+        assert_eq!(ruler_studs_for(1000.0), RULER_MAX_STUDS);
+        assert_eq!(ruler_studs_for(0.0), 1);
+        assert_eq!(ruler_size(0), ruler_size(1));
     }
 
     #[test]

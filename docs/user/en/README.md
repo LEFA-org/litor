@@ -155,6 +155,17 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   parts lifted out** switch overrides it for that step, and under it each
   part can be kept in place, flipped or given its own distance. A lifted
   part or arrow that runs off its picture is listed under Look at.
+  Axles, straight beams, plain bars, hoses and flexible axles carry their
+  length in a circle at their tile's corner — "5" by an axle 5 — in the
+  parts boxes and the parts list, as official manuals print it; the name
+  gives the length and the part's own geometry has to agree. Bent and
+  shaped beams, bricks, chains and bands carry none. **Page setup › Part
+  lengths** turns it off. The **Ruler** tool puts down a ruler at actual
+  size, 8 mm a stud, 1 to 32 studs long (drag its side or set its length),
+  for laying a part on the printed page: it measures true when the PDF is
+  printed at 100% ("Actual size", not "Fit to page"). Exported as PNG
+  pages, the export lists a Look at by each ruler, since not every program
+  prints a PNG at its own resolution.
 
 ## Export
 

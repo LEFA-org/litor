@@ -90,7 +90,9 @@ parts draw in their plain colour.
   An import shows a preview first and becomes a new project; the original
   file is never changed. **Project › Import report** says what was read.
 - Studio (`.io`) files you made open, including ones saved by older
-  Studio versions. Litor reads them in memory and never writes a `.io`.
+  Studio versions. Litor reads them in memory. The only `.io` Litor
+  writes is the one you export (see Export), in the plain layout current
+  Studio saves.
   If one still cannot be read, open it in a current version of Studio and
   save it again, or export it as LDraw (File > Export As) and open that.
 - **Save** (`Cmd+S`) keeps the previous version beside the file as a hidden
@@ -140,8 +142,18 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
 Exporting writes files on this computer and uploads nothing.
 
 - **File › Export…**: LDraw model (`.ldr`), LDraw multi-part model
-  (`.mpd`), a `.litor` copy, and saved shots via the render queue. Rig, poses
-  and shots are not part of LDraw files. A viewer package is not built yet.
+  (`.mpd`), a Studio file (`.io`), a `.litor` copy, and saved shots via the
+  render queue. Rig, poses and shots are not part of LDraw or Studio files.
+  A viewer package is not built yet.
+- **Studio file (.io)**: for opening in Studio, saved as a current Studio
+  file — a plain ZIP holding `model.ldr` (the whole model as an LDraw MPD:
+  submodels, steps, LDraw colour codes), `thumbnail.png`,
+  `errorPartList.err` and `.info`, with the custom parts the model carries
+  under `CustomParts/parts` and `CustomParts/p` and their texture images
+  under `CustomParts/parts/textures`. Studio's own extra entries
+  (`modelv2.ldr`, `model2.ldr`, `model.ins`) are left out; Studio makes
+  them when it saves the file again. The next Studio file starts in the
+  folder the last one went to.
 - **Parts lists** (also in Export…): one line per part and colour with the
   quantity, for the whole model, the selection or the current submodel — the
   same count Get parts on LEFA sends. Custom parts the model file carries and

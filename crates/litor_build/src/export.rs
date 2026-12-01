@@ -260,6 +260,23 @@ mod tests {
     }
 
     #[test]
+    fn an_exported_studio_file_imports_as_the_same_parts_steps_and_assemblies() {
+        let Some(catalog) = catalog() else { return };
+        let (first, _) = import(BUILD, catalog);
+        let options = litor_io::IoOptions { name: "Round trip".into(), ..Default::default() };
+        let bytes = litor_io::to_io(&to_exchange(first.model(), catalog, &[], "Round trip"), &options).expect("writes");
+        let back = litor_io::from_io(&bytes).expect("reads");
+        assert_eq!(back.source, "model.ldr");
+        assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+        let mut second = Workspace::new();
+        let again = crate::import::into_workspace(&mut second, catalog, &back);
+        assert!(again.unknown_parts.is_empty(), "{again:?}");
+        assert_eq!(again.lifted_ldu, 0.0);
+        assert_eq!(first.model().steps().len(), second.model().steps().len());
+        assert_eq!(fingerprint(first.model(), catalog), fingerprint(second.model(), catalog));
+    }
+
+    #[test]
     fn a_placeholder_goes_out_under_its_own_number_and_comes_back_a_placeholder() {
         let Some(catalog) = catalog() else { return };
         let text = "1 4 0 -24 0 1 0 0 0 1 0 0 0 1 3001.dat\n1 7 100 -24 0 1 0 0 0 1 0 0 0 1 99999zz.dat";

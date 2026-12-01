@@ -98,6 +98,59 @@ fn the_sample_exported_as_an_mpd_brings_its_own_parts_with_it() {
     assert_eq!(files, want, "every part file, subparts too");
 }
 
+#[test]
+fn the_sample_sent_to_studio_brings_its_own_parts_in_custom_parts() {
+    let Some((library, sample, larger)) = sample() else { return };
+    let model = sample.workspace.model();
+    let mut carried = sample.carried.clone();
+    carried.add_part_files(larger.carried_files());
+    let exchange = export::to_exchange_carrying(model, &larger, &[], "Voltron", &carried);
+    let options = litor_io::IoOptions { name: "Voltron".into(), ..Default::default() };
+    let bytes = litor_io::to_io(&exchange, &options).expect("writes");
+
+    // Read by another session, against the library alone.
+    let back = litor_io::from_io(&bytes).expect("reads");
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped.first());
+    // Every part file came from `CustomParts`, in a library's folders.
+    assert_eq!(back.part_files.len(), carried.part_files.len());
+    assert!(back.part_files.iter().all(|(p, _)| p.starts_with("parts/") || p.starts_with("p/")), "{:?}", back.part_files);
+    let (again, _) = import::catalog_for(library, &back).expect("the file's own parts are added");
+    let mut workspace = litor_build::Workspace::new();
+    let report = import::into_workspace(&mut workspace, &again, &back);
+    assert!(report.unknown_parts.is_empty(), "{:?}", report.unknown_parts);
+    assert_eq!(report.placed, 2_317);
+    // The same model an `.mpd` export brings back: the steps and assemblies
+    // as the LDraw writer keeps them (see `litor_io::write`).
+    let mpd = from_ldr(&to_ldr(&exchange, &WriteOptions { name: "Voltron".into(), assemblies: Assemblies::Keep, steps: true }));
+    let mut via_mpd = litor_build::Workspace::new();
+    import::into_workspace(&mut via_mpd, &again, &mpd);
+    assert_eq!(workspace.model().steps().len(), via_mpd.model().steps().len());
+    assert_eq!(workspace.model().submodel_tree().len(), model.submodel_tree().len());
+    assert_eq!(workspace.model().submodel_tree().len(), via_mpd.model().submodel_tree().len());
+    let mut files: Vec<String> = back.part_files.iter().map(|(p, _)| litor_build::carry::file_key(p)).collect();
+    let mut want: Vec<String> = carried.part_files.keys().map(|p| litor_build::carry::file_key(p)).collect();
+    files.sort();
+    want.sort();
+    assert_eq!(files, want, "every part file, subparts too");
+}
+
+#[test]
+fn a_texture_and_its_image_survive_a_studio_file() {
+    let catalog = Catalog::new();
+    let (_, _, loaded) = imported_saved_and_opened(&catalog);
+    let exchange = export::to_exchange_carrying(&loaded.model, &catalog, &[], "textured", &loaded.carried);
+    let options = litor_io::IoOptions { name: "textured".into(), ..Default::default() };
+    let back = litor_io::from_io(&litor_io::to_io(&exchange, &options).expect("writes")).expect("reads");
+    let first = from_ldr(TEXTURED);
+    assert!(back.skipped.is_empty(), "{:?}", back.skipped);
+    assert_eq!(back.textures, first.textures);
+    let mut images = back.images.clone();
+    let mut want = first.images.clone();
+    images.sort();
+    want.sort();
+    assert_eq!(images, want, "each image, from CustomParts");
+}
+
 /// A brick with a tile on it under a `START` block — the tile's textured
 /// self on a `0 !:` line, its plain self after `FALLBACK` — and a brick
 /// under `NEXT`, the image they share in a `0 !DATA` section.

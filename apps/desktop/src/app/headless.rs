@@ -477,6 +477,17 @@ impl LitorApp {
     pub fn headless_placement(&self, id: litor_model::PartInstanceId) -> Option<litor_model::Placement> {
         self.workspace.model().get(id).map(|i| i.placement)
     }
+
+    /// Pick up a tool from the strip, by its place there: 0 Select, 1 Move,
+    /// 2 Rotate.
+    pub fn headless_tool(&mut self, index: usize) {
+        self.set_tool(super::viewport_chrome::TOOLS[index].0);
+    }
+
+    /// What the status bar says now.
+    pub fn headless_status(&self) -> &str {
+        &self.status
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

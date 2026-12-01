@@ -66,6 +66,7 @@ window — useful over SSH, and the seed of the PHOTO export path.
 | Shift + drag, middle drag | Pan |
 | Scroll | Zoom |
 | Click | Apply the active tool (Place / Select / Paint / Delete) |
+| `Option` (`Alt`) + drag | Drag a copy of a part, or of the selection along a gizmo arrow; `Shift` + drag moves a single LDU |
 | `Tab` / `Shift Tab` | Move the keyboard focus; `Space` presses what it is on |
 | `R` / `Shift R` | Rotate the held part, or the selection |
 | Arrows / `Shift` + ↑↓ | Nudge the selection along the floor, the way the screen faces / up and down |

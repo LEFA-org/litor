@@ -29,7 +29,7 @@
 
 # --- tool hints (app.rs, Tool) --------------------------------------------
 "Click a part to select it; Del removes it, a colour paints it" = "부품을 클릭해 선택해요. Del로 지우고, 색을 고르면 칠해요"
-"Drag an arrow to move the selection; the arrow keys nudge it" = "화살표를 끌어 선택을 옮겨요. 방향키로 조금씩 움직여요"
+"Drag an arrow to move the selection, Opt-drag to copy it; the arrow keys nudge it" = "화살표를 끌어 선택을 옮기고, Opt-드래그로 복사해요. 방향키로 조금씩 움직여요"
 "Drag the ring or press R to turn the selection" = "고리를 끌거나 R을 눌러 선택을 돌려요"
 "Click parts to paint · Alt-click picks a colour" = "부품을 클릭해 칠해요 · Alt-클릭으로 색을 골라요"
 "Click a part to delete it · Esc stops" = "부품을 클릭해 삭제해요 · Esc로 멈춰요"
@@ -359,6 +359,10 @@
 "Nothing to copy." = "복사할 부품이 없어요."
 "Copied {n} part." = "부품 {n}개를 복사했어요."
 "Copied {n} parts." = "부품 {n}개를 복사했어요."
+"Copied {n} part here." = "부품 {n}개를 여기에 복사했어요."
+"Copied {n} parts here." = "부품 {n}개를 여기에 복사했어요."
+"Copying · drag it clear and let go · Esc cancels" = "복사 중 · 떼어 놓고 놓으세요 · Esc로 취소"
+"Nothing copied · drag the copy clear of where it started" = "복사하지 않았어요 · 복사본을 원래 자리에서 떼어 놓으세요"
 "Nothing to paste." = "붙여 넣을 부품이 없어요."
 "Pasted {n} part." = "부품 {n}개를 붙여 넣었어요."
 "Pasted {n} parts." = "부품 {n}개를 붙여 넣었어요."

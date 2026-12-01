@@ -545,7 +545,7 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
     );
     note(
         ui,
-        t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it a quarter at a time. Hold Alt for single LDU. Esc puts it back."),
+        t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it a quarter at a time. Hold Shift for single LDU; Opt-drag drags a copy. Esc puts it back."),
     );
 }
 

@@ -240,6 +240,9 @@ struct Gizmo {
 enum Handle {
     Axis(usize),
     Ring,
+    /// Not drawn: a part itself, Alt-dragged across the ground plane
+    /// through where it was taken hold of, a copy of the selection in hand.
+    Floor,
 }
 
 /// A gizmo drag in progress.
@@ -273,6 +276,19 @@ struct GizmoDrag {
     /// same reason the pivot is.
     axes: [Vec3; 3],
     ring_axis: Vec3,
+    /// [`Handle::Floor`] only: where on the ground plane the drag took
+    /// hold, and how far along X and Z, in LDU, the parts are now.
+    floor: Option<(Vec3, (i32, i32))>,
+    /// A copy being dragged (Alt held when the drag began): the parts it was
+    /// copied from, which have the selection back if it is abandoned.
+    clone_of: Option<Vec<PartInstanceId>>,
+}
+
+impl GizmoDrag {
+    /// Whether the parts are anywhere but where the drag found them.
+    fn moved(&self) -> bool {
+        self.applied != 0 || self.floor.is_some_and(|(_, at)| at != (0, 0))
+    }
 }
 
 /// Shortest distance from a ray to a segment.
@@ -373,7 +389,7 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Self::Select => t("Click a part to select it; Del removes it, a colour paints it"),
-            Self::Move => t("Drag an arrow to move the selection; the arrow keys nudge it"),
+            Self::Move => t("Drag an arrow to move the selection, Opt-drag to copy it; the arrow keys nudge it"),
             Self::Rotate => t("Drag the ring or press R to turn the selection"),
             Self::Paint => t("Click parts to paint · Alt-click picks a colour"),
             Self::Delete => t("Click a part to delete it · Esc stops"),
@@ -491,8 +507,11 @@ pub struct LitorApp {
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
-    /// Alt: move by single LDU instead of by the grid step.
+    /// Shift, this frame: a drag moves by single LDU instead of by the grid
+    /// step. (Alt is taken: Alt-drag drags a copy, as Studio's does.)
     fine_drag: bool,
+    /// Alt, this frame: a drag starts a copy; Colour picks a colour up.
+    alt_held: bool,
     hover: Option<PartInstanceId>,
     search: String,
     category_filter: Option<CategoryId>,
@@ -844,6 +863,7 @@ impl LitorApp {
             gizmo_drag: None,
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             fine_drag: false,
+            alt_held: false,
             hover: None,
             search: String::new(),
             category_filter: None,
@@ -1680,26 +1700,22 @@ impl LitorApp {
         }
     }
 
-    /// Take hold of a gizmo handle.
-    fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray) {
+    /// Take hold of a gizmo handle. With `clone` (Alt held), a copy of the
+    /// selection is made where it stands and the drag carries the copy.
+    fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray, clone: bool) {
         let Some(g) = self.gizmo() else { return };
         let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis, g.axes) else { return };
-        let model = self.workspace.model();
-        let from: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
-            .collect();
-        if from.is_empty() {
-            return;
-        }
-        // Said once, on the grab, rather than on every frame of a drag that
-        // cannot move anything.
-        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
-        if let Err(e) = self.workspace.guard(&ids, true) {
-            self.status = blocked(&e);
-            return;
-        }
+        // Read before a copy takes the selection: the connector is the
+        // original's, and the copy stands exactly on it.
+        let about = if handle == Handle::Ring { self.connector_turn() } else { None };
+        let clone_of = match clone {
+            true => match self.clone_selection() {
+                Some(originals) => Some(originals),
+                None => return,
+            },
+            false => None,
+        };
+        let Some(from) = self.drag_from(clone_of.is_none()) else { return };
         self.gizmo_drag = Some(GizmoDrag {
             handle,
             grab,
@@ -1710,10 +1726,95 @@ impl LitorApp {
             ),
             from,
             applied: 0,
-            about: if handle == Handle::Ring { self.connector_turn() } else { None },
+            about,
             axes: g.axes,
             ring_axis: g.axis,
+            floor: None,
+            clone_of,
         });
+    }
+
+    /// Where every selected part is as a drag begins, or `None` when there
+    /// is nothing to drag. `guard`: refuse, and say so once, when a part is
+    /// locked — a copy is never locked, so a clone skips it.
+    fn drag_from(&mut self, guard: bool) -> Option<Vec<(PartInstanceId, litor_model::Placement)>> {
+        let model = self.workspace.model();
+        let from: Vec<_> = self
+            .selection
+            .iter()
+            .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
+            .collect();
+        if from.is_empty() {
+            return None;
+        }
+        // Said once, on the grab, rather than on every frame of a drag that
+        // cannot move anything.
+        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
+        if guard && let Err(e) = self.workspace.guard(&ids, true) {
+            self.status = blocked(&e);
+            return None;
+        }
+        Some(from)
+    }
+
+    /// Alt-drag on a part: copy the selection where it stands and drag the
+    /// copy across the ground plane through `at`, in grid steps.
+    fn floor_grab(&mut self, at: Vec3) {
+        let Some(originals) = self.clone_selection() else { return };
+        let Some(from) = self.drag_from(false) else { return };
+        let pivot = Pos::new(at.x.round() as i32, at.y.round() as i32, at.z.round() as i32);
+        self.gizmo_drag = Some(GizmoDrag {
+            handle: Handle::Floor,
+            grab: 0.0,
+            pivot,
+            from,
+            applied: 0,
+            about: None,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            ring_axis: Vec3::Y,
+            floor: Some((at, (0, 0))),
+            clone_of: Some(originals),
+        });
+        self.status = t("Copying · drag it clear and let go · Esc cancels").into();
+    }
+
+    /// A copy of the selection, made where it stands and selected in its
+    /// place, for a drag to carry off. Returns the parts it was copied from,
+    /// or `None`, said in the status bar, when no copy could be made.
+    ///
+    /// The copy sits in the originals until the drag takes it off them, so
+    /// it is let in whatever the collision setting; the drag is held to the
+    /// setting from its first step, and a copy that never leaves is taken
+    /// back ([`Self::abandon_clone`]).
+    fn clone_selection(&mut self) -> Option<Vec<PartInstanceId>> {
+        let originals: Vec<PartInstanceId> = self.selection.iter().collect();
+        let clip = litor_build::clip::Clip::capture(self.workspace.model(), originals.iter().copied());
+        if clip.is_empty() {
+            return None;
+        }
+        let at = self.landing(Pos::new(0, 0, 0));
+        self.workspace.set_allow_overlap(true);
+        let made = self.workspace.paste(&self.catalog, &clip, at);
+        self.workspace.set_allow_overlap(self.settings.build.collision != crate::settings::Collision::Prevent);
+        match made {
+            Ok(ids) => {
+                self.selection.clear();
+                self.selection.extend(ids.iter().copied());
+                Some(originals)
+            }
+            Err(e) => {
+                self.status = blocked(&e);
+                None
+            }
+        }
+    }
+
+    /// A copy whose drag never left the originals: take it away again,
+    /// leaving nothing to undo, and give the originals the selection back.
+    fn abandon_clone(&mut self, originals: Vec<PartInstanceId>) {
+        self.workspace.retract(&self.catalog);
+        self.selection.clear();
+        self.selection.extend(originals);
     }
 
     /// Where the cursor is along the handle: LDU for an axis, radians for the
@@ -1734,6 +1835,7 @@ impl LitorApp {
                 let hit = plane_hit(ray, centre, normal.normalize())?;
                 Some((hit - centre).dot(axis))
             }
+            Handle::Floor => None,
             Handle::Ring => {
                 // Around the ring's own axis: about +Y this is the angle of
                 // the cursor from +Z towards +X, as it always was.
@@ -1748,6 +1850,9 @@ impl LitorApp {
     /// Follow the cursor, quantised to the grid.
     fn gizmo_drag_to(&mut self, ray: &pick::Ray) {
         let Some(drag) = self.gizmo_drag.clone() else { return };
+        if let Some((at, now)) = drag.floor {
+            return self.floor_drag_to(&drag, ray, at, now);
+        }
         let Some(g) = self.gizmo() else { return };
         let pivot = Vec3::new(drag.pivot.x as f32, drag.pivot.y as f32, drag.pivot.z as f32);
         let (pivot, ring_axis) = match drag.about {
@@ -1771,6 +1876,8 @@ impl LitorApp {
                 Some(about) => about.units(wrap_angle(now - drag.grab), self.connector_pivot.shift),
                 None => quantise(now - drag.grab, self.tool_options.step.drag_radians()),
             },
+            // `floor_drag_to`'s, above.
+            Handle::Floor => return,
         };
         let _ = g;
         if steps == drag.applied {
@@ -1793,6 +1900,39 @@ impl LitorApp {
                 }
                 _ => self.status = blocked(&e),
             },
+        }
+    }
+
+    /// A part dragged across the ground: whole grid steps along X and Z, a
+    /// single LDU with Shift held.
+    fn floor_drag_to(&mut self, drag: &GizmoDrag, ray: &pick::Ray, at: Vec3, now: (i32, i32)) {
+        let Some(hit) = plane_hit(ray, at, Vec3::Y) else { return };
+        let (across, _) = self.nudge_step();
+        let step = if self.fine_drag { 1 } else { across };
+        let d = hit - at;
+        let to = (quantise(d.x, step as f32) * step, quantise(d.z, step as f32) * step);
+        if to == now {
+            return;
+        }
+        let shift = Pos::new(to.0, 0, to.1);
+        let moves: Vec<_> = drag
+            .from
+            .iter()
+            .map(|(id, was)| {
+                let to = match *was {
+                    litor_model::Placement::Grid { pos, orient } => litor_model::Placement::Grid { pos: pos + shift, orient },
+                    other => litor_model::Placement::from_transform(other.transform().translated(shift.to_vec3())),
+                };
+                (*id, to)
+            })
+            .collect();
+        match self.workspace.preview_transform(&self.catalog, &moves) {
+            Ok(()) => {
+                if let Some(d) = self.gizmo_drag.as_mut() {
+                    d.floor = Some((at, to));
+                }
+            }
+            Err(e) => self.status = blocked(&e),
         }
     }
 
@@ -1824,6 +1964,8 @@ impl LitorApp {
                             other => litor_model::Placement::from_transform(other.transform().translated(d)),
                         }
                     }
+                    // Moved by `floor_drag_to`, never by steps.
+                    Handle::Floor => *was,
                     Handle::Ring if drag.about.is_some() => {
                         // About the connector, exactly where it is: a hinge's
                         // pin is not at whole LDU, and rounding it would
@@ -1850,24 +1992,44 @@ impl LitorApp {
     /// Put everything back where the drag found it.
     fn gizmo_cancel(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
-        if drag.applied != 0 {
+        if drag.moved() {
             let back: Vec<_> = drag.from.clone();
             let _ = self.workspace.preview_transform(&self.catalog, &back);
+        }
+        // A copy goes with the drag that made it.
+        if let Some(originals) = drag.clone_of {
+            self.abandon_clone(originals);
         }
         self.status = t("Drag cancelled.").into();
     }
 
     /// The mouse came up: this is the moment the gesture becomes history.
+    ///
+    /// A copy and the drag that carried it are one undo step; a copy that
+    /// never left the originals is not kept.
     fn gizmo_release(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
-        if drag.applied == 0 {
+        if !drag.moved() {
+            if let Some(originals) = drag.clone_of {
+                self.abandon_clone(originals);
+                self.status = t("Nothing copied · drag the copy clear of where it started").into();
+            }
             return;
         }
+        let depth = self.workspace.history().depth();
         self.workspace.record_transform(&drag.from);
+        let n = drag.from.len();
+        if drag.clone_of.is_some() {
+            if self.workspace.history().depth() == depth + 1 {
+                self.workspace.fold_history(2);
+            }
+            self.status = plural(n, "Copied {n} part here.", "Copied {n} parts here.");
+            return;
+        }
         self.status = match drag.handle {
-            Handle::Ring if drag.about.is_some() => self.connector_turned_line(drag.from.len(), drag.applied),
-            Handle::Ring => plural(drag.from.len(), "Turned {n} part.", "Turned {n} parts."),
-            Handle::Axis(_) => plural(drag.from.len(), "Moved {n} part.", "Moved {n} parts."),
+            Handle::Ring if drag.about.is_some() => self.connector_turned_line(n, drag.applied),
+            Handle::Ring => plural(n, "Turned {n} part.", "Turned {n} parts."),
+            Handle::Axis(_) | Handle::Floor => plural(n, "Moved {n} part.", "Moved {n} parts."),
         };
     }
 
@@ -1912,12 +2074,7 @@ impl LitorApp {
             self.status = t("Nothing to paste.").into();
             return;
         }
-        let step = match self.settings.steps.add_to {
-            crate::settings::AddTo::CurrentStep => self.current_step,
-            crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
-        };
-        let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
-        let at = litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel };
+        let at = self.landing(offset);
         match self.workspace.paste(&self.catalog, clip, at) {
             Ok(ids) => {
                 self.selection.clear();
@@ -1926,6 +2083,17 @@ impl LitorApp {
             }
             Err(e) => self.status = blocked(&e),
         }
+    }
+
+    /// Where a copy lands: `offset` from its original, in the step being
+    /// built in and the assembly in focus (see [`Self::paste_parts`]).
+    fn landing(&self, offset: Pos) -> litor_build::clip::Landing {
+        let step = match self.settings.steps.add_to {
+            crate::settings::AddTo::CurrentStep => self.current_step,
+            crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
+        };
+        let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
+        litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel }
     }
 
     /// One grid step across, which is where a paste with nowhere else to go
@@ -2614,7 +2782,8 @@ impl LitorApp {
         let (shift, alt, scroll) =
             ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.smooth_scroll_delta.y));
         let mode = if shift { SelectMode::Toggle } else { SelectMode::Replace };
-        self.fine_drag = alt;
+        self.fine_drag = shift;
+        self.alt_held = alt;
 
         // The gizmo gets first refusal on the primary drag, then the marquee,
         // then the camera. Everything below only runs if nothing above it
@@ -2635,7 +2804,26 @@ impl LitorApp {
                 && let Some(handle) = self.gizmo_hit(&ray_at(self, p), rect.height())
             {
                 let ray = ray_at(self, p);
-                self.gizmo_grab(handle, &ray);
+                self.gizmo_grab(handle, &ray, alt);
+            }
+        }
+        // Alt-drag on a part: a copy of it, or of the selection it is in,
+        // follows the pointer across the ground, as Studio's clone does. The
+        // plain drag stays the box select.
+        if self.tab == Tab::Build
+            && alt
+            && self.gizmo_drag.is_none()
+            && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos())
+        {
+            let ray = ray_at(self, p);
+            if let Some(hit) = self.pick_at(&ray) {
+                if !self.selection.contains(hit.id) {
+                    self.selection.set_one(Some(hit.id));
+                    self.widen_pick(hit.id);
+                }
+                self.floor_grab(ray.origin + ray.dir * hit.t);
             }
         }
         if self.gizmo_drag.is_some() {
@@ -2806,8 +2994,8 @@ impl LitorApp {
                 }
             }
             Tool::Paint | Tool::Delete => {
-                // `fine_drag` is Alt, read this frame.
-                self.tool_click(tool, hit.map(|h| h.id), self.fine_drag);
+                // Alt, read this frame: Colour picks the colour up.
+                self.tool_click(tool, hit.map(|h| h.id), self.alt_held);
             }
             Tool::Select | Tool::Move | Tool::Rotate => {
                 match (mode, hit) {
@@ -4916,6 +5104,8 @@ mod tests {
             about: None,
             axes: app.gizmo_axes(),
             ring_axis: app.turn_axis(),
+            floor: None,
+            clone_of: None,
         };
 
         app.tool = Tool::Move;

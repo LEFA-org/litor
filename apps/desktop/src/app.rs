@@ -46,6 +46,8 @@ mod p1palette;
 mod p1reference;
 mod p1analyze;
 mod p1steps;
+mod generate_steps;
+mod recolour;
 mod steps_panel;
 mod p1diag;
 pub mod shell;
@@ -188,6 +190,8 @@ type UploadKey = (
     u64,
     // Whether the pieces are painted by segment rather than by part colour.
     bool,
+    // Generate steps' preview: which plan, and which of its steps.
+    Option<(u64, usize)>,
 );
 
 /// A recovery snapshot found at startup.
@@ -241,6 +245,9 @@ struct Gizmo {
 enum Handle {
     Axis(usize),
     Ring,
+    /// Not drawn: a part itself, Alt-dragged across the ground plane
+    /// through where it was taken hold of, a copy of the selection in hand.
+    Floor,
 }
 
 /// A gizmo drag in progress.
@@ -274,6 +281,19 @@ struct GizmoDrag {
     /// same reason the pivot is.
     axes: [Vec3; 3],
     ring_axis: Vec3,
+    /// [`Handle::Floor`] only: where on the ground plane the drag took
+    /// hold, and how far along X and Z, in LDU, the parts are now.
+    floor: Option<(Vec3, (i32, i32))>,
+    /// A copy being dragged (Alt held when the drag began): the parts it was
+    /// copied from, which have the selection back if it is abandoned.
+    clone_of: Option<Vec<PartInstanceId>>,
+}
+
+impl GizmoDrag {
+    /// Whether the parts are anywhere but where the drag found them.
+    fn moved(&self) -> bool {
+        self.applied != 0 || self.floor.is_some_and(|(_, at)| at != (0, 0))
+    }
 }
 
 /// Shortest distance from a ray to a segment.
@@ -374,7 +394,7 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Self::Select => t("Click a part to select it; Del removes it, a colour paints it"),
-            Self::Move => t("Drag an arrow to move the selection; the arrow keys nudge it"),
+            Self::Move => t("Drag an arrow to move the selection, Opt-drag to copy it; the arrow keys nudge it"),
             Self::Rotate => t("Drag the ring or press R to turn the selection"),
             Self::Paint => t("Click parts to paint · Alt-click picks a colour"),
             Self::Delete => t("Click a part to delete it · Esc stops"),
@@ -492,8 +512,13 @@ pub struct LitorApp {
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
-    /// Alt: move by single LDU instead of by the grid step.
+    /// The angle typed beside Rotate's ring.
+    turn_entry: viewport_chrome::TurnEntry,
+    /// Shift, this frame: a drag moves by single LDU instead of by the grid
+    /// step. (Alt is taken: Alt-drag drags a copy, as Studio's does.)
     fine_drag: bool,
+    /// Alt, this frame: a drag starts a copy; Colour picks a colour up.
+    alt_held: bool,
     hover: Option<PartInstanceId>,
     search: String,
     category_filter: Option<CategoryId>,
@@ -604,6 +629,10 @@ pub struct LitorApp {
     /// A mirror or replace worked out and drawn, waiting for Apply.
     preview: Option<p1build::Preview>,
     replace: p1build::ReplaceDialog,
+    /// Generate steps…, and the plan it previews in the viewport.
+    generate_steps: generate_steps::GenerateSteps,
+    /// Replace colour….
+    replace_colour: recolour::ReplaceColour,
     /// Connections and collisions, and the revision they were read at.
     inspection: Option<(u64, p1build::Inspection)>,
     /// What works `inspection` out, kept between edits so each one costs
@@ -844,7 +873,9 @@ impl LitorApp {
             gizmo_hover: None,
             gizmo_drag: None,
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
+            turn_entry: viewport_chrome::TurnEntry::default(),
             fine_drag: false,
+            alt_held: false,
             hover: None,
             search: String::new(),
             category_filter: None,
@@ -900,6 +931,8 @@ impl LitorApp {
             rig_at: u64::MAX,
             preview: None,
             replace: p1build::ReplaceDialog::default(),
+            generate_steps: Default::default(),
+            replace_colour: Default::default(),
             inspection: None,
             inspect_cache: Default::default(),
             posed_collisions: None,
@@ -1019,6 +1052,8 @@ impl LitorApp {
         self.held_part = None;
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.manuals.clear();
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.manual = instructions::ManualView::default();
         self.rebuild_rig_quietly();
         self.frame_loaded();
@@ -1058,6 +1093,52 @@ impl LitorApp {
             })
             .collect();
         self.camera.frame_boxes(&boxes, aspect);
+    }
+
+    /// F: the selection, where it is shown, when there is one — what
+    /// ANALYZE's Go to does — and the whole model when nothing is selected.
+    /// Shift+F (Frame all) is the whole model always.
+    fn frame_selection(&mut self) {
+        if self.selection.is_empty() {
+            self.frame_model();
+            return;
+        }
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+        self.frame_parts(&ids);
+    }
+
+    /// Point the camera at these parts where they are shown — where the pose
+    /// puts them, while one is shown — fitting every one of their boxes.
+    pub(super) fn frame_parts(&mut self, ids: &[PartInstanceId]) {
+        let boxes: Vec<(Vec3, Vec3)> = ids.iter().filter_map(|id| self.shown_box(*id)).collect();
+        if boxes.is_empty() {
+            return;
+        }
+        let aspect = {
+            let (w, h) = self.renderer.size();
+            w as f32 / h.max(1) as f32
+        };
+        self.camera.frame_boxes(&boxes, aspect);
+    }
+
+    /// View › Perspective or Orthographic. One camera serves every
+    /// workspace, and its projection is the scene's, saved with the project:
+    /// PHOTO's Projection row shows the same choice.
+    fn set_projection(&mut self, projection: litor_photo::Projection) {
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        self.camera.projection = projection;
+        self.status = match projection {
+            litor_photo::Projection::Perspective => t("Perspective view."),
+            litor_photo::Projection::Orthographic => t("Orthographic view · parallel lines, no vanishing point."),
+        }
+        .into();
     }
 
     /// Move the camera to a PHOTO preset, framed on the current model.
@@ -1430,6 +1511,8 @@ impl LitorApp {
         self.poses = litor_build::rig::PoseLibrary::default();
         self.rig_edits = litor_build::rig::RigEdits::default();
         self.manuals.clear();
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.manual = instructions::ManualView::default();
         self.lefa_link = None;
         self.active_submodel = None;
@@ -1615,22 +1698,7 @@ impl LitorApp {
                 if d == Pos::new(0, 0, 0) {
                     return;
                 }
-                let moves: Vec<_> = self
-                    .selection
-                    .iter()
-                    .filter_map(|id| {
-                        let inst = self.workspace.model().get(id)?;
-                        Some((id, match inst.placement {
-                            litor_model::Placement::Grid { pos, orient } => {
-                                litor_model::Placement::Grid { pos: pos + d, orient }
-                            }
-                            litor_model::Placement::Free(t) => litor_model::Placement::Free(
-                                t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)),
-                            ),
-                        }))
-                    })
-                    .collect();
-                let r = self.workspace.transform_many(&self.catalog, &moves);
+                let r = self.shift_selection(d);
                 self.report(r, t("Moved."));
             }
             TransformAction::SetRotation(degrees) => {
@@ -1657,26 +1725,22 @@ impl LitorApp {
         }
     }
 
-    /// Take hold of a gizmo handle.
-    fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray) {
+    /// Take hold of a gizmo handle. With `clone` (Alt held), a copy of the
+    /// selection is made where it stands and the drag carries the copy.
+    fn gizmo_grab(&mut self, handle: Handle, ray: &pick::Ray, clone: bool) {
         let Some(g) = self.gizmo() else { return };
         let Some(grab) = self.gizmo_reading(handle, ray, g.centre, g.axis, g.axes) else { return };
-        let model = self.workspace.model();
-        let from: Vec<_> = self
-            .selection
-            .iter()
-            .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
-            .collect();
-        if from.is_empty() {
-            return;
-        }
-        // Said once, on the grab, rather than on every frame of a drag that
-        // cannot move anything.
-        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
-        if let Err(e) = self.workspace.guard(&ids, true) {
-            self.status = blocked(&e);
-            return;
-        }
+        // Read before a copy takes the selection: the connector is the
+        // original's, and the copy stands exactly on it.
+        let about = if handle == Handle::Ring { self.connector_turn() } else { None };
+        let clone_of = match clone {
+            true => match self.clone_selection() {
+                Some(originals) => Some(originals),
+                None => return,
+            },
+            false => None,
+        };
+        let Some(from) = self.drag_from(clone_of.is_none()) else { return };
         self.gizmo_drag = Some(GizmoDrag {
             handle,
             grab,
@@ -1687,10 +1751,95 @@ impl LitorApp {
             ),
             from,
             applied: 0,
-            about: if handle == Handle::Ring { self.connector_turn() } else { None },
+            about,
             axes: g.axes,
             ring_axis: g.axis,
+            floor: None,
+            clone_of,
         });
+    }
+
+    /// Where every selected part is as a drag begins, or `None` when there
+    /// is nothing to drag. `guard`: refuse, and say so once, when a part is
+    /// locked — a copy is never locked, so a clone skips it.
+    fn drag_from(&mut self, guard: bool) -> Option<Vec<(PartInstanceId, litor_model::Placement)>> {
+        let model = self.workspace.model();
+        let from: Vec<_> = self
+            .selection
+            .iter()
+            .filter_map(|id| model.get(id).map(|i| (id, i.placement)))
+            .collect();
+        if from.is_empty() {
+            return None;
+        }
+        // Said once, on the grab, rather than on every frame of a drag that
+        // cannot move anything.
+        let ids: Vec<PartInstanceId> = from.iter().map(|(id, _)| *id).collect();
+        if guard && let Err(e) = self.workspace.guard(&ids, true) {
+            self.status = blocked(&e);
+            return None;
+        }
+        Some(from)
+    }
+
+    /// Alt-drag on a part: copy the selection where it stands and drag the
+    /// copy across the ground plane through `at`, in grid steps.
+    fn floor_grab(&mut self, at: Vec3) {
+        let Some(originals) = self.clone_selection() else { return };
+        let Some(from) = self.drag_from(false) else { return };
+        let pivot = Pos::new(at.x.round() as i32, at.y.round() as i32, at.z.round() as i32);
+        self.gizmo_drag = Some(GizmoDrag {
+            handle: Handle::Floor,
+            grab: 0.0,
+            pivot,
+            from,
+            applied: 0,
+            about: None,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            ring_axis: Vec3::Y,
+            floor: Some((at, (0, 0))),
+            clone_of: Some(originals),
+        });
+        self.status = t("Copying · drag it clear and let go · Esc cancels").into();
+    }
+
+    /// A copy of the selection, made where it stands and selected in its
+    /// place, for a drag to carry off. Returns the parts it was copied from,
+    /// or `None`, said in the status bar, when no copy could be made.
+    ///
+    /// The copy sits in the originals until the drag takes it off them, so
+    /// it is let in whatever the collision setting; the drag is held to the
+    /// setting from its first step, and a copy that never leaves is taken
+    /// back ([`Self::abandon_clone`]).
+    fn clone_selection(&mut self) -> Option<Vec<PartInstanceId>> {
+        let originals: Vec<PartInstanceId> = self.selection.iter().collect();
+        let clip = litor_build::clip::Clip::capture(self.workspace.model(), originals.iter().copied());
+        if clip.is_empty() {
+            return None;
+        }
+        let at = self.landing(Pos::new(0, 0, 0));
+        self.workspace.set_allow_overlap(true);
+        let made = self.workspace.paste(&self.catalog, &clip, at);
+        self.workspace.set_allow_overlap(self.settings.build.collision != crate::settings::Collision::Prevent);
+        match made {
+            Ok(ids) => {
+                self.selection.clear();
+                self.selection.extend(ids.iter().copied());
+                Some(originals)
+            }
+            Err(e) => {
+                self.status = blocked(&e);
+                None
+            }
+        }
+    }
+
+    /// A copy whose drag never left the originals: take it away again,
+    /// leaving nothing to undo, and give the originals the selection back.
+    fn abandon_clone(&mut self, originals: Vec<PartInstanceId>) {
+        self.workspace.retract(&self.catalog);
+        self.selection.clear();
+        self.selection.extend(originals);
     }
 
     /// Where the cursor is along the handle: LDU for an axis, radians for the
@@ -1711,6 +1860,7 @@ impl LitorApp {
                 let hit = plane_hit(ray, centre, normal.normalize())?;
                 Some((hit - centre).dot(axis))
             }
+            Handle::Floor => None,
             Handle::Ring => {
                 // Around the ring's own axis: about +Y this is the angle of
                 // the cursor from +Z towards +X, as it always was.
@@ -1725,6 +1875,9 @@ impl LitorApp {
     /// Follow the cursor, quantised to the grid.
     fn gizmo_drag_to(&mut self, ray: &pick::Ray) {
         let Some(drag) = self.gizmo_drag.clone() else { return };
+        if let Some((at, now)) = drag.floor {
+            return self.floor_drag_to(&drag, ray, at, now);
+        }
         let Some(g) = self.gizmo() else { return };
         let pivot = Vec3::new(drag.pivot.x as f32, drag.pivot.y as f32, drag.pivot.z as f32);
         let (pivot, ring_axis) = match drag.about {
@@ -1748,6 +1901,8 @@ impl LitorApp {
                 Some(about) => about.units(wrap_angle(now - drag.grab), self.connector_pivot.shift),
                 None => quantise(now - drag.grab, self.tool_options.step.drag_radians()),
             },
+            // `floor_drag_to`'s, above.
+            Handle::Floor => return,
         };
         let _ = g;
         if steps == drag.applied {
@@ -1770,6 +1925,39 @@ impl LitorApp {
                 }
                 _ => self.status = blocked(&e),
             },
+        }
+    }
+
+    /// A part dragged across the ground: whole grid steps along X and Z, a
+    /// single LDU with Shift held.
+    fn floor_drag_to(&mut self, drag: &GizmoDrag, ray: &pick::Ray, at: Vec3, now: (i32, i32)) {
+        let Some(hit) = plane_hit(ray, at, Vec3::Y) else { return };
+        let (across, _) = self.nudge_step();
+        let step = if self.fine_drag { 1 } else { across };
+        let d = hit - at;
+        let to = (quantise(d.x, step as f32) * step, quantise(d.z, step as f32) * step);
+        if to == now {
+            return;
+        }
+        let shift = Pos::new(to.0, 0, to.1);
+        let moves: Vec<_> = drag
+            .from
+            .iter()
+            .map(|(id, was)| {
+                let to = match *was {
+                    litor_model::Placement::Grid { pos, orient } => litor_model::Placement::Grid { pos: pos + shift, orient },
+                    other => litor_model::Placement::from_transform(other.transform().translated(shift.to_vec3())),
+                };
+                (*id, to)
+            })
+            .collect();
+        match self.workspace.preview_transform(&self.catalog, &moves) {
+            Ok(()) => {
+                if let Some(d) = self.gizmo_drag.as_mut() {
+                    d.floor = Some((at, to));
+                }
+            }
+            Err(e) => self.status = blocked(&e),
         }
     }
 
@@ -1801,6 +1989,8 @@ impl LitorApp {
                             other => litor_model::Placement::from_transform(other.transform().translated(d)),
                         }
                     }
+                    // Moved by `floor_drag_to`, never by steps.
+                    Handle::Floor => *was,
                     Handle::Ring if drag.about.is_some() => {
                         // About the connector, exactly where it is: a hinge's
                         // pin is not at whole LDU, and rounding it would
@@ -1827,24 +2017,44 @@ impl LitorApp {
     /// Put everything back where the drag found it.
     fn gizmo_cancel(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
-        if drag.applied != 0 {
+        if drag.moved() {
             let back: Vec<_> = drag.from.clone();
             let _ = self.workspace.preview_transform(&self.catalog, &back);
+        }
+        // A copy goes with the drag that made it.
+        if let Some(originals) = drag.clone_of {
+            self.abandon_clone(originals);
         }
         self.status = t("Drag cancelled.").into();
     }
 
     /// The mouse came up: this is the moment the gesture becomes history.
+    ///
+    /// A copy and the drag that carried it are one undo step; a copy that
+    /// never left the originals is not kept.
     fn gizmo_release(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
-        if drag.applied == 0 {
+        if !drag.moved() {
+            if let Some(originals) = drag.clone_of {
+                self.abandon_clone(originals);
+                self.status = t("Nothing copied · drag the copy clear of where it started").into();
+            }
             return;
         }
+        let depth = self.workspace.history().depth();
         self.workspace.record_transform(&drag.from);
+        let n = drag.from.len();
+        if drag.clone_of.is_some() {
+            if self.workspace.history().depth() == depth + 1 {
+                self.workspace.fold_history(2);
+            }
+            self.status = plural(n, "Copied {n} part here.", "Copied {n} parts here.");
+            return;
+        }
         self.status = match drag.handle {
-            Handle::Ring if drag.about.is_some() => self.connector_turned_line(drag.from.len(), drag.applied),
-            Handle::Ring => plural(drag.from.len(), "Turned {n} part.", "Turned {n} parts."),
-            Handle::Axis(_) => plural(drag.from.len(), "Moved {n} part.", "Moved {n} parts."),
+            Handle::Ring if drag.about.is_some() => self.connector_turned_line(n, drag.applied),
+            Handle::Ring => plural(n, "Turned {n} part.", "Turned {n} parts."),
+            Handle::Axis(_) | Handle::Floor => plural(n, "Moved {n} part.", "Moved {n} parts."),
         };
     }
 
@@ -1889,12 +2099,7 @@ impl LitorApp {
             self.status = t("Nothing to paste.").into();
             return;
         }
-        let step = match self.settings.steps.add_to {
-            crate::settings::AddTo::CurrentStep => self.current_step,
-            crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
-        };
-        let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
-        let at = litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel };
+        let at = self.landing(offset);
         match self.workspace.paste(&self.catalog, clip, at) {
             Ok(ids) => {
                 self.selection.clear();
@@ -1903,6 +2108,17 @@ impl LitorApp {
             }
             Err(e) => self.status = blocked(&e),
         }
+    }
+
+    /// Where a copy lands: `offset` from its original, in the step being
+    /// built in and the assembly in focus (see [`Self::paste_parts`]).
+    fn landing(&self, offset: Pos) -> litor_build::clip::Landing {
+        let step = match self.settings.steps.add_to {
+            crate::settings::AddTo::CurrentStep => self.current_step,
+            crate::settings::AddTo::LastStep => self.workspace.model().last_step(),
+        };
+        let submodel = self.active_submodel.unwrap_or(litor_model::SubmodelId::ROOT);
+        litor_build::clip::Landing { offset: offset.to_vec3(), step, submodel }
     }
 
     /// One grid step across, which is where a paste with nowhere else to go
@@ -2199,6 +2415,8 @@ impl LitorApp {
     /// PHOTO wants the opposite — a seamless sweep, a cast shadow and no
     /// construction lines at all.
     fn configure_renderer(&mut self) {
+        // Free when it has not changed; the pipelines are made again when it has.
+        self.renderer.set_samples(if self.settings.viewport.smooth_edges { litor_render::DEFAULT_SAMPLES } else { 1 });
         match self.tab {
             // BUILD, POSE and ANALYZE all want a drawing to work on.
             Tab::Build | Tab::Pose | Tab::Analyze | Tab::Instructions => {
@@ -2592,7 +2810,8 @@ impl LitorApp {
         let (shift, alt, scroll) =
             ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.smooth_scroll_delta.y));
         let mode = if shift { SelectMode::Toggle } else { SelectMode::Replace };
-        self.fine_drag = alt;
+        self.fine_drag = shift;
+        self.alt_held = alt;
 
         // The gizmo gets first refusal on the primary drag, then the marquee,
         // then the camera. Everything below only runs if nothing above it
@@ -2613,7 +2832,26 @@ impl LitorApp {
                 && let Some(handle) = self.gizmo_hit(&ray_at(self, p), rect.height())
             {
                 let ray = ray_at(self, p);
-                self.gizmo_grab(handle, &ray);
+                self.gizmo_grab(handle, &ray, alt);
+            }
+        }
+        // Alt-drag on a part: a copy of it, or of the selection it is in,
+        // follows the pointer across the ground, as Studio's clone does. The
+        // plain drag stays the box select.
+        if self.tab == Tab::Build
+            && alt
+            && self.gizmo_drag.is_none()
+            && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos())
+        {
+            let ray = ray_at(self, p);
+            if let Some(hit) = self.pick_at(&ray) {
+                if !self.selection.contains(hit.id) {
+                    self.selection.set_one(Some(hit.id));
+                    self.widen_pick(hit.id);
+                }
+                self.floor_grab(ray.origin + ray.dir * hit.t);
             }
         }
         if self.gizmo_drag.is_some() {
@@ -2736,6 +2974,10 @@ impl LitorApp {
             self.status = t("Still reading the part library…").into();
             return;
         }
+        // Replace colour's eyedropper takes the click.
+        if self.eyedrop_colour(hit.map(|h| h.id)) {
+            return;
+        }
         // Nothing is placed from POSE: a part armed in BUILD waits there.
         let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
         match tool {
@@ -2784,8 +3026,8 @@ impl LitorApp {
                 }
             }
             Tool::Paint | Tool::Delete => {
-                // `fine_drag` is Alt, read this frame.
-                self.tool_click(tool, hit.map(|h| h.id), self.fine_drag);
+                // Alt, read this frame: Colour picks the colour up.
+                self.tool_click(tool, hit.map(|h| h.id), self.alt_held);
             }
             Tool::Select | Tool::Move | Tool::Rotate => {
                 match (mode, hit) {
@@ -2858,7 +3100,15 @@ impl LitorApp {
                 .into_iter()
                     .filter(|k| i.key_pressed(*k))
                     .collect::<Vec<_>>(),
-                i.modifiers,
+                // What was held with the key, as the shortcut table reads it:
+                // a modifier let go in the same frame is still Shift+Up.
+                i.events
+                    .iter()
+                    .find_map(|e| match e {
+                        egui::Event::Key { pressed: true, modifiers, .. } => Some(*modifiers),
+                        _ => None,
+                    })
+                    .unwrap_or(i.modifiers),
             )
         });
 
@@ -2905,28 +3155,59 @@ impl LitorApp {
         }
     }
 
-    /// One press of an arrow key moves one step of the build grid.
+    /// One press of an arrow key moves the selection one step of the build
+    /// grid, every part of it together.
     ///
     /// Positions are in LDU now, and a step of 1 LDU is 0.4 mm — a fortieth of
     /// a stud. Nothing in building is measured that way: the step is the grid
     /// size the toolbar shows, and a plate vertically.
+    ///
+    /// **The arrows follow the screen.** Up moves away from the viewer and
+    /// Right to the right, along whichever world axis, X or Z, is closest to
+    /// that from where the camera stands now — so a model seen from behind
+    /// does not move backwards. Shift with Up or Down moves up and down.
     fn nudge(&mut self, key: egui::Key, vertical: bool) {
-        let Some(inst) = self.selection.single().and_then(|id| self.workspace.model().get(id)).cloned()
-        else {
+        if self.selection.is_empty() {
             return;
-        };
+        }
         let (across, up) = self.nudge_step();
         let delta = match (key, vertical) {
-            (egui::Key::ArrowLeft, _) => litor_model::Pos::new(-across, 0, 0),
-            (egui::Key::ArrowRight, _) => litor_model::Pos::new(across, 0, 0),
-            (egui::Key::ArrowUp, false) => litor_model::Pos::new(0, 0, -across),
-            (egui::Key::ArrowDown, false) => litor_model::Pos::new(0, 0, across),
-            (egui::Key::ArrowUp, true) => litor_model::Pos::new(0, up, 0),
-            (egui::Key::ArrowDown, true) => litor_model::Pos::new(0, -up, 0),
-            _ => return,
+            (egui::Key::ArrowUp, true) => Pos::new(0, up, 0),
+            (egui::Key::ArrowDown, true) => Pos::new(0, -up, 0),
+            (key, _) => match nudge_direction(self.camera.yaw, key) {
+                Some(d) => Pos::new(d.x * across, 0, d.z * across),
+                None => return,
+            },
         };
-        let r = self.workspace.move_part(&self.catalog, inst.id, delta);
-        self.report(r, &tf("Moved {distance}.", &[("distance", &self.step_label())]));
+        let n = self.selection.len();
+        let r = self.shift_selection(delta).map(|_| ());
+        let ok = if n == 1 {
+            tf("Moved {distance}.", &[("distance", &self.step_label())])
+        } else {
+            tf("Moved {n} parts {distance}.", &[("n", &n), ("distance", &self.step_label())])
+        };
+        self.report(r, &ok);
+    }
+
+    /// Move every selected part by `d` as one rigid set, one undo step:
+    /// refused whole, by the collision setting and the locks, as a drag is.
+    /// A part on the grid stays on it; one with a free transform keeps it.
+    fn shift_selection(&mut self, d: Pos) -> Result<(), BuildError> {
+        let model = self.workspace.model();
+        let moves: Vec<_> = self
+            .selection
+            .iter()
+            .filter_map(|id| {
+                let inst = model.get(id)?;
+                Some((id, match inst.placement {
+                    litor_model::Placement::Grid { pos, orient } => litor_model::Placement::Grid { pos: pos + d, orient },
+                    litor_model::Placement::Free(t) => {
+                        litor_model::Placement::Free(t.translated(Vec3::new(d.x as f32, d.y as f32, d.z as f32)))
+                    }
+                }))
+            })
+            .collect();
+        self.workspace.transform_many(&self.catalog, &moves)
     }
 
     /// Read the rig off the model again, and forget any pose.
@@ -3414,6 +3695,8 @@ impl LitorApp {
             (self.tab == Tab::Pose).then_some(self.pose_draft.selected).flatten(),
             self.pose.turned() as u64,
             (self.tab == Tab::Pose && self.pose_draft.show_bodies) || (self.tab == Tab::Analyze && self.heatmap),
+            // Generate steps' preview: which plan, and which of its steps.
+            self.step_preview_key(),
         );
         if self.uploaded_tab != Some(self.tab) {
             self.uploaded_tab = Some(self.tab);
@@ -3498,6 +3781,11 @@ impl LitorApp {
                     flags |= FLAG_SELECTED;
                 } else if Some(inst.id) == self.hover && self.settings.viewport.highlight_hovered {
                     flags |= FLAG_HOVERED;
+                } else if let Some((step, at)) = self.previewed_step(inst.id) {
+                    // Generate steps' preview: what the step looked at adds.
+                    if step == at {
+                        flags |= litor_render::FLAG_NEW;
+                    }
                 } else if (self.step_view != StepView::Whole || self.tab == Tab::Instructions)
                     && inst.step == self.current_step
                     && ((self.tab == Tab::Build && self.settings.steps.highlight_new)
@@ -3518,12 +3806,17 @@ impl LitorApp {
                 // In POSE a builder is looking at the rig, not at the model:
                 // which piece a part belongs to is the thing being judged,
                 // and the model's own colours say nothing about it.
+                // A colour that stands for something else paints the whole
+                // part, print and all; a dimmed part's print is dimmed with it.
                 let color = if key.9 && self.tab == Tab::Analyze {
+                    flags |= litor_render::FLAG_PLAIN;
                     heat_color(heat.get(&self.rig.segment_of(inst.id)).copied().unwrap_or(0.0))
                 } else if key.9 {
+                    flags |= litor_render::FLAG_PLAIN;
                     piece_color(self.rig.segment_of(inst.id))
                 } else if self.manual_dims(inst) {
                     // INSTRUCTIONS: what earlier steps built, pushed back.
+                    flags |= litor_render::FLAG_DIMMED;
                     instructions::dimmed(self.catalog.color(inst.color).linear())
                 } else {
                     self.catalog.color(inst.color).linear()
@@ -3781,6 +4074,17 @@ impl LitorApp {
     fn shown(&self, inst: &litor_model::PartInstance) -> Shown {
         if inst.hidden {
             return Shown::Gone;
+        }
+        // Generate steps' preview: the model as the plan would build it,
+        // through the step being looked at.
+        if let Some((step, at)) = self.previewed_step(inst.id) {
+            if step > at {
+                return match self.settings.steps.future {
+                    crate::settings::FutureSteps::Ghost => Shown::Ghost,
+                    crate::settings::FutureSteps::Hidden => Shown::Gone,
+                };
+            }
+            return Shown::Solid;
         }
         // INSTRUCTIONS always shows the model as built through the step.
         if self.step_view != StepView::Whole || self.tab == Tab::Instructions {
@@ -4085,6 +4389,8 @@ impl LitorApp {
             .map_or_else(|| name.clone(), |n| n.to_string_lossy().into_owned());
         let noted = self.take_file_notes(&mut model, carried, &notes, file);
         self.manuals = instructions;
+        self.close_generate_steps();
+        self.replace_colour.open = false;
         self.lefa_link = lefa;
         self.manual = instructions::ManualView::default();
         self.workspace.load_model(&self.catalog, model);
@@ -4408,6 +4714,8 @@ impl LitorApp {
         self.poll_photo_render(ui.ctx());
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
+        self.generate_steps_window(ui.ctx());
+        self.replace_colour_window(ui.ctx());
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());
         self.help_window(ui.ctx());
@@ -4709,6 +5017,28 @@ fn nudge_step(grid_studs: f32) -> (i32, i32) {
     (across.max(1), LDU_PER_PLATE as i32)
 }
 
+/// Which way, along the world's X or Z, an arrow key moves on the screen
+/// of a camera turned `yaw` about the vertical: one unit, its sign the
+/// direction. Up is away from the viewer, Right to the right, each snapped
+/// to the world axis closest to it; Right is always square to Up, so the
+/// four keys never share an axis, even seen corner on.
+fn nudge_direction(yaw: f32, key: egui::Key) -> Option<Pos> {
+    // The eye is at +(sin yaw, cos yaw) from the target, so away from the
+    // viewer, on the ground, is the opposite.
+    let (fx, fz) = (-yaw.sin(), -yaw.cos());
+    let away = if fx.abs() >= fz.abs() { Pos::new(fx.signum() as i32, 0, 0) } else { Pos::new(0, 0, fz.signum() as i32) };
+    // Away × up: the screen's right, on the ground.
+    let right = Pos::new(-away.z, 0, away.x);
+    let neg = |p: Pos| Pos::new(-p.x, -p.y, -p.z);
+    match key {
+        egui::Key::ArrowUp => Some(away),
+        egui::Key::ArrowDown => Some(neg(away)),
+        egui::Key::ArrowRight => Some(right),
+        egui::Key::ArrowLeft => Some(neg(right)),
+        _ => None,
+    }
+}
+
 /// A position in studs and plates, which is how a builder reads it.
 fn grid_label(pos: litor_model::Pos) -> String {
     let across = |v: i32| {
@@ -4837,6 +5167,8 @@ mod tests {
             about: None,
             axes: app.gizmo_axes(),
             ring_axis: app.turn_axis(),
+            floor: None,
+            clone_of: None,
         };
 
         app.tool = Tool::Move;
@@ -4984,6 +5316,35 @@ mod tests {
         assert_eq!(nudge_step(2.0), (40, 8));
         assert_eq!(nudge_step(0.5), (10, 8), "half a stud is a real offset");
         assert_eq!(nudge_step(0.25), (5, 8));
+    }
+
+    #[test]
+    fn the_arrows_follow_the_camera_snapped_to_the_nearest_world_axis() {
+        use egui::Key::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+        let dir = |yaw: f32, key| nudge_direction(yaw, key).unwrap();
+        // Seen from +Z, as the arrows always moved: up is -Z, right is +X.
+        assert_eq!(dir(0.0, ArrowUp), Pos::new(0, 0, -1));
+        assert_eq!(dir(0.0, ArrowRight), Pos::new(1, 0, 0));
+        assert_eq!(dir(0.0, ArrowDown), Pos::new(0, 0, 1));
+        assert_eq!(dir(0.0, ArrowLeft), Pos::new(-1, 0, 0));
+        // From behind, the other way round.
+        let pi = std::f32::consts::PI;
+        assert_eq!(dir(pi, ArrowUp), Pos::new(0, 0, 1));
+        assert_eq!(dir(pi, ArrowRight), Pos::new(-1, 0, 0));
+        // From +X: up is -X, right is -Z.
+        assert_eq!(dir(pi / 2.0, ArrowUp), Pos::new(-1, 0, 0));
+        assert_eq!(dir(pi / 2.0, ArrowRight), Pos::new(0, 0, -1));
+        // The default camera, mostly from -X: up is +X.
+        assert_eq!(dir(-0.9, ArrowUp), Pos::new(1, 0, 0));
+        assert_eq!(dir(-0.9, ArrowRight), Pos::new(0, 0, 1));
+        // Corner on, Up and Right still take different axes.
+        for k in 0..64 {
+            let yaw = k as f32 * pi / 32.0;
+            let (u, r) = (dir(yaw, ArrowUp), dir(yaw, ArrowRight));
+            assert_eq!(u.x * r.x + u.z * r.z, 0, "square at yaw {yaw}");
+            assert_eq!(u.y, 0);
+        }
+        assert_eq!(nudge_direction(0.0, egui::Key::A), None);
     }
 
     #[test]

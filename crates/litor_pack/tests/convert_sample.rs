@@ -244,7 +244,7 @@ fn a_linked_litor_file_converts_and_leaves_its_link_behind() {
         Some(&link),
         &carried,
     );
-    assert!(text.contains("\"schema_version\": 15") && text.contains("\"lefa\"") && text.contains("\"part_files\""));
+    assert!(text.contains("\"schema_version\": 17") && text.contains("\"lefa\"") && text.contains("\"part_files\""));
     let dir = std::env::temp_dir().join(format!("litor-pack-linked-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

@@ -889,3 +889,140 @@ fn the_camera_dialog_saves_or_resets() {
     h.run();
     assert_eq!(*h.state(), Some(print::CameraAction::Save));
 }
+
+// -- grids, turn signs and image files (LITOR-08-13, 08-15, 08-16, 08-17) ----------
+
+#[test]
+fn the_layout_menu_offers_auto_and_rows_times_columns() {
+    use litor_build::instructions::PageGrid;
+    let mut h = bar(Mode::Pages);
+    h.get_by_label("Layout template").click();
+    h.run();
+    assert!(has(&h, "Auto · by step size"));
+    assert!(has(&h, "1 × 1 grid") && has(&h, "4 × 4 grid"), "every grid up to four by four");
+    h.get_by_label("2 × 3 grid").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BarAction::Template(Template::Grid(PageGrid::new(2, 3)))));
+    h.get_by_label("Layout template").click();
+    h.run();
+    h.get_by_label("Auto · by step size").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BarAction::Template(Template::Auto)));
+    assert_eq!(view::template_label(Template::Grid(PageGrid::new(3, 2))), "3 × 2 grid");
+}
+
+#[test]
+fn a_step_page_can_be_cut_its_own_way_and_handed_back() {
+    use litor_build::instructions::PageGrid;
+    use litor_desktop::ui::instructions::PageAction;
+    let mut h = harness(egui::vec2(320.0, 700.0), (None, None), |ui, s: &mut (Option<Template>, Option<PageAction>)| {
+        if let Some(action) = view::page_props(ui, "Page 4 · Steps 3-4", "2 steps per page", 2, Some((s.0, Template::TwoPerPage))) {
+            s.1 = Some(action);
+        }
+    });
+    h.get_by_label("This page's layout").click();
+    h.run();
+    assert!(has(&h, "As the document · 2 steps per page"), "the document's way, named");
+    h.get_by_label("2 × 2 grid").click();
+    h.run();
+    assert_eq!(h.state().1, Some(PageAction::Template(Some(Template::Grid(PageGrid::new(2, 2))))));
+    h.state_mut().0 = Some(Template::Grid(PageGrid::new(2, 2)));
+    h.run();
+    h.get_by_label("This page's layout").click();
+    h.run();
+    h.get_by_label("As the document · 2 steps per page").click();
+    h.run();
+    assert_eq!(h.state().1, Some(PageAction::Template(None)));
+    // A cover has no layout of its own to choose.
+    let h = harness(egui::vec2(320.0, 500.0), (), |ui, _| {
+        let _ = view::page_props(ui, "Page 1 · Cover", "The cover", 2, None);
+    });
+    assert!(!has(&h, "This page's layout"));
+}
+
+#[test]
+fn an_image_keeps_its_shape_when_a_corner_is_dragged() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(8),
+        rect: RectMm::new(60.0, 50.0, 80.0, 40.0),
+        what: BlockWhat::ImageFile { picture: Picture::Pending, aspect: Some(2.0) },
+    });
+    let mut h = canvas(sheet, Some(BlockId(8)), PageTool::Select);
+    let zoom = h.state().zoom;
+    let corner = h.get_by_label("Image file 1").rect().right_bottom();
+    // Pulled 40 mm right and only 5 mm down: the height follows the width.
+    let end = corner + egui::vec2(40.0 * zoom, 5.0 * zoom);
+    h.hover_at(corner);
+    h.drag_at(corner);
+    h.run();
+    for t in [0.5, 1.0] {
+        h.hover_at(corner + (end - corner) * t);
+        h.run();
+    }
+    let Some(CanvasAction::Place { rect, .. }) = h.state().last else { panic!("{:?}", h.state().last) };
+    assert_eq!((rect.x, rect.y), (60.0, 50.0), "the far corner stays");
+    assert!((rect.w - 120.0).abs() < 1.0 && (rect.w / rect.h - 2.0).abs() < 1e-3, "two to one: {rect:?}");
+    h.drop_at(end);
+    h.run();
+}
+
+#[test]
+fn a_turn_sign_is_named_on_the_page_and_its_way_can_be_changed() {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(3),
+        rect: RectMm::new(150.0, 40.0, 16.0, 16.0),
+        what: BlockWhat::Turn { clockwise: true, weight_pt: 2.0 },
+    });
+    let h = canvas(sheet, None, PageTool::Select);
+    assert!(has(&h, "Turn sign 1 · clockwise"));
+
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let mut h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            turn: Some(view::TurnProps { clockwise: true, weight_pt: 2.0 }),
+            ..BlockProps::plain("Turn sign", "Page 12 · by step 40".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "Page 12 · by step 40"));
+    h.get_by_label("Anticlockwise").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::TurnWay(false)));
+}
+
+#[test]
+fn an_image_files_properties_say_what_it_is_and_free_its_shape() {
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let mut h = harness(egui::vec2(300.0, 700.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            file: Some(view::FileProps { name: "logo.png".into(), pixels: (800, 400), keep_aspect: true }),
+            ..BlockProps::plain("Image file", "Page 1 · right".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "logo.png") && has(&h, "800 × 400"));
+    h.get_by_label("Keep its shape").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::KeepAspect(false)));
+}
+
+#[test]
+fn the_toolbar_offers_a_turn_sign_and_an_image_file() {
+    let mut h = harness(egui::vec2(600.0, 120.0), None, |ui, out: &mut Option<PageTool>| {
+        if let Some(t) = view::object_toolbar(ui, PageTool::Select, &[]) {
+            *out = Some(t);
+        }
+    });
+    h.get_by_label("Turn sign").click();
+    h.run();
+    assert_eq!(*h.state(), Some(PageTool::Turn));
+    h.get_by_label("Image file").click();
+    h.run();
+    assert_eq!(*h.state(), Some(PageTool::File));
+}

@@ -5,6 +5,7 @@
 //! — the renderer is a leaf that receives instance data (v0.2 §15).
 
 pub mod analyze;
+pub mod autostep;
 pub mod bom;
 pub mod carry;
 pub mod clip;
@@ -29,6 +30,7 @@ pub mod pivot;
 pub mod pick;
 pub mod posed;
 pub mod project;
+pub mod recolour;
 pub mod mirror;
 pub mod recommend;
 pub mod replace;
@@ -1324,14 +1326,7 @@ impl Workspace {
             let extent = catalog.size(inst.part).extent();
             let moved = PartInstance { placement: *to, ..inst.clone() };
             let mut blockers = probe.blockers(&moved, extent);
-            if !flex.is_empty() && !blockers.is_empty() {
-                // A hose's segments lie in each other, and its ends in what
-                // they are plugged into: neither is in the way of a move. Nor
-                // is what a segment's box already took in where it was — a
-                // stretched segment's box is far larger than the segment.
-                let was = if flex.member_of(inst.id).is_some() { self.occ.blockers(inst, extent) } else { Vec::new() };
-                blockers.retain(|b| !flex.same(inst.id, *b) && !was.contains(b));
-            }
+            self.spare_flexible(&flex, inst, extent, &mut blockers);
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -1341,6 +1336,24 @@ impl Workspace {
         let Some(e) = Edit::of(edits) else { return Ok(()) };
         self.commit(catalog, e);
         Ok(())
+    }
+
+    /// Take out of what a moving part runs into what a hose is: its own
+    /// segments lying in each other, and what a segment's box already took
+    /// in where it was — its ends in what they are plugged into, and a
+    /// stretched segment's box, far larger than the segment.
+    pub(crate) fn spare_flexible(
+        &self,
+        flex: &litor_model::FlexIndex,
+        inst: &PartInstance,
+        extent: litor_model::Extent,
+        blockers: &mut Vec<PartInstanceId>,
+    ) {
+        if flex.is_empty() || blockers.is_empty() {
+            return;
+        }
+        let was = if flex.member_of(inst.id).is_some() { self.occ.blockers(inst, extent) } else { Vec::new() };
+        blockers.retain(|b| !flex.same(inst.id, *b) && !was.contains(b));
     }
 
     /// The same move, previewed: applied to the model, kept out of the
@@ -1381,6 +1394,23 @@ impl Workspace {
             let e = self.with_links(e, true);
             self.history.record(e);
         }
+    }
+
+    /// Make the last `n` entries of the history one undo step: a copy made
+    /// by a drag and the drag that put it where it is, say.
+    pub fn fold_history(&mut self, n: usize) {
+        self.history.fold_last(n);
+    }
+
+    /// Take the last edit back as if it had never been made: undone, with
+    /// nothing left to redo. For a gesture abandoned half way — a copy whose
+    /// drag never left the original.
+    pub fn retract(&mut self, catalog: &Catalog) -> bool {
+        let undone = self.undo(catalog);
+        if undone {
+            self.history.forget_redo();
+        }
+        undone
     }
 
     /// What a planned [`Self::add_parts`] would run into, without making
@@ -1913,6 +1943,52 @@ mod tests {
             };
             assert_eq!(w.model().get(*id).expect("still there").placement, back);
         }
+    }
+
+    #[test]
+    fn a_copy_dragged_into_place_is_one_undo_and_one_abandoned_leaves_nothing() {
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 2);
+        let depth = w.history().depth();
+        let clip = clip::Clip::capture(w.model(), ids.iter().copied());
+        // The copy lands on the originals, as a drag starts it, and is
+        // dragged off them.
+        w.set_allow_overlap(true);
+        let at = clip::Landing { offset: glam::Vec3::ZERO, step: first(), submodel: litor_model::SubmodelId::ROOT };
+        let copies = w.paste(&c, &clip, at).expect("pasted");
+        w.set_allow_overlap(false);
+        let from: Vec<_> = copies.iter().map(|id| (*id, w.model().get(*id).unwrap().placement)).collect();
+        let moves: Vec<_> = from
+            .iter()
+            .map(|(id, was)| match *was {
+                litor_model::Placement::Grid { pos, orient } => {
+                    (*id, litor_model::Placement::Grid { pos: pos + Pos::from_cells(4, 0, 0), orient })
+                }
+                other => (*id, other),
+            })
+            .collect();
+        w.preview_transform(&c, &moves).expect("clear of the originals");
+        w.record_transform(&from);
+        w.fold_history(2);
+        assert_eq!(w.history().depth(), depth + 1, "the copy and its drag, one entry");
+        assert_eq!(w.model().len(), 4);
+        assert!(w.undo(&c));
+        assert_eq!(w.model().len(), 2, "one undo takes the copies away");
+        for id in &ids {
+            assert!(w.model().get(*id).is_some(), "the originals stay");
+        }
+        assert!(w.redo(&c));
+        assert_eq!(w.model().len(), 4, "and one redo brings them back where they were dragged");
+
+        // A copy that never left the originals is taken back whole.
+        let depth = w.history().depth();
+        w.set_allow_overlap(true);
+        w.paste(&c, &clip, at).expect("pasted");
+        w.set_allow_overlap(false);
+        assert!(w.retract(&c));
+        assert_eq!(w.model().len(), 4);
+        assert_eq!(w.history().depth(), depth);
+        assert!(!w.history().can_redo(), "nothing to redo");
     }
 
     #[test]

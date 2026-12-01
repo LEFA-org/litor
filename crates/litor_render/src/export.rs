@@ -72,13 +72,30 @@ pub fn largest_frame(limits: &wgpu::Limits, width: u32, height: u32) -> (u32, u3
     }
 }
 
+/// The most pixels a picture is drawn with smoothed edges.
+///
+/// A multisampled frame holds colour and depth for every sample — 32 more
+/// bytes a pixel at four samples, a quarter of a gigabyte at 4K. Past that a
+/// pixel is too small on a print to see a step in an edge, and a picture is
+/// worth more made at all than made smooth.
+pub const SMOOTH_PIXELS_MOST: u64 = 3840 * 2160;
+
+/// Samples a pixel an exported picture of `width` × `height` is drawn with:
+/// [`crate::DEFAULT_SAMPLES`] up to [`SMOOTH_PIXELS_MOST`], one past it. The
+/// device may allow fewer; [`crate::Renderer::with_samples`] settles that.
+pub fn samples_for(width: u32, height: u32) -> u32 {
+    if u64::from(width) * u64::from(height) <= SMOOTH_PIXELS_MOST { crate::DEFAULT_SAMPLES } else { 1 }
+}
+
 /// What drawing a frame and reading it back holds at once, in bytes: the
-/// frame's targets on the GPU, the readback buffer, and the copy of the
-/// pixels the caller is handed. Geometry is not in it — it depends on the
-/// model, not the size.
+/// frame's targets on the GPU — multisampled ones too, as [`samples_for`]
+/// has them — the readback buffer, and the copy of the pixels the caller is
+/// handed. Geometry is not in it — it depends on the model, not the size.
 pub fn frame_memory(width: u32, height: u32) -> u64 {
     let pixels = u64::from(width) * u64::from(height);
-    pixels * GPU_BYTES_PER_PIXEL + readback_bytes(width, height) + pixels * 4
+    let samples = u64::from(samples_for(width, height));
+    let msaa = if samples > 1 { pixels * samples * 8 } else { 0 };
+    pixels * GPU_BYTES_PER_PIXEL + msaa + readback_bytes(width, height) + pixels * 4
 }
 
 /// What went wrong on the GPU.
@@ -343,7 +360,13 @@ mod tests {
     fn frame_memory_counts_targets_readback_and_the_copy() {
         let (w, h) = (1920u32, 1080u32);
         let px = u64::from(w) * u64::from(h);
-        assert_eq!(frame_memory(w, h), px * 16 + readback_bytes(w, h) + px * 4);
+        // Smoothed at this size: four samples of colour and depth on top.
+        assert_eq!(samples_for(w, h), crate::DEFAULT_SAMPLES);
+        assert_eq!(frame_memory(w, h), px * 16 + px * 4 * 8 + readback_bytes(w, h) + px * 4);
         assert!(frame_memory(7000, 3000) > 400 << 20, "a print-size frame is hundreds of megabytes");
+        // Past 4K a picture is drawn one sample a pixel, and costs no more.
+        assert_eq!(samples_for(7000, 3000), 1);
+        let big = 7000u64 * 3000;
+        assert_eq!(frame_memory(7000, 3000), big * 16 + readback_bytes(7000, 3000) + big * 4);
     }
 }

@@ -86,7 +86,7 @@ fn a_card_dropped_lands_where_it_was_let_go() {
 fn one_step_says_so_and_offers_the_second() {
     let mut harness = themed().build_ui_state(
         |ui, added: &mut bool| {
-            if steps::one_step(ui, 2_317) {
+            if steps::one_step(ui, 2_317) == Some(StripAction::Add) {
                 *added = true;
             }
         },
@@ -97,6 +97,28 @@ fn one_step_says_so_and_offers_the_second() {
     harness.get_by_label("Add step").click();
     harness.run();
     assert!(*harness.state());
+}
+
+#[test]
+fn one_step_offers_to_generate_the_rest() {
+    let mut harness = themed().build_ui_state(
+        |ui, asked: &mut Option<StripAction>| {
+            if let Some(action) = steps::one_step(ui, 2_317) {
+                *asked = Some(action);
+            }
+        },
+        None,
+    );
+    harness.run();
+    harness.get_by_label("Generate steps…").click();
+    harness.run();
+    assert_eq!(*harness.state(), Some(StripAction::Generate));
+
+    // One part is not a build to cut up.
+    let harness = themed().build_ui(|ui| {
+        let _ = steps::one_step(ui, 1);
+    });
+    assert!(harness.query_by_label("Generate steps…").is_none());
 }
 
 #[test]
@@ -119,7 +141,7 @@ fn the_tab_row_buttons_say_why_they_are_greyed() {
         State::default(),
     );
     harness.run();
-    for label in ["Add step", "Move selection here", "Play"] {
+    for label in ["Add step", "Generate steps…", "Move selection here", "Play"] {
         assert!(harness.query_by_label(label).is_some(), "{label} is missing");
     }
     assert!(harness.query_by_label("Open in Instructions").is_none(), "Instructions are P2");
@@ -139,6 +161,10 @@ fn the_tab_row_buttons_say_why_they_are_greyed() {
     harness.get_by_label("Add step").click();
     harness.run();
     assert!(harness.state().asked.add);
+
+    harness.get_by_label("Generate steps…").click();
+    harness.run();
+    assert!(harness.state().asked.generate);
 }
 
 // ---------------------------------------------------------------------------

@@ -1029,6 +1029,7 @@ fn resolve_from_library(
             .collect(),
         indices,
         edges,
+        vertex_colors: vertex_colors(&built),
         ..Mesh::default()
     };
     mesh.seal_lods(
@@ -1060,6 +1061,19 @@ fn resolve_from_library(
         origin_offset: offset.to_array(),
         source: Source::Ldraw { designation: file, triangles },
     }
+}
+
+/// Each vertex's face colour, or nothing when every face is the part's own.
+///
+/// The built mesh has three vertices of its own per face, in face order, so
+/// a vertex's face is its index over three.
+fn vertex_colors(built: &litor_ldraw::normals::Mesh) -> Vec<u16> {
+    if built.face_colors.iter().all(|c| *c == geometry::MAIN_COLOUR)
+        || built.vertices.len() != built.face_colors.len() * 3
+    {
+        return Vec::new();
+    }
+    built.face_colors.iter().flat_map(|c| [*c; 3]).collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1983,6 +1997,36 @@ mod tests {
         assert_eq!(def.size_grade, DataGrade::Curated, "the name states the footprint");
         assert!(c.mesh(id).edges.len() > 50, "real parts ship hard edges");
         assert_eq!(c.resolved_count(), 1, "the second call must hit the cache");
+    }
+
+    #[test]
+    fn a_printed_part_keeps_the_colours_of_its_print() {
+        let Some(c) = ldraw_catalog() else { return };
+        // The standard grin: a head in the part's own colour, the face in
+        // black on it.
+        let head = c.mesh(c.find("3626bp01").expect("Minifig Head with Standard Grin"));
+        assert!(head.is_printed());
+        assert_eq!(head.vertex_colors.len(), head.vertices.len(), "one code per vertex");
+        let codes: std::collections::BTreeSet<u16> = head.vertex_colors.iter().copied().collect();
+        assert!(codes.contains(&geometry::MAIN_COLOUR), "the head itself takes the part's colour: {codes:?}");
+        assert!(codes.contains(&0), "the face is printed in black: {codes:?}");
+        // A face's three vertices agree: the colour is the face's.
+        for tri in head.indices.chunks_exact(3) {
+            let [a, b, d] = [0, 1, 2].map(|i| head.vertex_colors[tri[i] as usize]);
+            assert!(a == b && b == d, "a face is one colour");
+        }
+
+        // A printed tile, the same.
+        let tile = c.mesh(c.find("3069bp01").expect("a printed 1 x 2 tile"));
+        assert!(tile.is_printed());
+        assert!(tile.vertex_colors.iter().any(|code| *code != geometry::MAIN_COLOUR));
+
+        // A plain part carries nothing.
+        for plain in ["3001", "3626b", "3069b"] {
+            let mesh = c.mesh(c.find(plain).expect(plain));
+            assert!(!mesh.is_printed(), "{plain} is all its own colour");
+            assert!(mesh.vertex_colors.is_empty());
+        }
     }
 
     #[test]

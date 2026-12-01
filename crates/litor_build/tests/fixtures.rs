@@ -7,11 +7,12 @@
 //! file saved by an older Litor still opens, and saving it again loses
 //! nothing it held — ids, steps, assemblies, groups, the rig's corrections,
 //! poses, the scene and its shots, the manual — its sub-build frames and
-//! parts pages too — the weights, the link, the part files, textures
-//! and images a model carries, and its flexible parts.
+//! parts pages, its grid, turn signs and images too — the weights, the
+//! link, the part files, textures and images a model carries, and its
+//! flexible parts.
 //!
 //! They are made from the procedural catalog, so no library is needed:
-//! `v16` is the procedural tower with one of everything a project holds
+//! `v17` is the procedural tower with one of everything a project holds
 //! (and one part no catalog has, which has to be carried, with its part
 //! file), and each older one is the newer without what its version added. `v3-steps` is steps and
 //! nothing else, and `v1` is whole cells and a yaw. How is at the bottom of
@@ -120,7 +121,7 @@ fn survives(name: &str) -> (Catalog, Loaded) {
     (catalog, first)
 }
 
-const FIXTURES: [&str; 9] = [
+const FIXTURES: [&str; 10] = [
     "v1.litor",
     "v3-steps.litor",
     "v10.litor",
@@ -130,14 +131,15 @@ const FIXTURES: [&str; 9] = [
     "v14.litor",
     "v15.litor",
     "v16.litor",
+    "v17.litor",
 ];
 
-/// Flexible parts came with version 16: every file written before them
+/// Flexible parts came with version 17: every file written before them
 /// opens with none, every segment a part of its own, and saves without a
 /// word about them.
 #[test]
 fn every_older_fixture_opens_with_no_flexible_part() {
-    for name in FIXTURES.iter().filter(|n| **n != "v16.litor") {
+    for name in FIXTURES.iter().filter(|n| **n != "v17.litor") {
         let catalog = Catalog::new();
         let loaded = open(&catalog, &read(name));
         assert!(loaded.model.flexibles().is_empty(), "{name}");
@@ -303,11 +305,41 @@ fn a_version_fifteen_project_keeps_its_sub_build_frame_and_parts_pages() {
     let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
     let file: serde_json::Value = serde_json::from_str(&read("v15.litor")).unwrap();
     assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
+    // Cut and drawn as it was: no grid, no page of its own, no signs, no
+    // images.
+    assert!(doc.images.is_empty());
+    assert!(doc.pages.iter().all(|p| !matches!(p.layout, PageLayout::Steps { template: Some(_), .. })));
+    assert!(doc.pages.iter().flat_map(|p| &p.blocks).all(|b| !matches!(b.kind, BlockKind::Turn { .. } | BlockKind::ImageFile { .. })));
 }
 
 #[test]
-fn a_version_sixteen_project_keeps_its_flexible_part() {
+fn a_version_sixteen_project_keeps_its_grid_signs_and_image() {
+    use litor_build::instructions::{BlockKind, PageGrid, PageLayout, Template};
     let (catalog, loaded) = survives("v16.litor");
+    let doc = &loaded.instructions[0];
+    assert_eq!(doc.template, Template::Grid(PageGrid::new(2, 2)));
+    assert!(doc.pages.iter().any(|p| matches!(p.layout, PageLayout::Steps { template: Some(Template::Auto), .. })));
+    let kinds: Vec<&BlockKind> = doc.pages.iter().flat_map(|p| &p.blocks).map(|b| &b.kind).collect();
+    assert!(kinds.iter().any(|k| matches!(k, BlockKind::Turn { clockwise: true, .. })));
+    let image = kinds.iter().find_map(|k| match k {
+        BlockKind::ImageFile { image } => Some(*image),
+        _ => None,
+    });
+    let image = doc.image(image.expect("an image block")).expect("its picture is carried");
+    assert_eq!((image.name.as_str(), image.width, image.height), ("dot.png", 1, 1));
+    assert_eq!(&image.data.bytes()[..4], b"\x89PNG");
+    let stretched = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| matches!(b.kind, BlockKind::ImageFile { .. })).unwrap();
+    assert!(!stretched.style.keep_aspect);
+    let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v16.litor")).unwrap();
+    assert_eq!(saved["instructions"], file["instructions"], "the manual written back as the file had it");
+    // Nothing older pretends to read it: this build reads 17 and no more.
+    assert_eq!(project::SCHEMA_VERSION, 17);
+}
+
+#[test]
+fn a_version_seventeen_project_keeps_its_flexible_part() {
+    let (catalog, loaded) = survives("v17.litor");
     let m = &loaded.model;
     assert_eq!(m.flexibles().len(), 1);
     let hose = &m.flexibles()[0];
@@ -315,21 +347,21 @@ fn a_version_sixteen_project_keeps_its_flexible_part() {
     assert_eq!(m.whole(&[litor_model::PartInstanceId(117)]).len(), 2, "one is both");
     assert_eq!(m.element_count(), 17, "eighteen parts, two of them one hose");
     let saved: serde_json::Value = serde_json::from_str(&save(&catalog, &loaded)).unwrap();
-    let file: serde_json::Value = serde_json::from_str(&read("v16.litor")).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&read("v17.litor")).unwrap();
     assert_eq!(saved["flexibles"], file["flexibles"], "written back as the file had it");
-    // Nothing older pretends to read it: this build reads 16 and no more.
-    assert_eq!(project::SCHEMA_VERSION, 16);
+    // And what version 16 added, as it was.
+    assert_eq!(saved["instructions"], file["instructions"]);
 }
 
 // ---------------------------------------------------------------------------
 // how they were made
 // ---------------------------------------------------------------------------
 
-/// The richest document: version 15's, with the two cap tiles read as one
+/// The richest document: version 16's, with the two cap tiles read as one
 /// flexible part, the lines it came from kept.
-fn version_16(catalog: &Catalog) -> serde_json::Value {
-    let mut value = version_15(catalog);
-    value["schema_version"] = 16.into();
+fn version_17(catalog: &Catalog) -> serde_json::Value {
+    let mut value = version_16(catalog);
+    value["schema_version"] = 17.into();
     value["flexibles"] = serde_json::json!([{
         "id": 0,
         "name": "TECHNIC_RIBBED_HOSE",
@@ -349,6 +381,29 @@ fn version_16(catalog: &Catalog) -> serde_json::Value {
             { "Text": "0 SYNTH END" }
         ]
     }]);
+    value
+}
+
+/// Version 15's document, its manual set to cut its pages two by two, one
+/// page cut by Auto, a turn sign by its last step and a one-pixel image
+/// stretched over the cover.
+fn version_16(catalog: &Catalog) -> serde_json::Value {
+    use litor_build::instructions::{BlockKind, ImageData, InstructionDocument, PageGrid, PageLayout, RectMm, Template};
+    let mut value = version_15(catalog);
+    value["schema_version"] = 16.into();
+    let mut doc: InstructionDocument = serde_json::from_value(value["instructions"][0].clone()).unwrap();
+    doc.template = Template::Grid(PageGrid::new(2, 2));
+    let page = doc.pages.iter_mut().find(|p| p.layout.is_steps()).unwrap();
+    page.layout = PageLayout::Steps { per_page: 2, template: Some(Template::Auto) };
+    let last = *doc.source.steps.last().map(|s| &s.id).unwrap();
+    let at = doc.pages.iter().find(|p| p.steps().any(|s| s == last)).unwrap().id;
+    doc.add_block(at, BlockKind::Turn { step: last, clockwise: true }, RectMm::new(120.0, 30.0, 14.0, 14.0)).unwrap();
+    let dot = litor_io::base64::decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==").unwrap();
+    let cover = doc.pages[0].id;
+    let block = doc.add_image(cover, "dot.png", (1, 1), ImageData::new(dot), RectMm::new(200.0, 20.0, 30.0, 30.0)).unwrap();
+    doc.set_keep_aspect(block, false);
+    doc.resize_block(block, 40.0, 20.0);
+    value["instructions"][0] = serde_json::to_value(&doc).unwrap();
     value
 }
 
@@ -529,6 +584,7 @@ fn write(name: &str, value: &serde_json::Value) {
 #[ignore = "writes the fixtures; only for adding one"]
 fn write_fixtures() {
     let catalog = Catalog::new();
+    write("v17.litor", &version_17(&catalog));
     write("v16.litor", &version_16(&catalog));
     write("v15.litor", &version_15(&catalog));
     let mut v = version_14(&catalog);

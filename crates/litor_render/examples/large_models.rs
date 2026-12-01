@@ -9,6 +9,8 @@
 //!   --frames N  frames timed per model after warm-up (default 120)
 //!   --size WxH  frame size (default 1920x1080)
 //!   --out DIR   where the record goes (default target/perf)
+//!   --samples N samples a pixel: 4 smooths edges as the editor does by
+//!               default, 1 is the editor with Smooth edges off (default 4)
 //! ```
 //!
 //! [`stress`](stress.rs) measures a wall of three kinds of brick, which is the
@@ -68,6 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut counts: Vec<usize> = Vec::new();
     let (mut frames, mut size, mut out) = (120usize, (1920u32, 1080u32), PathBuf::from("target/perf"));
+    let mut samples = litor_render::DEFAULT_SAMPLES;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -78,6 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 size = (w.parse()?, h.parse()?);
             }
             "--out" => out = PathBuf::from(it.next().ok_or("--out DIR")?),
+            "--samples" => samples = it.next().and_then(|s| s.parse().ok()).ok_or("--samples N")?,
             n => counts.push(n.parse().map_err(|_| format!("not a part count: {n}"))?),
         }
     }
@@ -111,7 +115,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprint!("measuring {label} … ");
         let started = Instant::now();
         let output = Command::new(std::env::current_exe()?)
-            .args(["--child", &path.to_string_lossy(), &frames.to_string(), &size.0.to_string(), &size.1.to_string()])
+            .args([
+                "--child",
+                &path.to_string_lossy(),
+                &frames.to_string(),
+                &size.0.to_string(),
+                &size.1.to_string(),
+                &samples.to_string(),
+            ])
             .output()?;
         let line = String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -124,7 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let machine = machine(rows.first());
-    let settings = json!({ "frames": frames, "width": size.0, "height": size.1, "build": "release" });
+    let settings = json!({ "frames": frames, "width": size.0, "height": size.1, "samples": samples, "build": "release" });
     let table = markdown(&rows);
     println!("\n{}\n{table}", describe(&machine, &settings));
 
@@ -160,11 +171,12 @@ fn write_tiled(
     std::fs::write(path, text)
 }
 
-/// One model, in this process: `<file> <frames> <width> <height>`.
+/// One model, in this process: `<file> <frames> <width> <height> <samples>`.
 fn child(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let path = PathBuf::from(&args[0]);
     let frames: usize = args[1].parse()?;
     let (width, height): (u32, u32) = (args[2].parse()?, args[3].parse()?);
+    let samples: u32 = args.get(4).map_or(Ok(litor_render::DEFAULT_SAMPLES), |s| s.parse())?;
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -205,7 +217,7 @@ fn child(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let scene_ms = ms(started);
 
-    let mut renderer = Renderer::new(&device);
+    let mut renderer = Renderer::with_samples(&device, samples);
     renderer.resize(&device, width, height);
     let started = Instant::now();
     renderer.set_instances(&device, &queue, catalog, &grouped);
@@ -346,7 +358,7 @@ fn describe(machine: &Value, settings: &Value) -> String {
     let s = |v: &Value| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string());
     let gb = machine["memory_bytes"].as_u64().map_or(String::from("?"), |b| format!("{} GB", b >> 30));
     format!(
-        "Measured {} on {} · {} cores · {gb} · {} ({}) · {}\n{}x{} · {} frames per model · {} build",
+        "Measured {} on {} · {} cores · {gb} · {} ({}) · {}\n{}x{} · {} samples a pixel · {} frames per model · {} build",
         s(&machine["date"]),
         s(&machine["cpu"]),
         s(&machine["cores"]),
@@ -355,6 +367,7 @@ fn describe(machine: &Value, settings: &Value) -> String {
         s(&machine["os"]),
         settings["width"],
         settings["height"],
+        settings["samples"],
         settings["frames"],
         s(&settings["build"]),
     )

@@ -179,6 +179,12 @@ impl LitorApp {
         }
     }
 
+    /// INSTRUCTIONS: put the image file at `path` on the `page`th page, as
+    /// the Image file tool does after its dialog.
+    pub fn headless_manual_image(&mut self, page: usize, path: &Path, rect: litor_build::instructions::RectMm) {
+        self.manual_image(page, path, rect);
+    }
+
     /// Save the project to `path`, as Save As does after its dialog.
     pub fn headless_save_to(&mut self, path: &Path) {
         self.save_to(path);
@@ -454,6 +460,56 @@ impl LitorApp {
     /// The document as built, for a scenario to check what joins what.
     pub fn headless_workspace(&self) -> &litor_build::Workspace {
         &self.workspace
+    }
+
+    /// How the viewport draws: in perspective, or with parallel lines.
+    pub fn headless_projection(&self) -> litor_photo::Projection {
+        self.camera.projection
+    }
+
+    /// Select exactly these parts, as clicks on them would.
+    pub fn headless_select(&mut self, ids: &[litor_model::PartInstanceId]) {
+        self.selection.clear();
+        self.selection.extend(ids.iter().copied());
+    }
+
+    /// Look from `yaw` about the vertical, the camera's target and distance
+    /// kept: 0 looks from +Z, as the arrows always assumed.
+    pub fn headless_turn_camera(&mut self, yaw: f32) {
+        self.camera.yaw = yaw;
+    }
+
+    /// Where a part is, as the model stores it.
+    pub fn headless_placement(&self, id: litor_model::PartInstanceId) -> Option<litor_model::Placement> {
+        self.workspace.model().get(id).map(|i| i.placement)
+    }
+
+    /// Pick up a tool from the strip, by its place there: 0 Select, 1 Move,
+    /// 2 Rotate.
+    pub fn headless_tool(&mut self, index: usize) {
+        self.set_tool(super::viewport_chrome::TOOLS[index].0);
+    }
+
+    /// What Rotate turns about: 0 a connector, 1 the part centre, 2 the
+    /// selection's centre.
+    pub fn headless_turn_pivot(&mut self, index: usize) {
+        self.tool_options.pivot = super::viewport_chrome::Pivot::ALL[index];
+    }
+
+    /// What the status bar says now.
+    pub fn headless_status(&self) -> &str {
+        &self.status
+    }
+
+    /// Generate steps' preview: the place of each part's step in the plan,
+    /// and of the step the viewport shows.
+    pub fn headless_step_preview(&self, id: litor_model::PartInstanceId) -> Option<(usize, usize)> {
+        self.previewed_step(id)
+    }
+
+    /// Whether the viewport draws a part solid: not faded, not left out.
+    pub fn headless_drawn_solid(&self, id: litor_model::PartInstanceId) -> bool {
+        self.workspace.model().get(id).is_some_and(|i| self.shown(i) == super::Shown::Solid)
     }
 }
 

@@ -252,6 +252,8 @@ const KEY_WORDS: &[(&str, &str)] = &[
     ("Cmd-drag", "Ctrl-drag"),
     ("Opt-click", "Alt-click"),
     ("Opt-drag", "Alt-drag"),
+    // The Korean catalogs write the gesture "Opt-드래그".
+    ("Opt-\u{b4dc}\u{b798}\u{adf8}", "Alt-\u{b4dc}\u{b798}\u{adf8}"),
 ];
 
 // The words, per platform and language. A rule whose pattern ends in a
@@ -1052,6 +1054,7 @@ mod tests {
         assert_eq!(win("Preferences · Cmd+,"), "Preferences · Ctrl+,");
         assert_eq!(win("Cmd+Opt+I"), "Ctrl+Alt+I");
         assert_eq!(win("Opt+drag"), "Alt+drag");
+        assert_eq!(win("Opt-drag a part"), "Alt-drag a part");
         assert_eq!(win("Cmd-click to add"), "Ctrl-click to add");
         assert_eq!(win("Show in Finder"), "Show in File Explorer");
         assert_eq!(win("Open it in Finder"), "Open it in File Explorer");

@@ -146,6 +146,23 @@ fn the_parts_list_and_the_count_take_a_hose_as_one() {
 }
 
 #[test]
+fn a_manuals_parts_lists_count_a_hose_once() {
+    use litor_build::instructions as ins;
+    let (w, _) = import(LSYNTH);
+    let m = w.model();
+    let all = ins::parts_list(m, None);
+    let hoses: Vec<_> = all.iter().filter(|l| l.hose.is_some()).collect();
+    assert_eq!(hoses.len(), 2, "the ribbed hose and the band: {all:?}");
+    assert!(hoses.iter().all(|l| l.count == 1));
+    assert_eq!(all.iter().map(|l| l.count).sum::<usize>(), 6, "as the parts list counts: two bricks, two pulleys, two hoses");
+    // The step that adds the hose adds one thing.
+    let step = m.get(hose(&w)[0]).unwrap().step;
+    let lines = ins::parts_list(m, Some(step));
+    assert_eq!(lines.len(), 1);
+    assert_eq!((lines[0].count, lines[0].hose), (1, Some(3)));
+}
+
+#[test]
 fn a_hose_does_not_collide_with_itself() {
     let (w, _) = import(LSYNTH);
     let members: HashSet<PartInstanceId> = hose(&w).into_iter().collect();

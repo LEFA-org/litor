@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use litor_model::{Model, StepId};
 
-use super::{objects, BlockId, BlockKind, Change, InstructionDocument, PageId};
+use super::{objects, BlockId, BlockKind, Change, InstructionDocument, PageId, PageLayout};
 
 /// A step adding more than this is worth splitting.
 pub const BIG_STEP: usize = 60;
@@ -241,23 +241,25 @@ impl InstructionDocument {
         }
 
         // -- notes ------------------------------------------------------------
-        if self.template.per_page() > 1 {
-            for (i, page) in self.pages.iter().enumerate() {
-                let steps: Vec<StepId> = page.steps().collect();
-                if page.layout.is_steps()
-                    && let [only] = steps.as_slice()
-                    && (1..=SMALL_STEP).contains(&counts.get(only).copied().unwrap_or(0))
-                {
-                    out.push(Finding {
-                        severity: Severity::Note,
-                        title: format!("Page {} holds one small step", i + 1),
-                        detail: format!("{} steps would fit", match self.template.per_page() {
-                            2 => "Two",
-                            _ => "Three",
-                        }),
-                        target: Some(Target::Page(page.id)),
-                    });
-                }
+        for (i, page) in self.pages.iter().enumerate() {
+            let PageLayout::Steps { per_page, .. } = page.layout else { continue };
+            let steps: Vec<StepId> = page.steps().collect();
+            if per_page > 1
+                && let [only] = steps.as_slice()
+                && (1..=SMALL_STEP).contains(&counts.get(only).copied().unwrap_or(0))
+            {
+                let many = match per_page {
+                    2 => "Two".to_owned(),
+                    3 => "Three".to_owned(),
+                    4 => "Four".to_owned(),
+                    n => n.to_string(),
+                };
+                out.push(Finding {
+                    severity: Severity::Note,
+                    title: format!("Page {} holds one small step", i + 1),
+                    detail: format!("{many} steps would fit"),
+                    target: Some(Target::Page(page.id)),
+                });
             }
         }
         // A step is named by the number Steps shows, since that is where

@@ -7,75 +7,6 @@
       ]
     ]
   },
-  "flexibles": [
-    {
-      "absent": 1,
-      "color": 0,
-      "controls": [
-        {
-          "cols": [
-            [
-              1.0,
-              0.0,
-              0.0
-            ],
-            [
-              0.0,
-              1.0,
-              0.0
-            ],
-            [
-              0.0,
-              0.0,
-              1.0
-            ],
-            [
-              0.0,
-              16.0,
-              0.0
-            ]
-          ]
-        }
-      ],
-      "id": 0,
-      "kind": "Hose",
-      "length_ldu": 40.0,
-      "members": [
-        116,
-        117
-      ],
-      "name": "TECHNIC_RIBBED_HOSE",
-      "source": [
-        {
-          "Text": "0 SYNTH BEGIN TECHNIC_RIBBED_HOSE 0"
-        },
-        {
-          "Text": "0 SYNTH SYNTHESIZED BEGIN"
-        },
-        {
-          "Part": {
-            "id": 116,
-            "line": "1 0 0.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 3069b.dat"
-          }
-        },
-        {
-          "Part": {
-            "id": 117,
-            "line": "1 0 20.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 3069b.dat"
-          }
-        },
-        {
-          "Text": "1 0 40.0000 -40.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 0.0000 0.0000 0.0000 1.0000 80.dat"
-        },
-        {
-          "Text": "0 SYNTH SYNTHESIZED END"
-        },
-        {
-          "Text": "0 SYNTH END"
-        }
-      ]
-    }
-  ],
   "groups": [
     {
       "id": 0,
@@ -103,8 +34,17 @@
       "dim_earlier": true,
       "highlight_new": true,
       "id": 0,
+      "images": [
+        {
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+          "height": 1,
+          "id": 28,
+          "name": "dot.png",
+          "width": 1
+        }
+      ],
       "language": "English",
-      "next_id": 27,
+      "next_id": 30,
       "pages": [
         {
           "blocks": [
@@ -135,6 +75,24 @@
                 "y": 42.0
               },
               "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
+            },
+            {
+              "id": 29,
+              "image": 28,
+              "kind": "image_file",
+              "rect": {
+                "h": 20.0,
+                "w": 40.0,
+                "x": 200.0,
+                "y": 20.0
+              },
+              "style": {
+                "keep_aspect": false,
                 "parts_at": "TopLeft",
                 "show_number": true,
                 "show_parts": true,
@@ -246,7 +204,8 @@
           ],
           "id": 9,
           "layout": "steps",
-          "per_page": 2
+          "per_page": 2,
+          "template": "Auto"
         },
         {
           "blocks": [
@@ -430,6 +389,24 @@
                 "show_parts": true,
                 "text_pt": 12.0
               }
+            },
+            {
+              "clockwise": true,
+              "id": 27,
+              "kind": "turn",
+              "rect": {
+                "h": 14.0,
+                "w": 14.0,
+                "x": 120.0,
+                "y": 30.0
+              },
+              "step": 9,
+              "style": {
+                "parts_at": "TopLeft",
+                "show_number": true,
+                "show_parts": true,
+                "text_pt": 12.0
+              }
             }
           ],
           "id": 21,
@@ -528,7 +505,12 @@
         "text_pt": 12.0
       },
       "sub_builds": true,
-      "template": "TwoPerPage",
+      "template": {
+        "Grid": {
+          "columns": 2,
+          "rows": 2
+        }
+      },
       "title": "Tower manual"
     }
   ],

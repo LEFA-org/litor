@@ -246,6 +246,10 @@ pub struct Viewport {
     /// Draw the viewport at a lower resolution while frames are slow, and
     /// back up when they are not.
     pub dynamic_resolution: bool,
+    /// Draw every pixel from several samples, so a part's edge is smooth
+    /// rather than a staircase. Pictures and photographs are smoothed
+    /// whatever this says.
+    pub smooth_edges: bool,
     pub highlight_hovered: bool,
     pub highlight_selected: bool,
     /// Opacity of the part following the cursor.
@@ -269,6 +273,7 @@ impl Default for Viewport {
             show_centre_of_mass: false,
             show_collisions: false,
             dynamic_resolution: true,
+            smooth_edges: true,
             highlight_hovered: true,
             highlight_selected: true,
             ghost_opacity: 0.55,
@@ -703,6 +708,17 @@ mod tests {
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.build.snap, "what it did say is honoured");
         assert!(s.parts.show_thumbnail, "what it did not say falls back");
+    }
+
+    #[test]
+    fn edges_are_smooth_unless_turned_off_and_an_older_file_gets_them_smooth() {
+        assert!(Settings::default().viewport.smooth_edges, "on by default");
+        let s: Settings = serde_json::from_str(r#"{"viewport":{"show_grid":false}}"#).unwrap();
+        assert!(s.viewport.smooth_edges, "a file from before the setting is smoothed");
+        let mut s = s;
+        s.viewport.smooth_edges = false;
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!serde_json::from_str::<Settings>(&json).unwrap().viewport.smooth_edges, "off is remembered");
     }
 
     #[test]

@@ -38,6 +38,11 @@ pub struct Vertex {
 /// How many levels of detail a mesh carries. See [`Mesh::lod_indices`].
 pub const LOD_LEVELS: usize = 3;
 
+/// LDraw's code for "the colour the part is placed in".
+pub const MAIN_COLOUR: u16 = 16;
+/// LDraw's code for "the edge colour of the colour the part is placed in".
+pub const EDGE_COLOUR: u16 = 24;
+
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
@@ -49,6 +54,15 @@ pub struct Mesh {
     /// render as one solid block. LDraw files ship these as line type 2; the
     /// procedural meshes generate their own to match.
     pub edges: Vec<[[f32; 3]; 2]>,
+    /// The LDraw colour code of each vertex's face, for a part whose faces
+    /// are not all its own colour — a printed minifig head, a printed tile.
+    ///
+    /// **Empty** when every face takes the colour the part is placed in
+    /// (code 16), which is nearly every part: a plain brick carries nothing
+    /// extra. Otherwise one code per vertex, [`MAIN_COLOUR`] for the part's
+    /// own colour, [`EDGE_COLOUR`] for its edge colour, any other for that
+    /// fixed colour.
+    pub vertex_colors: Vec<u16>,
 
     /// How many indices to draw at each level of detail, 0 being full.
     ///
@@ -97,6 +111,11 @@ impl Mesh {
             }
         }
         self.bounds = if self.vertices.is_empty() { ([0.0; 3], [0.0; 3]) } else { (lo, hi) };
+    }
+
+    /// Whether any face is painted other than in the part's own colour.
+    pub fn is_printed(&self) -> bool {
+        !self.vertex_colors.is_empty()
     }
 
     /// Index count for a level of detail, clamped to what exists.

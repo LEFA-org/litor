@@ -268,6 +268,23 @@ impl History {
     pub fn depth(&self) -> usize {
         self.done.len()
     }
+
+    /// Make the last `n` recorded edits one, in order: a gesture recorded
+    /// in parts — a copy made, then dragged into place — comes back with
+    /// one undo. Fewer than `n` recorded, or `n` below two, changes nothing.
+    pub fn fold_last(&mut self, n: usize) {
+        if n < 2 || self.done.len() < n {
+            return;
+        }
+        let tail = self.done.split_off(self.done.len() - n);
+        self.done.push(Edit::Batch(tail));
+    }
+
+    /// Drop the edit an undo just put up for redo: an undo that is to leave
+    /// nothing behind, as if the edit had never been made.
+    pub fn forget_redo(&mut self) {
+        self.undone.pop();
+    }
 }
 
 #[cfg(test)]
@@ -284,6 +301,29 @@ mod tests {
             Orientation::IDENTITY,
             litor_model::StepId::FIRST,
         )
+    }
+
+    #[test]
+    fn folded_edits_undo_as_one_and_last_first() {
+        let mut h = History::new();
+        h.record(Edit::Add(inst(1)));
+        h.record(Edit::Add(inst(2)));
+        let moved = Edit::Transform {
+            id: PartInstanceId(2),
+            from: Placement::Grid { pos: Pos::from_cells(0, 0, 0), orient: Orientation::IDENTITY },
+            to: Placement::Grid { pos: Pos::from_cells(3, 0, 0), orient: Orientation::IDENTITY },
+        };
+        h.record(moved.clone());
+        h.fold_last(2);
+        assert_eq!(h.depth(), 2, "the copy and its drag are one entry");
+        assert_eq!(h.undo_label(), Some("Add part"));
+        let undone = h.take_undo().expect("one to undo");
+        // Undone, the drag goes back before the copy is taken away.
+        assert_eq!(undone.inverse(), Edit::Batch(vec![moved.inverse(), Edit::Remove(inst(2))]));
+        h.fold_last(5);
+        assert_eq!(h.depth(), 1, "too few to fold is left alone");
+        h.forget_redo();
+        assert!(!h.can_redo());
     }
 
     #[test]

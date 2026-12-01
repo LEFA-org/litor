@@ -66,11 +66,13 @@ window — useful over SSH, and the seed of the PHOTO export path.
 | Shift + drag, middle drag | Pan |
 | Scroll | Zoom |
 | Click | Apply the active tool (Place / Select / Paint / Delete) |
+| `Option` (`Alt`) + drag | Drag a copy of a part, or of the selection along a gizmo arrow; `Shift` + drag moves a single LDU |
 | `Tab` / `Shift Tab` | Move the keyboard focus; `Space` presses what it is on |
 | `R` / `Shift R` | Rotate the held part, or the selection |
-| Arrows / `Shift` + ↑↓ | Nudge the selection horizontally / vertically |
+| Rotate, then type in the box by the ring | Turn the selection by any angle: `Enter` turns, `Tab` the next axis, `Esc` cancels |
+| Arrows / `Shift` + ↑↓ | Nudge the selection along the floor, the way the screen faces / up and down |
 | `Delete` | Remove the selection |
-| `F` | Frame the model |
+| `F` / `Shift F` | Frame the selection (the model when nothing is selected) / the whole model |
 | `⌘Z` / `⌘⇧Z` | Undo / redo |
 
 ## What works

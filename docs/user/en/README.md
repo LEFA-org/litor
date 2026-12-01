@@ -74,6 +74,12 @@ never replace an official part. A part the library lacks is drawn as a
 placeholder and keeps its part number; **Project › Missing parts…** lists
 them.
 
+Printed parts — minifig faces, printed tiles — show their print in its own
+colours wherever the model is drawn: the viewport, photos and the manual's
+pictures. The print keeps its colours whatever colour the part is placed in.
+Prints the library draws as an image (`TEXMAP`) are not shown yet; those
+parts draw in their plain colour.
+
 ## Open, import, save
 
 - `.litor` is a Litor project (model, steps, rig, poses, shots, manuals).
@@ -106,7 +112,12 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
 
 - **Build** — find parts in the Parts tab (`Cmd+F`) and click to place them;
   select, move, rotate (`R`), colour, delete; lock parts; steps in the
-  bottom panel; submodels in Structure.
+  bottom panel; submodels in Structure. `F` frames the selection, `Shift+F`
+  everything; **View › Orthographic view** draws without perspective.
+  The arrow keys nudge the whole selection the way the screen faces.
+  `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
+  moves a single LDU.
+  With Rotate in hand, type an angle in the box by the ring and press `Enter`.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
   model.
@@ -189,6 +200,9 @@ connect.
 - *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
   the file; older recovery copies in the support folder's `recovery`.
 - *LEFA refused the saved token*: Share › Reconnect to LEFA….
+- *The viewport is slow on a very large model*: Preferences › Viewport ›
+  Performance. Turning off **Smooth edges** makes outlines a little jagged
+  and frames 10–15% faster; photos and manual pictures stay smooth.
 - *"The graphics card was reset while rendering"*: the render's own device
   was lost (a driver reset); Litor has started a new one and the window was
   not affected. Take the photo again.

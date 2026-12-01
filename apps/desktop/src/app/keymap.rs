@@ -486,7 +486,7 @@ mod tests {
         with_installed(&o, || {
             assert!(Command::FrameModel.shortcuts().is_empty());
             assert_eq!(Command::FrameModel.shortcut_label(), "");
-            assert_eq!(Command::FrameModel.with_key("Frame model"), "Frame model");
+            assert_eq!(Command::FrameModel.with_key("Frame all"), "Frame all");
         });
         reset(&mut o, Command::FrameModel);
         assert!(o.is_empty(), "back to the default is no entry at all");

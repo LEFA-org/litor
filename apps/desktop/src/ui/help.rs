@@ -69,6 +69,7 @@ impl Viewport {
                 ("Click", "select"),
                 ("Drag", "box select"),
                 ("Shift", "add to selection"),
+                ("Opt-drag", "drag a copy"),
                 ("Right-drag", "orbit"),
                 PAN,
                 ZOOM,
@@ -121,8 +122,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Rotate the part, or the selection by the step", "R / Shift+R"),
     ("Select, Move, Colour", "V, G, C"),
     ("Delete tool, with nothing selected", "Del"),
-    ("Nudge the selection", "Arrow keys, Shift for up and down"),
-    ("Fine drag", "Hold Alt while dragging"),
+    ("Nudge the selection", "Arrow keys, as the screen faces; Shift for up and down"),
+    ("Fine drag", "Hold Shift while dragging"),
+    ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
+    ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
     ("Stop placing / deselect / close", "Esc"),
     ("Pan", "Middle-drag, or Shift + right-drag"),
 ];
@@ -203,6 +206,9 @@ mod tests {
         // everywhere else it orbits.
         assert!(Viewport::BuildSelect.mouse().contains(&("Drag", "box select")));
         assert!(Viewport::BuildSelect.mouse().contains(&("Right-drag", "orbit")));
+        // Alt (Option) drags a copy, as in Studio; Shift is the fine drag.
+        assert!(Viewport::BuildSelect.mouse().contains(&("Opt-drag", "drag a copy")));
+        assert!(KEYS.contains(&("Fine drag", "Hold Shift while dragging")));
         for mode in [Viewport::Pose, Viewport::Analyze, Viewport::Photo] {
             assert!(mode.mouse().contains(&("Drag", "orbit")), "{}", mode.title());
         }

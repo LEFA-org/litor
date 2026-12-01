@@ -13,10 +13,10 @@
 //! drive every piece with plain data: see `tests/instructions_ui.rs`.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use litor_build::instructions::objects::{SnapLines, drag_rect, snap_point};
+use litor_build::instructions::objects::{SnapLines, drag_rect, drag_rect_keeping, snap_point};
 use litor_build::instructions::{
-    ArrowCurve, ArrowEnds, BlockId, BlockStyle, CalloutAt, DocStyles, DocumentId, Grip, Guide, NoteTint, PagePreset,
-    PageId, RectMm, SectionId, Severity, Template,
+    ArrowCurve, ArrowEnds, BlockId, BlockStyle, CalloutAt, DocStyles, DocumentId, Grip, Guide, NoteTint, PageGrid,
+    PagePreset, PageId, RectMm, SectionId, Severity, Template,
 };
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
@@ -161,6 +161,20 @@ pub fn step_title(number: usize, name: &str) -> String {
 /// "A4 landscape", in the words of the interface.
 pub fn preset_label(preset: &PagePreset) -> String {
     tf("{size} {orientation}", &[("size", &t(preset.size.label())), ("orientation", &t(preset.orientation.label()))])
+}
+
+/// "2 steps per page", "Auto · by step size", "2 × 3 grid", in the words
+/// of the interface.
+pub fn template_label(template: Template) -> String {
+    match template {
+        Template::Grid(g) => grid_label(g),
+        other => t(other.label()).to_owned(),
+    }
+}
+
+/// "2 × 3 grid": rows, then columns.
+pub fn grid_label(grid: PageGrid) -> String {
+    tf("{rows} × {columns} grid", &[("rows", &grid.rows), ("columns", &grid.columns)])
 }
 
 /// "75%".
@@ -340,11 +354,8 @@ pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
                             .tip(t("Create from steps with another layout"))
                             .disabled_tip(blocked.unwrap_or_default());
                         ultima_egui::dropdown_menu(&templates, 220.0, |ui| {
-                            for template in Template::ALL {
-                                if ui.add(ultima_egui::Button::new(t(template.label())).ghost().full_width(true)).clicked() {
-                                    action = Some(DocsAction::Create(template));
-                                    ui.close();
-                                }
+                            if let Some(template) = template_choices(ui, None) {
+                                action = Some(DocsAction::Create(template));
                             }
                         });
                     },
@@ -568,6 +579,47 @@ pub enum BarAction {
 /// Why the pictures do not keep to the revision a document was made from.
 pub const CURRENT_MODEL_NOTE: &str = "Pictures show the current model";
 
+/// The ways to cut step pages, as a menu: the three templates, Auto, and
+/// rows × columns from 1 × 1 to 4 × 4 as a little grid of buttons. Closes
+/// the menu on a pick.
+fn template_choices(ui: &mut Ui, current: Option<Template>) -> Option<Template> {
+    let mut picked = None;
+    for template in Template::ALL.into_iter().chain([Template::Auto]) {
+        let words = template_label(template);
+        let button = ultima_egui::Button::new(&words).full_width(true);
+        let button = if current == Some(template) { button.secondary() } else { button.ghost() };
+        let response = ui.add(button);
+        let response = if template == Template::Auto {
+            response.tip(t("A grid chosen page by page: small steps share a sheet, a big one gets room"))
+        } else {
+            response
+        };
+        if response.clicked() {
+            picked = Some(template);
+            ui.close();
+        }
+    }
+    ui.add_space(theme::space::XS);
+    ui.label(muted(t("Rows × columns")));
+    for rows in 1..=litor_build::instructions::grid::GRID_MAX {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::XXS;
+            for columns in 1..=litor_build::instructions::grid::GRID_MAX {
+                let grid = PageGrid::new(rows, columns);
+                let button = ultima_egui::Button::new(format!("{rows}×{columns}")).size(sm());
+                let on = current == Some(Template::Grid(grid));
+                let response = ui.add(if on { button.secondary() } else { button.ghost() });
+                crate::ui::name(&response, &grid_label(grid));
+                if response.clicked() {
+                    picked = Some(Template::Grid(grid));
+                    ui.close();
+                }
+            }
+        });
+    }
+    picked
+}
+
 /// The bar over the centre: back, the document and where it came from, the
 /// mode, the layout and paper while on Pages, the print guides while on
 /// Preview, and Export….
@@ -606,14 +658,11 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
     }
     if bar.mode == Mode::Pages {
         ui.add_space(theme::space::XS);
-        let layout = select_button(ui, None, t(bar.template.label()), t("Layout template"));
-        let layout = layout.tip(t("How many steps share a page"));
-        ultima_egui::dropdown_menu(&layout, 200.0, |ui| {
-            for template in Template::ALL {
-                if ui.add(ultima_egui::Button::new(t(template.label())).ghost().full_width(true)).clicked() {
-                    action = Some(BarAction::Template(template));
-                    ui.close();
-                }
+        let layout = select_button(ui, None, &template_label(bar.template), t("Layout template"));
+        let layout = layout.tip(t("How many steps share a page, and how they sit on it"));
+        ultima_egui::dropdown_menu(&layout, 220.0, |ui| {
+            if let Some(template) = template_choices(ui, Some(bar.template)) {
+                action = Some(BarAction::Template(template));
             }
         });
         let paper_size = select_button(ui, None, &preset_label(&bar.preset), t("Page size"));
@@ -1016,6 +1065,7 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
         labelled(ui, t("Background"), |ui| {
             let text = if props.dim_earlier { t("Earlier steps dimmed") } else { t("Earlier steps as built") };
             let background = select_button(ui, None, text, t("Background"));
+            let background = background.tip(t("Dimmed here, lightened in the pictures on every page"));
             ultima_egui::dropdown_menu(&background, 220.0, |ui| {
                 for (label, dim) in [(t("Earlier steps dimmed"), true), (t("Earlier steps as built"), false)] {
                     if ui.add(ultima_egui::Button::new(label).ghost().full_width(true)).clicked() {
@@ -1030,7 +1080,7 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
         let mut highlight = props.highlight_new;
         if ui
             .add(ultima_egui::Switch::new(&mut highlight, t("Highlight new parts")))
-            .tip(t("Mark what this step adds, in the viewport"))
+            .tip(t("Mark what this step adds, here and with an edge in the pictures on every page"))
             .changed()
         {
             action = Some(StepPropsAction::HighlightNew(highlight));
@@ -1138,8 +1188,15 @@ pub enum BlockWhat {
     Arrow { from: [f32; 2], to: [f32; 2], curve: ArrowCurve, weight_pt: f32, ends: ArrowEnds },
     /// A plain box.
     Shape,
+    /// "Turn the model": a round arrow, `weight_pt` thick.
+    Turn { clockwise: bool, weight_pt: f32 },
+    /// A picture from a file; `aspect` (width over height) while it keeps
+    /// its shape, which a resize on the page then keeps too.
+    ImageFile { picture: Picture, aspect: Option<f32> },
     /// A step the model no longer has.
     Missing,
+    /// An image whose file the project did not carry.
+    NoImage,
 }
 
 impl BlockWhat {
@@ -1154,7 +1211,11 @@ impl BlockWhat {
             Self::Image { .. } => t("Picture").into(),
             Self::Arrow { .. } => tf("Arrow {n}", &[("n", &(index + 1))]),
             Self::Shape => tf("Box {n}", &[("n", &(index + 1))]),
+            Self::Turn { clockwise: true, .. } => tf("Turn sign {n} · clockwise", &[("n", &(index + 1))]),
+            Self::Turn { clockwise: false, .. } => tf("Turn sign {n} · anticlockwise", &[("n", &(index + 1))]),
+            Self::ImageFile { .. } => tf("Image file {n}", &[("n", &(index + 1))]),
             Self::Missing => tf("Block {n} · step gone", &[("n", &(index + 1))]),
+            Self::NoImage => tf("Block {n} · image missing", &[("n", &(index + 1))]),
         }
     }
 
@@ -1278,6 +1339,49 @@ pub fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, curve: ArrowCu
     }
 }
 
+/// The line of a turn sign's round arrow in a square: most of a flat ring,
+/// as a turntable is seen from a little above, running round the back and
+/// ending at the front where its head goes. Clockwise as seen from above,
+/// the front of the model goes to the left, and so does the head.
+pub fn turn_points(rect: Rect, clockwise: bool) -> Vec<Pos2> {
+    let side = rect.width().min(rect.height());
+    let c = rect.center();
+    let (rx, ry) = (side * 0.36, side * 0.19);
+    // Screen angles, y down: the front of the ring is 0..180 degrees.
+    let end = 150f32.to_radians();
+    let sweep = 290f32.to_radians();
+    (0..=40)
+        .map(|i| {
+            let a = end - sweep * (1.0 - i as f32 / 40.0);
+            let x = rx * a.cos();
+            pos2(if clockwise { c.x + x } else { c.x - x }, c.y + ry * a.sin())
+        })
+        .collect()
+}
+
+/// A turn sign: a white disc with a light edge, so it reads over a
+/// picture, and the round arrow on it in vector strokes `width` thick.
+pub fn paint_turn(painter: &egui::Painter, rect: Rect, clockwise: bool, width: f32, ink: Color32) {
+    let side = rect.width().min(rect.height());
+    painter.circle(rect.center(), side / 2.0, paper::SHEET, Stroke::new((width * 0.5).max(1.0), paper::CALLOUT_EDGE));
+    let mut line = turn_points(rect, clockwise);
+    let n = line.len();
+    let tip = line[n - 1];
+    let dir = (tip - line[n - 4]).normalized();
+    if !dir.x.is_finite() {
+        return;
+    }
+    let head = (width * 3.5).max(side * 0.2);
+    line[n - 1] = tip - dir * head * 0.6;
+    painter.add(egui::Shape::line(line, Stroke::new(width, ink)));
+    let base = tip - dir * head;
+    let wing = vec2(-dir.y, dir.x) * head * 0.45;
+    painter.add(egui::Shape::convex_polygon(vec![tip, base + wing, base - wing], ink, Stroke::NONE));
+    // The axis it turns about, short, through the middle of the ring.
+    let axis = vec2(0.0, side * 0.16);
+    painter.line_segment([rect.center() - axis, rect.center() + axis], Stroke::new((width * 0.6).max(1.0), ink));
+}
+
 /// A sheet painted into `rect`. `detail` off draws only the shapes — for a
 /// thumbnail, where words would be specks.
 pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detail: bool) {
@@ -1331,10 +1435,28 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
             BlockWhat::Shape => {
                 painter.rect_stroke(area, 1.0, Stroke::new(box_px, paper::INK), StrokeKind::Inside);
             }
+            BlockWhat::Turn { clockwise, weight_pt } => {
+                paint_turn(painter, area, *clockwise, (weight_pt * PT_MM * scale).max(1.0), paper::TURN);
+            }
+            BlockWhat::ImageFile { picture, aspect } => match (picture, aspect) {
+                (Picture::Ready(texture, size), Some(_)) => paint_fitted(painter, *texture, *size, area),
+                (Picture::Ready(texture, _), None) => {
+                    painter.image(*texture, area, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                }
+                (Picture::Pending, _) => {
+                    painter.rect_filled(area, 2.0, paper::PENDING);
+                }
+            },
             BlockWhat::Missing => {
                 painter.rect_stroke(area, 2.0, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
                 if detail {
                     painter.text(area.center(), Align2::CENTER_CENTER, t_in(sheet.lang, "This step is no longer in the model"), FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
+                }
+            }
+            BlockWhat::NoImage => {
+                painter.rect(area, 2.0, paper::PENDING, Stroke::new(1.0, paper::CALLOUT_EDGE), StrokeKind::Inside);
+                if detail {
+                    painter.text(area.center(), Align2::CENTER_CENTER, t_in(sheet.lang, "Image missing"), FontId::proportional(theme::text::LABEL), paper::INK_MUTED);
                 }
             }
         }
@@ -1457,10 +1579,15 @@ pub enum PageTool {
     Image,
     /// A plain box.
     Shape,
+    /// "Turn the model": a round arrow by a step.
+    Turn,
+    /// A picture from a PNG or JPEG file.
+    File,
 }
 
 impl PageTool {
-    pub const ALL: [Self; 6] = [Self::Select, Self::Text, Self::Arrow, Self::Callout, Self::Image, Self::Shape];
+    pub const ALL: [Self; 8] =
+        [Self::Select, Self::Text, Self::Arrow, Self::Callout, Self::Image, Self::File, Self::Shape, Self::Turn];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -1470,6 +1597,8 @@ impl PageTool {
             Self::Callout => t("Callout"),
             Self::Image => t("Image"),
             Self::Shape => t("Box"),
+            Self::Turn => t("Turn sign"),
+            Self::File => t("Image file"),
         }
     }
 
@@ -1481,6 +1610,8 @@ impl PageTool {
             Self::Callout => lucide::MESSAGE_SQUARE,
             Self::Image => lucide::IMAGE,
             Self::Shape => lucide::SQUARE,
+            Self::Turn => lucide::ROTATE_CW,
+            Self::File => lucide::IMAGE_UP,
         }
     }
 
@@ -1492,6 +1623,8 @@ impl PageTool {
             Self::Callout => t("Callout · a note in a box"),
             Self::Image => t("Image · a picture of the model at this page's step"),
             Self::Shape => t("Box · a plain frame"),
+            Self::Turn => t("Turn sign · tell the reader to turn the model"),
+            Self::File => t("Image file · a PNG or JPEG, kept in the project"),
         }
     }
 
@@ -1500,9 +1633,10 @@ impl PageTool {
         match self {
             Self::Text => (60.0, 10.0),
             Self::Callout => (64.0, 12.0),
-            Self::Image => (80.0, 60.0),
+            Self::Image | Self::File => (80.0, 60.0),
             Self::Shape => (50.0, 35.0),
             Self::Arrow => (25.0, 15.0),
+            Self::Turn => (16.0, 16.0),
             Self::Select => (0.0, 0.0),
         }
     }
@@ -1774,7 +1908,16 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
                         });
                     }
                     _ => {
-                        let snapped = drag_rect(start, grip, delta, &lines, tol);
+                        // A sign stays round and an image its own shape.
+                        let aspect = match sheet.blocks.iter().find(|b| b.id == id).map(|b| &b.what) {
+                            Some(BlockWhat::ImageFile { aspect, .. }) => *aspect,
+                            Some(BlockWhat::Turn { .. }) => Some(1.0),
+                            _ => None,
+                        };
+                        let snapped = match aspect {
+                            Some(aspect) => drag_rect_keeping(start, grip, delta, &lines, tol, aspect),
+                            None => drag_rect(start, grip, delta, &lines, tol),
+                        };
                         guides = snapped.guides;
                         action = Some(CanvasAction::Place { id, rect: snapped.rect, drag: serial });
                     }
@@ -1999,6 +2142,27 @@ pub struct BlockProps<'a> {
     /// A picture's subject: the step it shows, or `None` for the finished
     /// model. `Some` only for a picture block.
     pub image: Option<Option<StepId>>,
+    /// A turn sign's way round and line weight.
+    pub turn: Option<TurnProps>,
+    /// An image file's name, size and whether it keeps its shape.
+    pub file: Option<FileProps>,
+}
+
+/// A turn sign, as its properties show it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TurnProps {
+    pub clockwise: bool,
+    pub weight_pt: f32,
+}
+
+/// An image from a file, as its properties show it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileProps {
+    /// "logo.png".
+    pub name: String,
+    /// Its pixels, as carried.
+    pub pixels: (u32, u32),
+    pub keep_aspect: bool,
 }
 
 impl<'a> BlockProps<'a> {
@@ -2019,6 +2183,8 @@ impl<'a> BlockProps<'a> {
             text_pt: None,
             arrow: None,
             image: None,
+            turn: None,
+            file: None,
         }
     }
 }
@@ -2043,6 +2209,10 @@ pub enum BlockAction {
     Ends(ArrowEnds),
     /// A picture now shows this step, or the finished model.
     ImageStep(Option<StepId>),
+    /// A turn sign turns the other way: clockwise or not.
+    TurnWay(bool),
+    /// An image keeps its shape, or fills its box.
+    KeepAspect(bool),
     Delete,
     PageSetup,
 }
@@ -2175,6 +2345,42 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             }
         }
 
+        if let Some(turn) = props.turn {
+            group_label(ui, t("Turn"));
+            labelled(ui, t("Way round"), |ui| {
+                let mut clockwise = turn.clockwise;
+                ui.set_width(ui.available_width().min(200.0));
+                if theme::segmented(ui, &mut clockwise, &[true, false], |c| if c { t("Clockwise") } else { t("Anticlockwise") }) {
+                    action = Some(BlockAction::TurnWay(clockwise));
+                }
+            });
+            labelled(ui, t("Line weight"), |ui| {
+                let mut w = turn.weight_pt;
+                if ui.add(crate::ui::kit::DragValue::new(&mut w).range(0.25..=8.0).speed(0.05).suffix(" pt").max_decimals(2)).changed() {
+                    action = Some(BlockAction::Weight(w));
+                }
+            });
+            ui.add(egui::Label::new(muted(t("Seen from above. Put down by itself where a step's view turns round; move it or delete it like any block."))).wrap());
+        }
+
+        if let Some(file) = &props.file {
+            group_label(ui, t("Image file"));
+            labelled(ui, t("File"), |ui| {
+                ui.add(egui::Label::new(body(&file.name)).truncate());
+            });
+            labelled(ui, t("Pixels"), |ui| {
+                ui.label(body(format!("{} × {}", file.pixels.0, file.pixels.1)));
+            });
+            let mut keep = file.keep_aspect;
+            if ui
+                .add(ultima_egui::Switch::new(&mut keep, t("Keep its shape")))
+                .tip(t("Resizing keeps the picture's own width to height; off, it fills its box"))
+                .changed()
+            {
+                action = Some(BlockAction::KeepAspect(keep));
+            }
+        }
+
         if let Some(arrow) = props.arrow {
             group_label(ui, t("Line"));
             labelled(ui, t("Shape"), |ui| {
@@ -2246,15 +2452,54 @@ fn document_styles(ui: &mut Ui) -> Option<BlockAction> {
         .then_some(BlockAction::PageSetup)
 }
 
-/// INS-06's right dock with nothing selected: the page itself. Returns
-/// whether Page setup… was pressed.
-pub fn page_props(ui: &mut Ui, page: &str, layout: &str, blocks: usize) -> bool {
-    let mut setup = false;
+/// What the page's properties asked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PageAction {
+    /// Page setup… was pressed.
+    Setup,
+    /// The page is cut its own way from now on, or with `None` the
+    /// document's.
+    Template(Option<Template>),
+}
+
+/// INS-06's right dock with nothing selected: the page itself. A step page
+/// (`cut`: its own template if it has one, and the document's) can be cut
+/// its own way.
+pub fn page_props(
+    ui: &mut Ui,
+    page: &str,
+    layout: &str,
+    blocks: usize,
+    cut: Option<(Option<Template>, Template)>,
+) -> Option<PageAction> {
+    let mut action = None;
     ui.add_space(theme::space::XL);
     crate::ui::parts::padded(ui, |ui| {
         ui.spacing_mut().item_spacing.y = theme::space::XS;
         ui.label(title(page));
         ui.label(muted(layout));
+        if let Some((own, document)) = cut {
+            crate::ui::inspector::group_label(ui, t("Layout"));
+            let shown = match own {
+                Some(own) => template_label(own),
+                None => tf("As the document · {layout}", &[("layout", &template_label(document))]),
+            };
+            labelled(ui, t("This page"), |ui| {
+                let pick = select_button(ui, Some(lucide::LAYOUT_GRID), &shown, t("This page's layout"));
+                let pick = pick.tip(t("Cut this page its own way; the pages after it follow on"));
+                ultima_egui::dropdown_menu(&pick, 220.0, |ui| {
+                    let words = tf("As the document · {layout}", &[("layout", &template_label(document))]);
+                    let button = ultima_egui::Button::new(&words).full_width(true);
+                    if ui.add(if own.is_none() { button.secondary() } else { button.ghost() }).clicked() {
+                        action = Some(PageAction::Template(None));
+                        ui.close();
+                    }
+                    if let Some(template) = template_choices(ui, own) {
+                        action = Some(PageAction::Template(Some(template)));
+                    }
+                });
+            });
+        }
         crate::ui::inspector::group_label(ui, t("On this page"));
         ui.label(body(match blocks {
             0 => t("Nothing yet").to_owned(),
@@ -2262,9 +2507,11 @@ pub fn page_props(ui: &mut Ui, page: &str, layout: &str, blocks: usize) -> bool 
         }));
         ui.add_space(theme::space::MD);
         ui.add(egui::Label::new(muted(t("Click a block on the page to change what it shows, or pick a tool above the page to add one."))).wrap());
-        setup = document_styles(ui).is_some();
+        if document_styles(ui).is_some() {
+            action = Some(PageAction::Setup);
+        }
     });
-    setup
+    action
 }
 
 // ---------------------------------------------------------------------------
@@ -2484,6 +2731,24 @@ mod tests {
         assert_eq!(line.last(), Some(&b));
         assert!(line.iter().any(|p| p.y.abs() > 10.0), "it bows");
         assert_eq!(arrow_points(a, b, ArrowCurve::Straight).len(), 2);
+    }
+
+    #[test]
+    fn a_turn_signs_head_points_the_way_the_front_of_the_model_goes() {
+        let square = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 100.0));
+        for clockwise in [true, false] {
+            let line = turn_points(square, clockwise);
+            let (tip, before) = (line[line.len() - 1], line[line.len() - 4]);
+            assert!(tip.y > 50.0, "the head is at the front, below the middle: {tip:?}");
+            assert!(line.iter().any(|p| p.y < 40.0), "the ring runs round the back");
+            // Clockwise seen from above, the front goes left.
+            assert_eq!(tip.x < before.x, clockwise, "{tip:?} after {before:?}");
+            assert!(line.iter().all(|p| square.contains(*p)));
+        }
+        // Painted, it draws only shapes: a disc, a line, a head and the axis.
+        let ctx = egui::Context::default();
+        let painter = egui::Painter::new(ctx, egui::LayerId::background(), square);
+        paint_turn(&painter, square, true, 2.0, paper::TURN);
     }
 
     #[test]

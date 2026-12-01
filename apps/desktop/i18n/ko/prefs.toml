@@ -360,6 +360,8 @@
 "Lock or delete a point" = "제어점 잠그기·지우기"
 "Pick it, then L locks it and Delete removes it" = "점을 고른 뒤 L로 잠그고 Delete로 지워요"
 "Rotate, then type in the box by the ring and press Enter" = "회전 도구에서 고리 옆 칸에 입력하고 Enter"
+"Key hints" = "단축키 안내"
+"A card in the viewport's corner while Move or Rotate is in hand; its × hides it, Show key hints in Preferences, Build brings it back" = "이동·회전 도구를 들면 뷰포트 모서리에 나오는 카드예요. ×로 숨기고, 환경설정의 빌드에서 단축키 안내 보기를 켜면 다시 나와요"
 "Turn a part on its pin or axle" = "핀이나 축에 끼운 부품 돌리기"
 "Select it and pick up Rotate: the ring sits on the joint, R, a typed angle and the ring turn about it" = "부품을 고르고 회전 도구를 들면 고리가 연결 위에 놓이고, R·입력한 각도·고리가 모두 그 연결을 기준으로 돌려요"
 "Stop placing / deselect / close" = "배치 멈추기 / 선택 해제 / 닫기"
@@ -440,3 +442,7 @@
 "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears" = "M을 누르고 부품 위 두 점을 클릭해요. Shift-클릭으로 이어 재고, Alt-클릭은 스냅을 건너뛰고, Esc로 지워요"
 "Custom grid or rotation step" = "그리드·회전 간격 직접 정하기"
 "Move's Step menu or Rotate's Custom segment: type a length or an angle" = "이동의 간격 메뉴나 회전의 사용자 지정 칸에 길이나 각도를 입력해요"
+
+# Preferences, Build: the key card over the viewport.
+"Show key hints" = "단축키 안내 보기"
+"A card in the viewport's corner lists the keys Move and Rotate answer to" = "뷰포트 모서리의 카드에 이동·회전 도구에서 쓸 수 있는 키를 보여 줘요"

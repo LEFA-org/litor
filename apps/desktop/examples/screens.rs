@@ -72,6 +72,41 @@ const SETTLE_TIME: Duration = Duration::from_millis(1500);
 /// The sample the Import scenario previews.
 const IMPORT_SAMPLE: &str = "assets/samples/voltron-21311.mpd";
 
+/// A 3L beam with a friction pin standing in its end hole and a 7L beam on
+/// the pin, the 7L beam selected and Rotate in hand.
+fn technic_on_a_pin(app: &mut LitorApp) {
+    use litor_model::{Model, Orientation, PartInstance, Pos, StepId};
+    let up = Orientation::from_matrix([0, 1, 0, -1, 0, 0, 0, 0, 1]).expect("a lattice turn");
+    let mut model = Model::new();
+    let mut put = |part: &str, colour: u16, pos: Pos, orient: Orientation| {
+        let part = app.headless_find_part(part)?;
+        let id = model.allocate_id();
+        model.insert(PartInstance::on_grid(id, part, colour, pos, orient, StepId::FIRST));
+        Some(id)
+    };
+    put("32523", 72, Pos::new(0, 0, 0), Orientation::IDENTITY);
+    put("2780", 0, Pos::new(8, 20, 20), up);
+    let Some(long) = put("32524", 14, Pos::new(0, 20, 80), Orientation::IDENTITY) else { return };
+    app.headless_use_model(model);
+    app.headless_tool(2);
+    app.headless_select(&[long]);
+}
+
+/// Two bricks on the ground, apart, the first selected.
+fn two_bricks(app: &mut LitorApp) {
+    use litor_model::{Model, Orientation, PartInstance, Pos, StepId};
+    let Some(brick) = app.headless_find_part("3001") else { return };
+    let mut model = Model::new();
+    let mut ids = Vec::new();
+    for (x, colour) in [(0, 4), (160, 1)] {
+        let id = model.allocate_id();
+        model.insert(PartInstance::on_grid(id, brick, colour, Pos::new(x, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        ids.push(id);
+    }
+    app.headless_use_model(model);
+    app.headless_select(&ids[..1]);
+}
+
 struct Scenario {
     file: &'static str,
     /// Called once the library is in, before the frames that settle.
@@ -131,6 +166,29 @@ const SCENARIOS: &[Scenario] = &[
             app.headless_select_part(SELECTED_PART);
             app.headless_rotate_tool(0, true);
             app.headless_build_docks(LeftTab::Structure, DockTab::Selection);
+        },
+    },
+    Scenario {
+        // A beam on a pin, turned 45° by R about the pin: the ring on the
+        // joint, the dial's ticks and arc, its chip, and the key card.
+        file: "build_turn_guide.png",
+        setup: |app| {
+            technic_on_a_pin(app);
+            app.headless_custom_turn(45.0);
+            app.headless_turn_key(false);
+            app.headless_hold_guides();
+        },
+    },
+    Scenario {
+        // A brick nudged two studs with the arrows: the axis line, its
+        // ticks and chip, and Move's key card.
+        file: "build_move_guide.png",
+        setup: |app| {
+            two_bricks(app);
+            app.headless_tool(1);
+            app.headless_nudge(egui::Key::ArrowRight, false);
+            app.headless_nudge(egui::Key::ArrowRight, false);
+            app.headless_hold_guides();
         },
     },
     Scenario {

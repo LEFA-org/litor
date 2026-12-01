@@ -73,6 +73,7 @@ mod pose_docks;
 mod headless;
 mod texmaps;
 mod joint_turn;
+mod guides;
 #[doc(hidden)]
 pub use headless::Layout as HeadlessLayout;
 mod instructions;
@@ -530,6 +531,8 @@ pub struct LitorApp {
     turn_entry: viewport_chrome::TurnEntry,
     /// The joint line the selection hangs on, read once per change.
     joint_cache: joint_turn::JointCell,
+    /// The dial and the axis line Move and Rotate draw while they work.
+    guides: guides::Guides,
     /// Shift, this frame: a drag moves by single LDU instead of by the grid
     /// step. (Alt is taken: Alt-drag drags a copy, as Studio's does.)
     fine_drag: bool,
@@ -904,6 +907,7 @@ impl LitorApp {
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             turn_entry: viewport_chrome::TurnEntry::default(),
             joint_cache: Default::default(),
+            guides: Default::default(),
             fine_drag: false,
             alt_held: false,
             hover: None,
@@ -2060,6 +2064,7 @@ impl LitorApp {
     /// Put everything back where the drag found it.
     fn gizmo_cancel(&mut self) {
         let Some(drag) = self.gizmo_drag.take() else { return };
+        self.guides.clear();
         if drag.moved() {
             let back: Vec<_> = drag.from.clone();
             let _ = self.workspace.preview_transform(&self.catalog, &back);
@@ -2596,6 +2601,7 @@ impl LitorApp {
         self.connector_overlay(ui.painter(), frame, view_proj);
         self.measure_overlay(ui.painter(), frame, view_proj);
         self.bend_overlay(ui.painter(), frame, view_proj);
+        self.guides_overlay(ui.ctx(), ui.painter(), frame, view_proj);
         self.analyze_overlay(ui.painter(), frame, view_proj);
         self.feedback_overlay(ui, frame, view_proj);
         self.viewport_chrome(ui.ctx(), rect);
@@ -3273,6 +3279,10 @@ impl LitorApp {
         };
         let n = self.selection.len();
         let r = self.shift_selection(delta).map(|_| ());
+        if r.is_ok() {
+            let step = if delta.y != 0 { up } else { across };
+            self.move_guide_nudged(delta.to_vec3(), step as f32, delta.y != 0);
+        }
         let distance = if delta.y != 0 { step_words(up, true) } else { step_words(across, false) };
         let ok = if n == 1 {
             tf("Moved {distance}.", &[("distance", &distance)])

@@ -348,7 +348,10 @@ pub fn joint_line(model: &Model, index: &litor_snap::Index, ids: &[PartInstanceI
     use std::collections::BTreeSet;
     let mut group: BTreeSet<PartInstanceId> =
         model.whole(ids).into_iter().filter(|id| model.get(*id).is_some()).collect();
-    if group.is_empty() {
+    // A selection already past what a joint turn carries is not a part on
+    // a pin, and reading a thousand parts' joints every frame of a drag is
+    // not free.
+    if group.is_empty() || group.len() > JOINT_CARRY_MAX {
         return None;
     }
     let mut queue: Vec<PartInstanceId> = group.iter().copied().collect();
@@ -430,7 +433,7 @@ pub fn nearest_to_ray(connectors: &[PivotConnector], ray: &Ray, tolerance: f32) 
 /// Which way a positive angle turns: the sense of
 /// [`Orientation::yaw_cw`] about +Y, asked of the lattice rather than assumed,
 /// so a turn about a stud and a turn of the old Y ring agree.
-fn sense() -> f32 {
+pub fn sense() -> f32 {
     let cw = Orientation::IDENTITY.yaw_cw().apply_f32(Vec3::X);
     if cw.z < 0.0 { 1.0 } else { -1.0 }
 }

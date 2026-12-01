@@ -200,6 +200,9 @@ pub struct Build {
     /// what its Custom offers.
     pub custom_turn_degrees: Option<f32>,
     pub collision: Collision,
+    /// The card in the viewport's corner listing the keys Move and Rotate
+    /// answer to. Its × turns this off; Preferences › Build turns it back.
+    pub show_key_hints: bool,
 }
 
 /// LDU in a stud and in a plate, as the steps count them.
@@ -342,6 +345,7 @@ impl Default for Build {
             custom_vertical_ldu: None,
             custom_turn_degrees: None,
             collision: Collision::default(),
+            show_key_hints: true,
         }
     }
 }

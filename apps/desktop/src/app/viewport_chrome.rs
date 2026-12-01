@@ -246,14 +246,14 @@ fn short_number(v: f32) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-fn grid_label(studs: f32) -> String {
+pub(super) fn grid_label(studs: f32) -> String {
     let one = (studs - 1.0).abs() < 1e-3 || studs < 1.0;
     let n = short_number(studs);
     if one { tf("{n} stud", &[("n", &n)]) } else { tf("{n} studs", &[("n", &n)]) }
 }
 
 /// The vertical step as the menu names it: a plate, a brick, or LDU.
-fn vertical_label(ldu: i32) -> String {
+pub(super) fn vertical_label(ldu: i32) -> String {
     match ldu {
         8 => t("1 plate").into(),
         24 => t("1 brick").into(),
@@ -266,7 +266,7 @@ use crate::settings::{MAX_CUSTOM_ACROSS, MAX_CUSTOM_UP, parse_length};
 /// "Step" in the Move and Rotate bars is how far one move or turn goes, not
 /// a build step: its own key, so the two can be translated apart, and
 /// "Step" in English.
-fn increment_word() -> &'static str {
+pub(super) fn increment_word() -> &'static str {
     in_context(t("Step (increment)"), "Step (increment)", "Step")
 }
 
@@ -449,14 +449,14 @@ struct Picked {
 }
 
 /// A turn in degrees, as a chip says it: "90°", "22.5°".
-fn degrees(radians: f32) -> String {
+pub(super) fn degrees(radians: f32) -> String {
     let d = radians.to_degrees();
     let d = (d * 10.0).round() / 10.0;
     if d.fract() == 0.0 { format!("{d:.0}°") } else { format!("{d}°") }
 }
 
 /// What the axis is called: a world axis when it is one.
-fn axis_word(axis: Vec3) -> &'static str {
+pub(super) fn axis_word(axis: Vec3) -> &'static str {
     let a = axis.abs();
     if a.y > 0.999 {
         "Y"
@@ -1257,6 +1257,7 @@ impl LitorApp {
                 self.build_option_bar(ctx, lane);
                 self.turn_entry_chip(ctx, viewport);
             }
+            self.key_hint_card(ctx, viewport);
             self.step_chip(ctx, viewport);
         }
         if self.tab.is_photo() {
@@ -1339,7 +1340,9 @@ impl LitorApp {
         if tool != Tool::Place {
             self.status = tool.hint().into();
         }
-        // A drag in flight belongs to the tool it started under.
+        // A drag in flight belongs to the tool it started under, and so do
+        // the guides it drew.
+        self.guides.clear();
         self.gizmo_hover = None;
         self.connector_pivot.hover = None;
         self.connector_pivot.blocked = None;
@@ -1383,6 +1386,7 @@ impl LitorApp {
             if r.steps == 0 {
                 self.connector_blocked(&r.blocked_by, None);
             } else {
+                self.turn_guide_started(turn.at, turn.axis, angle, Some(turn));
                 let name = self.pivot_name();
                 let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(step)), ("name", &name)];
                 self.status = if back {
@@ -1412,6 +1416,9 @@ impl LitorApp {
             .collect();
         let n = moves.len();
         let r = self.workspace.turn_many(&self.catalog, &moves);
+        if r.is_ok() {
+            self.turn_guide_started(pivot, self.turn_axis(), angle, None);
+        }
         let args: [(&str, &dyn std::fmt::Display); 2] = [("n", &n), ("deg", &step.key_label())];
         let ok = if back { tf("Turned {n} part(s) back by {deg}.", &args) } else { tf("Turned {n} part(s) by {deg}.", &args) };
         self.report(r, &ok);
@@ -1648,28 +1655,7 @@ impl LitorApp {
             self.turn_entry.focus = false;
             return;
         }
-        let Some(g) = self.gizmo() else { return };
-        // Beside the ring, to its right on the screen, kept in the viewport.
-        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
-        let to_screen = |p: Vec3| {
-            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
-            (clip.w > 1e-4).then(|| {
-                let ndc = clip.truncate() / clip.w;
-                pos2(
-                    viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
-                    viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
-                )
-            })
-        };
-        let forward = (self.camera.target - self.camera.eye()).normalize_or(Vec3::NEG_Z);
-        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-        let (Some(centre), Some(rim)) = (to_screen(g.centre), to_screen(g.centre + right * g.radius)) else { return };
-        let inset = theme::space::XL;
-        let at = pos2(
-            (centre.x + (rim.x - centre.x).abs() + theme::space::XL)
-                .clamp(viewport.left() + inset, (viewport.right() - 260.0).max(viewport.left() + inset)),
-            centre.y.clamp(viewport.top() + 80.0, (viewport.bottom() - inset).max(viewport.top() + 80.0)),
-        );
+        let Some(at) = self.turn_entry_anchor(viewport) else { return };
         let about = match self.connector_turn() {
             Some(_) => tf("about {name}", &[("name", &self.pivot_name())]),
             None => tf("about {axis}", &[("axis", &axis_word(self.turn_axis()))]),
@@ -1743,6 +1729,32 @@ impl LitorApp {
         self.turn_entry.text = text;
     }
 
+    /// Where the angle box sits: beside the ring, to its right on the
+    /// screen, kept in the viewport — the left middle of the box.
+    pub(super) fn turn_entry_anchor(&self, viewport: Rect) -> Option<egui::Pos2> {
+        let g = self.gizmo()?;
+        let view_proj = self.camera.view_projection(viewport.width() / viewport.height().max(1.0));
+        let to_screen = |p: Vec3| {
+            let clip = view_proj * Vec4::new(p.x, p.y, p.z, 1.0);
+            (clip.w > 1e-4).then(|| {
+                let ndc = clip.truncate() / clip.w;
+                pos2(
+                    viewport.left() + (ndc.x + 1.0) * 0.5 * viewport.width(),
+                    viewport.top() + (1.0 - ndc.y) * 0.5 * viewport.height(),
+                )
+            })
+        };
+        let forward = (self.camera.target - self.camera.eye()).normalize_or(Vec3::NEG_Z);
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        let (centre, rim) = (to_screen(g.centre)?, to_screen(g.centre + right * g.radius)?);
+        let inset = theme::space::XL;
+        Some(pos2(
+            (centre.x + (rim.x - centre.x).abs() + theme::space::XL)
+                .clamp(viewport.left() + inset, (viewport.right() - 260.0).max(viewport.left() + inset)),
+            centre.y.clamp(viewport.top() + 80.0, (viewport.bottom() - inset).max(viewport.top() + 80.0)),
+        ))
+    }
+
     /// Turn the selection by `typed` degrees about Rotate's pivot, as one undoable
     /// edit: about the picked connector, to the nearest step its parts hold
     /// to; otherwise about the part centre or the selection's, on the ring's
@@ -1772,6 +1784,7 @@ impl LitorApp {
                 self.connector_blocked(&r.blocked_by, None);
                 return;
             }
+            self.turn_guide_started(turn.at, turn.axis, angle, Some(turn));
             let name = self.pivot_name();
             let args: [(&str, &dyn std::fmt::Display); 3] = [("n", &ids.len()), ("deg", &degrees(angle)), ("name", &name)];
             self.status = if (angle.to_degrees() - typed).abs() > 0.05 {
@@ -1800,6 +1813,9 @@ impl LitorApp {
             .filter_map(|id| model.get(*id).map(|i| (*id, litor_build::pivot::turned_about(i.placement, pivot, axis, angle))))
             .collect();
         let r = self.workspace.turn_many(&self.catalog, &moves);
+        if r.is_ok() {
+            self.turn_guide_started(pivot, axis, angle, None);
+        }
         let ok = tf("Turned {n} part(s) by {deg}.", &[("n", &moves.len()), ("deg", &degrees(angle))]);
         self.report(r, &ok);
     }

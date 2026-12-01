@@ -537,7 +537,7 @@ impl LitorApp {
                 field
             };
             let shown = if same_colour { first } else { self.active_color };
-            self.colour_popup(&field, shown, insts[0].part);
+            self.colour_popup(&field, shown, insts[0].part, same_colour.then_some(first));
 
             // Transform.
             let mut unit = self.inspector.state.unit;
@@ -648,7 +648,10 @@ impl LitorApp {
     }
 
     /// The chooser under a colour field, open while the field is.
-    fn colour_popup(&mut self, field: &egui::Response, shown: u16, part: litor_model::PartId) {
+    /// `everywhere` is the selection's one colour, which the foot of the
+    /// chooser offers to replace across the model.
+    fn colour_popup(&mut self, field: &egui::Response, shown: u16, part: litor_model::PartId, everywhere: Option<u16>) {
+        let mut replace = false;
         egui::Popup::from_toggle_button_response(field)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::BOTTOM_START)
@@ -660,7 +663,22 @@ impl LitorApp {
                     .id_salt("litor.inspector.colours")
                     .max_height(380.0)
                     .show(ui, |ui| self.colour_picker(ui, shown, part));
+                if let Some(colour) = everywhere {
+                    kit::separator(ui);
+                    let words = tf("Replace {colour} everywhere…", &[("colour", &self.catalog.color_name(colour))]);
+                    if ui
+                        .add(ultima_egui::Button::new(words).ghost().leading_icon(lucide::REPLACE_ALL).size(ultima_egui::Size::Sm))
+                        .tip(t("Every part of this colour, made another in one go"))
+                        .clicked()
+                    {
+                        replace = true;
+                        ui.close();
+                    }
+                }
             });
+        if replace {
+            self.open_replace_colour(everywhere);
+        }
     }
 
     /// Position, in the unit chosen. A field the selection disagrees on shows
@@ -1034,7 +1052,7 @@ impl LitorApp {
         let c = self.catalog.color(self.active_color);
         let field = dock::colour_field(ui, Some((c.rgb, c.alpha)), self.catalog.color_name(self.active_color))
             .tip(t("The colour it is placed in"));
-        self.colour_popup(&field, self.active_color, self.active_part);
+        self.colour_popup(&field, self.active_color, self.active_part, None);
         ui.add_space(theme::space::XL);
         dock::quiet(ui, super::Tool::Place.hint());
     }

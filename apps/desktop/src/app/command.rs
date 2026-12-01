@@ -222,6 +222,10 @@ pub enum Command {
     /// Mirror the selection itself, where it stands.
     MirrorInPlace(Axis),
     Replace,
+    /// Every part of one colour, made another.
+    ReplaceColour,
+    /// Steps worked out from the model, previewed before they are applied.
+    GenerateSteps,
     NewDocument,
     Open,
     Import,
@@ -280,7 +284,7 @@ impl Command {
         out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameModel]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.push(Self::Replace);
+        out.extend([Self::Replace, Self::ReplaceColour, Self::GenerateSteps]);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -335,6 +339,8 @@ impl Command {
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
+            Self::ReplaceColour => t("Replace colour…").into(),
+            Self::GenerateSteps => t("Generate steps…").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -516,6 +522,8 @@ impl Command {
             Self::MirrorInPlace(Axis::Y) => "mirror_in_place.y",
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
+            Self::ReplaceColour => "replace_colour",
+            Self::GenerateSteps => "generate_steps",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -561,7 +569,9 @@ impl Command {
             Self::SelectThroughStep
             | Self::MirrorCopy(_)
             | Self::MirrorInPlace(_)
-            | Self::Replace => Scope::Build,
+            | Self::Replace
+            | Self::ReplaceColour
+            | Self::GenerateSteps => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -611,6 +621,7 @@ impl LitorApp {
                     | Command::MirrorCopy(_)
                     | Command::MirrorInPlace(_)
                     | Command::Replace
+                    | Command::ReplaceColour
             )
         {
             return Some(t("Instructions never change the model · Edit in BUILD"));
@@ -639,6 +650,13 @@ impl LitorApp {
                     Some(t("Only in Build"))
                 } else {
                     ok(any, SELECT_FIRST)
+                }
+            }
+            Command::ReplaceColour | Command::GenerateSteps => {
+                if self.loading.is_some() {
+                    Some(t("Still reading the part library"))
+                } else {
+                    ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
             Command::SavePose => ok(!self.pose.is_empty(), "Move a joint first: the pose is the rest pose"),
@@ -691,6 +709,8 @@ impl LitorApp {
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),
+            Command::ReplaceColour => self.open_replace_colour(None),
+            Command::GenerateSteps => self.open_generate_steps(),
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),

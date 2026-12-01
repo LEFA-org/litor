@@ -307,6 +307,7 @@ impl LitorApp {
                 }
             });
             item(self, ui, Command::Replace);
+            item(self, ui, Command::ReplaceColour);
             kit::separator(ui);
             item(self, ui, Command::Duplicate);
             item(self, ui, Command::Copy);

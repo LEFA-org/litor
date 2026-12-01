@@ -44,8 +44,10 @@ impl LitorApp {
 
         let model = self.workspace.model();
         if model.steps().len() < 2 {
-            if view::one_step(ui, model.len()) {
-                self.apply_step_action(StepAction::Add);
+            match view::one_step(ui, model.len()) {
+                Some(StripAction::Add) => self.apply_step_action(StepAction::Add),
+                Some(StripAction::Generate) => self.open_generate_steps(),
+                _ => {}
             }
             return;
         }
@@ -63,6 +65,7 @@ impl LitorApp {
             Some(StripAction::Move { step, to }) => self.apply_step_action(StepAction::Move(step, to)),
             Some(StripAction::Remove(id)) => self.apply_step_action(StepAction::Remove(id)),
             Some(StripAction::Add) => self.apply_step_action(StepAction::Add),
+            Some(StripAction::Generate) => self.open_generate_steps(),
             None => {}
         }
     }
@@ -108,6 +111,9 @@ impl LitorApp {
         }
         if asked.play {
             self.play();
+        }
+        if asked.generate {
+            self.open_generate_steps();
         }
     }
 

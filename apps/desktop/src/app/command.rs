@@ -216,12 +216,20 @@ pub enum Command {
     /// Lock the selection against editing, or unlock it.
     Lock,
     ShowAll,
+    /// Frame everything shown. Its id is still `frame_model`, so a key a
+    /// builder gave it before stays with it.
     FrameModel,
+    /// Frame the selection, or everything when nothing is selected: F.
+    FrameSelection,
+    /// Draw the viewport in perspective, or with parallel lines.
+    Projection(litor_photo::Projection),
     /// Mirror a copy of the selection across a plane through its centre.
     MirrorCopy(Axis),
     /// Mirror the selection itself, where it stands.
     MirrorInPlace(Axis),
     Replace,
+    /// Rotate, with the angle box beside the ring taking the keyboard.
+    TurnByAngle,
     NewDocument,
     Open,
     Import,
@@ -277,10 +285,12 @@ impl Command {
         out.extend(SelectBy::SIMPLE.into_iter().map(Self::Select));
         out.push(Self::SelectThroughStep);
         out.extend([Self::Group, Self::Ungroup]);
-        out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameModel]);
+        out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameSelection, Self::FrameModel]);
+        out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.push(Self::Replace);
+        out.push(Self::TurnByAngle);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -331,10 +341,14 @@ impl Command {
             Self::Isolate => t("Isolate selection").into(),
             Self::Lock => t("Lock or unlock selection").into(),
             Self::ShowAll => t("Show all").into(),
-            Self::FrameModel => t("Frame model").into(),
+            Self::FrameModel => t("Frame all").into(),
+            Self::FrameSelection => t("Frame selection").into(),
+            Self::Projection(litor_photo::Projection::Perspective) => t("Perspective view").into(),
+            Self::Projection(litor_photo::Projection::Orthographic) => t("Orthographic view").into(),
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
+            Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -387,6 +401,7 @@ impl Command {
         const DELETE: [Shortcut; 2] = [Shortcut::plain(Key::Delete), Shortcut::plain(Key::Backspace)];
         const SELECT_ALL: [Shortcut; 1] = [Shortcut::cmd(Key::A)];
         const FRAME: [Shortcut; 1] = [Shortcut::plain(Key::F)];
+        const FRAME_ALL: [Shortcut; 1] = [Shortcut::new(Key::F, false, true, false)];
         const SAVE: [Shortcut; 1] = [Shortcut::cmd(Key::S)];
         const SAVE_AS: [Shortcut; 1] = [Shortcut::cmd_shift(Key::S)];
         const OPEN: [Shortcut; 1] = [Shortcut::cmd(Key::O)];
@@ -421,7 +436,8 @@ impl Command {
             Self::Duplicate => &DUPLICATE,
             Self::Delete => &DELETE,
             Self::SelectAll => &SELECT_ALL,
-            Self::FrameModel => &FRAME,
+            Self::FrameSelection => &FRAME,
+            Self::FrameModel => &FRAME_ALL,
             Self::Save => &SAVE,
             Self::SaveAs => &SAVE_AS,
             Self::Open => &OPEN,
@@ -509,6 +525,9 @@ impl Command {
             Self::Lock => "lock",
             Self::ShowAll => "show_all",
             Self::FrameModel => "frame_model",
+            Self::FrameSelection => "frame_selection",
+            Self::Projection(litor_photo::Projection::Perspective) => "view.perspective",
+            Self::Projection(litor_photo::Projection::Orthographic) => "view.orthographic",
             Self::MirrorCopy(Axis::X) => "mirror_copy.x",
             Self::MirrorCopy(Axis::Y) => "mirror_copy.y",
             Self::MirrorCopy(Axis::Z) => "mirror_copy.z",
@@ -516,6 +535,7 @@ impl Command {
             Self::MirrorInPlace(Axis::Y) => "mirror_in_place.y",
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
+            Self::TurnByAngle => "turn_by_angle",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -561,7 +581,8 @@ impl Command {
             Self::SelectThroughStep
             | Self::MirrorCopy(_)
             | Self::MirrorInPlace(_)
-            | Self::Replace => Scope::Build,
+            | Self::Replace
+            | Self::TurnByAngle => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -611,6 +632,7 @@ impl LitorApp {
                     | Command::MirrorCopy(_)
                     | Command::MirrorInPlace(_)
                     | Command::Replace
+                    | Command::TurnByAngle
             )
         {
             return Some(t("Instructions never change the model · Edit in BUILD"));
@@ -632,7 +654,7 @@ impl LitorApp {
             }
             Command::Select(by) => ok(!by.needs_seed() || any, "Select a part to start from first"),
             Command::ShowAll => ok(self.workspace.hidden_count() > 0, "Nothing is hidden"),
-            Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace => {
+            Command::MirrorCopy(_) | Command::MirrorInPlace(_) | Command::Replace | Command::TurnByAngle => {
                 if self.loading.is_some() {
                     Some(t("Still reading the part library"))
                 } else if !building {
@@ -688,9 +710,17 @@ impl LitorApp {
                 self.status = crate::i18n::plural(n, "Showing {n} part again.", "Showing {n} parts again.");
             }
             Command::FrameModel => self.frame_model(),
+            Command::FrameSelection => self.frame_selection(),
+            Command::Projection(projection) => self.set_projection(projection),
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),
+            Command::TurnByAngle => {
+                if self.tool != Tool::Rotate {
+                    self.set_tool(Tool::Rotate);
+                }
+                self.turn_entry.focus = true;
+            }
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),
             Command::Import => self.pick_and_import(),
@@ -871,8 +901,10 @@ mod tests {
     fn cmd_k_is_the_palette_and_cmd_f_finds_a_part() {
         assert_eq!(Command::Palette.shortcut_label_on(Platform::Mac), "Cmd+K");
         assert_eq!(Command::FindParts.shortcut_label_on(Platform::Mac), "Cmd+F");
-        // Plain F frames the model; only Cmd+F goes to the search.
-        assert_eq!(Command::FrameModel.shortcut_label_on(Platform::Mac), "F");
+        // Plain F frames the selection (or the model, with none); Shift+F
+        // everything; only Cmd+F goes to the search.
+        assert_eq!(Command::FrameSelection.shortcut_label_on(Platform::Mac), "F");
+        assert_eq!(Command::FrameModel.shortcut_label_on(Platform::Mac), "Shift+F");
         // From a text box too: the search is a text box.
         assert!(Command::FindParts.is_global());
     }
@@ -893,7 +925,7 @@ mod tests {
         assert_eq!(Command::Palette.shortcut_label_on(Platform::Windows), "Ctrl+K");
         assert_eq!(Command::Ungroup.shortcut_label_on(Platform::Windows), "Ctrl+Shift+G");
         assert_eq!(Command::Preferences.shortcut_label_on(Platform::Windows), "Ctrl+,");
-        assert_eq!(Command::FrameModel.shortcut_label_on(Platform::Windows), "F");
+        assert_eq!(Command::FrameSelection.shortcut_label_on(Platform::Windows), "F");
         for platform in [Platform::Windows, Platform::Linux] {
             for command in Command::all().into_iter().chain([Command::Palette]) {
                 for s in command.shortcuts() {

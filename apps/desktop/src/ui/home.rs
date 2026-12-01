@@ -999,7 +999,7 @@ fn keys_card(ui: &mut Ui) {
         for (what, key) in [
             (t("Every shortcut, any time"), Command::KeyboardHelp.shortcut_label()),
             (t("Command palette"), Command::Palette.shortcut_label()),
-            (t("Frame the whole model"), Command::FrameModel.shortcut_label()),
+            (t("Frame the selection, or the whole model"), Command::FrameSelection.shortcut_label()),
         ] {
             ui.horizontal(|ui| {
                 ui.set_min_height(theme::metric::ROW);

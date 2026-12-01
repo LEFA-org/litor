@@ -316,6 +316,7 @@ impl LitorApp {
         item(self, ui, Command::Hide);
         item(self, ui, Command::Isolate);
         item(self, ui, Command::ShowAll);
+        item(self, ui, Command::FrameSelection);
         item(self, ui, Command::FrameModel);
         if let Some(command) = pressed {
             self.run(command);

@@ -192,6 +192,9 @@ impl LitorApp {
                     item(self, ui, Command::SelectAll);
                 }
                 item(self, ui, Command::ShowAll);
+                if selected {
+                    item(self, ui, Command::FrameSelection);
+                }
                 item(self, ui, Command::FrameModel);
             });
             if selected {

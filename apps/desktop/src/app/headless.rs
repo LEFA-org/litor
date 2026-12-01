@@ -461,6 +461,45 @@ impl LitorApp {
     pub fn headless_workspace(&self) -> &litor_build::Workspace {
         &self.workspace
     }
+
+    /// How the viewport draws: in perspective, or with parallel lines.
+    pub fn headless_projection(&self) -> litor_photo::Projection {
+        self.camera.projection
+    }
+
+    /// Select exactly these parts, as clicks on them would.
+    pub fn headless_select(&mut self, ids: &[litor_model::PartInstanceId]) {
+        self.selection.clear();
+        self.selection.extend(ids.iter().copied());
+    }
+
+    /// Look from `yaw` about the vertical, the camera's target and distance
+    /// kept: 0 looks from +Z, as the arrows always assumed.
+    pub fn headless_turn_camera(&mut self, yaw: f32) {
+        self.camera.yaw = yaw;
+    }
+
+    /// Where a part is, as the model stores it.
+    pub fn headless_placement(&self, id: litor_model::PartInstanceId) -> Option<litor_model::Placement> {
+        self.workspace.model().get(id).map(|i| i.placement)
+    }
+
+    /// Pick up a tool from the strip, by its place there: 0 Select, 1 Move,
+    /// 2 Rotate.
+    pub fn headless_tool(&mut self, index: usize) {
+        self.set_tool(super::viewport_chrome::TOOLS[index].0);
+    }
+
+    /// What Rotate turns about: 0 a connector, 1 the part centre, 2 the
+    /// selection's centre.
+    pub fn headless_turn_pivot(&mut self, index: usize) {
+        self.tool_options.pivot = super::viewport_chrome::Pivot::ALL[index];
+    }
+
+    /// What the status bar says now.
+    pub fn headless_status(&self) -> &str {
+        &self.status
+    }
 }
 
 /// The panels of one frame, in points. See [`LitorApp::headless_layout`].

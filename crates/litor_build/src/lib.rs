@@ -1337,6 +1337,23 @@ impl Workspace {
         }
     }
 
+    /// Make the last `n` entries of the history one undo step: a copy made
+    /// by a drag and the drag that put it where it is, say.
+    pub fn fold_history(&mut self, n: usize) {
+        self.history.fold_last(n);
+    }
+
+    /// Take the last edit back as if it had never been made: undone, with
+    /// nothing left to redo. For a gesture abandoned half way — a copy whose
+    /// drag never left the original.
+    pub fn retract(&mut self, catalog: &Catalog) -> bool {
+        let undone = self.undo(catalog);
+        if undone {
+            self.history.forget_redo();
+        }
+        undone
+    }
+
     /// What a planned [`Self::add_parts`] would run into, without making
     /// it: the parts already there that are in the way, and which of the
     /// planned parts hit something. A preview says so before Apply does.
@@ -1859,6 +1876,52 @@ mod tests {
             };
             assert_eq!(w.model().get(*id).expect("still there").placement, back);
         }
+    }
+
+    #[test]
+    fn a_copy_dragged_into_place_is_one_undo_and_one_abandoned_leaves_nothing() {
+        let (mut w, c, brick) = setup();
+        let ids = stack(&mut w, &c, brick, 2);
+        let depth = w.history().depth();
+        let clip = clip::Clip::capture(w.model(), ids.iter().copied());
+        // The copy lands on the originals, as a drag starts it, and is
+        // dragged off them.
+        w.set_allow_overlap(true);
+        let at = clip::Landing { offset: glam::Vec3::ZERO, step: first(), submodel: litor_model::SubmodelId::ROOT };
+        let copies = w.paste(&c, &clip, at).expect("pasted");
+        w.set_allow_overlap(false);
+        let from: Vec<_> = copies.iter().map(|id| (*id, w.model().get(*id).unwrap().placement)).collect();
+        let moves: Vec<_> = from
+            .iter()
+            .map(|(id, was)| match *was {
+                litor_model::Placement::Grid { pos, orient } => {
+                    (*id, litor_model::Placement::Grid { pos: pos + Pos::from_cells(4, 0, 0), orient })
+                }
+                other => (*id, other),
+            })
+            .collect();
+        w.preview_transform(&c, &moves).expect("clear of the originals");
+        w.record_transform(&from);
+        w.fold_history(2);
+        assert_eq!(w.history().depth(), depth + 1, "the copy and its drag, one entry");
+        assert_eq!(w.model().len(), 4);
+        assert!(w.undo(&c));
+        assert_eq!(w.model().len(), 2, "one undo takes the copies away");
+        for id in &ids {
+            assert!(w.model().get(*id).is_some(), "the originals stay");
+        }
+        assert!(w.redo(&c));
+        assert_eq!(w.model().len(), 4, "and one redo brings them back where they were dragged");
+
+        // A copy that never left the originals is taken back whole.
+        let depth = w.history().depth();
+        w.set_allow_overlap(true);
+        w.paste(&c, &clip, at).expect("pasted");
+        w.set_allow_overlap(false);
+        assert!(w.retract(&c));
+        assert_eq!(w.model().len(), 4);
+        assert_eq!(w.history().depth(), depth);
+        assert!(!w.history().can_redo(), "nothing to redo");
     }
 
     #[test]

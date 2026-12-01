@@ -123,6 +123,31 @@ impl PivotKind {
         }
     }
 
+    /// The step the parts themselves hold to, in degrees, where they hold to
+    /// steps at all: a brick on studs or an axle in its hole stands only at
+    /// quarter turns, a click hinge only at its clicks. `None` for a joint
+    /// that holds whatever angle it is given — a friction hinge, a clip, a
+    /// ball, a pin, a turntable — whose drag step is only a convenience.
+    ///
+    /// A typed angle is taken to the nearest of these steps
+    /// ([`Self::typed_radians`]); anything else turns exactly as typed.
+    pub fn physical_step(self) -> Option<f32> {
+        match self {
+            Self::Stud | Self::Tube | Self::Axle | Self::AxleHole => Some(90.0),
+            Self::ClickHinge => Some(22.5),
+            Self::Hinge | Self::Clip | Self::Ball | Self::Pin | Self::PinHole | Self::Turntable => None,
+        }
+    }
+
+    /// A turn of `degrees` typed for this kind, in radians: to the nearest
+    /// step the parts allow, or as typed where they allow any angle.
+    pub fn typed_radians(self, degrees: f32) -> f32 {
+        match self.physical_step() {
+            Some(step) => ((degrees / step).round() * step).to_radians(),
+            None => degrees.to_radians(),
+        }
+    }
+
     /// The step, for a chip: "90°", "22.5°", "free".
     pub fn step_label(self) -> &'static str {
         match self.rule() {
@@ -427,6 +452,23 @@ mod tests {
         let brick = catalog.find("3001").expect("Brick 2 x 4");
         let id = w.add_part(catalog, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
         (w, id)
+    }
+
+    #[test]
+    fn a_typed_angle_keeps_to_the_steps_the_parts_hold_to() {
+        let deg = |kind: PivotKind, typed: f32| kind.typed_radians(typed).to_degrees();
+        assert!((deg(PivotKind::Stud, 100.0) - 90.0).abs() < 1e-3, "a brick on studs stands at quarters");
+        assert!((deg(PivotKind::AxleHole, -50.0) + 90.0).abs() < 1e-3);
+        assert!((deg(PivotKind::ClickHinge, 30.0) - 22.5).abs() < 1e-3, "a click hinge at its clicks");
+        assert!((deg(PivotKind::ClickHinge, 40.0) - 45.0).abs() < 1e-3);
+        for free in [PivotKind::Hinge, PivotKind::Clip, PivotKind::Ball, PivotKind::Pin, PivotKind::Turntable] {
+            assert!((deg(free, 37.5) - 37.5).abs() < 1e-3, "{free:?} holds any angle");
+        }
+        for kind in PivotKind::ALL {
+            if let Some(step) = kind.physical_step() {
+                assert_eq!(kind.rule(), TurnRule::Step(step), "{kind:?}: a drag steps as the parts do");
+            }
+        }
     }
 
     #[test]

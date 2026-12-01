@@ -159,6 +159,8 @@ pub struct Facts<'a> {
     pub centre_of_mass: bool,
     pub collisions: bool,
     pub hints: bool,
+    /// Whether the viewport draws with parallel lines.
+    pub orthographic: bool,
     pub bottom_panel: bool,
     pub has_import_report: bool,
 }
@@ -178,6 +180,7 @@ impl Facts<'_> {
             centre_of_mass: false,
             collisions: false,
             hints: false,
+            orthographic: false,
             bottom_panel: false,
             has_import_report: false,
         }
@@ -327,6 +330,19 @@ fn view(facts: &Facts<'_>) -> Menu {
                     .tip(t("The line along the bottom of the viewport saying what the mouse does here")),
             ),
         ]),
+        Entry::Separator,
+        // F frames what is selected, Shift+F everything; and how the
+        // viewport is drawn, ticked.
+        live(vec![command(facts, Command::FrameSelection), command(facts, Command::FrameModel)]),
+        live(
+            litor_photo::Projection::ALL
+                .into_iter()
+                .map(|p| {
+                    let on = facts.orthographic == (p == litor_photo::Projection::Orthographic);
+                    item(labelled(facts, Command::Projection(p).label(), Command::Projection(p)).checked(on))
+                })
+                .collect(),
+        ),
         Entry::Separator,
         command(facts, Command::ToggleContext),
         command(facts, Command::ToggleInspector),
@@ -518,6 +534,7 @@ impl LitorApp {
             centre_of_mass: view.show_centre_of_mass,
             collisions: view.show_collisions,
             hints: view.show_hints,
+            orthographic: self.camera.projection == litor_photo::Projection::Orthographic,
             bottom_panel: self.shell.is_open(self.tab),
             has_import_report: self.has_import_report(),
         })
@@ -736,6 +753,7 @@ mod tests {
             centre_of_mass: true,
             collisions: false,
             hints: true,
+            orthographic: true,
             bottom_panel: true,
             has_import_report: false,
         }
@@ -815,6 +833,23 @@ mod tests {
             _ => None,
         });
         assert_eq!(grid, Some(Some(true)));
+        // The projection is one of two, ticked as the camera has it.
+        let ticked = |p| {
+            view.iter().find_map(|r| match r {
+                Row::Item { action: Action::Command(Command::Projection(q)), checked, .. } if *q == p => Some(*checked),
+                _ => None,
+            })
+        };
+        assert_eq!(ticked(litor_photo::Projection::Orthographic), Some(Some(true)));
+        assert_eq!(ticked(litor_photo::Projection::Perspective), Some(Some(false)));
+        let frames: Vec<Command> = view
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { action: Action::Command(c @ (Command::FrameSelection | Command::FrameModel)), .. } => Some(*c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames, [Command::FrameSelection, Command::FrameModel]);
     }
 
     #[test]

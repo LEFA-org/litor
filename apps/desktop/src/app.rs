@@ -2281,15 +2281,20 @@ impl LitorApp {
         // already in the model. Which of those is narrowed by availability,
         // and what to do when nothing is known, are preferences — they live in
         // Settings ▸ Parts & Colors.
+        // Chips, said outright: inside the inspector's popup `kit` would make
+        // them menu rows, each the popup's full width, the second pushed off
+        // its edge.
         self.chrome.live(ui, |ui| {
             ui.horizontal(|ui| {
-                if kit::selectable_label(ui, !self.color_filter_model, t("All"))
+                if ui
+                    .add(ultima_egui::Chip::new(t("All"), !self.color_filter_model))
                     .tip(t("Every colour the part can take"))
                     .clicked()
                 {
                     self.color_filter_model = false;
                 }
-                if kit::selectable_label(ui, self.color_filter_model, tf("Model ({n})", &[("n", &used.len())]))
+                if ui
+                    .add(ultima_egui::Chip::new(tf("Model ({n})", &[("n", &used.len())]), self.color_filter_model))
                     .tip(t("Only the colours already in this model"))
                     .clicked()
                 {

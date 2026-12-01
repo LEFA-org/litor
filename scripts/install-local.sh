@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Puts a Litor.app in ~/Applications that runs this checkout.
+# Puts a Litor.app in /Applications that runs this checkout.
 #
 # The app holds no copy of Litor. Each launch builds the checkout it was
 # installed from (`cargo build --release`, which takes a second when nothing
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 repo=${0:A:h:h}
-app=${LITOR_APP:-$HOME/Applications/Litor.app}
+app=${LITOR_APP:-/Applications/Litor.app}
 
 mkdir -p "$app/Contents/MacOS"
 

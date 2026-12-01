@@ -35,7 +35,7 @@ cargo run --release -p litor-desktop
 scripts/install-local.sh
 ```
 
-`~/Applications/Litor.app`을 만듭니다. Launchpad·Spotlight·Dock에서 여는
+`/Applications/Litor.app`을 만듭니다(Finder의 응용 프로그램). Launchpad·Spotlight·Dock에서 여는
 보통 앱처럼 쓰지만 안에 Litor 사본이 들어 있지 않습니다. 열 때마다 이 폴더를
 `cargo build --release`로 빌드한 뒤 그 결과를 띄우므로, 이 폴더에 들어온 코드가
 다음 실행에 바로 반영됩니다. 바뀐 게 없으면 1~2초 만에 열리고, 빌드가 오래

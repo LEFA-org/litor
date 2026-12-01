@@ -730,13 +730,19 @@ impl LitorApp {
     /// chooser offers to replace across the model.
     fn colour_popup(&mut self, field: &egui::Response, shown: u16, part: litor_model::PartId, everywhere: Option<u16>) {
         let mut replace = false;
+        let width = field.rect.width().max(232.0);
         egui::Popup::from_toggle_button_response(field)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .align(egui::RectAlign::BOTTOM_START)
             .gap(theme::space::XS)
-            .width(field.rect.width().max(232.0))
+            .width(width)
             .frame(ultima_egui::popup_frame(&field.ctx))
             .show(|ui| {
+                // The popup's width is only where it starts: the group chooser
+                // inside asks for all the width there is, and without a cap
+                // the chooser grew to the window's and laid every swatch in
+                // one row.
+                ui.set_width(width);
                 egui::ScrollArea::vertical()
                     .id_salt("litor.inspector.colours")
                     .max_height(380.0)

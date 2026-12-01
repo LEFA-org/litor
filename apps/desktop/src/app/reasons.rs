@@ -219,8 +219,8 @@ mod tests {
             "Save failed — {e}",
             "Could not write the recovery copy — {e}",
             "Cannot open revision {rev} — {e}",
-            "The file is password-protected",
-            "Studio saved it with a password, and Litor cannot open a locked file. In Studio, export the model as .ldr, or save it as .io with no password, and open that.",
+            "This Studio file could not be read",
+            "Open it in a current version of Studio and save it again, or export it as LDraw (File > Export As).",
             "It could not be opened as one. {retry}",
             "The file could not be read",
         ] {

@@ -160,6 +160,10 @@
 "Extra parts folder" = "추가 부품 폴더"
 "Unofficial parts you keep, read after the library · none" = "따로 모아 둔 비공식 부품, 라이브러리 다음에 읽어요 · 없음"
 "Unofficial parts you keep, read after the library · {path}" = "따로 모아 둔 비공식 부품, 라이브러리 다음에 읽어요 · {path}"
+"Studio files" = "Studio 파일"
+"Opens Studio (.io) files you made, including ones saved by older Studio versions." = "직접 만든 Studio(.io) 파일을 열어요. 예전 버전의 Studio로 저장한 파일도 열려요."
+"Opens Studio (.io) files saved by a current version of Studio." = "최신 버전의 Studio로 저장한 Studio(.io) 파일을 열어요."
+"BrickLink and Studio are trademarks of their respective owners. Litor is not affiliated with or endorsed by them." = "BrickLink와 Studio는 각 소유자의 상표예요. Litor는 이들과 관계가 없고, 이들의 보증을 받지 않았어요."
 
 "Off" = "끔"
 

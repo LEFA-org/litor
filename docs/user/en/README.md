@@ -89,8 +89,10 @@ parts draw in their plain colour.
   Model…** (`Cmd+I`) imports; dropping a file on the window works too.
   An import shows a preview first and becomes a new project; the original
   file is never changed. **Project › Import report** says what was read.
-- A **password-protected `.io`** cannot be opened. In Studio, export the
-  model as `.ldr`, or save it as `.io` without a password, and open that.
+- Studio (`.io`) files you made open, including ones saved by older
+  Studio versions. Litor reads them in memory and never writes a `.io`.
+  If one still cannot be read, open it in a current version of Studio and
+  save it again, or export it as LDraw (File > Export As) and open that.
 - **Save** (`Cmd+S`) keeps the previous version beside the file as a hidden
   `.<name>.litor.bak`. **File › Save revision** adds a note to the build
   log; **Project › History…** lists revisions.
@@ -190,8 +192,9 @@ connect.
   Preferences › Files.
 - *Some parts are placeholders*: the library lacks them; see Project ›
   Missing parts…, use a newer complete.zip or the extra parts folder.
-- *An `.io` will not open*: if it is password-protected, re-export from
-  Studio as `.ldr`.
+- *An `.io` will not open* ("This Studio file could not be read"): open
+  it in a current version of Studio and save it again, or export it as
+  LDraw (File > Export As).
 - *Lost work*: Home's recovery card; the hidden `.<name>.litor.bak` beside
   the file; older recovery copies in the support folder's `recovery`.
 - *LEFA refused the saved token*: Share › Reconnect to LEFA….
@@ -201,3 +204,8 @@ connect.
 - *"The graphics card was reset while rendering"*: the render's own device
   was lost (a driver reset); Litor has started a new one and the window was
   not affected. Take the photo again.
+
+## Notices
+
+BrickLink and Studio are trademarks of their respective owners. Litor is not
+affiliated with or endorsed by them.

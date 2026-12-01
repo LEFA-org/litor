@@ -579,7 +579,7 @@ pub fn joins(index: &Index, sockets: &[Socket]) -> Vec<Mate> {
             // Of a line: a hole or a clip, with another part's pin, axle or
             // bar through it, whose ends may be well away along it.
             let mut owners: Vec<PartInstanceId> = index
-                .near(socket.pos, litor_snap::engine::BAR_REACH)
+                .near_lines(socket.pos, litor_snap::engine::BAR_REACH)
                 .into_iter()
                 .filter(|(_, s)| matches!(s.kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar))
                 .map(|(_, s)| s.owner)

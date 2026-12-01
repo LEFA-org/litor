@@ -122,6 +122,82 @@ impl Workspace {
     /// parts' ids, in the clip's order. Refused whole, like any placement,
     /// when a copy would land in another part.
     pub fn paste(&mut self, catalog: &Catalog, clip: &Clip, at: Landing) -> Result<Vec<PartInstanceId>, BuildError> {
+        self.paste_with(catalog, clip, at.step, at.submodel, |placement| match *placement {
+            // A whole-LDU offset keeps a part on the grid; a part off it
+            // keeps its own transform, moved.
+            Placement::Grid { pos, orient } if at.offset == at.offset.round() => Placement::Grid {
+                pos: pos + litor_model::Pos::new(at.offset.x as i32, at.offset.y as i32, at.offset.z as i32),
+                orient,
+            },
+            other => Placement::from_transform(other.transform().translated(at.offset)),
+        })
+    }
+
+    /// Where a copy of `clip` goes put where the pointer is: the move — a
+    /// turn and a shift, whole — that seats one of its parts as that part
+    /// alone would be seated there, by [`Workspace::resolve_snap_turning`]
+    /// held as it was copied; or, with nothing there to take it, the one
+    /// that puts it on the surface the pointer is on, as grid placement
+    /// would. `None` when the pointer is on nothing at all.
+    ///
+    /// Which part: of the first few, the one that seats the most joints —
+    /// a beam with a pin in it is pasted by the pin into the hole pointed
+    /// at, or by the beam over the pin, whichever the pointer is on.
+    pub fn paste_here_move(&self, catalog: &Catalog, clip: &Clip, ray: &crate::pick::Ray, may_turn: bool) -> Option<litor_model::Transform> {
+        /// How many of the copy's parts are asked: each is a whole snap.
+        const ANCHORS: usize = 6;
+        let seated = clip
+            .parts
+            .iter()
+            .take(ANCHORS)
+            .filter_map(|p| {
+                let held = p.grid().map_or(litor_model::Orientation::IDENTITY, |(_, o)| o);
+                let snap = self.resolve_snap_turning(catalog, ray, p.part, held, may_turn, 0)?;
+                Some((p, snap))
+            })
+            // The first of the best, so the same copy lands the same way.
+            .fold(None, |best: Option<(&PartInstance, crate::SnapPlacement)>, (p, snap)| match best {
+                Some((_, b)) if (b.valid, b.joints) >= (snap.valid, snap.joints) => best,
+                _ => Some((p, snap)),
+            });
+        let (anchor, to) = match seated {
+            Some((p, snap)) => (p, snap.exact.transform()),
+            None => {
+                let p = clip.parts.first()?;
+                let held = p.grid().map_or(litor_model::Orientation::IDENTITY, |(_, o)| o);
+                let on = self.resolve_placement(catalog, ray, p.part, held)?;
+                (p, litor_model::Transform::from_grid(on.pos, held))
+            }
+        };
+        Some(to.then(&anchor.transform().inverse()))
+    }
+
+    /// Put a copy of `clip` where the pointer is, seated as
+    /// [`Workspace::paste_here_move`] says, as one undo step. `None` when
+    /// the pointer is on nothing; refused whole, as any paste is, when a
+    /// copy would land in another part.
+    pub fn paste_here(
+        &mut self,
+        catalog: &Catalog,
+        clip: &Clip,
+        ray: &crate::pick::Ray,
+        may_turn: bool,
+        step: StepId,
+        submodel: SubmodelId,
+    ) -> Option<Result<Vec<PartInstanceId>, BuildError>> {
+        let by = self.paste_here_move(catalog, clip, ray, may_turn)?;
+        Some(self.paste_with(catalog, clip, step, submodel, |placement| Placement::from_transform(by.then(&placement.transform()))))
+    }
+
+    fn paste_with(
+        &mut self,
+        catalog: &Catalog,
+        clip: &Clip,
+        step: StepId,
+        submodel: SubmodelId,
+        mut moved: impl FnMut(&Placement) -> Placement,
+    ) -> Result<Vec<PartInstanceId>, BuildError> {
+        let at = (step, submodel);
         let mut probe = self.occ.clone();
         let mut made = Vec::with_capacity(clip.parts.len());
         let mut renamed: HashMap<PartInstanceId, PartInstanceId> = HashMap::new();
@@ -150,20 +226,12 @@ impl Workspace {
             .collect();
         let mut original_of: HashMap<PartInstanceId, PartInstanceId> = HashMap::new();
         for part in &clip.parts {
-            let placement = match part.placement {
-                // A whole-LDU offset keeps a part on the grid; a part off it
-                // keeps its own transform, moved.
-                Placement::Grid { pos, orient } if at.offset == at.offset.round() => Placement::Grid {
-                    pos: pos + litor_model::Pos::new(at.offset.x as i32, at.offset.y as i32, at.offset.z as i32),
-                    orient,
-                },
-                other => Placement::from_transform(other.transform().translated(at.offset)),
-            };
+            let placement = moved(&part.placement);
             let inst = PartInstance {
                 id: self.model.allocate_id(),
                 placement,
-                step: at.step,
-                submodel: at.submodel,
+                step: at.0,
+                submodel: at.1,
                 hidden: false,
                 slot: None,
                 ..part.clone()
@@ -180,6 +248,9 @@ impl Workspace {
             if !blockers.is_empty() {
                 let joined = self.joined_at(catalog, &inst);
                 blockers.retain(|b| original_of.contains_key(b) || (!joined.contains(b) && !self.threaded(catalog, &inst, &joined, *b)));
+                // And what its body does not run into; a copy made so far
+                // is not in the model yet, and is its box.
+                self.spare_untouched(catalog, &inst, &[], &mut blockers);
             }
             original_of.insert(inst.id, part.id);
             if !blockers.is_empty() && !self.allow_overlap {
@@ -208,7 +279,7 @@ impl Workspace {
             to.extend(clip.groups.iter().map(|g| Group {
                 id: ids[&g.id],
                 name: g.name.clone(),
-                submodel: at.submodel,
+                submodel: at.1,
                 parent: g.parent.and_then(|p| ids.get(&p).copied()),
                 members: g.members.iter().filter_map(|p| renamed.get(p).copied()).collect(),
             }));

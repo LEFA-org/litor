@@ -57,22 +57,32 @@ fn main() {
             let _ = writeln!(out, "{label}:");
             for d in ["3001", "3023", "32524", "3705", "2780", "2540"] {
                 let Some(p) = catalog.find(d) else { let _ = writeln!(out, "{d}: not found"); continue };
-                let (mut held, mut any, mut turning) = (std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Duration::ZERO);
+                let (mut held, mut any) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+                let mut turning: Vec<std::time::Duration> = Vec::new();
                 for t in &targets {
                     let eye = *t + Vec3::new(120.0, 260.0, 200.0);
                     let ray = Ray { origin: eye, dir: (*t - eye).normalize() };
+                    // Twice, as a hover asks every frame: the first is the
+                    // pointer arriving there, with nothing about it asked
+                    // yet, the second it resting there.
+                    for _ in 0..2 {
+                        let s = std::time::Instant::now();
+                        let _ = w.resolve_snap_turning(catalog, &ray, p, Orientation::IDENTITY, true, 0);
+                        turning.push(s.elapsed());
+                    }
                     let s = std::time::Instant::now();
                     let _ = w.resolve_snap(catalog, &ray, p, litor_snap::Allowed::Only(Orientation::IDENTITY));
                     held += s.elapsed();
                     let s = std::time::Instant::now();
                     let _ = w.resolve_snap(catalog, &ray, p, litor_snap::Allowed::Any);
                     any += s.elapsed();
-                    let s = std::time::Instant::now();
-                    let _ = w.resolve_snap_turning(catalog, &ray, p, Orientation::IDENTITY, true, 0);
-                    turning += s.elapsed();
                 }
                 let n = targets.len() as u32;
-                let _ = writeln!(out, "  {d}: held {:?}, any {:?}, as the pointer asks {:?} (mean of {n})", held / n, any / n, turning / n);
+                turning.sort();
+                let mean = turning.iter().sum::<std::time::Duration>() / turning.len().max(1) as u32;
+                let p95 = turning.get((turning.len() * 95).div_ceil(100).saturating_sub(1)).copied().unwrap_or_default();
+                let worst = turning.last().copied().unwrap_or_default();
+                let _ = writeln!(out, "  {d}: held {:?}, any {:?}, as the pointer asks {mean:?} mean, {p95:?} p95, {worst:?} worst (of {n})", held / n, any / n);
             }
             }
             out
@@ -93,6 +103,80 @@ fn main() {
             });
             let rows: Vec<String> = rows.into_iter().flatten().collect();
             format!("{} parts change their hole count\n{}\n", rows.len(), rows.join("\n"))
+        }
+        // Every part with a pin half in a hole of its own, which placing it
+        // does not offer: to see that what is left out is a composite's
+        // inner pins and nothing a builder would put into a beam.
+        Some("inner-pins") => {
+            let all = parts(catalog);
+            let rows = parallel(&all, |(id, d, n)| {
+                let cs = catalog.connectors(*id);
+                let holes: Vec<(Vec3, Vec3, f32)> = cs
+                    .iter()
+                    .filter(|c| matches!(c.kind, ConnectorKind::PinHole | ConnectorKind::AxleHole))
+                    .map(|c| (c.position + c.axis * c.middle, c.axis, if c.depth > 0.5 { c.depth } else { 20.0 }))
+                    .collect();
+                // The engine's rule (`litor_snap::technic::Lines::of`): the
+                // hole's middle on the half, or the half's on the hole.
+                let on = |from: Vec3, axis: Vec3, p: Vec3, lo: f32, hi: f32| {
+                    let t = (p - from).dot(axis);
+                    (lo..=hi).contains(&t) && (p - from - axis * t).length() <= 1.0
+                };
+                let inner = cs
+                    .iter()
+                    .filter(|c| c.kind == ConnectorKind::Pin)
+                    .filter(|p| {
+                        holes.iter().any(|(centre, axis, depth)| {
+                            p.axis.dot(*axis).abs() >= 0.98
+                                && (on(p.position, p.axis, *centre, 0.5, 19.5)
+                                    || on(*centre, *axis, p.position + p.axis * 10.0, -depth * 0.5 + 0.5, depth * 0.5 - 0.5))
+                        })
+                    })
+                    .count();
+                let pins = cs.iter().filter(|c| c.kind == ConnectorKind::Pin).count();
+                (inner > 0).then(|| format!("{d}: {inner} of {pins} halves inside its own holes — {n}"))
+            });
+            let rows: Vec<String> = rows.into_iter().flatten().collect();
+            format!("{} parts\n{}\n", rows.len(), rows.join("\n"))
+        }
+        // Parts with a connector off whole LDU, by kind: where a snap's
+        // translation is fractional and rounding the placement to whole
+        // LDU puts the part up to half an LDU off its seat.
+        Some("fractional") => {
+            let all = parts(catalog);
+            let rows = parallel(&all, |(id, _, _)| {
+                let mut kinds: Vec<&'static str> = catalog
+                    .connectors(*id)
+                    .iter()
+                    .filter(|c| (c.position - c.position.round()).abs().max_element() > 0.05)
+                    .map(|c| c.kind.label())
+                    .collect();
+                kinds.sort_unstable();
+                kinds.dedup();
+                kinds
+            });
+            let mut by: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut any = 0;
+            for r in &rows {
+                any += usize::from(!r.is_empty());
+                for k in r {
+                    *by.entry(k).or_default() += 1;
+                }
+            }
+            format!("{any} of {} parts have a connector off whole LDU; by kind (parts): {by:?}\n", all.len())
+        }
+        // The connectors of some parts, one a line.
+        Some("show") => {
+            let mut out = String::new();
+            for d in value("--parts").unwrap_or_default().split(',') {
+                let Some(p) = catalog.find(d) else { continue };
+                let (lo, hi) = catalog.mesh(p).bounds();
+                let _ = writeln!(out, "{d} {} box {lo:?}..{hi:?}", catalog.description(p));
+                for c in catalog.connectors(p).iter() {
+                    let _ = writeln!(out, "  {:?} at {:.2} axis {:.2} depth {:.1} middle {:.1}", c.kind, c.position, c.axis, c.depth, c.middle);
+                }
+            }
+            out
         }
         // Every part of the sample and its connectors by kind, to diff.
         Some("sample-kinds") => {
@@ -935,11 +1019,32 @@ mod place {
             return Err((Failure::OtherJoint, detail));
         }
         if !snap.valid {
-            return Err((Failure::Refused, detail));
+            // What it runs into, and where and how deep its body meets it.
+            let probe = litor_model::PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, snap.pos, snap.orient, StepId::FIRST);
+            let into: Vec<String> = w0
+                .blockers(catalog, part, snap.pos, snap.orient)
+                .into_iter()
+                .filter_map(|b| w0.model().get(b))
+                .map(|other| {
+                    let met = litor_build::inspect::meetings(catalog, &probe, other, litor_build::surface::Tolerance::PARTS, 1);
+                    let at = met.first().map(|m| format!(" {:.1} deep at {:.0}", m.depth, m.at)).unwrap_or_default();
+                    format!("{}{at}", catalog.designation(other.part))
+                })
+                .collect();
+            return Err((Failure::Refused, format!("into [{}] {detail}", into.join(", "))));
         }
-        let id = w.add_part(catalog, part, 4, snap.pos, snap.orient, StepId::FIRST).map_err(|e| (Failure::ClickRefused, format!("{e:?} {detail}")))?;
+        let id = w.add_part_placed(catalog, part, 4, snap.exact, StepId::FIRST).map_err(|e| (Failure::ClickRefused, format!("{e:?} {detail}")))?;
         if !joined(&w, id, partner) {
-            return Err((Failure::NotJoined, detail));
+            let lines = |owner| -> Vec<String> {
+                w.sockets()
+                    .of_owner(owner)
+                    .map(|(_, s)| *s)
+                    .filter(|s| matches!(s.kind, ConnectorKind::Pin | ConnectorKind::PinHole | ConnectorKind::Axle | ConnectorKind::AxleHole))
+                    .map(|s| format!("{:?} {:.1}/{:.1} m{:.1}", s.kind, s.pos, s.axis, s.middle))
+                    .take(4)
+                    .collect()
+            };
+            return Err((Failure::NotJoined, format!("{detail} mine {:?} theirs {:?}", lines(id), lines(partner))));
         }
         let mine: Vec<Socket> = w.sockets().of_owner(id).map(|(_, s)| *s).collect();
         // The connector aimed at is the one joined.

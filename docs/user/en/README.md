@@ -149,7 +149,16 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   the axis line a nudge does, its chip reading "+0.5 studs · along the
   axle", and with such a part selected the key card lists Left / Right.
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
-  moves a single LDU.
+  moves a single LDU. **Paste here** (`Shift`+`Cmd`+`V`, or on the viewport's
+  right-click menu) puts what was copied where the pointer is, seated as a
+  part being placed would be — a beam with a pin in it goes by the pin into
+  the hole pointed at — in one undo step.
+  A seat is refused under Prevent only where the parts themselves would
+  meet, not where their boxes overlap: a wheel's rim round the beam its hub
+  sits on is not in the way. A pin held so it could only go in from the far
+  face turns to go in from the face pointed at; a part with nothing facing
+  the pointer is put on the surface there rather than on the studs on top.
+  A part whose connectors are off whole LDU goes exactly onto its joint.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
   A part hanging on one pin or axle line — a beam on a pin, a beam on an
   axle through its round hole — turns about that line without picking it:

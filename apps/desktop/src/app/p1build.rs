@@ -315,6 +315,7 @@ impl LitorApp {
             kit::separator(ui);
             item(self, ui, Command::Duplicate);
             item(self, ui, Command::Copy);
+            item(self, ui, Command::PasteHere);
             item(self, ui, Command::Delete);
         }
         kit::separator(ui);
@@ -323,8 +324,12 @@ impl LitorApp {
         item(self, ui, Command::ShowAll);
         item(self, ui, Command::FrameSelection);
         item(self, ui, Command::FrameModel);
-        if let Some(command) = pressed {
-            self.run(command);
+        match pressed {
+            // Where the menu was opened, not where the pointer is now: on
+            // the menu.
+            Some(Command::PasteHere) if self.can_run(Command::PasteHere) => self.paste_here(self.context_ray),
+            Some(command) => self.run(command),
+            None => {}
         }
     }
 
@@ -841,5 +846,93 @@ impl Default for ReplaceDialog {
             ranked_for: None,
             fits: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Vec3;
+    use litor_model::{Orientation, Pos, StepId};
+
+    use super::*;
+
+    /// A 2 x 4 brick at the origin, a 2 x 2 brick copied from out beside
+    /// it, and the line from above onto a stud of the 2 x 4's near end.
+    fn copied_beside_a_brick() -> Option<(LitorApp, PartInstanceId, litor_build::Ray)> {
+        let mut app = super::super::p1photo::tests::app()?;
+        app.home_open = false;
+        app.tab = Tab::Build;
+        let put = |app: &mut LitorApp, d: &str, pos: Pos| {
+            let part = app.catalog.find(d).expect("in the library");
+            app.workspace.add_part(&app.catalog, part, 4, pos, Orientation::IDENTITY, StepId::FIRST).expect("room")
+        };
+        let base = put(&mut app, "3001", Pos::new(0, 0, 0));
+        let copied = put(&mut app, "3003", Pos::new(200, 0, 0));
+        app.selection.set_one(Some(copied));
+        app.run(Command::Copy);
+        let at = Vec3::new(-30.0, -4.0, 10.0);
+        let eye = at + Vec3::new(40.0, -260.0, 120.0);
+        Some((app, base, litor_build::Ray { origin: eye, dir: (at - eye).normalize() }))
+    }
+
+    /// Where the copy went, if it went on the brick: on its studs at the
+    /// end pointed at, one undo taking it away.
+    fn pasted_onto(app: &mut LitorApp, base: PartInstanceId, before: usize) {
+        assert_eq!(app.workspace.model().len(), before + 1, "{}", app.status);
+        let copy = app.selection.primary().expect("the copy is selected");
+        let joined = app.workspace.relations().iter().any(|r| {
+            r.state == litor_build::connect::RelationState::Confirmed && (r.parts == (copy, base) || r.parts == (base, copy))
+        });
+        assert!(joined, "on the brick's studs: {:?}", app.workspace.model().get(copy));
+        let inst = app.workspace.model().get(copy).expect("there");
+        let (pos, _) = inst.grid().expect("on the grid");
+        assert_eq!(pos.y, -24, "on top of the brick, a brick up");
+        assert!(pos.x < 0, "at the end pointed at: {pos:?}");
+        app.run(Command::Undo);
+        assert_eq!(app.workspace.model().len(), before, "one undo");
+    }
+
+    /// Paste here on the viewport's menu puts the copy where the menu was
+    /// opened, seated on the studs there, not a grid step from where it
+    /// was copied.
+    #[test]
+    fn paste_here_on_the_menu_seats_the_copy_where_the_menu_was_opened() {
+        let Some((app, base, ray)) = copied_beside_a_brick() else { return };
+        let before = app.workspace.model().len();
+        let mut harness = egui_kittest::Harness::builder().with_context_setup(crate::theme::apply).build_ui_state(
+            |ui, app: &mut LitorApp| app.context_menu(ui),
+            app,
+        );
+        harness.state_mut().context_ray = Some(ray);
+        // Wherever the pointer has gone since, the menu's place is meant.
+        harness.state_mut().pointer_ray = None;
+        harness.run();
+        use egui_kittest::kittest::Queryable;
+        harness.get_by_label("Paste here").click();
+        harness.run();
+        pasted_onto(harness.state_mut(), base, before);
+    }
+
+    /// Shift+Cmd+V, which egui-winit sends as a paste with Shift held, is
+    /// Paste here at the pointer; Cmd+V is still Paste, a grid step over.
+    #[test]
+    fn shift_cmd_v_pastes_at_the_pointer() {
+        let Some((mut app, base, ray)) = copied_beside_a_brick() else { return };
+        let before = app.workspace.model().len();
+        app.pointer_ray = Some(ray);
+        let ctx = egui::Context::default();
+        let paste = |shift: bool| egui::RawInput {
+            events: vec![
+                egui::Event::ModifiersChanged(egui::Modifiers { shift, command: true, ..Default::default() }),
+                egui::Event::Paste(String::new()),
+            ],
+            ..Default::default()
+        };
+        ctx.run_ui(paste(true), |ui| app.run_clipboard_keys(ui.ctx(), false)).textures_delta.clear();
+        pasted_onto(&mut app, base, before);
+        ctx.run_ui(paste(false), |ui| app.run_clipboard_keys(ui.ctx(), false)).textures_delta.clear();
+        // A stud over from the 2 x 2 it was copied from, which is in the
+        // way: refused, as that paste always was, and not put here.
+        assert!(!app.status.contains("here"), "Cmd+V is the paste it was: {}", app.status);
     }
 }

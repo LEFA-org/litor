@@ -124,6 +124,14 @@ pub struct SnapPlacement {
     /// goes onto or into, and whose that is. For the note beside the part:
     /// "Pin into pin hole".
     pub joint: Option<SnapJoint>,
+    /// Where the part goes exactly. `pos` is that to the nearest LDU, which
+    /// is where it is when its connectors are on whole LDU, as most are;
+    /// a part with a connector off them — a clip or a bar at a slant, a
+    /// wheel's pins, an axle pin's quarter-LDU shoulder, on 5,372 parts
+    /// of the library — is seated by a fraction, and rounded it was up to
+    /// half an LDU off its seat. On the grid when it is whole, a free
+    /// placement when it is not; [`Workspace::add_part_placed`] puts it.
+    pub exact: litor_model::Placement,
 }
 
 /// The joint a [`SnapPlacement`] makes, as the builder would name it.
@@ -253,6 +261,20 @@ pub struct Workspace {
     /// The analysis is asked again for a hover or a selection, which moves
     /// no part; these two are a third of what it costs on the sample.
     floor: std::sync::Mutex<FloorCache>,
+    /// Every part's body as faces, for whether a part placed where boxes
+    /// overlap really runs into what is there; see
+    /// [`Workspace::spare_untouched`]. By the catalog's address.
+    bodies: std::sync::Mutex<BodyCache>,
+}
+
+/// The faces every part is drawn with, and what was found of two parts
+/// where they stood — a hover asks the same few every frame.
+#[derive(Default)]
+struct BodyCache {
+    catalog: usize,
+    shapes: inspect::Shapes,
+    /// By the two parts and where each is; never stale, only bounded.
+    met: std::collections::HashMap<u64, bool>,
 }
 
 /// See [`Workspace::floor`]: one answer of each kind, by what it was asked of.
@@ -307,7 +329,62 @@ impl Workspace {
             held: std::collections::BTreeSet::new(),
             picking: Default::default(),
             floor: Default::default(),
+            bodies: Default::default(),
         }
+    }
+
+    /// Take out of `blockers` every part whose body `inst`'s body does not
+    /// run into where both stand, by the faces [`Workspace::collisions`]
+    /// asks: a box is a poor fit for most parts. A wheel's box takes in
+    /// the beam its hub sits flush on, and a fairing's or a motor's the
+    /// pin it goes on and the beam that pin stands in; boxes were all a
+    /// placement was asked about, and a seat the snap made was refused
+    /// for parts the new one does not touch. `except` are left as they
+    /// are: parts whose place in the model is not where they will be.
+    pub(crate) fn spare_untouched(&self, catalog: &Catalog, inst: &PartInstance, except: &[PartInstanceId], blockers: &mut Vec<PartInstanceId>) {
+        if blockers.is_empty() {
+            return;
+        }
+        let mut guard = self.bodies.lock().unwrap_or_else(|poisoned| {
+            let mut guard = poisoned.into_inner();
+            *guard = Default::default();
+            guard
+        });
+        /// How many answers are kept before they are let go.
+        const KEPT: usize = 4096;
+        let key = catalog as *const Catalog as usize;
+        if guard.catalog != key {
+            *guard = BodyCache { catalog: key, ..Default::default() };
+        }
+        if guard.met.len() > KEPT {
+            guard.met.clear();
+        }
+        let cache = &mut *guard;
+        let mine = inspect::shape(&mut cache.shapes, catalog, inst.part);
+        blockers.retain(|b| {
+            if except.contains(b) {
+                return true;
+            }
+            let Some(other) = self.model.get(*b) else { return true };
+            let pair = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                for i in [inst, other] {
+                    i.part.hash(&mut h);
+                    i.transform().to_mat4().map(f32::to_bits).hash(&mut h);
+                }
+                h.finish()
+            };
+            if let Some(met) = cache.met.get(&pair) {
+                return *met;
+            }
+            let theirs = inspect::shape(&mut cache.shapes, catalog, other.part);
+            // A part drawn with no faces — a stand-in box without the
+            // library — is its box.
+            let met = mine.is_empty() || theirs.is_empty() || inspect::bodies_meet(&mine, inst, &theirs, other);
+            cache.met.insert(pair, met);
+            met
+        });
     }
 
     /// The floor and contact cache, emptied for a different catalog, and
@@ -423,6 +500,7 @@ impl Workspace {
             let joined = self.joined_at(catalog, inst);
             blockers.retain(|b| !joined.contains(b) && !self.threaded(catalog, inst, &joined, *b));
         }
+        self.spare_untouched(catalog, inst, &[], &mut blockers);
         blockers
     }
 
@@ -545,8 +623,24 @@ impl Workspace {
         /// something already: a joint further off is no nearer the pointer.
         const TURNED_REACH: f32 = 30.0;
         let as_held = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Only(held), Some(held), slide, None);
-        if !may_turn || as_held.as_ref().is_some_and(|(_, aimed)| *aimed <= ON_POINTER) {
+        // A pin held so that it can only go into the hole pointed at from
+        // the hole's far face — a tile's pin pointing down, aimed at a
+        // beam's hole from underneath — went in from the top, the tile on
+        // the far side of the beam from the builder. Turned, it goes in
+        // from the face pointed at, and that is what is meant.
+        let far = may_turn && as_held.as_ref().is_some_and(|(p, _)| self.pin_from_far_face(catalog, part, p, ray.origin));
+        if !may_turn || (!far && as_held.as_ref().is_some_and(|(_, aimed)| *aimed <= ON_POINTER)) {
             return as_held.map(|(p, _)| p);
+        }
+        if far {
+            let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, None);
+            let near = |(p, aimed): &(SnapPlacement, f32)| {
+                *aimed <= litor_snap::AIM_LDU && p.joint.is_some_and(|j| j.mine == litor_ldraw::ConnectorKind::Pin) && !self.pin_from_far_face(catalog, part, p, ray.origin)
+            };
+            return match (as_held, turned) {
+                (_, Some(turned)) if near(&turned) => Some(turned.0),
+                (held, turned) => held.or(turned).map(|(p, _)| p),
+            };
         }
         let studs_only = connect::PartConnectors::connectors(catalog, part)
             .iter()
@@ -621,15 +715,20 @@ impl Workspace {
         // Whether it is valid is asked only when `check`: it is the dear
         // part, and of the ties only the one chosen needs it.
         let place = |snap: &litor_snap::Snap, check: bool| {
-            // Connectors sit on the lattice, so a seated placement is a whole
-            // number of LDU; rounding here turns float arithmetic back into
-            // the exact position the model stores.
+            // Most connectors sit on the lattice, and a seated placement is a
+            // whole number of LDU: rounding turns float arithmetic back into
+            // the position the model stores. A part with one off it is put
+            // where the joint puts it, off the grid; see `exact`. Whether it
+            // fits is asked of where it will be.
             let pos = Pos::new(
                 snap.translation.x.round() as i32,
                 snap.translation.y.round() as i32,
                 snap.translation.z.round() as i32,
             );
-            let probe = PartInstance::on_grid(
+            let exact = litor_model::Placement::from_transform(
+                litor_model::Transform::from_grid(Pos::new(0, 0, 0), snap.orientation).translated(snap.translation),
+            );
+            let mut probe = PartInstance::on_grid(
                 PartInstanceId(u64::MAX),
                 part,
                 0,
@@ -637,6 +736,7 @@ impl Workspace {
                 snap.orientation,
                 StepId::FIRST,
             );
+            probe.placement = exact;
             let blockers = self.occ.blockers(&probe, extent_of(part));
             let (lo, hi) = probe.bounds(extent_of(part));
             let into: i64 = blockers
@@ -655,6 +755,7 @@ impl Workspace {
             let placement = SnapPlacement {
                 pos,
                 orient: snap.orientation,
+                exact,
                 valid,
                 joints: snap.joints,
                 freedom: snap.freedom,
@@ -677,38 +778,136 @@ impl Workspace {
         let ties = found
             .iter()
             .take_while(|s| s.joints == best.joints && (s.score - best.score).abs() < if technic { 1e-3 } else { 1e-4 });
-        let chosen = if technic {
+        let ranked: Vec<&litor_snap::Snap> = if technic {
             // Then, a Technic joint being turned to be made: what keeps
             // most of how the part was held.
             let keep = turn_kept(held, lo, hi);
-            ties.map(|s| {
-                let (_, into) = place(s, false);
-                let joint = s.orientation.apply_f32(local[s.primary.0].axis);
-                (s, into, keep(s.orientation, joint))
-            })
-            .min_by(|a, b| a.1.cmp(&b.1).then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)))
-            .map(|(s, ..)| s)
+            let mut ranked: Vec<_> = ties
+                .map(|s| {
+                    let (_, into) = place(s, false);
+                    let joint = s.orientation.apply_f32(local[s.primary.0].axis);
+                    (s, into, keep(s.orientation, joint))
+                })
+                .collect();
+            ranked.sort_by(|a, b| a.1.cmp(&b.1).then(a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal)));
+            ranked.into_iter().map(|(s, ..)| s).collect()
         } else {
-            ties.map(|s| (s, place(s, false).1)).min_by_key(|(_, into)| *into).map(|(s, _)| s)
-        }?;
-        let aimed = chosen.aimed;
-        let chosen = place(chosen, true).0;
+            let mut ranked: Vec<_> = ties.map(|s| (s, place(s, false).1)).collect();
+            ranked.sort_by_key(|(_, into)| *into);
+            ranked.into_iter().map(|(s, _)| s).collect()
+        };
+        let first = *ranked.first()?;
+        let aimed = first.aimed;
+        let chosen = place(first, true).0;
+        if chosen.valid {
+            return Some((chosen, aimed));
+        }
+        // A hole put over a pin sits flush on the collar, and a pin goes in
+        // collar flush on the face — by where the library says the hole's
+        // mouths are. A wheel's hub, a motor's or a panel's face round the
+        // hole often stands a little proud of that mouth, and seated by the
+        // mouth it is a couple of LDU into the beam the pin stands in, and
+        // refused. It goes on as far as its body lets it: held off the face
+        // by what stands proud, a LDU at a time. And when it runs into
+        // something there, the same joint made rolled about the pin — a
+        // tie — may fit where the first did not.
+        //
+        // Each place is asked of the boxes first, which is nearly free, and
+        // only where they overlap of what the part would be joined to and
+        // of the parts' faces, which is not: a few such questions in all,
+        // as the pointer moves: three off a face, ten along an axle, where
+        // every place beside the beam the axle is in overlaps its box.
+        let mut checks: usize = if best.slide_axis.is_some() { 10 } else { 3 };
+        let mut fits = |s: &litor_snap::Snap| -> Option<SnapPlacement> {
+            let boxes = place(s, false).0;
+            if boxes.valid {
+                return Some(boxes);
+            }
+            if checks == 0 {
+                return None;
+            }
+            checks -= 1;
+            Some(place(s, true).0).filter(|p| p.valid)
+        };
+        if technic && best.slide_axis.is_none() {
+            /// How far off the face the first is held at most: what a hub
+            /// stands proud of its mouth by, as the library draws it, less
+            /// what a fit allows.
+            const PROUD: i32 = 3;
+            if let Some(out) = self.off_the_face(first, &local) {
+                for k in 1..=PROUD {
+                    let moved = litor_snap::Snap { translation: first.translation + out * k as f32, ..*first };
+                    if let Some(p) = fits(&moved) {
+                        return Some((p, aimed));
+                    }
+                }
+            }
+            for s in ranked.iter().skip(1).filter(|s| s.orientation != first.orientation) {
+                if let Some(p) = fits(s) {
+                    return Some((p, s.aimed));
+                }
+            }
+        }
         // A part on an axle that would run into something there slides
         // along it, to the nearest place it fits: what is meant by aiming at
         // the axle beside the beam it is in.
-        if !chosen.valid && best.slide_axis.is_some() {
+        if best.slide_axis.is_some() {
+            /// How many places along it are looked at: every half stud of
+            /// a 12L axle.
+            const ALONG: usize = 24;
             let along = found
                 .iter()
                 .filter(|s| s.primary.1 == best.primary.1 && s.orientation == best.orientation && s.joints == best.joints)
-                // The nearest few: each is asked whether it fits, which costs.
-                .take(6)
-                .map(|s| place(s, true).0)
-                .find(|p| p.valid);
+                .take(ALONG)
+                .find_map(&mut fits);
             if let Some(fits) = along {
                 return Some((fits, aimed));
             }
         }
         Some((chosen, aimed))
+    }
+
+    /// Whether `placement` puts a pin of `part` into a hole of what it
+    /// goes into from the face away from `eye`: the pin pointing towards
+    /// the builder out of the hole it is in, which it went into from the
+    /// other side.
+    fn pin_from_far_face(&self, catalog: &Catalog, part: PartId, placement: &SnapPlacement, eye: glam::Vec3) -> bool {
+        use litor_ldraw::ConnectorKind::{AxleHole, Pin, PinHole};
+        let Some(joint) = placement.joint.filter(|j| j.mine == Pin && matches!(j.theirs, PinHole | AxleHole)) else { return false };
+        let at = placement.pos.to_vec3();
+        let pins: Vec<(glam::Vec3, glam::Vec3)> = connect::PartConnectors::connectors(catalog, part)
+            .iter()
+            .filter(|c| c.kind == Pin)
+            .map(|c| (placement.orient.apply_f32(c.pos) + at, placement.orient.apply_f32(c.axis).normalize_or_zero()))
+            .collect();
+        self.sockets.of_owner(joint.onto).filter(|(_, s)| matches!(s.kind, PinHole | AxleHole)).find_map(|(_, hole)| {
+            let middle = hole.pos + hole.axis * hole.middle;
+            pins.iter().find_map(|(start, axis)| {
+                // The hole's middle on the half, from its collar: a thin
+                // beam's hole is half as deep as the half that goes
+                // through it.
+                let d = middle - *start;
+                let along = d.dot(*axis);
+                let in_it = axis.dot(hole.axis).abs() > 0.98
+                    && (d - *axis * along).length() <= 1.5
+                    && (0.5..=litor_snap::technic::PIN_HALF).contains(&along);
+                in_it.then(|| axis.dot(eye - middle) > 0.0)
+            })
+        })
+        .unwrap_or(false)
+    }
+
+    /// Which way a part seated by a Technic joint comes off the face it is
+    /// flush on, along the joint: a hole over a pin up the pin, from its
+    /// collar to its tip; a pin in a hole back out of it, the way it went
+    /// in. `None` for any other joint — an axle slides instead.
+    fn off_the_face(&self, snap: &litor_snap::Snap, local: &[litor_snap::LocalSocket]) -> Option<glam::Vec3> {
+        use litor_ldraw::ConnectorKind::{AxleHole, Pin, PinHole};
+        match snap.kinds {
+            (PinHole | AxleHole, Pin) => self.sockets.get(snap.primary.1).map(|pin| pin.axis),
+            (Pin, PinHole | AxleHole) => local.get(snap.primary.0).map(|pin| -snap.orientation.apply_f32(pin.axis)),
+            _ => None,
+        }
     }
 
     /// Slide a part `steps` half studs along the axle it is on, or the axle
@@ -1063,12 +1262,26 @@ impl Workspace {
         orient: Orientation,
         step: StepId,
     ) -> Result<PartInstanceId, BuildError> {
+        self.add_part_placed(catalog, part, color, litor_model::Placement::Grid { pos, orient }, step)
+    }
+
+    /// The same, placed as `placement` says: off the grid, where a snap
+    /// seats a part by a fraction of an LDU ([`SnapPlacement::exact`]).
+    pub fn add_part_placed(
+        &mut self,
+        catalog: &Catalog,
+        part: PartId,
+        color: u16,
+        placement: litor_model::Placement,
+        step: StepId,
+    ) -> Result<PartInstanceId, BuildError> {
         let id = self.model.allocate_id();
         // A part belongs to the step that was open when it was placed; the
         // caller owns that choice, because only the UI knows which step the
         // builder is working in.
         let step = if self.model.step(step).is_some() { step } else { self.model.first_step() };
-        let mut inst = PartInstance::on_grid(id, part, color, pos, orient, step);
+        let mut inst = PartInstance::on_grid(id, part, color, Pos::new(0, 0, 0), Orientation::IDENTITY, step);
+        inst.placement = placement;
         // A part placed while an assembly is in focus belongs to it. Without
         // this every new part landed in the model itself, so building *into*
         // an assembly was impossible.

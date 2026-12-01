@@ -164,12 +164,16 @@ fn by_key(mtm: MainThreadMarker) -> bool {
     NSApplication::sharedApplication(mtm).currentEvent().is_some_and(|e| e.r#type() == NSEventType::KeyDown)
 }
 
-/// A key egui-winit makes a clipboard event of, with no key event.
+/// A key egui-winit makes a clipboard event of, with no key event: Cmd+V
+/// with Shift too, which is Paste here.
 fn is_clipboard_key(shortcut: Shortcut) -> bool {
     shortcut.command
-        && !shortcut.shift
         && !shortcut.alt
-        && matches!(shortcut.key, egui::Key::X | egui::Key::C | egui::Key::V)
+        && match shortcut.key {
+            egui::Key::X | egui::Key::C => !shortcut.shift,
+            egui::Key::V => true,
+            _ => false,
+        }
 }
 
 fn picked(mtm: MainThreadMarker, tag: isize) {

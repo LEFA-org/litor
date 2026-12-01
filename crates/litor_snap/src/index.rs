@@ -50,6 +50,16 @@ pub struct Index {
     live: Vec<bool>,
     buckets: HashMap<IVec3, Vec<u32>>,
     by_owner: HashMap<PartInstanceId, Vec<u32>>,
+    /// Every pin, axle and bar end, live or not: what [`Index::near_lines`]
+    /// looks through. A model has few of them, and they are looked for
+    /// five studs out, which is over a thousand cells.
+    lines: Vec<u32>,
+}
+
+/// Whether a kind is the end of a line another part goes onto: a pin, an
+/// axle, a bar.
+fn is_line(kind: ConnectorKind) -> bool {
+    matches!(kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar)
 }
 
 fn cell_of(pos: Vec3) -> IVec3 {
@@ -78,6 +88,9 @@ impl Index {
         let id = self.sockets.len() as u32;
         self.buckets.entry(cell_of(socket.pos)).or_default().push(id);
         self.by_owner.entry(socket.owner).or_default().push(id);
+        if is_line(socket.kind) {
+            self.lines.push(id);
+        }
         self.sockets.push(socket);
         self.live.push(true);
         id
@@ -115,36 +128,84 @@ impl Index {
     /// The radius is honoured exactly; the hash only decides which cells are
     /// worth looking in.
     pub fn near(&self, pos: Vec3, radius: f32) -> Vec<(u32, &Socket)> {
-        let reach = (radius / CELL_LDU).ceil() as i32;
-        let centre = cell_of(pos);
         let mut found = Vec::new();
+        self.visit_near(pos, radius, |id, socket| {
+            found.push((id, socket));
+            false
+        });
+        // Deterministic order: two runs must propose the same connection.
+        found.sort_by_key(|(id, _)| *id);
+        found
+    }
+
+    /// [`Index::near`], of pins, axles and bars only: the same answer, in
+    /// the same order, from the few of them rather than the cells round
+    /// `pos` — which, five studs out, are over a thousand.
+    pub fn near_lines(&self, pos: Vec3, radius: f32) -> Vec<(u32, &Socket)> {
+        let (lo, hi) = (cell_of(pos - Vec3::splat(radius)), cell_of(pos + Vec3::splat(radius)));
+        let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
+        if span(lo.x, hi.x) * span(lo.y, hi.y) * span(lo.z, hi.z) <= self.lines.len() as i64 {
+            let mut found = self.near(pos, radius);
+            found.retain(|(_, s)| is_line(s.kind));
+            return found;
+        }
+        // In the order they were put in, which is the order of their ids.
+        self.lines
+            .iter()
+            .filter(|&&id| self.live[id as usize])
+            .map(|&id| (id, &self.sockets[id as usize]))
+            .filter(|(_, s)| s.pos.distance(pos) <= radius)
+            .collect()
+    }
+
+    /// Whether any live connector within `radius` of `pos` is one `pred`
+    /// takes: [`Index::near`] without the list, for the question a
+    /// placement asks of every one of its connectors, thousands of times a
+    /// frame.
+    pub fn any_near(&self, pos: Vec3, radius: f32, mut pred: impl FnMut(&Socket) -> bool) -> bool {
+        let mut found = false;
+        self.visit_near(pos, radius, |_, socket| {
+            found = pred(socket);
+            found
+        });
+        found
+    }
+
+    /// Every live connector within `radius` of `pos`, in no set order,
+    /// until `visit` says to stop. Only the cells the ball's box touches
+    /// are looked in: one or two for a seat's tolerance of a couple of LDU,
+    /// where every cell within a stud of the one it is in — twenty-seven —
+    /// used to be.
+    fn visit_near<'a>(&'a self, pos: Vec3, radius: f32, mut visit: impl FnMut(u32, &'a Socket) -> bool) {
+        let (lo, hi) = (cell_of(pos - Vec3::splat(radius)), cell_of(pos + Vec3::splat(radius)));
+        let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
         // Far enough out that there are more cells to look in than
         // connectors in the whole model: look at the connectors instead.
         // A long beam's search for the pins it lands on reaches that far.
-        let cells = (2 * i64::from(reach) + 1).pow(3);
-        if cells > self.sockets.len() as i64 {
-            return self.iter().filter(|(_, s)| s.pos.distance(pos) <= radius).collect();
+        if span(lo.x, hi.x) * span(lo.y, hi.y) * span(lo.z, hi.z) > self.sockets.len() as i64 {
+            for (id, socket) in self.sockets.iter().enumerate() {
+                if self.live[id] && socket.pos.distance(pos) <= radius && visit(id as u32, socket) {
+                    return;
+                }
+            }
+            return;
         }
-        for dx in -reach..=reach {
-            for dy in -reach..=reach {
-                for dz in -reach..=reach {
-                    let cell = centre + IVec3::new(dx, dy, dz);
-                    let Some(ids) = self.buckets.get(&cell) else { continue };
+        for x in lo.x..=hi.x {
+            for y in lo.y..=hi.y {
+                for z in lo.z..=hi.z {
+                    let Some(ids) = self.buckets.get(&IVec3::new(x, y, z)) else { continue };
                     for &id in ids {
                         if !self.live[id as usize] {
                             continue;
                         }
                         let socket = &self.sockets[id as usize];
-                        if socket.pos.distance(pos) <= radius {
-                            found.push((id, socket));
+                        if socket.pos.distance(pos) <= radius && visit(id, socket) {
+                            return;
                         }
                     }
                 }
             }
         }
-        // Deterministic order: two runs must propose the same connection.
-        found.sort_by_key(|(id, _)| *id);
-        found
     }
 }
 
@@ -186,6 +247,23 @@ mod tests {
         index.insert(socket(1, 19.9, 0.0, 0.0));
         index.insert(socket(2, 20.1, 0.0, 0.0));
         assert_eq!(index.near(Vec3::new(19.9, 0.0, 0.0), 1.0).len(), 2);
+    }
+
+    #[test]
+    fn the_lines_near_are_the_pins_axles_and_bars_near_in_the_same_order() {
+        let mut index = Index::new();
+        let kinds = [ConnectorKind::Stud, ConnectorKind::Pin, ConnectorKind::PinHole, ConnectorKind::Axle, ConnectorKind::Bar];
+        for i in 0..400u64 {
+            let kind = kinds[(i * 7 % 5) as usize];
+            let pos = Vec3::new((i * 37 % 300) as f32 - 150.0, (i * 11 % 90) as f32, (i * 53 % 260) as f32 - 130.0);
+            index.insert(Socket::new(PartInstanceId(i / 3), kind, pos, Vec3::Y));
+        }
+        index.remove_owner(PartInstanceId(7));
+        for (at, radius) in [(Vec3::ZERO, 2.0), (Vec3::new(30.0, 10.0, -20.0), 100.0), (Vec3::ZERO, 400.0)] {
+            let mut by_cells = index.near(at, radius);
+            by_cells.retain(|(_, s)| matches!(s.kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar));
+            assert_eq!(index.near_lines(at, radius), by_cells, "{at} {radius}");
+        }
     }
 
     #[test]

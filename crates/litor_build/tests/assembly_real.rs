@@ -39,7 +39,7 @@ fn aim(w: &Workspace, catalog: &Catalog, designation: &str, eye: Vec3, at: Vec3)
 
 fn click(w: &mut Workspace, catalog: &Catalog, designation: &str, snap: SnapPlacement) -> PartInstanceId {
     assert!(snap.valid, "{designation}: the seat is refused under Prevent: {snap:?}");
-    w.add_part(catalog, part(catalog, designation), 4, snap.pos, snap.orient, StepId::FIRST)
+    w.add_part_placed(catalog, part(catalog, designation), 4, snap.exact, StepId::FIRST)
         .unwrap_or_else(|e| panic!("{designation}: the click is refused: {e:?} for {snap:?}"))
 }
 
@@ -247,4 +247,113 @@ fn a_hole_is_where_the_parts_bore_is() {
         .expect("a pin along the hole");
     assert!(collar.distance(face) < 1.0, "collar on the outer face {face}: {collar} {snap:?}");
     assert!(joined(&w, id, brick));
+}
+
+// --- Phase 2: the placement rules -----------------------------------------------
+
+/// A 3L beam 32523 lying flat, its middle hole upright, and a pin 3673
+/// standing out of that hole's lower face: what the audit puts a hole onto.
+fn beam_with_a_standing_pin(w: &mut Workspace, catalog: &Catalog) -> (PartInstanceId, PartInstanceId) {
+    let beam = put(w, catalog, "32523", Pos::new(0, 0, 0));
+    // 3673 runs along X with its collar 8 up its middle; turned to run
+    // along Y, collar on the beam's lower face at y = 20.
+    let o = Orientation::ALL
+        .into_iter()
+        .find(|o| o.apply_f32(Vec3::X).distance(Vec3::Y) < 1e-4 && o.apply_f32(Vec3::Y).distance(Vec3::X) < 1e-4)
+        .expect("a lattice turn");
+    let at = Vec3::new(0.0, 20.0, 0.0) - o.apply_f32(Vec3::new(0.0, 8.0, 0.0));
+    let pin = w
+        .add_part(catalog, part(catalog, "3673"), 1, Pos::new(at.x as i32, at.y as i32, at.z as i32), o, StepId::FIRST)
+        .expect("the pin goes in");
+    assert!(joined(w, pin, beam));
+    (beam, pin)
+}
+
+/// A wheel over a pin standing in a beam sits on the pin with its hub on
+/// the beam. Their boxes overlap round the beam, and the seat was refused
+/// under Prevent for that; the parts themselves do not meet.
+#[test]
+fn a_wheel_onto_a_standing_pin_is_not_refused_for_boxes_that_overlap() {
+    let Some(catalog) = library() else { return };
+    for wheel in ["46334", "33212", "11953"] {
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, wheel, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.mine, joint.theirs, joint.onto), (ConnectorKind::PinHole, ConnectorKind::Pin, pin), "{wheel}: {snap:?}");
+        let id = click(&mut w, catalog, wheel, snap);
+        assert!(joined(&w, id, pin), "{wheel}");
+    }
+}
+
+/// A pin held so it can only go in from the far face — a tile's pin
+/// pointing down, aimed at a beam's hole from underneath — turns and goes
+/// in from the face pointed at: it went in from the top, the tile on the
+/// far side of the beam from the builder.
+#[test]
+fn a_pin_held_the_wrong_way_turns_to_go_in_from_the_face_pointed_at() {
+    let Some(catalog) = library() else { return };
+    for (pin, beam) in [("2460", "32523"), ("4274", "32063")] {
+        let mut w = Workspace::new();
+        let id_beam = put(&mut w, catalog, beam, Pos::new(0, 0, 0));
+        let hole = kinds(catalog, beam, ConnectorKind::PinHole).into_iter().find(|h| h.axis.y.abs() > 0.99).expect("an upright hole");
+        let middle = hole.position + hole.axis * hole.middle;
+        let underside = middle + Vec3::Y * litor_snap::technic::depth_of(hole.depth) * 0.5;
+        let snap = aim(&w, catalog, pin, underside + Vec3::new(70.0, 200.0, 110.0), underside);
+        let id = click(&mut w, catalog, pin, snap);
+        // In from underneath: the half in the hole starts on the lower face
+        // and points up into it.
+        let from_below = sockets(&w, id).iter().any(|s| s.kind == ConnectorKind::Pin && s.axis.y < -0.99 && s.pos.distance(underside) < 1.0);
+        assert!(from_below, "{pin}: collar on the underside {underside}: {snap:?} {:?}", sockets(&w, id));
+        assert!(joined(&w, id, id_beam), "{pin}");
+    }
+}
+
+/// The pins a part made of others has inside its own holes — a giant's
+/// arms pinned into its torso — are in use and not offered: aimed at a
+/// beam's hole, the torso went in by one of them.
+#[test]
+fn a_composite_part_does_not_offer_the_pins_inside_it() {
+    let Some(catalog) = library() else { return };
+    let mut w = Workspace::new();
+    put(&mut w, catalog, "32523", Pos::new(0, 0, 0));
+    let eye = Vec3::new(70.0, -200.0, 140.0);
+    let ray = Ray { origin: eye, dir: (Vec3::ZERO - eye).normalize() };
+    for composite in ["37777c01", "75174c01"] {
+        let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, composite), Orientation::IDENTITY, true, 0);
+        let by_a_pin = snap.and_then(|s| s.joint).is_some_and(|j| j.mine == ConnectorKind::Pin);
+        assert!(!by_a_pin, "{composite}: in by a pin inside it: {snap:?}");
+    }
+}
+
+/// A part with only tubes, held flat and aimed at a brick's underside, has
+/// nothing facing the pointer to go on, and went on top — onto the studs
+/// the pointer's line reaches through the brick. Now nothing is offered,
+/// and the app puts it on the surface the pointer is on.
+#[test]
+fn a_part_with_nothing_facing_the_pointer_does_not_go_on_top() {
+    let Some(catalog) = library() else { return };
+    let mut w = Workspace::new();
+    put(&mut w, catalog, "3001", Pos::new(0, 100, 0));
+    let eye = Vec3::new(60.0, -100.0, 150.0);
+    let at = Vec3::new(10.0, 100.0, 10.0);
+    let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+    let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, "3068b"), Orientation::IDENTITY, false, 0);
+    assert!(snap.is_none_or(|s| s.pos.y > 92), "not on top of the brick: {snap:?}");
+}
+
+/// A hole drawn from one face, deeper than a beam, put over a pin, goes on
+/// the way round the model counts as joined — its position at the collar,
+/// not at the far mouth past the pin's tip, where it was put on and joined
+/// to nothing.
+#[test]
+fn a_deep_hole_over_a_pin_goes_on_the_way_round_it_is_joined() {
+    let Some(catalog) = library() else { return };
+    for name in ["30373", "88323c01"] {
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let id = click(&mut w, catalog, name, snap);
+        assert!(joined(&w, id, pin), "{name}: {snap:?}");
+    }
 }

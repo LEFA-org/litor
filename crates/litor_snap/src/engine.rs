@@ -323,7 +323,7 @@ fn bars_of<Id: Copy>(ends: impl Iterator<Item = (Id, Vec3, Vec3)>) -> Vec<Bar<Id
 /// other end may be anywhere.
 fn bars_near(index: &Index, at: Vec3, reach: f32) -> Vec<Bar<u32>> {
     let mut owners: Vec<_> =
-        index.near(at, reach).into_iter().filter(|(_, s)| s.kind == ConnectorKind::Bar).map(|(_, s)| s.owner).collect();
+        index.near_lines(at, reach).into_iter().filter(|(_, s)| s.kind == ConnectorKind::Bar).map(|(_, s)| s.owner).collect();
     owners.sort_unstable();
     owners.dedup();
     owners
@@ -435,7 +435,15 @@ pub fn candidates(
         } else {
             technic::Lines::default()
         };
-        let part = Turned { local, turned: &turned, bars: &turned_bars, lines: &lines, sphere: lines.sphere(), model_lines: &model_lines };
+        let part = Turned {
+            local,
+            turned: &turned,
+            bars: &turned_bars,
+            lines: &lines,
+            sphere: lines.sphere(),
+            model_lines: &model_lines,
+            counted: Default::default(),
+        };
 
         // Seat this pair, then see what else lands. `at` is where the joint
         // is; a joint read off a round shape is only offered where the
@@ -522,6 +530,14 @@ pub fn candidates(
         // Pins, axles and holes, seated along their lines.
         for o in technic::offers(&lines, &targets, pointer) {
             let joints = part.seated(o.translation, index, &model_bars, params);
+            // Seated by its line but joined by nothing the model counts —
+            // a hole drawn from one face over a pin the wrong way round,
+            // its position past the pin's tip — it is not a seat: the part
+            // was put on and was joined to nothing. The same hole the other
+            // way round is.
+            if joints == 0 {
+                continue;
+            }
             // Where the part's middle ends up: nearest the cursor for a part
             // going onto a pin or an axle, which tells which of its holes;
             // out towards the builder for a pin going into a hole, which
@@ -532,7 +548,22 @@ pub fn candidates(
                 (Some(m), None) => -m.distance(cursor) * 0.02,
                 (None, _) => 0.0,
             };
-            let score = joints as f32 * 10.0 + 1.0 - o.distance * 0.05 + placed;
+            // And in at the face looked at: a half pin is as much out of
+            // the hole one way round as the other, and went in from the far
+            // face as often as not. A third of a joint's tenth: it settles
+            // that, never how much of a part stands out.
+            let near_face = match o.side {
+                Some((_, out)) if turned[o.primary.0].1.dot(out) < -0.5 => 0.3,
+                _ => 0.0,
+            };
+            let placed = placed + near_face;
+            // An axle in an axle hole, when the part has both kinds about
+            // the pointer: a wheel goes onto an axle by its hub, not by a
+            // pin hole beside it, and a liftarm by the hole that grips it.
+            // Half a joint's worth of a tenth: enough to settle a near tie,
+            // never to take the part off the hole the pointer picks out.
+            let gripped = if o.kinds == (ConnectorKind::AxleHole, ConnectorKind::Axle) { 0.5 } else { 0.0 };
+            let score = joints as f32 * 10.0 + 1.0 - o.distance * 0.05 + placed + gripped;
             found.push(Snap {
                 orientation,
                 translation: o.translation,
@@ -556,6 +587,15 @@ pub fn candidates(
     // pin standing out of another goes on the pin, not on the studs above.
     let studs = nearest(&[Source::Named]);
     let facing = aimed.iter().any(|(_, s, behind)| *s != Source::Named || !behind);
+    // And when nothing faces the builder — every joint on offer a stud or
+    // a tube seen from behind, a part with only tubes held under a brick
+    // — none of them is what is pointed at: the part went on top, onto
+    // studs the pointer's line only reaches through the brick. Nothing is
+    // offered, and the caller turns the part, or puts it on the surface
+    // the pointer is on.
+    if !facing && !aimed.is_empty() {
+        return Vec::new();
+    }
     for (snap, (distance, source, behind)) in found.iter_mut().zip(&aimed) {
         match source {
             Source::Read if *distance > named => snap.score -= AIMED,
@@ -589,6 +629,10 @@ struct Turned<'a> {
     /// Round `lines`, for what of the model they could reach.
     sphere: (Vec3, f32),
     model_lines: &'a technic::Lines<u32>,
+    /// What [`Turned::seated`] has counted, by where the part was moved to.
+    /// A brick's eight tubes over a plate's studs make the same placement
+    /// many times over, one for each pair; it is counted once.
+    counted: std::cell::RefCell<std::collections::HashMap<[i32; 3], usize>>,
 }
 
 impl Turned<'_> {
@@ -597,6 +641,17 @@ impl Turned<'_> {
     /// A bar counts once for every clip and hole on it; a clip or a hole
     /// counts when it sits on one of `model_bars`.
     fn seated(&self, translation: Vec3, index: &Index, model_bars: &[Bar<u32>], params: Params) -> usize {
+        // To a 64th of an LDU: float error apart, the same placement.
+        let key = (translation * 64.0).round().as_ivec3().to_array();
+        if let Some(n) = self.counted.borrow().get(&key) {
+            return *n;
+        }
+        let n = self.count(translation, index, model_bars, params);
+        self.counted.borrow_mut().insert(key, n);
+        n
+    }
+
+    fn count(&self, translation: Vec3, index: &Index, model_bars: &[Bar<u32>], params: Params) -> usize {
         let points = self
             .local
             .iter()
@@ -608,7 +663,7 @@ impl Turned<'_> {
                     // Along their lines, below.
                     kind if technic::is_technic(kind) => false,
                     kind if takes_a_bar(kind) => model_bars.iter().any(|b| b.holds(at, *axis, params)),
-                    kind => index.near(at, params.seat_tolerance).iter().any(|(_, other)| {
+                    kind => index.any_near(at, params.seat_tolerance, |other| {
                         mating(kind, other.kind).is_some() && axes_meet(socket, *axis, other, params.axis_tolerance)
                     }),
                 }

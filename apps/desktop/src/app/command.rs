@@ -200,6 +200,9 @@ pub enum Command {
     Cut,
     Copy,
     Paste,
+    /// Paste the copy seated where the pointer is, as a part being placed
+    /// is: Shift+Cmd+V, or Paste here on the viewport's menu.
+    PasteHere,
     Duplicate,
     Delete,
     SelectAll,
@@ -290,6 +293,7 @@ impl Command {
             Self::Cut,
             Self::Copy,
             Self::Paste,
+            Self::PasteHere,
             Self::Duplicate,
             Self::Delete,
             Self::SelectAll,
@@ -342,6 +346,7 @@ impl Command {
             Self::Cut => t("Cut").into(),
             Self::Copy => t("Copy").into(),
             Self::Paste => t("Paste").into(),
+            Self::PasteHere => t("Paste here").into(),
             Self::Duplicate => t("Duplicate").into(),
             Self::Delete => t("Delete").into(),
             Self::SelectAll => t("Select All").into(),
@@ -416,6 +421,7 @@ impl Command {
         const CUT: [Shortcut; 1] = [Shortcut::cmd(Key::X)];
         const COPY: [Shortcut; 1] = [Shortcut::cmd(Key::C)];
         const PASTE: [Shortcut; 1] = [Shortcut::cmd(Key::V)];
+        const PASTE_HERE: [Shortcut; 1] = [Shortcut::cmd_shift(Key::V)];
         const DUPLICATE: [Shortcut; 1] = [Shortcut::cmd(Key::D)];
         const DELETE: [Shortcut; 2] = [Shortcut::plain(Key::Delete), Shortcut::plain(Key::Backspace)];
         const SELECT_ALL: [Shortcut; 1] = [Shortcut::cmd(Key::A)];
@@ -454,6 +460,7 @@ impl Command {
             Self::Cut => &CUT,
             Self::Copy => &COPY,
             Self::Paste => &PASTE,
+            Self::PasteHere => &PASTE_HERE,
             Self::Duplicate => &DUPLICATE,
             Self::Delete => &DELETE,
             Self::SelectAll => &SELECT_ALL,
@@ -523,6 +530,7 @@ impl Command {
             Self::Cut => "cut",
             Self::Copy => "copy",
             Self::Paste => "paste",
+            Self::PasteHere => "paste_here",
             Self::Duplicate => "duplicate",
             Self::Delete => "delete",
             Self::SelectAll => "select_all",
@@ -657,6 +665,7 @@ impl LitorApp {
                 command,
                 Command::Cut
                     | Command::Paste
+                    | Command::PasteHere
                     | Command::Duplicate
                     | Command::Delete
                     | Command::Hide
@@ -678,6 +687,8 @@ impl LitorApp {
             Command::Redo => ok(self.undo_log.can_redo(&self.workspace), "Nothing to redo"),
             Command::Cut | Command::Copy | Command::Duplicate | Command::Delete => ok(any, SELECT_FIRST),
             Command::Paste => ok(!self.clipboard.is_empty(), "Copy or cut some parts first"),
+            Command::PasteHere if self.clipboard.is_empty() => Some(t("Copy or cut some parts first")),
+            Command::PasteHere => ok(building, "Only in Build"),
             Command::Hide | Command::Isolate | Command::Lock | Command::Deselect => ok(any, SELECT_FIRST),
             Command::Group => ok(any, SELECT_FIRST),
             Command::Ungroup => {
@@ -745,6 +756,7 @@ impl LitorApp {
             Command::Cut => self.cut_selection(),
             Command::Copy => self.copy_selection(),
             Command::Paste => self.paste_clipboard(),
+            Command::PasteHere => self.paste_here(self.pointer_ray),
             Command::Duplicate => self.duplicate_selection(),
             // Bending, Delete takes the control point picked, not the hose.
             Command::Delete if self.bend_point().is_some() => self.bend_delete_point(),

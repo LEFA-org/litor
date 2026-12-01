@@ -284,7 +284,7 @@ fn edit(facts: &Facts<'_>) -> Menu {
     // keyboard runs and the palette lists the same thing.
     let groups: [&[Command]; 4] = [
         &[Command::Undo, Command::Redo],
-        &[Command::Cut, Command::Copy, Command::Paste, Command::Duplicate, Command::Delete],
+        &[Command::Cut, Command::Copy, Command::Paste, Command::PasteHere, Command::Duplicate, Command::Delete],
         &[Command::SelectAll, Command::Deselect, Command::Lock],
         &[Command::MirrorCopy(Axis::X), Command::MirrorCopy(Axis::Z), Command::Replace, Command::ReplaceColour],
     ];
@@ -601,8 +601,10 @@ impl LitorApp {
         if typing {
             return;
         }
-        let keys: Vec<egui::Key> = ctx.input(|i| {
-            i.events
+        // With Shift held too: Shift+Cmd+V is Paste here.
+        let (keys, shift): (Vec<egui::Key>, bool) = ctx.input(|i| {
+            let keys = i
+                .events
                 .iter()
                 .filter_map(|e| match e {
                     egui::Event::Cut => Some(egui::Key::X),
@@ -610,10 +612,11 @@ impl LitorApp {
                     egui::Event::Paste(_) | egui::Event::PasteImage(_) => Some(egui::Key::V),
                     _ => None,
                 })
-                .collect()
+                .collect();
+            (keys, i.modifiers.shift)
         });
         for key in keys {
-            let pressed = Shortcut::cmd(key);
+            let pressed = Shortcut::new(key, true, shift, false);
             let bound = Command::all().into_iter().chain([Command::Palette]).find(|c| c.shortcuts().contains(&pressed));
             if let Some(command) = bound {
                 self.run(command);

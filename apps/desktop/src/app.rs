@@ -459,6 +459,13 @@ pub struct LitorApp {
     /// aimed at another, the slide starts again.
     place_slide: i32,
     place_slide_onto: Option<PartInstanceId>,
+    /// The line from the eye through the pointer, the last time it was over
+    /// the viewport: where Paste here puts the copy from the keyboard or
+    /// the palette.
+    pointer_ray: Option<litor_build::Ray>,
+    /// The same, where the viewport was right-clicked: where Paste here on
+    /// its menu puts the copy.
+    context_ray: Option<litor_build::Ray>,
     active_part: PartId,
     active_color: u16,
     active_orient: Orientation,
@@ -889,6 +896,8 @@ impl LitorApp {
             snap_joint: None,
             place_slide: 0,
             place_slide_onto: None,
+            pointer_ray: None,
+            context_ray: None,
             active_part,
             active_color: 4,
             active_orient: Orientation::IDENTITY,
@@ -2209,6 +2218,36 @@ impl LitorApp {
         self.clipboard = clip;
     }
 
+    /// Paste here: the copy seated where `ray` points, one of its parts
+    /// going on as that part would if it were being placed there — turned
+    /// to meet the joint when Preferences › Build lets a part turn — and the
+    /// rest of the copy moved with it. One undo step; refused whole under
+    /// Prevent, as a paste is. With the pointer on nothing, says so.
+    pub(super) fn paste_here(&mut self, ray: Option<litor_build::Ray>) {
+        if self.clipboard.is_empty() {
+            self.status = t("Nothing to paste.").into();
+            return;
+        }
+        let Some(ray) = ray else {
+            self.status = t("Point at where the copy goes, then paste it there.").into();
+            return;
+        };
+        let clip = std::mem::take(&mut self.clipboard);
+        let at = self.landing(Pos::new(0, 0, 0));
+        let may_turn = self.settings.build.rotate_to_connector;
+        let made = self.workspace.paste_here(&self.catalog, &clip, &ray, may_turn, at.step, at.submodel);
+        self.clipboard = clip;
+        match made {
+            Some(Ok(ids)) => {
+                self.selection.clear();
+                self.selection.extend(ids.iter().copied());
+                self.status = plural(ids.len(), "Pasted {n} part here.", "Pasted {n} parts here.");
+            }
+            Some(Err(e)) => self.status = blocked(&e),
+            None => self.status = t("Point at where the copy goes, then paste it there.").into(),
+        }
+    }
+
     fn duplicate_selection(&mut self) {
         // Deliberately not through the clipboard: clobbering what somebody
         // copied because they pressed Duplicate is a small betrayal.
@@ -2728,6 +2767,7 @@ impl LitorApp {
         // A tile dragged here has the pointer's hover; the viewport asks.
         let pos = response.hover_pos().or_else(|| self.tile_drag_pointer(response))?;
         let ray = self.ray_at(pos, rect, view_proj);
+        self.pointer_ray = Some(ray);
 
         self.hover = self.pick_at(&ray).map(|h| h.id);
 
@@ -2739,8 +2779,8 @@ impl LitorApp {
         }
         let found = self.placement_for(&ray);
         self.preview_orient = found.as_ref().and_then(|(_, orient, ..)| *orient);
-        self.snap_joints = found.as_ref().map_or(0, |(_, _, joints, _)| *joints);
-        self.keep_slide(found.as_ref().and_then(|(.., joint)| *joint));
+        self.snap_joints = found.as_ref().map_or(0, |(_, _, joints, ..)| *joints);
+        self.keep_slide(found.as_ref().and_then(|(_, _, _, joint, _)| *joint));
         found.map(|(p, ..)| p)
     }
 
@@ -2771,13 +2811,15 @@ impl LitorApp {
     /// what it cannot reach — an empty table, or a part with no connector
     /// data — so building never simply stops working.
     ///
-    /// The last two are how many connectors seat and the joint they make,
-    /// for the snap chip; 0 and none on the grid.
+    /// Then how many connectors seat and the joint they make, for the snap
+    /// chip, 0 and none on the grid; and where a snap puts the part
+    /// exactly, which is off the grid by a fraction of an LDU when the
+    /// part's connectors are ([`litor_build::SnapPlacement::exact`]).
     #[allow(clippy::type_complexity)]
     fn placement_for(
         &self,
         ray: &pick::Ray,
-    ) -> Option<(litor_build::Placement, Option<Orientation>, usize, Option<litor_build::SnapJoint>)> {
+    ) -> Option<(litor_build::Placement, Option<Orientation>, usize, Option<litor_build::SnapJoint>, Option<litor_model::Placement>)> {
         if self.settings.build.snap {
             // The rotation the builder chose comes first. Only when nothing in
             // reach will take the part that way is it allowed to turn itself —
@@ -2798,6 +2840,7 @@ impl LitorApp {
                     Some(snap.orient),
                     snap.joints,
                     snap.joint,
+                    Some(snap.exact),
                 ));
             }
         }
@@ -2806,7 +2849,7 @@ impl LitorApp {
         }
         self.workspace
             .resolve_placement(&self.catalog, ray, self.active_part, self.active_orient)
-        .map(|p| (p, None, 0, None))
+        .map(|p| (p, None, 0, None, None))
     }
 
     /// Select everything whose box shows inside a screen rectangle.
@@ -3055,6 +3098,7 @@ impl LitorApp {
             && let Some(pos) = response.interact_pointer_pos()
         {
             let ray = self.ray_at(pos, rect, self.camera.view_projection(aspect));
+            self.context_ray = Some(ray);
             let hit = self.pick_at(&ray).map(|h| h.id);
             self.select_for_context(hit);
         }
@@ -3082,7 +3126,7 @@ impl LitorApp {
         let tool = if self.tab == Tab::Pose { Tool::Select } else { self.tool };
         match tool {
             Tool::Place => {
-                let Some((p, snapped, ..)) = self.placement_for(&ray) else {
+                let Some((p, snapped, _, _, exact)) = self.placement_for(&ray) else {
                     self.status = t("Nothing under the cursor to build on.").into();
                     return;
                 };
@@ -3096,12 +3140,13 @@ impl LitorApp {
                         .len(),
                     _ => 0,
                 };
-                match self.workspace.add_part(
+                // Snapped, exactly where the joint puts it — off the grid by
+                // a fraction when the part's connectors are.
+                match self.workspace.add_part_placed(
                     &self.catalog,
                     self.active_part,
                     self.active_color,
-                    p.pos,
-                    orient,
+                    exact.unwrap_or(litor_model::Placement::Grid { pos: p.pos, orient }),
                     match self.settings.steps.add_to {
                         crate::settings::AddTo::CurrentStep => self.current_step,
                         crate::settings::AddTo::LastStep => self.workspace.model().last_step(),

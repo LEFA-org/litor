@@ -589,6 +589,21 @@ pub(crate) fn shape(shapes: &mut Shapes, catalog: &Catalog, part: PartId) -> std
         .clone()
 }
 
+/// A part's whole mesh — studs, tubes and the rings of its holes too — from
+/// the cache or worked out now. What a part not joined to another runs
+/// into: a stud or a hole's ring of a part it is not joined to is as much
+/// in its way as any wall.
+pub(crate) fn whole_shape(shapes: &mut Shapes, catalog: &Catalog, part: PartId) -> std::sync::Arc<surface::Surface> {
+    shapes
+        .entry(part)
+        .or_insert_with(|| {
+            let mesh = catalog.mesh(part);
+            let at = |i: u32| glam::Vec3::from(mesh.vertices[i as usize].position);
+            std::sync::Arc::new(surface::Surface::new(mesh.indices.chunks_exact(3).map(|t| [at(t[0]), at(t[1]), at(t[2])])))
+        })
+        .clone()
+}
+
 fn placed(inst: &PartInstance) -> glam::Mat4 {
     glam::Mat4::from_cols_array(&inst.transform().to_mat4())
 }

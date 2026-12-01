@@ -50,9 +50,10 @@ pub const SLIDE_STEP: f32 = 10.0;
 const LINE: f32 = 1.0;
 
 /// How far along an axle from where the pointer is a part going onto it is
-/// offered: three studs either way, to slide along to where it fits when
-/// something is in the way, and no further — every place is a seat to count.
-const NEAR_POINTED: f32 = 60.0;
+/// offered: six studs either way, to slide along to where it fits when
+/// something is in the way — a wheel aimed at the middle of an axle whose
+/// beam is at one end — and no further: every place is a seat to count.
+const NEAR_POINTED: f32 = 120.0;
 
 /// What a pin or an axle goes into, and a hole goes onto, when a part is
 /// put where the pointer is: the mating table, less a pin in an axle hole.
@@ -124,6 +125,10 @@ pub(crate) struct Hole<Id> {
     pub centre: Vec3,
     pub axis: Vec3,
     pub depth: f32,
+    /// Where the library puts it: the mean of what it is drawn with, at a
+    /// mouth for a hole drawn from one face. What the connection graph
+    /// joins a pin or an axle to; see [`joins`].
+    pub at: Vec3,
 }
 
 impl<Id> Hole<Id> {
@@ -192,6 +197,7 @@ impl<Id: Copy> Lines<Id> {
                     centre: p.pos + axis * p.middle,
                     axis,
                     depth: p.depth,
+                    at: p.pos,
                 }),
                 ConnectorKind::Pin => out.halves.push(Half {
                     id: p.id,
@@ -217,6 +223,22 @@ impl<Id: Copy> Lines<Id> {
                 _ => {}
             }
         }
+        // A pin a part has in a hole of its own is in use: a part made of
+        // others put together — a dragon, a giant's torso, a wheel on its
+        // hub — carries the pins that join its pieces, inside their holes,
+        // and offered them as pins to go into a beam. That half, and the
+        // hole it fills, are not offered; the other half of the pin, if
+        // it is out of the part, still is. In is the hole's middle on the
+        // half, or the half's on the hole: a giant's two arms are pinned
+        // into one hole two beams deep from either end, each half of it.
+        let inside = |half: &Half<Id>, hole: &Hole<Id>| {
+            half.owner == hole.owner
+                && half.line.parallel(hole.axis, 0.98)
+                && (half.line.holds(hole.centre, 0.5) || hole.stretch().holds(half.line.at(half.line.len * 0.5), 0.5))
+        };
+        let (holes, halves) = (out.holes.clone(), out.halves.clone());
+        out.halves.retain(|half| !holes.iter().any(|hole| inside(half, hole)));
+        out.holes.retain(|hole| !halves.iter().any(|half| inside(half, hole)));
         // A half that starts where another of its pin ends, the same way.
         let halves = out.halves.clone();
         for half in &mut out.halves {
@@ -267,7 +289,7 @@ pub(crate) fn model_lines(index: &Index, at: Vec3, reach: f32) -> Lines<u32> {
     let near = index.near(at, reach);
     // As far as a bar is looked for: an axle is found by its tips.
     let mut owners: Vec<PartInstanceId> = index
-        .near(at, reach + crate::engine::BAR_REACH)
+        .near_lines(at, reach + crate::engine::BAR_REACH)
         .into_iter()
         .filter(|(_, s)| s.kind == ConnectorKind::Axle)
         .map(|(_, s)| s.owner)
@@ -517,6 +539,33 @@ fn nearest_to_line(line: &Stretch, o: Vec3, dir: Vec3) -> f32 {
     (b * dir.dot(w) - line.axis.dot(w)) / square
 }
 
+/// How far along a pin from where its half starts the connection graph
+/// finds a hole joined to it, by the hole's own position (`Hole::at`): a
+/// stud, and a little. `litor_build::connect` judges joints by that and
+/// the rig is pinned to it; a seat counted here that it does not join — a
+/// hole drawn from one face, its position at the mouth past the pin's tip
+/// — was a part put on that the model then said was joined to nothing.
+pub const PIN_JOIN: f32 = 11.0;
+
+/// How far past an axle's tip the connection graph finds a hole on it, and
+/// how far back into its part from a lone tip.
+const AXLE_JOIN: f32 = 2.0;
+const LONE_AXLE_JOIN: f32 = 40.0;
+
+/// Whether the connection graph joins a hole at `at` to the pin half `line`.
+fn pin_joins(line: &Stretch, at: Vec3) -> bool {
+    line.along(at).is_some_and(|t| t.abs() <= PIN_JOIN + 0.01)
+}
+
+/// Whether the connection graph joins a hole at `at` to the axle `rod`,
+/// whose line is `line` where it is.
+fn axle_joins<Id>(rod: &Rod<Id>, line: &Stretch, at: Vec3) -> bool {
+    line.along(at).is_some_and(|t| {
+        let lo = if rod.lone { line.len - LONE_AXLE_JOIN } else { -AXLE_JOIN };
+        t >= lo - 0.01 && t <= line.len + AXLE_JOIN + 0.01
+    })
+}
+
 /// How many of a part's lines, moved by `by`, are in the model's: a half of
 /// a pin with a hole on it, an axle once for every hole it is through, a
 /// hole with a pin or an axle through it.
@@ -541,7 +590,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let line = h.line.moved(by);
             model.holes.iter().any(|o| {
-                seats(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && line.holds(o.centre, 0.5)
+                seats(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && line.holds(o.centre, 0.5) && pin_joins(&line, o.at)
             })
         })
         .count();
@@ -557,6 +606,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
                     mating(ConnectorKind::Axle, o.kind).is_some()
                         && line.parallel(o.axis, tolerance)
                         && line.holds(o.centre, -0.5)
+                        && axle_joins(r, &line, o.at)
                 })
                 .count()
         })
@@ -567,10 +617,10 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let centre = h.centre + by;
             let pins = model.halves.iter().any(|o| {
-                seats(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, 0.5)
+                seats(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, 0.5) && pin_joins(&o.line, h.at + by)
             });
             let axles = model.rods.iter().any(|o| {
-                mating(h.kind, ConnectorKind::Axle).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, -0.5)
+                mating(h.kind, ConnectorKind::Axle).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, -0.5) && axle_joins(o, &o.line, h.at + by)
             });
             pins || axles
         })

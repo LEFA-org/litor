@@ -99,6 +99,12 @@ pub enum Origin {
     /// A part the file names that no library here has: drawn as a
     /// placeholder, counted all the same.
     Missing,
+    /// A hose, cable or band read as one ([`litor_model::flexible`]): its
+    /// segments are no part on their own, so the line is the whole thing.
+    /// Its part number is the one the file says it is sold as, when it says;
+    /// otherwise its name, which no shop has, and the description says how
+    /// long it is.
+    Flexible,
 }
 
 /// One line of the list.
@@ -155,6 +161,22 @@ pub fn bom(
     if placed.is_empty() && absent.is_empty() {
         return None;
     }
+    // A flexible part's segments are one line, the whole of it. A segment
+    // that is a part of its own — a chain's link — stays a line of its own.
+    let flex = model.flex_index();
+    let mut flexibles: Vec<litor_model::FlexibleId> = Vec::new();
+    let placed: Vec<&PartInstance> = placed
+        .into_iter()
+        .filter(|p| match flex.member_of(p.id) {
+            Some(f) if catalog.description(p.part).starts_with('~') => {
+                if !flexibles.contains(&f) {
+                    flexibles.push(f);
+                }
+                false
+            }
+            _ => true,
+        })
+        .collect();
 
     // What each part number is, from the first part seen with it.
     let mut about: BTreeMap<String, (String, Origin, Vec<String>, Option<String>)> = BTreeMap::new();
@@ -185,7 +207,42 @@ pub fn bom(
             BomLine { color_name: catalog.color_name(color).to_owned(), part, color, qty, description, origin, bricklink, bricklink_taken_by }
         })
         .collect();
+    let mut lines: Vec<BomLine> = lines;
+    // A hose none of whose segments a library here has is still a hose the
+    // builder needs; like a missing part, the whole model takes it.
+    let unplaced = model.flexibles().iter().filter(|f| scope == Scope::All && f.members.is_empty() && f.absent > 0);
+    let whole = flexibles.iter().filter_map(|f| model.flexible(*f)).chain(unplaced);
+    for line in whole.map(|f| flexible_line(model, catalog, f)) {
+        match lines.iter_mut().find(|l| l.origin == Origin::Flexible && l.part == line.part && l.color == line.color && l.description == line.description) {
+            Some(same) => same.qty += 1,
+            None => lines.push(line),
+        }
+    }
     Some(Bom { lines })
+}
+
+/// The line a flexible part is, one of it.
+fn flexible_line(model: &Model, catalog: &Catalog, flex: &litor_model::Flexible) -> BomLine {
+    let live = model.flexible_members(flex.id);
+    // The colour it is now: its segments', when they agree.
+    let color = live.first().and_then(|m| model.get(*m)).map_or(flex.color, |i| i.color);
+    let name = crate::flex::display_name(flex);
+    // A length only where there are segments here to measure it by.
+    let description = match flex.studs() {
+        0 => format!("{name} ({} segments)", flex.segments()),
+        studs => format!("{name}, about {studs}L ({} segments)", flex.segments()),
+    };
+    BomLine {
+        part: flex.element.clone().unwrap_or_else(|| name.clone()),
+        color,
+        color_name: catalog.color_name(color).to_owned(),
+        qty: 1,
+        description,
+        origin: Origin::Flexible,
+        // The number to ask for, when there is one; none is no item to ask.
+        bricklink: flex.element.iter().cloned().collect(),
+        bricklink_taken_by: None,
+    }
 }
 
 // -- CSV ---------------------------------------------------------------------
@@ -239,6 +296,7 @@ pub fn to_csv(bom: &Bom) -> String {
             Origin::Custom if line.description.is_empty() => CUSTOM_MARK.to_owned(),
             Origin::Custom => format!("{} {CUSTOM_MARK}", line.description),
             Origin::Missing => MISSING_MARK.to_owned(),
+            Origin::Flexible => line.description.clone(),
         };
         let fields = [
             csv_field(&line.part, true),
@@ -273,7 +331,7 @@ pub enum PartMatch {
 
 /// BrickLink's number for a line's part, and how sure it is.
 pub fn bricklink_part(line: &BomLine) -> (String, PartMatch) {
-    if line.origin == Origin::Missing {
+    if matches!(line.origin, Origin::Missing | Origin::Flexible) {
         return (line.part.clone(), PartMatch::Unsure);
     }
     match line.bricklink.as_slice() {
@@ -305,6 +363,9 @@ pub struct WantedList {
     pub colors_matched: usize,
     /// Whether there was a colour table to map colours with at all.
     pub has_color_table: bool,
+    /// Flexible parts left out: no part number to ask for, only a name
+    /// and a length. The parts list has them.
+    pub left_out: usize,
 }
 
 /// One `<ITEM>` on its way out.
@@ -357,7 +418,12 @@ pub fn to_bricklink_xml(bom: &Bom, colors: &CrossReference) -> WantedList {
     let mut items: Vec<Item> = Vec::new();
     let mut parts_matched = 0;
     let mut colors_matched = 0;
+    let mut left_out = 0;
     for line in &bom.lines {
+        if line.origin == Origin::Flexible && line.bricklink.is_empty() {
+            left_out += 1;
+            continue;
+        }
         let (id, part_match) = bricklink_part(line);
         let color = colors.bricklink_color(line.color);
         parts_matched += usize::from(part_match != PartMatch::Unsure);
@@ -367,6 +433,7 @@ pub fn to_bricklink_xml(bom: &Bom, colors: &CrossReference) -> WantedList {
         match (line.origin, part_match, &line.bricklink_taken_by) {
             (Origin::Missing, ..) => what.push("part not in the LDraw library".into()),
             (Origin::Custom, ..) => what.push("custom part carried by the model file".into()),
+            (Origin::Flexible, ..) => what.push(format!("a flexible part, {}: check the length", line.description)),
             (_, PartMatch::Unsure, Some(other)) => {
                 what.push(format!("check the part number: BrickLink {} is LDraw {other}", line.part));
             }
@@ -415,6 +482,7 @@ pub fn to_bricklink_xml(bom: &Bom, colors: &CrossReference) -> WantedList {
         parts_matched,
         colors_matched,
         has_color_table: colors.bricklink_len() > 0,
+        left_out,
     }
 }
 

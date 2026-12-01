@@ -151,7 +151,7 @@ impl LitorApp {
                     None => (t("Nothing selected").to_owned(), String::new()),
                 }
             }
-            n => (tf("{n} parts selected", &[("n", &n)]), self.kinds_line()),
+            n => self.flexible_header().unwrap_or_else(|| (tf("{n} parts selected", &[("n", &n)]), self.kinds_line())),
         };
 
         let mut pressed: Option<Command> = None;

@@ -59,6 +59,7 @@ mod library_swap;
 mod open_flow;
 mod background;
 mod file_notes;
+mod flexible;
 mod reasons;
 pub mod lefa;
 mod inspector;
@@ -1641,7 +1642,14 @@ impl LitorApp {
                     turn = turn.yaw_cw();
                 }
                 let ids: Vec<PartInstanceId> = self.selection.iter().collect();
+                // A hose turns once, whole, however many of its segments
+                // are selected.
+                let mut turned = std::collections::HashSet::new();
                 for id in ids {
+                    if turned.contains(&id) {
+                        continue;
+                    }
+                    turned.extend(self.workspace.model().whole(&[id]));
                     let _ = self.workspace.turn_part(&self.catalog, id, turn);
                 }
                 self.status = tf("Turned to {deg}°.", &[("deg", &(quarters * 90))]);
@@ -2566,7 +2574,8 @@ impl LitorApp {
         if mode == SelectMode::Replace {
             self.selection.clear();
         }
-        self.selection.extend(caught.iter().copied());
+        // A hose caught by one segment is caught whole.
+        self.selection.extend(self.workspace.model().whole(&caught));
         self.status = match self.selection.len() {
             0 => t("Nothing in the box.").into(),
             n => tf("{n} parts selected.", &[("n", &n)]),
@@ -2800,6 +2809,10 @@ impl LitorApp {
                     1 => t("Selected.").into(),
                     n => tf("{n} parts selected.", &[("n", &n)]),
                 };
+                // A segment of a hose is the hose, on every tab.
+                if let Some(h) = hit {
+                    self.widen_flexible(h.id);
+                }
                 // Pick: Submodel and Group widen a click to what it is in.
                 if self.tab == Tab::Build
                     && let Some(h) = hit

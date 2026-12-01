@@ -1479,6 +1479,9 @@ impl LitorApp {
                     self.selection.toggle(inst.id);
                 }
                 let r = self.workspace.remove_part(&self.catalog, inst.id);
+                // A segment takes its hose with it, selected or not.
+                let model = self.workspace.model();
+                self.selection.retain(|id| model.get(id).is_some());
                 self.report(r, &tf("Deleted {name}.", &[("name", &name)]));
             }
             _ => {}

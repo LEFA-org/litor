@@ -1003,6 +1003,7 @@ impl LitorApp {
         let at = now();
         let (ids, markers) = removals(&read.rows, &read.choices);
         lines.extend(removal_lines(at, &read.rows, &read.choices));
+        lines.extend(read.report.flex_notes.iter().map(|n| line(at, Tone::Info, super::flexible::note_line(n))));
         read.workspace.remove_parts(&self.catalog, &ids);
         let mut missing = read.report.missing_at.clone();
         missing.retain(|m| !markers.contains(&m.designation));
@@ -1026,6 +1027,7 @@ impl LitorApp {
         self.workspace.load_model(&self.catalog, model.clone());
         self.missing_parts = missing;
         self.forget_file_notes();
+        self.note_flexibles(file.clone(), &read.report.flex_notes);
         // Saved with the project from its first save on, which is below.
         self.opened.carried = std::mem::take(&mut read.carried);
         self.undo_log.clear(&self.workspace);

@@ -17,13 +17,17 @@
 //! [`ldr::from_ldr`].
 
 pub mod base64;
+pub mod flex;
 pub mod ldr;
 pub mod library;
 mod local;
 pub mod md5;
 pub mod write;
 
-pub use ldr::{Imported, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr, parse_ldr};
+pub use ldr::{
+    FlexLine, FlexNote, FlexPart, Imported, ImportedFlexible, ImportedPart, ImportedTexture, TexMap, TexturePart, Textured, from_ldr,
+    parse_ldr,
+};
 pub use write::{Assemblies, WriteOptions, to_ldr};
 
 /// Why a file could not be read.

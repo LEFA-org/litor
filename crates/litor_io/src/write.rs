@@ -7,7 +7,8 @@
 //! round-trip tests below hold it to it.
 //!
 //! What a model carries beyond its parts goes out with it: each
-//! `!TEXMAP` around the parts it covers (see [`texture_block`]), and the
+//! `!TEXMAP` around the parts it covers (see [`texture_block`]), each
+//! flexible part as the lines it was read from (see [`flex_block`]), and the
 //! part files and images the model brought as `0 FILE` and `0 !DATA`
 //! sections after it — the LDraw way of making one file that opens
 //! anywhere, and the way the reader takes them in again.
@@ -30,7 +31,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use glam::Vec3;
 
-use crate::ldr::{Imported, ImportedPart, ImportedTexture};
+use crate::ldr::{FlexLine, Imported, ImportedFlexible, ImportedPart, ImportedTexture};
 
 /// How assemblies are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,8 +98,21 @@ fn flat(model: &Imported, options: &WriteOptions) -> String {
         }
         entry_lines(&mut out, model, entries, &[], &mut done);
     }
+    partless_blocks(&mut out, model);
     carried(&mut out, model);
     out
+}
+
+/// The flexible parts no part of the model is a piece of — a hose none of
+/// whose segments a library had, kept only as its lines — at the end of the
+/// main model: there is no part to say where else they stood.
+fn partless_blocks(out: &mut String, model: &Imported) {
+    let placed: HashSet<usize> = model.parts.iter().filter_map(|p| p.flexible.map(|f| f.block)).collect();
+    for (block, flex) in model.flexibles.iter().enumerate() {
+        if !placed.contains(&block) {
+            flex_block(out, flex, &[]);
+        }
+    }
 }
 
 /// One thing a section holds, in the order it is written.
@@ -191,6 +205,7 @@ fn mpd(model: &Imported, options: &WriteOptions) -> String {
             for (_, rest) in entries.range(steps..) {
                 entry_lines(&mut out, model, rest, &files, &mut done);
             }
+            partless_blocks(&mut out, model);
         } else {
             // A submodel's own steps, only the ones with something in them:
             // the reader skips an empty one.
@@ -215,8 +230,33 @@ fn entry_lines(out: &mut String, model: &Imported, entries: &[Entry<'_>], files:
         Entry::Part(part) => part.texture.map(|t| t.block).filter(|b| *b < model.textures.len()),
         Entry::Child(_) => None,
     };
+    // A flexible part goes out whole where the first of its parts stands,
+    // as textures do. Numbered past the textures in `done`.
+    let flex_of = |entry: &Entry<'_>| match entry {
+        Entry::Part(part) => part.flexible.map(|f| f.block).filter(|b| *b < model.flexibles.len()),
+        Entry::Child(_) => None,
+    };
+    let flex_key = |block: usize| model.textures.len() + block;
     let mut here = HashSet::new();
     for entry in entries {
+        if let Some(block) = flex_of(entry) {
+            if here.contains(&flex_key(block)) {
+                continue;
+            }
+            if done.insert(flex_key(block)) {
+                here.insert(flex_key(block));
+                let parts: Vec<&ImportedPart> = entries
+                    .iter()
+                    .filter(|e| flex_of(e) == Some(block))
+                    .filter_map(|e| match e {
+                        Entry::Part(part) => Some(*part),
+                        Entry::Child(_) => None,
+                    })
+                    .collect();
+                flex_block(out, &model.flexibles[block], &parts);
+                continue;
+            }
+        }
         match (entry, block_of(entry)) {
             (Entry::Part(_), Some(block)) if here.contains(&block) => {}
             (Entry::Part(_), Some(block)) if done.insert(block) => {
@@ -272,6 +312,86 @@ fn texture_block(out: &mut String, texture: &ImportedTexture, parts: &[&Imported
         }
     }
     out.push_str("0 !TEXMAP END\n");
+}
+
+/// A flexible part as the lines it was read from, the way the reader takes
+/// it in again.
+///
+/// **Each line as the file had it**, to the byte, while it still says what
+/// is there: a part's line while the part is where and what it says, and
+/// every other line while the flexible part has not moved. A part changed
+/// since is written as any part is; the other lines move with the first of
+/// its parts. A part of it no longer in the model is left out.
+fn flex_block(out: &mut String, flex: &ImportedFlexible, parts: &[&ImportedPart]) {
+    let by_line: std::collections::HashMap<usize, &ImportedPart> =
+        parts.iter().filter_map(|p| p.flexible.map(|f| (f.line, *p))).collect();
+    // How far it has moved: from the first of its parts' line to where that
+    // part is now.
+    let moved = flex.lines.iter().enumerate().find_map(|(at, line)| match line {
+        FlexLine::Part(text) => {
+            let now = by_line.get(&at)?;
+            let (_, was) = read_line(text)?;
+            Some(matrix(&now.transform) * was.inverse())
+        }
+        FlexLine::Text(_) => None,
+    });
+    let moved = moved.filter(|m| !m.abs_diff_eq(glam::Mat4::IDENTITY, 1e-4)).unwrap_or(glam::Mat4::IDENTITY);
+    for (at, line) in flex.lines.iter().enumerate() {
+        match line {
+            FlexLine::Text(text) => {
+                out.push_str(&crate::flex::moved_text(text, &moved, 16));
+                out.push('\n');
+            }
+            FlexLine::Part(text) => {
+                let Some(part) = by_line.get(&at) else { continue };
+                if says(text, part) {
+                    out.push_str(text.trim_end());
+                    out.push('\n');
+                } else {
+                    part_line(out, part);
+                }
+            }
+        }
+    }
+}
+
+/// A part line's colour, placement and file, or `None` for one that is not
+/// a readable part line.
+fn read_line(text: &str) -> Option<((u32, String), glam::Mat4)> {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    if tokens.len() < 15 || tokens[0] != "1" {
+        return None;
+    }
+    let color = tokens[1].parse::<u32>().ok()?;
+    let mut n = [0.0f32; 12];
+    for (slot, token) in n.iter_mut().zip(&tokens[2..14]) {
+        *slot = token.parse().ok()?;
+    }
+    let m = glam::Mat4::from_cols_array(&[
+        n[3], n[6], n[9], 0.0, //
+        n[4], n[7], n[10], 0.0, //
+        n[5], n[8], n[11], 0.0, //
+        n[0], n[1], n[2], 1.0,
+    ]);
+    Some(((color, tokens[14..].join(" ")), m))
+}
+
+fn matrix(t: &[[f32; 3]; 4]) -> glam::Mat4 {
+    glam::Mat4::from_cols(
+        Vec3::from(t[0]).extend(0.0),
+        Vec3::from(t[1]).extend(0.0),
+        Vec3::from(t[2]).extend(0.0),
+        Vec3::from(t[3]).extend(1.0),
+    )
+}
+
+/// Whether a part line still says what `part` is: its colour, its file and
+/// where it stands, to a thousandth of an LDU.
+fn says(text: &str, part: &ImportedPart) -> bool {
+    let Some(((color, file), m)) = read_line(text) else { return false };
+    color == u32::from(part.color)
+        && crate::flex::same_part(&file, &part.designation)
+        && m.abs_diff_eq(matrix(&part.transform), 1e-3)
 }
 
 /// Whether the model brings part files or images to write after it.
@@ -379,6 +499,14 @@ fn part_file(designation: &str) -> String {
     }
 }
 
+/// The line [`part_line`] writes, without its line break.
+pub(crate) fn part_text(part: &ImportedPart) -> String {
+    let mut out = String::new();
+    part_line(&mut out, part);
+    out.truncate(out.trim_end().len());
+    out
+}
+
 /// `1 <colour> x y z a b c d e f g h i <file>`
 fn part_line(out: &mut String, part: &ImportedPart) {
     let [x, y, z, t] = part.transform;
@@ -439,6 +567,7 @@ mod tests {
             step,
             submodel,
             texture: None,
+            flexible: None,
         }
     }
 
@@ -469,6 +598,8 @@ mod tests {
             textured: Default::default(),
             textures: Vec::new(),
             images: Vec::new(),
+            flexibles: Vec::new(),
+            flex_notes: Vec::new(),
         }
     }
 

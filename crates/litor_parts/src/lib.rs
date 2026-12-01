@@ -33,13 +33,14 @@ pub mod length;
 pub mod palette;
 pub mod search;
 pub mod taxonomy;
+pub mod texture;
 
 /// For tests that need the LDraw library; see [`litor_ldraw::skip`].
 pub use litor_ldraw::skip;
 /// Which LDraw.org release a library is; see [`Catalog::release`].
 pub use litor_ldraw::release;
 
-pub use geometry::Mesh;
+pub use geometry::{Mesh, MeshTexture};
 pub use ldraw_source::Source;
 pub use palette::{Color, ColorGroup, Material, PaletteColor};
 
@@ -160,6 +161,10 @@ pub struct Catalog {
     /// The category table, sorted by name. Entries hold indices into it.
     categories: Vec<CategoryInfo>,
     resolved: Mutex<HashMap<u16, Resolved>>,
+    /// Texture images decoded, by `litor_ldraw::texture_key`: one copy
+    /// however many parts use it, and an image that cannot be had is asked
+    /// for once.
+    textures: Mutex<HashMap<String, Result<Arc<texture::TextureImage>, texture::TextureError>>>,
     library: Option<litor_ldraw::Library>,
     colors: Option<litor_ldraw::ColorTable>,
     /// The picker's colours, in `LDConfig.ldr` order.
@@ -272,6 +277,7 @@ impl Catalog {
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
+            textures: Mutex::new(HashMap::new()),
             library: None,
             colors: None,
             palette: palette::builtin(),
@@ -407,6 +413,7 @@ impl Catalog {
             entries,
             categories,
             resolved: Mutex::new(HashMap::new()),
+            textures: Mutex::new(HashMap::new()),
             library: Some(library),
             colors: Some(table),
             palette,
@@ -489,6 +496,7 @@ impl Catalog {
             entries,
             categories,
             resolved: Mutex::new(resolved),
+            textures: Mutex::new(self.textures.lock().expect("catalog not poisoned").clone()),
             library: Some(library),
             colors: self.colors.clone(),
             palette: self.palette.clone(),
@@ -499,6 +507,54 @@ impl Catalog {
             tree: std::sync::OnceLock::new(),
         };
         Some((catalog, added))
+    }
+
+    /// This catalog with the images a model carries for its textures:
+    /// from an MPD's `0 !DATA`, a Studio archive, or `textures/` beside the
+    /// model. A part whose texture was missing is read again; every other
+    /// part, and every id, stays as it was.
+    ///
+    /// `None` for the procedural catalog, which draws no textures.
+    pub fn with_images(&self, images: &[(String, Vec<u8>)]) -> Option<Self> {
+        let library = self.library.as_ref()?.with_images(images);
+        let mut resolved = self.resolved.lock().expect("catalog not poisoned").clone();
+        resolved.retain(|_, r| r.mesh.missing_textures.is_empty());
+        let mut textures = self.textures.lock().expect("catalog not poisoned").clone();
+        textures.retain(|_, t| t.is_ok());
+        Some(Self {
+            listed: self.listed,
+            entries: self.entries.clone(),
+            categories: self.categories.clone(),
+            resolved: Mutex::new(resolved),
+            textures: Mutex::new(textures),
+            library: Some(library),
+            colors: self.colors.clone(),
+            palette: self.palette.clone(),
+            availability: self.availability.clone(),
+            release: self.release.clone(),
+            search_index: std::sync::OnceLock::new(),
+            bricklink_map: std::sync::OnceLock::new(),
+            tree: std::sync::OnceLock::new(),
+        })
+    }
+
+    /// The images [`Catalog::with_images`] added.
+    pub fn carried_images(&self) -> Vec<(String, Vec<u8>)> {
+        self.library.as_ref().map(|l| l.carried_images()).unwrap_or_default()
+    }
+
+    /// A texture's image, decoded once and shared by every part that uses it.
+    pub fn texture_image(&self, name: &str) -> Result<Arc<texture::TextureImage>, texture::TextureError> {
+        let key = litor_ldraw::texture_key(name);
+        if let Some(hit) = self.textures.lock().expect("catalog not poisoned").get(&key) {
+            return hit.clone();
+        }
+        let decoded = match self.library.as_ref().and_then(|l| l.texture_image(name)) {
+            Some(bytes) => texture::decode(name, &bytes).map(Arc::new),
+            None => Err(texture::TextureError::Missing),
+        };
+        self.textures.lock().expect("catalog not poisoned").insert(key, decoded.clone());
+        decoded
     }
 
     /// Open against whatever library [`default_ldraw_path`] finds.
@@ -869,7 +925,7 @@ impl Catalog {
                 source: Source::Procedural,
             },
             (_, Some(library)) => {
-                resolve_from_library(library, entry, self.category_name(entry.category))
+                resolve_from_library(library, entry, self.category_name(entry.category), &|name| self.texture_image(name))
             }
             // A builtin with no procedural fallback cannot happen.
             (None, None) => Resolved {
@@ -964,6 +1020,7 @@ fn resolve_from_library(
     library: &litor_ldraw::Library,
     entry: &Entry,
     category: &str,
+    images: &dyn Fn(&str) -> Result<Arc<texture::TextureImage>, texture::TextureError>,
 ) -> Resolved {
     let file = format!("{}.dat", entry.designation);
     let Ok((raw, connectors)) = library.load(&file) else {
@@ -1034,17 +1091,62 @@ fn resolve_from_library(
     // Re-origin: centre in X/Z and drop the underside onto Y = 0.
     let offset = glam::Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
     let triangles = built.triangle_count();
+
+    // The textures' images, one run of faces each: projections that share
+    // an image share its run. One whose image cannot be had is drawn in
+    // the colour of its faces, and said.
+    let mut images_used: Vec<Arc<texture::TextureImage>> = Vec::new();
+    let mut missing_textures: Vec<(String, texture::TextureError)> =
+        built.missing_textures.iter().map(|name| (name.clone(), texture::TextureError::Missing)).collect();
+    let run_of: Vec<u32> = built
+        .textures
+        .iter()
+        .map(|placed| match images(&placed.map.image) {
+            Ok(image) => match images_used.iter().position(|i| Arc::ptr_eq(i, &image)) {
+                Some(at) => at as u32 + 1,
+                None => {
+                    images_used.push(image);
+                    images_used.len() as u32
+                }
+            },
+            Err(why) => {
+                if !missing_textures.iter().any(|(n, _)| *n == placed.map.image) {
+                    missing_textures.push((placed.map.image.clone(), why));
+                }
+                0
+            }
+        })
+        .collect();
+    let run = |t: usize| -> u32 {
+        built.face_textures.get(t).and_then(|i| i.checked_sub(1)).and_then(|i| run_of.get(i as usize)).copied().unwrap_or(0)
+    };
+    // A textured face is drawn at every level of detail, with the body.
+    let detail = |t: usize| {
+        if run(t) != 0 { litor_ldraw::Detail::Body } else { built.detail.get(t).copied().unwrap_or(litor_ldraw::Detail::Body) }
+    };
+
     // Reorder body, then studs, then interior, so that a level of detail is a
-    // prefix of the index buffer (see `Mesh::lod_indices`). A stable sort keeps
-    // the original order within each group.
+    // prefix of the index buffer (see `Mesh::lod_indices`); within the body
+    // the plain faces come first and each image's after them, so a texture
+    // is one run to draw. A stable sort keeps the original order within each
+    // group.
     let mut order: Vec<usize> = (0..built.triangle_count()).collect();
-    order.sort_by_key(|t| built.detail.get(*t).copied().unwrap_or(litor_ldraw::Detail::Body));
+    order.sort_by_key(|t| (detail(*t), run(*t)));
 
     let mut indices = Vec::with_capacity(built.indices.len());
-    for t in &order {
+    let mut textures: Vec<MeshTexture> = Vec::new();
+    for (at, t) in order.iter().enumerate() {
         indices.extend_from_slice(&built.indices[t * 3..t * 3 + 3]);
+        let r = run(*t);
+        if r == 0 {
+            continue;
+        }
+        match textures.last_mut() {
+            Some(last) if Arc::ptr_eq(&last.image, &images_used[r as usize - 1]) => last.count += 3,
+            _ => textures.push(MeshTexture { image: images_used[r as usize - 1].clone(), first: (at * 3) as u32, count: 3 }),
+        }
     }
-    let triangles_of = |want| built.detail.iter().filter(|d| **d == want).count();
+    let triangles_of = |want| (0..triangles).filter(|t| detail(*t) == want).count();
 
     let mut edge_order: Vec<usize> = (0..raw.edges.len()).collect();
     edge_order
@@ -1070,6 +1172,9 @@ fn resolve_from_library(
         indices,
         edges,
         vertex_colors: vertex_colors(&built),
+        uvs: if textures.is_empty() { Vec::new() } else { built.uvs.clone() },
+        textures,
+        missing_textures,
         ..Mesh::default()
     };
     mesh.seal_lods(
@@ -1934,6 +2039,84 @@ mod tests {
         let width = xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min);
         assert!((width - 20.0).abs() < 0.5, "{width}");
         assert!(c.find("mypart").is_none(), "the catalog it came from is unchanged");
+    }
+
+    fn tiny_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let data: Vec<u8> = (0..width * height).flat_map(|_| rgba).collect();
+        encoder.write_header().unwrap().write_image_data(&data).unwrap();
+        out
+    }
+
+    /// A tile whose top is a texture, as a model carries it.
+    const STICKER: &str = "0 Tile 1 x 1 with Sticker Mine\n0 BFC CERTIFY CCW\n\
+0 !TEXMAP START PLANAR -10 -8 -10 10 -8 -10 -10 -8 10 sticker.png\n\
+0 !: 4 16 -10 -8 -10 -10 -8 10 10 -8 10 10 -8 -10\n\
+0 !TEXMAP FALLBACK\n\
+4 4 -10 -8 -10 -10 -8 10 10 -8 10 10 -8 -10\n\
+0 !TEXMAP END\n\
+1 16 0 0 0 1 0 0 0 1 0 0 0 1 3070b.dat\n";
+
+    #[test]
+    fn a_carried_part_draws_the_image_the_model_carries() {
+        let Some(c) = ldraw_catalog() else { return };
+        let (more, _) = c.with_parts(&[("parts/mysticker.dat".to_owned(), STICKER.to_owned())]).unwrap();
+        let id = more.find("mysticker").unwrap();
+        // Without the image: the plain stand-in, and a word about it.
+        let plain = more.mesh(id);
+        assert!(!plain.is_textured());
+        assert_eq!(plain.missing_textures, vec![("sticker.png".to_owned(), texture::TextureError::Missing)]);
+        assert!(plain.vertex_colors.contains(&4), "the fallback's red is drawn");
+
+        let images = vec![("sticker.png".to_owned(), tiny_png(4, 2, [0, 0, 255, 255]))];
+        let with = more.with_images(&images).unwrap();
+        assert_eq!(with.find("mysticker"), Some(id));
+        let mesh = with.mesh(id);
+        assert!(mesh.is_textured() && mesh.missing_textures.is_empty());
+        assert_eq!(mesh.textures.len(), 1);
+        assert_eq!((mesh.textures[0].image.width, mesh.textures[0].image.height), (4, 2));
+        assert_eq!(mesh.textures[0].count, 6, "the two triangles of the textured quad");
+        assert_eq!(mesh.uvs.len(), mesh.vertices.len());
+        assert!(!mesh.vertex_colors.contains(&4), "and not the fallback");
+        // Inside the body, so every level of detail draws it.
+        let span = mesh.textured_span();
+        assert!(span.end <= mesh.lod_indices[LOD_LEVELS_FOR_TEST - 1], "{span:?} {:?}", mesh.lod_indices);
+        for v in &mesh.indices[span.start as usize..span.end as usize] {
+            let uv = mesh.uvs[*v as usize];
+            assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]), "{uv:?}");
+        }
+
+        // An image that is not one: drawn in the face's colour, and said.
+        let broken = more.with_images(&[("sticker.png".to_owned(), b"nope".to_vec())]).unwrap();
+        let mesh = broken.mesh(id);
+        assert!(!mesh.is_textured());
+        assert!(matches!(mesh.missing_textures.as_slice(), [(name, texture::TextureError::Unreadable(_))] if name == "sticker.png"));
+    }
+
+    const LOD_LEVELS_FOR_TEST: usize = geometry::LOD_LEVELS;
+
+    #[test]
+    fn the_librarys_textured_parts_carry_their_images() {
+        let Some(c) = ldraw_catalog() else { return };
+        for number in ["13710f", "61287p01"] {
+            let Some(id) = c.find(number) else { continue };
+            let mesh = c.mesh(id);
+            assert!(mesh.is_textured(), "{number}: {:?}", mesh.missing_textures);
+            assert_eq!(mesh.uvs.len(), mesh.vertices.len());
+            let span = mesh.textured_span();
+            assert!(span.end <= mesh.lod_indices[LOD_LEVELS_FOR_TEST - 1]);
+            assert_eq!(mesh.textures.iter().map(|t| t.count).sum::<u32>(), span.end - span.start);
+        }
+        // Parts that share an image share one decoded copy.
+        if let (Some(a), Some(b)) = (c.find("61287p01"), c.find("61287p02")) {
+            let (a, b) = (c.mesh(a), c.mesh(b));
+            let shared = a.textures.iter().any(|t| b.textures.iter().any(|u| Arc::ptr_eq(&t.image, &u.image)));
+            let same_names = a.textures.iter().any(|t| b.textures.iter().any(|u| t.image.name == u.image.name));
+            assert_eq!(shared, same_names);
+        }
     }
 
     #[test]

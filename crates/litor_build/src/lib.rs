@@ -34,6 +34,7 @@ pub mod posed;
 pub mod project;
 pub mod recolour;
 pub mod mirror;
+pub mod model_textures;
 pub mod recommend;
 pub mod replace;
 pub mod report;

@@ -9,3 +9,5 @@ litor_model.workspace = true
 litor_ldraw.workspace = true
 glam.workspace = true
 serde.workspace = true
+# Texture images (`texture.rs`), held to a size before they are decoded.
+png = "0.18"

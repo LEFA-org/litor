@@ -2013,6 +2013,7 @@ dependencies = [
  "litor_model",
  "litor_parts",
  "litor_snap",
+ "png",
  "serde",
  "serde_json",
 ]
@@ -2096,6 +2097,7 @@ dependencies = [
  "glam",
  "litor_ldraw",
  "litor_model",
+ "png",
  "serde",
 ]
 

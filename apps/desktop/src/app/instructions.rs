@@ -1002,9 +1002,9 @@ impl LitorApp {
                 matrix[13] += o.y;
                 matrix[14] += o.z;
             }
-            grouped.entry(inst.part).or_default().push(
-                litor_render::Instance::new(matrix, rgba, flags).with_material(litor_render::material_of(colour.material)),
-            );
+            let instance =
+                litor_render::Instance::new(matrix, rgba, flags).with_material(litor_render::material_of(colour.material));
+            self.each_drawn(inst, instance, &mut |drawn, i| grouped.entry(drawn).or_default().push(i));
         }
         Some((grouped, Some(bounds?)))
     }

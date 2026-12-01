@@ -77,8 +77,13 @@ them.
 Printed parts — minifig faces, printed tiles — show their print in its own
 colours wherever the model is drawn: the viewport, photos and the manual's
 pictures. The print keeps its colours whatever colour the part is placed in.
-Prints the library draws as an image (`TEXMAP`) are not shown yet; those
-parts draw in their plain colour.
+Prints drawn as an image (`TEXMAP`) — the library's stickers and printed
+globes, a Studio part's own picture, or an image a model file lays over
+the parts it places — are drawn with their image over the part's colour,
+which shows through where the image is clear. An image that cannot be
+found, or is not a PNG that can be read, leaves its parts in their own
+colours and is named in the file's notes. The 3D model export (GLB, STL,
+OBJ) does not carry the images yet.
 
 ## Open, import, save
 

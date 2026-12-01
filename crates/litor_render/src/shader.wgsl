@@ -187,6 +187,10 @@ struct VsOut {
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
+    return vertex(in);
+}
+
+fn vertex(in: VsIn) -> VsOut {
     let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
     let world = model * vec4<f32>(in.position, 1.0);
 
@@ -478,18 +482,24 @@ fn shade_real(base_in: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return surface(in, in.color.rgb, in.color.a);
+}
+
+/// A part's face lit, in its colour `base_in` and opacity `alpha`, with the
+/// highlights its flags ask for.
+fn surface(in: VsOut, base_in: vec3<f32>, alpha: f32) -> vec4<f32> {
     let n = normalize(in.normal);
     let view = normalize(camera.eye.xyz - in.world);
 
-    var base = in.color.rgb;
+    var base = base_in;
     if (in.flags & FLAG_INVALID) != 0u {
         base = mix(base, vec3<f32>(0.85, 0.12, 0.10), 0.75);
     }
 
     let shadow = shadow_factor(in.world, n);
-    var lit = shade(base, in.color.a, n, view, shadow, in.world, false);
+    var lit = shade(base, alpha, n, view, shadow, in.world, false);
     if photo.real.x > 0.5 {
-        lit = shade_real(base, in.color.a, n, view, shadow, in.material, in.world);
+        lit = shade_real(base, alpha, n, view, shadow, in.material, in.world);
     }
 
     if (in.flags & FLAG_SELECTED) != 0u {
@@ -505,7 +515,72 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         lit = mix(lit, vec3<f32>(1.0, 0.72, 0.18), edge * 0.7 + 0.08);
     }
 
-    return vec4<f32>(tonemap(lit * photo.params.x), in.color.a);
+    return vec4<f32>(tonemap(lit * photo.params.x), alpha);
+}
+
+// --- textures: an image laid over a part's faces (LDraw's `!TEXMAP`) -------
+//
+// The faces an image covers are drawn by these two in place of `vs_main` and
+// `fs_main`: the same vertex and the same lighting, the image's colour taking
+// the place of the face's where the image is, as much as its alpha says —
+// so where it is clear, or off its edge, the face's own colour shows. Every
+// flag a printed face answers to, a textured one answers to the same way.
+
+@group(2) @binding(0) var part_texture: texture_2d<f32>;
+@group(2) @binding(1) var part_sampler: sampler;
+
+struct VsTexIn {
+    @location(0) position: vec3<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(9) paint: vec4<f32>,
+    @location(2) m0: vec4<f32>,
+    @location(3) m1: vec4<f32>,
+    @location(4) m2: vec4<f32>,
+    @location(5) m3: vec4<f32>,
+    @location(6) color: vec4<f32>,
+    @location(7) flags: u32,
+    @location(8) material: u32,
+    // Where on the image the vertex falls: (0, 0) its top left.
+    @location(10) uv: vec2<f32>,
+};
+
+struct VsTexOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) world: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) color: vec4<f32>,
+    @location(3) @interpolate(flat) flags: u32,
+    @location(4) @interpolate(flat) material: u32,
+    @location(5) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_tex(in: VsTexIn) -> VsTexOut {
+    let o = vertex(VsIn(in.position, in.normal, in.paint, in.m0, in.m1, in.m2, in.m3, in.color, in.flags, in.material));
+    return VsTexOut(o.clip, o.world, o.normal, o.color, o.flags, o.material, in.uv);
+}
+
+@fragment
+fn fs_tex(in: VsTexOut) -> @location(0) vec4<f32> {
+    // Sampled before anything branches: a texture is read in uniform flow.
+    let texel = textureSample(part_texture, part_sampler, in.uv);
+    let inside = all(in.uv >= vec2<f32>(0.0)) && all(in.uv <= vec2<f32>(1.0));
+    // A colour that stands for something else paints the whole part, its
+    // texture with its print.
+    let cover = select(0.0, texel.a, inside && (in.flags & FLAG_PLAIN) == 0u);
+    var rgb = texel.rgb;
+    if (in.flags & FLAG_DIMMED) != 0u {
+        rgb = mix(rgb, vec3<f32>(0.32), 0.55);
+    }
+    let base = mix(in.color.rgb, rgb, cover);
+    // The image is printed on, opaque where it is, as a printed face is —
+    // unless the part is a ghost, which fades print and all.
+    var alpha = in.color.a;
+    if (in.flags & FLAG_GHOST) == 0u {
+        alpha = mix(alpha, 1.0, cover);
+    }
+    let o = VsOut(in.clip, in.world, in.normal, in.color, in.flags, in.material);
+    return surface(o, base, alpha);
 }
 
 // --- backdrop: a seamless sweep --------------------------------------------

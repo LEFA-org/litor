@@ -71,6 +71,7 @@ mod inspector;
 mod onboarding;
 mod pose_docks;
 mod headless;
+mod texmaps;
 #[doc(hidden)]
 pub use headless::Layout as HeadlessLayout;
 mod instructions;
@@ -570,6 +571,9 @@ pub struct LitorApp {
     /// What the open project's file held that the model could not, carried
     /// to every save, and what was off about it. See `file_notes.rs`.
     opened: file_notes::Opened,
+    /// What the open model's own textures draw, in place of which of its
+    /// parts. See `texmaps.rs`.
+    model_textures: litor_build::model_textures::ModelTextures,
     /// The parts the selected joint moves — lit up in the viewport.
     posing: std::collections::HashSet<PartInstanceId>,
     /// Named poses, saved with the project.
@@ -917,6 +921,7 @@ impl LitorApp {
             background: background::Background::default(),
             crash_log: crate::logs::unseen_crash(),
             opened: file_notes::Opened::default(),
+            model_textures: Default::default(),
             posed: std::collections::HashMap::new(),
             document: None,
             active_submodel: None,
@@ -1056,6 +1061,7 @@ impl LitorApp {
         self.forget_import();
         // What the sample brought besides its parts goes with its project.
         self.opened.carried = sample.carried;
+        self.refresh_model_textures();
         self.selection.clear();
         self.hover = None;
         self.uploaded = None;
@@ -3842,8 +3848,11 @@ impl LitorApp {
                     Shown::Ghost => {
                         let mut color = self.catalog.color(inst.color).linear();
                         color[3] = self.settings.viewport.future_opacity;
-                        self.future
-                            .push((inst.part, Instance::new(inst.model_matrix(extent), color, 0)));
+                        let mut future = std::mem::take(&mut self.future);
+                        self.each_drawn(inst, Instance::new(inst.model_matrix(extent), color, 0), &mut |part, i| {
+                            future.push((part, i));
+                        });
+                        self.future = future;
                         continue;
                     }
                     Shown::Solid => {}
@@ -3896,10 +3905,9 @@ impl LitorApp {
                 } else {
                     self.catalog.color(inst.color).linear()
                 };
-                grouped
-                    .entry(inst.part)
-                    .or_default()
-                    .push(Instance::new(inst.model_matrix(extent), color, flags));
+                self.each_drawn(inst, Instance::new(inst.model_matrix(extent), color, flags), &mut |part, i| {
+                    grouped.entry(part).or_default().push(i);
+                });
             }
             // PHOTO draws the stage: every instance, posed and coloured its
             // own way. Everything above — the analysis above all — is about
@@ -4477,6 +4485,7 @@ impl LitorApp {
         self.lefa_link = lefa;
         self.manual = instructions::ManualView::default();
         self.workspace.load_model(&self.catalog, model);
+        self.refresh_model_textures();
         self.undo_log.clear(&self.workspace);
         self.rig_edits = edits;
         // Hang the model from the part it was hung from last time.

@@ -60,6 +60,22 @@ pub enum Command {
     /// Line type 5 — a *conditional* edge, drawn only on a silhouette. Needs
     /// its two control points and a per-frame test, so it is dropped for now.
     OptionalLine,
+    /// `0 !TEXMAP …`: an image laid over the geometry that follows.
+    TexMap(TexMapLine),
+    /// `0 !: <line>`: geometry only a program that draws textures reads —
+    /// the textured stand-in for what follows `0 !TEXMAP FALLBACK`.
+    TextureOnly(Box<Command>),
+}
+
+/// The four `!TEXMAP` statements. A projection that cannot be read is
+/// `None`: the block is there, and is drawn as a program without textures
+/// draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TexMapLine {
+    Start(Option<crate::texmap::TexMap>),
+    Next(Option<crate::texmap::TexMap>),
+    Fallback,
+    End,
 }
 
 /// A parsed file: its description line plus its commands.
@@ -140,6 +156,28 @@ fn parse_line(line: &str) -> Option<Command> {
 }
 
 fn parse_meta(tokens: &[&str]) -> Command {
+    match tokens.first().copied() {
+        Some("!:") => {
+            return match parse_line(&tokens[1..].join(" ")) {
+                Some(line @ (Command::SubFile { .. } | Command::Triangle { .. } | Command::Quad { .. } | Command::Line { .. } | Command::OptionalLine)) => {
+                    Command::TextureOnly(Box::new(line))
+                }
+                _ => Command::Comment,
+            };
+        }
+        Some(word) if word.eq_ignore_ascii_case("!TEXMAP") => {
+            let rest = &tokens[1..];
+            let statement = match rest.first().map(|w| w.to_ascii_uppercase()).as_deref() {
+                Some("START") => TexMapLine::Start(crate::texmap::TexMap::parse(&rest[1..])),
+                Some("NEXT") => TexMapLine::Next(crate::texmap::TexMap::parse(&rest[1..])),
+                Some("FALLBACK") => TexMapLine::Fallback,
+                Some("END") => TexMapLine::End,
+                _ => return Command::Comment,
+            };
+            return Command::TexMap(statement);
+        }
+        _ => {}
+    }
     // Only BFC statements change how geometry is interpreted.
     if !tokens.first().is_some_and(|t| t.eq_ignore_ascii_case("BFC")) {
         return Command::Comment;
@@ -322,6 +360,19 @@ mod tests {
         assert_eq!(parse_file("0 FILE a.dat\n0 FILE b.dat").description.as_deref(), Some("FILE b.dat"));
         assert_eq!(parse_file("0 BFC CERTIFY CCW").description, None);
         assert_eq!(parse_file("1 16 0 0 0 1 0 0 0 1 0 0 0 1 stud.dat").description, None);
+    }
+
+    #[test]
+    fn texture_statements_and_texture_only_lines_are_recognised() {
+        let cmds = parse(
+            "0 !TEXMAP START PLANAR 0 0 0 1 0 0 0 0 1 a.png\n0 !: 3 16 0 0 0 1 0 0 0 0 1\n0 !TEXMAP FALLBACK\n0 !TEXMAP END\n0 !TEXMAP NEXT BOX 1 2 3\n0 !: 0 // a comment",
+        );
+        assert!(matches!(&cmds[0], Command::TexMap(TexMapLine::Start(Some(m))) if m.image == "a.png"));
+        assert!(matches!(&cmds[1], Command::TextureOnly(line) if matches!(**line, Command::Triangle { .. })));
+        assert_eq!(cmds[2], Command::TexMap(TexMapLine::Fallback));
+        assert_eq!(cmds[3], Command::TexMap(TexMapLine::End));
+        assert_eq!(cmds[4], Command::TexMap(TexMapLine::Next(None)), "a block whose projection cannot be read");
+        assert_eq!(cmds[5], Command::Comment);
     }
 
     #[test]

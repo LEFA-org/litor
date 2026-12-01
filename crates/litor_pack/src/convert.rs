@@ -24,10 +24,20 @@ use crate::{diff, glb, visibility};
 /// Millimetres per LDU — the one conversion the package exists to have made.
 pub const MM_PER_LDU: f32 = 0.4;
 
-/// The level of detail exported. Level 1 drops the underside tubes, which a
-/// viewer never sees and which are a large share of a brick's triangles; the
-/// studs stay, because a model without studs is not the model.
-const EXPORT_LOD: usize = 1;
+/// Above this many triangles at full detail, the export drops the underside
+/// tubes (level 1), which are about a fifth of a brick's triangles. Below it
+/// every part keeps its underside, so a brick seen from below looks like a
+/// brick and not an empty shell. Voltron (2,254 parts) is 1.19 million at full
+/// detail; a 10,000-part model would be 4.7 million and drops to 3.7.
+const FULL_DETAIL_TRIANGLES: u64 = 2_000_000;
+
+/// The level of detail to export: full (0) while the whole model stays under
+/// [`FULL_DETAIL_TRIANGLES`], otherwise without underside tubes (1). The studs
+/// stay either way, because a model without studs is not the model.
+fn export_lod(instances: &[&litor_model::PartInstance], catalog: &Catalog) -> usize {
+    let full: u64 = instances.iter().map(|i| catalog.mesh(i.part).indices.len() as u64 / 3).sum();
+    if full <= FULL_DETAIL_TRIANGLES { 0 } else { 1 }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Options {
@@ -283,6 +293,7 @@ pub fn convert(
     let mut instances: Vec<&litor_model::PartInstance> = model.iter().collect();
     instances.sort_by_key(|i| i.id);
 
+    let lod = export_lod(&instances, catalog);
     let mut part_index: HashMap<PartId, u32> = HashMap::new();
     let mut parts: Vec<PartDef> = Vec::new();
     let mut geometry: Vec<glb::Part> = Vec::new();
@@ -305,7 +316,7 @@ pub fn convert(
                 weight_g: (weight > 0.0).then_some(weight),
             });
             let mesh = catalog.mesh(inst.part);
-            let count = (mesh.indices_for(EXPORT_LOD) as usize).min(mesh.indices.len());
+            let count = (mesh.indices_for(lod) as usize).min(mesh.indices.len());
             // Keep only the vertices the exported triangles use.
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let (mut positions, mut normals, mut indices) =

@@ -26,6 +26,7 @@ pub mod instructions;
 mod link;
 pub mod load;
 mod lock;
+pub mod measure;
 pub mod occupancy;
 pub mod pivot;
 pub mod pick;

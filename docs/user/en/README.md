@@ -122,6 +122,22 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
+  **Custom steps:** Move's **Step** menu has the presets (0.25–8 studs
+  across; 1 plate or 1 brick up) and a **Custom…** box for each — studs
+  across, LDU up, or any length with `st`, `pl`, `ldu` or `mm` after it,
+  from 1 LDU. Rotate's step track ends in **Custom…**: an angle from 0.1°
+  to 180° that the ring snaps to and `R` turns by. The arrows, the gizmo and
+  `Option`-drag all step by them, and Preferences keeps them.
+  **Measure** (`M`, the ruler in the tool strip, or "Measure" in the
+  palette): click two points on parts for a dimension line and the distance
+  in your length unit and in studs ("48 mm · 6 studs"; plates when it is
+  mostly up and down), with X, Y and Z in the bar. A click takes the
+  nearest connector, then the nearest corner, then the surface point, and
+  the chip by the pointer says which; `Alt`-click skips the snapping.
+  `Shift`-click chains on from the last point. Nothing is saved: `Esc`
+  clears, **Keep** pins a measurement for the session, **Copy** puts the
+  reading on the clipboard. With nothing picked the bar reads the
+  selection's size.
   **Bending hoses:** double-click a hose (or **Shape › Bend** in the
   inspector, or "Edit flexible shape" in the palette) and a handle sits on
   each end. Drag one: over a connector its end fits — a pin hole, an axle

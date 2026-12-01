@@ -182,10 +182,151 @@ pub struct Build {
     /// Drop to grid placement when no connector is in reach.
     pub fallback_to_grid: bool,
     /// Horizontal step, in studs. Also how far one arrow-key press moves.
+    /// One of [`Build::GRID_PRESETS`], or a custom step of any whole number
+    /// of LDU from one up.
     pub grid_studs: f32,
-    /// Vertical step, in plates.
+    /// The last custom horizontal step, in studs, kept while a preset is
+    /// chosen so that Custom is one click back.
+    pub custom_grid_studs: Option<f32>,
+    /// Vertical step, in plates: 1 plate or 1 brick. A custom step in
+    /// [`Self::vertical_ldu`] stands in front of it.
     pub grid_plates: i32,
+    /// A custom vertical step in LDU, when one is chosen.
+    pub vertical_ldu: Option<i32>,
+    /// The last custom vertical step in LDU, kept while a preset is chosen.
+    pub custom_vertical_ldu: Option<i32>,
+    /// Rotate's custom step in degrees, 0.1 to 180, as last typed. Which
+    /// step Rotate uses is the option bar's, chosen per sitting; this is
+    /// what its Custom offers.
+    pub custom_turn_degrees: Option<f32>,
     pub collision: Collision,
+}
+
+/// LDU in a stud and in a plate, as the steps count them.
+const STUD_LDU: f32 = 20.0;
+const PLATE_LDU: i32 = 8;
+
+/// The largest custom step across, in LDU: 64 studs.
+pub const MAX_CUSTOM_ACROSS: f32 = 64.0 * STUD_LDU;
+/// The largest custom step up, in LDU: 64 plates.
+pub const MAX_CUSTOM_UP: f32 = 64.0 * PLATE_LDU as f32;
+
+/// A length as a builder types it, in LDU: a number, then a unit if it is
+/// not `unit_ldu`'s — "1.5", "30 ldu", "3 pl", "1 brick", "12 mm". `None`
+/// for anything that is not a length above zero.
+pub fn parse_length(text: &str, unit_ldu: f32) -> Option<f32> {
+    let t = text.trim().replace(',', ".");
+    let split = t.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '+')).unwrap_or(t.len());
+    let (number, unit) = t.split_at(split);
+    let value: f32 = number.trim().parse().ok()?;
+    let per = match unit.trim().to_ascii_lowercase().as_str() {
+        "" => unit_ldu,
+        "ldu" => 1.0,
+        "st" | "stud" | "studs" => STUD_LDU,
+        "pl" | "plate" | "plates" => PLATE_LDU as f32,
+        "br" | "brick" | "bricks" => 24.0,
+        "mm" => 2.5,
+        "cm" => 25.0,
+        "in" | "\"" => 63.5,
+        _ => return None,
+    };
+    let ldu = value * per;
+    (ldu.is_finite() && ldu > 0.0).then_some(ldu)
+}
+
+impl Build {
+    /// The horizontal steps offered with one click, in studs.
+    pub const GRID_PRESETS: [f32; 6] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
+    /// The vertical steps offered with one click, in plates.
+    pub const VERTICAL_PRESETS: [i32; 2] = [1, 3];
+    /// The custom rotation step's bounds, in degrees.
+    pub const TURN_MIN: f32 = 0.1;
+    pub const TURN_MAX: f32 = 180.0;
+    /// A custom step that was never typed starts here.
+    pub const TURN_FALLBACK: f32 = 15.0;
+
+    /// How far one step goes across, in whole LDU: never less than one.
+    pub fn across_ldu(&self) -> i32 {
+        let ldu = (self.grid_studs * STUD_LDU).round();
+        if ldu.is_finite() { (ldu as i32).max(1) } else { STUD_LDU as i32 }
+    }
+
+    /// How far one step goes up or down, in whole LDU: never less than one.
+    pub fn vertical_ldu(&self) -> i32 {
+        match self.vertical_ldu {
+            Some(ldu) => ldu.max(1),
+            None => self.grid_plates.max(1) * PLATE_LDU,
+        }
+    }
+
+    /// Whether the horizontal step is none of the presets.
+    pub fn grid_is_custom(&self) -> bool {
+        !Self::GRID_PRESETS.iter().any(|p| (self.grid_studs - p).abs() < 1e-3)
+    }
+
+    /// A horizontal preset, chosen.
+    pub fn set_grid_preset(&mut self, studs: f32) {
+        self.grid_studs = studs;
+    }
+
+    /// A custom horizontal step of `ldu`, chosen and remembered. Rounded to
+    /// whole LDU, since that is what a position holds, and at least one.
+    pub fn set_custom_grid(&mut self, ldu: f32) {
+        let ldu = if ldu.is_finite() { ldu.round().max(1.0) } else { STUD_LDU };
+        self.grid_studs = ldu / STUD_LDU;
+        self.custom_grid_studs = Some(self.grid_studs);
+    }
+
+    /// Back to the custom horizontal step last typed, if there is one.
+    pub fn use_custom_grid(&mut self) -> bool {
+        match self.custom_grid_studs {
+            Some(studs) => {
+                self.set_custom_grid(studs * STUD_LDU);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A vertical preset, in plates, chosen.
+    pub fn set_vertical_preset(&mut self, plates: i32) {
+        self.grid_plates = plates.max(1);
+        self.vertical_ldu = None;
+    }
+
+    /// A custom vertical step of `ldu`, chosen and remembered.
+    pub fn set_custom_vertical(&mut self, ldu: f32) {
+        let ldu = if ldu.is_finite() { (ldu.round() as i32).max(1) } else { PLATE_LDU };
+        self.vertical_ldu = Some(ldu);
+        self.custom_vertical_ldu = Some(ldu);
+    }
+
+    /// Back to the custom vertical step last typed, if there is one.
+    pub fn use_custom_vertical(&mut self) -> bool {
+        match self.custom_vertical_ldu {
+            Some(ldu) => {
+                self.vertical_ldu = Some(ldu.max(1));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// A typed rotation step held to its bounds and to a tenth of a degree,
+    /// and remembered. `None` for a number that is no angle at all.
+    pub fn set_custom_turn(&mut self, degrees: f32) -> Option<f32> {
+        if !degrees.is_finite() || degrees <= 0.0 {
+            return None;
+        }
+        let d = ((degrees * 10.0).round() / 10.0).clamp(Self::TURN_MIN, Self::TURN_MAX);
+        self.custom_turn_degrees = Some(d);
+        Some(d)
+    }
+
+    /// The custom rotation step Rotate's Custom turns by.
+    pub fn custom_turn(&self) -> f32 {
+        self.custom_turn_degrees.unwrap_or(Self::TURN_FALLBACK).clamp(Self::TURN_MIN, Self::TURN_MAX)
+    }
 }
 
 impl Default for Build {
@@ -195,7 +336,11 @@ impl Default for Build {
             rotate_to_connector: true,
             fallback_to_grid: true,
             grid_studs: 1.0,
+            custom_grid_studs: None,
             grid_plates: 1,
+            vertical_ldu: None,
+            custom_vertical_ldu: None,
+            custom_turn_degrees: None,
             collision: Collision::default(),
         }
     }
@@ -707,6 +852,65 @@ mod tests {
         s.photo.directory = "/tmp/pics".into();
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_length_reads_in_the_unit_typed() {
+        assert_eq!(parse_length("1.5", 20.0), Some(30.0));
+        assert_eq!(parse_length("30 ldu", 20.0), Some(30.0));
+        assert_eq!(parse_length("3pl", 20.0), Some(24.0));
+        assert_eq!(parse_length("1 brick", 1.0), Some(24.0));
+        assert_eq!(parse_length("8 mm", 20.0), Some(20.0));
+        assert_eq!(parse_length("0,5 st", 1.0), Some(10.0));
+        assert_eq!(parse_length("0", 20.0), None);
+        assert_eq!(parse_length("-2", 20.0), None);
+        assert_eq!(parse_length("two", 20.0), None);
+        assert_eq!(parse_length("2 parsecs", 20.0), None);
+    }
+
+    #[test]
+    fn custom_steps_are_whole_ldu_at_least_one_and_are_remembered() {
+        let mut b = Build::default();
+        assert_eq!((b.across_ldu(), b.vertical_ldu()), (20, 8), "a stud across, a plate up");
+        assert!(!b.grid_is_custom());
+        b.set_custom_grid(30.4);
+        assert_eq!(b.across_ldu(), 30, "whole LDU");
+        assert!((b.grid_studs - 1.5).abs() < 1e-6 && b.grid_is_custom());
+        b.set_custom_grid(0.2);
+        assert_eq!(b.across_ldu(), 1, "never below one LDU");
+        b.set_custom_grid(30.0);
+        b.set_grid_preset(2.0);
+        assert_eq!(b.across_ldu(), 40);
+        assert!(b.use_custom_grid(), "the custom step is kept while a preset is on");
+        assert_eq!(b.across_ldu(), 30);
+
+        b.set_vertical_preset(3);
+        assert_eq!(b.vertical_ldu(), 24, "a brick");
+        b.set_custom_vertical(4.0);
+        assert_eq!(b.vertical_ldu(), 4, "half a plate");
+        b.set_vertical_preset(1);
+        assert_eq!(b.vertical_ldu(), 8);
+        assert!(b.use_custom_vertical());
+        assert_eq!(b.vertical_ldu(), 4);
+        b.set_custom_vertical(0.0);
+        assert_eq!(b.vertical_ldu(), 1);
+
+        assert_eq!(b.custom_turn(), Build::TURN_FALLBACK, "never typed");
+        assert_eq!(b.set_custom_turn(7.46), Some(7.5));
+        assert_eq!(b.set_custom_turn(400.0), Some(180.0));
+        assert_eq!(b.set_custom_turn(0.01), Some(0.1));
+        assert_eq!(b.set_custom_turn(-3.0), None);
+        assert_eq!(b.set_custom_turn(f32::NAN), None);
+        assert_eq!(b.custom_turn(), 0.1);
+
+        let mut s = Settings::default();
+        s.build = b.clone();
+        let json = serde_json::to_string(&s).unwrap();
+        let back = serde_json::from_str::<Settings>(&json).unwrap();
+        assert_eq!(back.build, b, "custom steps survive a restart");
+        let old: Settings = serde_json::from_str(r#"{"build":{"grid_studs":2.0,"grid_plates":3}}"#).unwrap();
+        assert_eq!((old.build.across_ldu(), old.build.vertical_ldu()), (40, 24), "an older file keeps its steps");
+        assert_eq!(old.build.custom_turn_degrees, None);
     }
 
     #[test]

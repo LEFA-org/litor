@@ -236,6 +236,8 @@ pub enum Command {
     GenerateSteps,
     /// The selected hose's ends taken in hand to bend it, or put down.
     BendFlexible,
+    /// BUILD's Measure tool, taken up or put down.
+    Measure,
     NewDocument,
     Open,
     Import,
@@ -295,7 +297,7 @@ impl Command {
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible]);
+        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible, Self::Measure]);
         out.extend([
             Self::NewDocument,
             Self::Open,
@@ -357,6 +359,7 @@ impl Command {
             Self::ReplaceColour => t("Replace colour…").into(),
             Self::GenerateSteps => t("Generate steps…").into(),
             Self::BendFlexible => t("Edit flexible shape").into(),
+            Self::Measure => t("Measure").into(),
             Self::NewDocument => t("New model").into(),
             Self::Open => t("Open…").into(),
             Self::Import => t("Import…").into(),
@@ -435,6 +438,7 @@ impl Command {
         const INSPECTOR: [Shortcut; 1] = [Shortcut::cmd(Key::CloseBracket)];
         const GROUP: [Shortcut; 1] = [Shortcut::cmd(Key::G)];
         const UNGROUP: [Shortcut; 1] = [Shortcut::cmd_shift(Key::G)];
+        const MEASURE: [Shortcut; 1] = [Shortcut::plain(Key::M)];
         match self {
             Self::Undo => &UNDO,
             Self::Redo => &REDO,
@@ -471,6 +475,7 @@ impl Command {
             Self::ToggleInspector => &INSPECTOR,
             Self::Group => &GROUP,
             Self::Ungroup => &UNGROUP,
+            Self::Measure => &MEASURE,
             _ => &[],
         }
     }
@@ -547,6 +552,7 @@ impl Command {
             Self::ReplaceColour => "replace_colour",
             Self::GenerateSteps => "generate_steps",
             Self::BendFlexible => "edit_flexible_shape",
+            Self::Measure => "measure",
             Self::NewDocument => "new_model",
             Self::Open => "open",
             Self::Import => "import",
@@ -596,7 +602,8 @@ impl Command {
             | Self::TurnByAngle
             | Self::ReplaceColour
             | Self::GenerateSteps
-            | Self::BendFlexible => Scope::Build,
+            | Self::BendFlexible
+            | Self::Measure => Scope::Build,
             Self::AutoRig | Self::OpenRigReview | Self::SavePose => Scope::Pose,
             Self::ToggleCentreOfMass | Self::ToggleCollisions => Scope::Analyze,
             Self::CreateShot | Self::TakePhoto | Self::RenderShots => Scope::Photo,
@@ -685,6 +692,7 @@ impl LitorApp {
                     ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
+            Command::Measure => (!building).then(|| t("Only in Build")),
             Command::BendFlexible => {
                 if !building {
                     Some(t("Only in Build"))
@@ -759,6 +767,13 @@ impl LitorApp {
                 } else {
                     self.start_bend();
                 }
+            }
+            Command::Measure => {
+                if self.bend.is_some() {
+                    self.stop_bend();
+                }
+                let tool = if self.tool == Tool::Measure { Tool::Select } else { Tool::Measure };
+                self.set_tool(tool);
             }
             Command::NewDocument => self.guard(super::Pending::New),
             Command::Open => self.open_project(),

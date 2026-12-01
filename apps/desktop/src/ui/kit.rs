@@ -270,6 +270,37 @@ pub fn tick(ui: &mut Ui, checked: &mut bool, name: &str) -> Response {
 }
 
 /// `ui.separator()`.
+/// A short field a number is typed into, its name before it and its unit
+/// after. What is typed applies on Enter or on leaving the box; Esc leaves
+/// things as they were. While nobody is typing in it, it shows `seed`, the
+/// value as it stands, so it can never show a stale number. Returns the text
+/// when it was applied.
+pub fn typed_field(ui: &mut Ui, id: egui::Id, name: &str, unit: &str, hint: &str, seed: String) -> Option<String> {
+    let typing = ui.memory(|m| m.has_focus(id));
+    let mut text = if typing { ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or(seed) } else { seed };
+    let mut applied = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::space::SM;
+        let label = ui.label(egui::RichText::new(name).size(theme::text::BODY).color(theme::INK_MUTED));
+        let field = ui.add(TextEdit::singleline(&mut text).id(id).hint_text(hint).desired_width(64.0));
+        let field = field.labelled_by(label.id);
+        ui.label(egui::RichText::new(unit).size(theme::text::BODY).color(theme::INK));
+        let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if field.has_focus() {
+            ui.data_mut(|d| d.insert_temp(id, text.clone()));
+            if enter {
+                applied = Some(text.clone());
+            }
+        } else if field.lost_focus() && !esc {
+            applied = Some(text.clone());
+        }
+        if !field.has_focus() {
+            ui.data_mut(|d| d.remove::<String>(id));
+        }
+    });
+    applied
+}
+
 pub fn separator(ui: &mut Ui) -> Response {
     if in_menu(ui) {
         ultima_egui::menu_separator(ui);

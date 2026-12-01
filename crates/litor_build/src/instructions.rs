@@ -26,6 +26,7 @@ pub mod checks;
 pub mod grid;
 pub mod images;
 pub mod layout;
+pub mod lift;
 pub mod lint;
 pub mod objects;
 pub mod subbuild;
@@ -34,6 +35,7 @@ pub mod turns;
 pub use checks::{Finding, Severity, Target};
 pub use grid::PageGrid;
 pub use images::{ImageData, ImageId, ManualImage};
+pub use lift::{Joins, PartLift, StepLift};
 pub use objects::{Grip, Guide, Snapped};
 pub use subbuild::{Assembly, Numbers, StepTiles, SubBuild};
 
@@ -445,6 +447,10 @@ pub struct BlockStyle {
     /// whatever box it is given.
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub keep_aspect: bool,
+    /// A step block draws what its step adds lifted out, with an arrow
+    /// into place ([`lift`]), when it is not the document's way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift: Option<bool>,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -463,6 +469,7 @@ impl Default for BlockStyle {
             weight_pt: None,
             ends: None,
             keep_aspect: true,
+            lift: None,
         }
     }
 }
@@ -561,11 +568,20 @@ pub struct DocStyles {
     pub box_pt: f32,
     #[serde(default)]
     pub note: NoteTint,
+    /// Every step block draws what its step adds lifted out, with an arrow
+    /// into place, unless the block says otherwise ([`lift`]). Off unless
+    /// asked for: most steps read well without.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub lift_new: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Default for DocStyles {
     fn default() -> Self {
-        Self { text_pt: 12.0, arrow_pt: 2.0, arrow_ends: ArrowEnds::End, box_pt: 0.75, note: NoteTint::Note }
+        Self { text_pt: 12.0, arrow_pt: 2.0, arrow_ends: ArrowEnds::End, box_pt: 0.75, note: NoteTint::Note, lift_new: false }
     }
 }
 
@@ -820,6 +836,10 @@ pub struct InstructionDocument {
     /// the project opens with them anywhere ([`images`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ManualImage>,
+    /// The builder's word on single parts' lifts, by part id, in id order
+    /// ([`lift`]). Only parts with something to say are here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lifts: Vec<PartLift>,
 }
 
 impl InstructionDocument {
@@ -842,6 +862,7 @@ impl InstructionDocument {
             styles: DocStyles::default(),
             sub_builds: true,
             images: Vec::new(),
+            lifts: Vec::new(),
         };
         doc.sections = doc.derive_sections(model);
         let id = doc.page_id();
@@ -1078,6 +1099,10 @@ impl InstructionDocument {
         self.sections.retain(|s| present.contains(&s.first));
         if self.sections.is_empty() {
             self.sections = self.derive_sections(model);
+        }
+        if !self.lifts.is_empty() {
+            let ids: HashSet<litor_model::PartInstanceId> = model.iter().map(|i| i.id).collect();
+            self.lifts.retain(|l| ids.contains(&l.part));
         }
 
         let shown: HashSet<StepId> = self.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();

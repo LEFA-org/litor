@@ -219,11 +219,29 @@ fn glyph(ui: &Ui, glyph: char, rect: Rect, colour: Color32) {
 /// A picture in a box, kept to its own shape: the box is filled from the
 /// middle, the picture's sides cropped rather than stretched.
 fn paint_fitted(painter: &egui::Painter, texture: egui::TextureId, size: egui::Vec2, rect: Rect) {
+    painter.image(texture, fitted_rect(size, rect), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+/// Where a picture of `size` is drawn in `rect`: as large as fits, centred.
+fn fitted_rect(size: egui::Vec2, rect: Rect) -> Rect {
     let (tw, th) = (size.x.max(1.0), size.y.max(1.0));
     let scale = (rect.width() / tw).min(rect.height() / th);
-    let shown = Rect::from_center_size(rect.center(), vec2(tw * scale, th * scale));
-    painter.image(texture, shown, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    Rect::from_center_size(rect.center(), vec2(tw * scale, th * scale))
 }
+
+/// A lifted step's arrows over its picture drawn in `shown`: in the
+/// page's ink and arrow weight, a head at the place each part goes, on a
+/// white edge so they read over the model.
+pub fn paint_lift_arrows(painter: &egui::Painter, shown: Rect, arrows: &[[[f32; 2]; 2]], width: f32) {
+    let at = |p: [f32; 2]| pos2(shown.left() + p[0] * shown.width(), shown.top() + p[1] * shown.height());
+    for [from, to] in arrows {
+        let (from, to) = (at(*from), at(*to));
+        let halo = width + (width * 0.8).max(1.5);
+        paint_arrow(painter, from, to, ArrowCurve::Straight, halo, ArrowEnds::End, paper::SHEET);
+        paint_arrow(painter, from, to, ArrowCurve::Straight, width, ArrowEnds::End, paper::LIFT);
+    }
+}
+
 
 /// A button that opens a list: its value and a chevron.
 fn select_button(ui: &mut Ui, lead: Option<char>, text: &str, label: &str) -> Response {
@@ -982,12 +1000,132 @@ pub struct StepProps<'a> {
     pub view_saved: bool,
     pub dim_earlier: bool,
     pub highlight_new: bool,
+    /// Its new parts lifted out, when the step has a block on a page.
+    pub lift: Option<LiftProps>,
     /// The note box's own text.
     pub note: &'a mut String,
 }
 
+/// A step's new parts lifted out, as the properties show it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LiftProps {
+    /// The step's picture lifts them.
+    pub on: bool,
+    /// Every part the step adds, in id order, while it does.
+    pub parts: Vec<LiftRow>,
+}
+
+/// One new part's lift: what the automatic lift made of it and the
+/// builder's word on it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiftRow {
+    /// "Plate 1 x 3".
+    pub name: String,
+    /// Lifted at all; off, it is drawn where it goes.
+    pub lifted: bool,
+    /// Lifted the other way along its axis.
+    pub flipped: bool,
+    /// How far, in LDU: the builder's or the automatic one.
+    pub distance: f32,
+    pub own_distance: bool,
+    /// Which way it is lifted, in words.
+    pub way: &'static str,
+    /// No connector holds it to what is built: lifted straight up for want
+    /// of anything better.
+    pub loose: bool,
+}
+
+/// What the lift controls asked for. A part is named by its row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LiftAction {
+    /// The step's picture lifts its new parts, or not.
+    Lift(bool),
+    PartLifted(usize, bool),
+    PartFlipped(usize, bool),
+    /// Its own distance, or with `None` the automatic one again.
+    PartDistance(usize, Option<f32>),
+}
+
+/// The most parts listed one by one; a step adding more is still lifted,
+/// and the rest are said in a line.
+const LIFT_ROWS: usize = 24;
+
+/// A way, in the words a part list uses: up, down or sideways.
+pub fn lift_way(way: [f32; 3]) -> &'static str {
+    if way[1] > 0.7 {
+        t("Up")
+    } else if way[1] < -0.7 {
+        t("Down")
+    } else {
+        t("Sideways")
+    }
+}
+
+/// The lift switch and, while it is on, each new part's own controls.
+fn lift_section(ui: &mut Ui, props: &LiftProps) -> Option<LiftAction> {
+    use crate::ui::inspector::group_label;
+    let mut action = None;
+    group_label(ui, t("Lift out"));
+    let mut on = props.on;
+    if ui
+        .add(ultima_egui::Switch::new(&mut on, t("Show new parts lifted out")))
+        .tip(t("Draw what this step adds a little off the model, the way it goes on, with an arrow into its place"))
+        .changed()
+    {
+        action = Some(LiftAction::Lift(on));
+    }
+    if !props.on || props.parts.is_empty() {
+        return action;
+    }
+    ui.add(egui::Label::new(muted(t("The way and distance come from each part's connections. Change a part only where it reads wrong."))).wrap());
+    for (i, row) in props.parts.iter().take(LIFT_ROWS).enumerate() {
+        ui.push_id(("litor.manual.lift", i), |ui| {
+            ui.add_space(theme::space::XS);
+            ui.add(egui::Label::new(body(&row.name)).truncate());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                let mut lifted = row.lifted;
+                if crate::ui::kit::checkbox(ui, &mut lifted, t("Lift")).changed() {
+                    action = Some(LiftAction::PartLifted(i, lifted));
+                }
+                if !row.lifted {
+                    ui.label(muted(t("Drawn in place")));
+                    return;
+                }
+                let mut flipped = row.flipped;
+                if crate::ui::kit::checkbox(ui, &mut flipped, t("Flip")).tip(t("Lift it the other way along its axis")).changed() {
+                    action = Some(LiftAction::PartFlipped(i, flipped));
+                }
+                let mut d = row.distance;
+                if ui
+                    .add(crate::ui::kit::DragValue::new(&mut d).range(8.0..=240.0).suffix(" LDU").max_decimals(0))
+                    .tip(t("How far it is lifted; 24 LDU is a brick's height"))
+                    .changed()
+                {
+                    action = Some(LiftAction::PartDistance(i, Some(d)));
+                }
+                if row.own_distance {
+                    if ui.add(ultima_egui::Button::new(t("Auto")).ghost().size(sm())).tip(t("Back to the distance worked out from its size")).clicked() {
+                        action = Some(LiftAction::PartDistance(i, None));
+                    }
+                } else {
+                    let way = if row.loose { tf("{way} · not held", &[("way", &row.way)]) } else { row.way.to_owned() };
+                    let label = ui.label(muted(way));
+                    if row.loose {
+                        label.tip(t("No connector joins it to what is built, so it is lifted straight up"));
+                    }
+                }
+            });
+        });
+    }
+    if props.parts.len() > LIFT_ROWS {
+        ui.label(muted(tf("and {n} more parts", &[("n", &(props.parts.len() - LIFT_ROWS))])));
+    }
+    action
+}
+
 /// What the step's properties asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StepPropsAction {
     /// Go to this step in BUILD.
     EditInBuild,
@@ -997,6 +1135,7 @@ pub enum StepPropsAction {
     ClearView,
     DimEarlier(bool),
     HighlightNew(bool),
+    Lift(LiftAction),
     /// The note box was left.
     Note,
 }
@@ -1084,6 +1223,12 @@ pub fn step_props(ui: &mut Ui, props: StepProps<'_>) -> Option<StepPropsAction> 
             .changed()
         {
             action = Some(StepPropsAction::HighlightNew(highlight));
+        }
+
+        if let Some(lift) = &props.lift
+            && let Some(a) = lift_section(ui, lift)
+        {
+            action = Some(StepPropsAction::Lift(a));
         }
 
         group_label(ui, t("Note"));
@@ -1176,6 +1321,9 @@ pub enum BlockWhat {
         style: BlockStyle,
         parts: Callout,
         picture: Picture,
+        /// Its new parts lifted out: an arrow from each group to its place,
+        /// in the picture's own 0..1, x right and y down.
+        arrows: Vec<[[f32; 2]; 2]>,
     },
     Text { text: String, pt: f32 },
     /// Words in a tinted box.
@@ -1393,9 +1541,14 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
     for block in &sheet.blocks {
         let area = to_screen(block.rect);
         match &block.what {
-            BlockWhat::Step { number, style, parts, picture } => {
+            BlockWhat::Step { number, style, parts, picture, arrows } => {
                 let layout = step_layout(block.rect, style, *number, parts.len());
                 paint_step(painter, &to_screen, &layout, *number, parts, *picture, scale, detail);
+                if let Picture::Ready(_, size) = picture {
+                    let shown = fitted_rect(*size, to_screen(layout.picture));
+                    let width = (sheet.styles.arrow_pt * PT_MM * scale).max(1.0);
+                    paint_lift_arrows(painter, shown, arrows, width);
+                }
             }
             BlockWhat::SubBuild { times, steps } => {
                 let frame = geometry::sub_build_layout(block.rect, steps.len());
@@ -2146,6 +2299,8 @@ pub struct BlockProps<'a> {
     pub turn: Option<TurnProps>,
     /// An image file's name, size and whether it keeps its shape.
     pub file: Option<FileProps>,
+    /// A step block's new parts lifted out.
+    pub lift: Option<LiftProps>,
 }
 
 /// A turn sign, as its properties show it.
@@ -2185,6 +2340,7 @@ impl<'a> BlockProps<'a> {
             image: None,
             turn: None,
             file: None,
+            lift: None,
         }
     }
 }
@@ -2213,6 +2369,7 @@ pub enum BlockAction {
     TurnWay(bool),
     /// An image keeps its shape, or fills its box.
     KeepAspect(bool),
+    Lift(LiftAction),
     Delete,
     PageSetup,
 }
@@ -2326,6 +2483,12 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
                 }
             });
         }
+        if let Some(lift) = &props.lift
+            && let Some(a) = lift_section(ui, lift)
+        {
+            action = Some(BlockAction::Lift(a));
+        }
+
 
         if let Some(text) = props.text {
             group_label(ui, t("Text"));

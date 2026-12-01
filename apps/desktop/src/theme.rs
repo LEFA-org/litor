@@ -195,6 +195,9 @@ pub mod paper {
     pub const EARLIER: Color32 = Color32::from_rgb(0xf6, 0xf5, 0xf2);
     /// A turn sign's round arrow: the ink of the step numbers.
     pub const TURN: Color32 = INK;
+    /// The arrow from a lifted-out part to its place: the page's ink, as
+    /// the arrows a builder draws are.
+    pub const LIFT: Color32 = INK;
 }
 
 // ---------------------------------------------------------------------------

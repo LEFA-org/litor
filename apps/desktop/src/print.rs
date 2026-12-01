@@ -534,6 +534,34 @@ mod tests {
         assert_eq!(px(rect.x + rect.w + 4.0, 100.0), [255, 255, 255]);
     }
 
+    /// A lifted step's arrow prints over its picture, where the picture is
+    /// drawn, in the page's ink.
+    #[test]
+    fn a_lifted_steps_arrow_prints_over_its_picture() {
+        use crate::ui::instructions::{BlockView, BlockWhat, Picture, SheetView, paint_sheet, step_layout};
+        use litor_build::instructions::{BlockId, BlockStyle, RectMm};
+        let rect = RectMm::new(12.0, 12.0, 130.0, 170.0);
+        let style = BlockStyle::default();
+        let layout = step_layout(rect, &style, 3, 1);
+        let dpi = 100.0;
+        let mm = dpi / 25.4;
+        let mut painter = PagePainter::new();
+        let size = ((layout.picture.w * mm) as usize, (layout.picture.h * mm) as usize);
+        let blank = egui::ColorImage::filled([size.0, size.1], Color32::WHITE);
+        let texture = painter.picture(&blank);
+        let picture = Picture::Ready(texture, egui::vec2(size.0 as f32, size.1 as f32));
+        let mut sheet = SheetView::blank((297.0, 210.0), 2);
+        let arrows = vec![[[0.5, 0.2], [0.5, 0.7]]];
+        sheet.blocks.push(BlockView { id: BlockId(1), rect, what: BlockWhat::Step { number: 3, style, parts: vec![(None, 1)], picture, arrows } });
+        let raster = painter.draw(page_px(sheet.size_mm, dpi), |p, r| paint_sheet(p, r, &sheet, true));
+        let rgba = raster.rgba();
+        let px = |x: f32, y: f32| rgba[((((y * mm) as u32) * raster.w + (x * mm) as u32) * 4) as usize];
+        let p = layout.picture;
+        // Half way down the arrow, on its line: ink. Beside it: the picture.
+        assert!(px(p.x + p.w * 0.5, p.y + p.h * 0.45) < 100, "the arrow is drawn");
+        assert_eq!(px(p.x + p.w * 0.2, p.y + p.h * 0.45), 255);
+    }
+
     #[test]
     fn triangles_fill_and_blend() {
         let mut painter = PagePainter::new();

@@ -101,6 +101,18 @@ fn steps_words(numbers: &[usize]) -> String {
     }
 }
 
+/// A step block whose new parts, lifted out, or their arrow, run off its
+/// picture: worth a look, never a reason to hold the export. Found by
+/// whoever draws the picture, who alone knows its camera.
+pub fn lift_leaves_picture(page: PageId, page_number: usize, block: BlockId, step_number: usize) -> Finding {
+    Finding {
+        severity: Severity::LookAt,
+        title: format!("Step {step_number}'s lifted parts run off its picture"),
+        detail: format!("Page {page_number} · frame the picture to fit, or lift them less far"),
+        target: Some(Target::Block { page, block }),
+    }
+}
+
 impl InstructionDocument {
     /// Everything worth fixing or knowing before this document is printed,
     /// most serious first.

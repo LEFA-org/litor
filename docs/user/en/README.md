@@ -131,7 +131,13 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   first, so it becomes the cover.
 - **Manual** — **Create from steps** lays the build out as pages; edit
   pictures, part lists, arrows and text; review changes when the model moves
-  on.
+  on. **Page setup › New parts › Lifted out, with an arrow** draws what each
+  step adds a little off the model, the way it goes on — up off studs, out
+  of the hole a pin or axle goes into — with an arrow into its place, on
+  the page, in Preview and in the export. A step block's own **Show new
+  parts lifted out** switch overrides it for that step, and under it each
+  part can be kept in place, flipped or given its own distance. A lifted
+  part or arrow that runs off its picture is listed under Look at.
 
 ## Export
 

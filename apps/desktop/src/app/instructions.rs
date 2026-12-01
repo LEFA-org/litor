@@ -90,27 +90,38 @@ struct PictureKey {
 /// Drawn for paper: a new part keeps its colour and gets a warm edge; an
 /// earlier one is lightened towards the paper ([`theme::paper::EARLIER`])
 /// rather than made see-through, which a printer turns to mud.
+///
+/// `lift` is what the step's new parts lifted out are filed under
+/// ([`InstructionDocument::lift_key`]): 0 when they are drawn in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Look {
     pub highlight: bool,
     pub dim: bool,
+    pub lift: u64,
 }
 
 impl Look {
-    /// A document's look for its step pictures.
+    /// A document's look for its step pictures, nothing lifted.
     pub fn of(doc: &InstructionDocument) -> Self {
-        Self { highlight: doc.highlight_new, dim: doc.dim_earlier }
+        Self { highlight: doc.highlight_new, dim: doc.dim_earlier, lift: 0 }
+    }
+
+    /// A step block's: the document's, and its new parts lifted out when
+    /// the block says so.
+    pub fn of_block(doc: &InstructionDocument, model: &Model, block: &ins::PageBlock) -> Self {
+        Self { lift: doc.lift_key(model, block), ..Self::of(doc) }
     }
 
     /// What a picture file drawn this way is called after: nothing for the
     /// plain look, so a picture kept before there were looks is still found.
-    fn suffix(self) -> &'static str {
-        match (self.highlight, self.dim) {
+    fn suffix(self) -> String {
+        let marks = match (self.highlight, self.dim) {
             (false, false) => "",
             (true, false) => "-new",
             (false, true) => "-dim",
             (true, true) => "-new-dim",
-        }
+        };
+        if self.lift == 0 { marks.to_owned() } else { format!("{marks}-lift{:016x}", self.lift) }
     }
 
     /// A part's colour and flags in the picture of the step at index
@@ -152,6 +163,89 @@ struct CameraEdit {
     own: bool,
     texture: Option<egui::TextureHandle>,
     dirty: bool,
+    /// The step's new parts lifted out, when the block lifts them: the
+    /// view is turned on the picture as it prints.
+    lift: Option<Arc<ins::StepLift>>,
+}
+
+/// What a lifted picture adds on the paper: each group's arrow, from the
+/// lifted parts to their place, in the picture's own 0..1 (x right, y
+/// down), and whether a lifted part or an arrow runs off it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LiftOverlay {
+    pub arrows: Vec<[[f32; 2]; 2]>,
+    pub leaves: bool,
+}
+
+/// A lift that moves its parts less than this share of the picture's
+/// height says nothing an arrow could: it points at the camera, or away.
+const STILL: f32 = 0.01;
+/// The shortest arrow drawn, as a share of the picture's height: a lift
+/// small against the model still gets an arrow a reader sees, its head
+/// where the parts go and its tail back over them.
+const SHORTEST_ARROW: f32 = 0.12;
+
+/// A step's lift seen through a picture's camera, `aspect` its width over
+/// its height. See [`LiftOverlay`].
+pub fn project_lift(lift: &ins::StepLift, view_projection: glam::Mat4, aspect: f32) -> LiftOverlay {
+    let on = |p: glam::Vec3| -> Option<glam::Vec2> {
+        let c = view_projection * p.extend(1.0);
+        if c.w <= 1e-4 {
+            return None;
+        }
+        let n = c.truncate() / c.w;
+        Some(glam::Vec2::new((n.x + 1.0) / 2.0, (1.0 - n.y) / 2.0))
+    };
+    // Lengths are measured in picture heights, so a wide picture's arrows
+    // are as long as a tall one's.
+    let tall = |v: glam::Vec2| glam::Vec2::new(v.x * aspect, v.y);
+    let flat = |v: glam::Vec2| glam::Vec2::new(v.x / aspect.max(1e-3), v.y);
+    let inside = |p: Option<glam::Vec2>| p.is_some_and(|p| (-0.002..=1.002).contains(&p.x) && (-0.002..=1.002).contains(&p.y));
+    let mut out = LiftOverlay::default();
+    for group in &lift.groups {
+        let b = group.lifted();
+        let corners: Vec<glam::Vec3> = (0..8)
+            .map(|k| {
+                glam::Vec3::new(
+                    if k & 1 == 0 { b.min[0] } else { b.max[0] },
+                    if k & 2 == 0 { b.min[1] } else { b.max[1] },
+                    if k & 4 == 0 { b.min[2] } else { b.max[2] },
+                )
+            })
+            .collect();
+        let mut seen = corners.iter().all(|p| inside(on(*p)));
+        let seat = glam::Vec3::from(group.seat.center());
+        let motion = match (on(seat), on(seat + group.offset())) {
+            (Some(s), Some(l)) => tall(s - l),
+            _ => glam::Vec2::ZERO,
+        };
+        if let (Some(from), Some(to)) = (on(group.arrow.0), on(group.arrow.1))
+            && motion.length() >= STILL
+        {
+            let from = if tall(to - from).length() >= SHORTEST_ARROW {
+                from
+            } else {
+                to - flat(motion.normalize() * SHORTEST_ARROW)
+            };
+            seen &= inside(Some(from)) && inside(Some(to));
+            out.arrows.push([from.to_array(), to.to_array()]);
+        }
+        if !seen {
+            out.leaves = true;
+        }
+    }
+    out
+}
+
+/// A part's box, moved by its lift if it has one.
+fn lifted_box(b: litor_model::Aabb, by: Option<glam::Vec3>) -> litor_model::Aabb {
+    match by {
+        None => b,
+        Some(o) => litor_model::Aabb {
+            min: [b.min[0] + o.x, b.min[1] + o.y, b.min[2] + o.z],
+            max: [b.max[0] + o.x, b.max[1] + o.y, b.max[2] + o.z],
+        },
+    }
 }
 
 /// An export under way: the pages left, and what is written so far.
@@ -234,6 +328,15 @@ pub struct ManualView {
     files: HashMap<u64, Option<(egui::TextureHandle, (u32, u32))>>,
     /// Image files to decode the next time pictures are made.
     files_wanted: Vec<(u64, ins::ImageData)>,
+    /// Each model's connections and parts read for lifting new parts out:
+    /// by source, and for the model as it is (source 0) by its revision.
+    joins: HashMap<(u64, u64), Arc<(ins::Joins, ins::lift::LiftIndex)>>,
+    /// The builder's words on a step's parts, by the lift key they make.
+    lift_words: HashMap<u64, Arc<Vec<ins::PartLift>>>,
+    /// Lifted pictures' arrows, by picture and the revision they are of.
+    overlays: HashMap<(PictureKey, u64), Arc<LiftOverlay>>,
+    /// The lift checks of the open document, and what they were found for.
+    lift_checks: Option<(u64, Vec<Finding>)>,
 }
 
 impl ManualView {
@@ -255,6 +358,13 @@ pub fn dimmed(c: [f32; 4]) -> [f32; 4] {
     litor_render::dimmed(c)
 }
 
+/// A picture's size in pixels for an export at this resolution.
+fn print_size(rect: RectMm, px_per_mm: f32) -> (u32, u32) {
+    let (w, h) = (rect.w * px_per_mm, rect.h * px_per_mm);
+    let shrink = (PRINT_PICTURE_MAX / w.max(h).max(1.0)).min(1.0);
+    (((w * shrink).round() as u32).max(16), ((h * shrink).round() as u32).max(16))
+}
+
 fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {
     c.map(|c| c.map(f32::to_bits))
 }
@@ -264,6 +374,10 @@ fn camera_bits(c: Option<[f32; 6]>) -> Option<[u32; 6]> {
 /// with a look.
 type PictureFn<'a> =
     dyn FnMut(&mut LitorApp, Option<StepId>, Option<[f32; 6]>, RectMm, Option<SubmodelId>, Look) -> Picture + 'a;
+
+/// A lifted step picture's arrows, asked for with what its picture was:
+/// the step, its view, its rectangle of paper and its look.
+type ArrowsFn<'a> = dyn FnMut(&mut LitorApp, StepId, Option<[f32; 6]>, RectMm, Look) -> Vec<[[f32; 2]; 2]> + 'a;
 
 /// The longest side an image from a file is drawn at on screen.
 const FILE_PICTURE_MAX: u32 = 1600;
@@ -282,6 +396,8 @@ enum Want {
         camera: Option<[f32; 6]>,
         step: StepId,
         look: Look,
+        /// The builder's words on the step's parts, when it lifts them.
+        words: Vec<ins::PartLift>,
     },
     /// A sub-build's frame: one copy's steps, each with its number, its
     /// parts and the rectangle of its picture.
@@ -654,7 +770,7 @@ impl LitorApp {
         if let Some(only) = key.only {
             step.push_str(&format!("-sub{only}"));
         }
-        step.push_str(key.look.suffix());
+        step.push_str(&key.look.suffix());
         Some(dir.join("instructions").join(format!("{:016x}", key.source)).join(format!(
             "{step}-{}x{}-{camera:08x}.png",
             key.size.0, key.size.1
@@ -717,6 +833,133 @@ impl LitorApp {
         self.manual.frozen.get(&source).cloned().flatten()
     }
 
+    /// A picture's step lifted out, when its look lifts it: the model it is
+    /// of, that model's connections (worked out once a revision) and the
+    /// builder's words its look was made with.
+    fn lift_of(&mut self, key: PictureKey) -> Option<ins::StepLift> {
+        Some(self.lift_with_index(key)?.0)
+    }
+
+    /// The same, and the model read for lifting, whose boxes frame the
+    /// picture.
+    fn lift_with_index(&mut self, key: PictureKey) -> Option<(ins::StepLift, Arc<(ins::Joins, ins::lift::LiftIndex)>)> {
+        let step = key.step?;
+        if key.look.lift == 0 {
+            return None;
+        }
+        let frozen = self.picture_model(key.source);
+        if key.source != 0 && frozen.is_none() {
+            return None;
+        }
+        let revision = if key.source != 0 { FROZEN } else { self.workspace.revision() };
+        let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
+        let catalog = &self.catalog;
+        // The model as it was a revision ago is not asked about again.
+        self.manual.joins.retain(|(source, at), _| *source != 0 || *at == revision);
+        let read = self
+            .manual
+            .joins
+            .entry((key.source, revision))
+            .or_insert_with(|| {
+                let aabb = |i: &litor_model::PartInstance| i.aabb(catalog.size(i.part).extent());
+                Arc::new((ins::Joins::of(model, catalog), ins::lift::LiftIndex::new(model, &aabb)))
+            })
+            .clone();
+        let words = self.manual.lift_words.get(&key.look.lift).cloned().unwrap_or_default();
+        let lift = ins::lift::lift_step_in(model, &read.1, step, &read.0, &words);
+        Some((lift, read))
+    }
+
+    /// A lifted picture's arrows and whether anything runs off it, seen
+    /// through the camera the picture is taken with. Worked out once a
+    /// picture and revision.
+    fn lift_overlay(&mut self, key: PictureKey) -> Option<Arc<LiftOverlay>> {
+        if key.look.lift == 0 || key.step.is_none() {
+            return None;
+        }
+        let revision = if key.source != 0 { FROZEN } else { self.workspace.revision() };
+        if let Some(found) = self.manual.overlays.get(&(key, revision)) {
+            return Some(found.clone());
+        }
+        let (lift, read) = self.lift_with_index(key)?;
+        let frozen = self.picture_model(key.source);
+        let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
+        // What the picture frames, without laying out every part in it: the
+        // same box `picture_subject` makes, from the model read once.
+        let bounds = match (key.only, key.step.and_then(|s| model.step_index(s))) {
+            (None, Some(at)) => read.1.bounds_through(at, &lift),
+            _ => self.picture_subject(model, key.step, key.only.map(SubmodelId), key.look, Some(&lift))?.1,
+        };
+        let scene = litor_photo::Scene::default();
+        let aspect = key.size.0 as f32 / key.size.1.max(1) as f32;
+        let camera = Self::picture_camera(&scene, key.camera.map(|b| b.map(f32::from_bits)), bounds?, aspect);
+
+        let overlay = Arc::new(project_lift(&lift, camera.view_projection(aspect), aspect));
+        if self.manual.overlays.len() > 600 {
+            let now = self.workspace.revision();
+            self.manual.overlays.retain(|(_, at), _| *at == now || *at == FROZEN);
+        }
+        self.manual.overlays.insert((key, revision), overlay.clone());
+        Some(overlay)
+    }
+
+    /// The step blocks of a document whose lifted parts or arrows run off
+    /// their picture, as checks. Found again only when something they
+    /// depend on changes: the blocks that lift, their places and views,
+    /// the builder's words, and the model.
+    fn lift_findings(&mut self, doc: &InstructionDocument) -> Vec<Finding> {
+        use std::hash::{Hash, Hasher};
+        let lifting = |b: &ins::PageBlock| doc.lifts(b);
+        if !doc.pages.iter().flat_map(|p| &p.blocks).any(lifting) {
+            self.manual.lift_checks = None;
+            return Vec::new();
+        }
+        let frozen = self.frozen_source(doc);
+        let source = frozen.as_ref().map_or(0, |(fp, _)| *fp);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (doc.id, source, if source == 0 { self.workspace.revision() } else { 0 }).hash(&mut h);
+        for l in &doc.lifts {
+            (l.part, l.flip, l.stay, l.distance.map(f32::to_bits)).hash(&mut h);
+        }
+        for block in doc.pages.iter().flat_map(|p| &p.blocks).filter(|b| lifting(b)) {
+            let r = block.rect;
+            (block.id, block.kind.step(), [r.x, r.y, r.w, r.h].map(f32::to_bits)).hash(&mut h);
+            (block.style.camera.map(|c| c.map(f32::to_bits)), block.style.show_number, block.style.show_parts, block.style.parts_at as u8).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((at, found)) = &self.manual.lift_checks
+            && *at == key
+        {
+            return found.clone();
+        }
+        let model: Arc<Model> = frozen.map_or_else(|| Arc::new(self.workspace.model().clone()), |(_, m)| m);
+        let numbers = doc.numbers(&model);
+        let boxes = ins::subbuild::Boxes::new(doc, &model);
+        let words = doc.lift_words_by_step(&model);
+        let mut wanted = Vec::new();
+        for (index, page) in doc.pages.iter().enumerate() {
+            for block in page.blocks.iter().filter(|b| lifting(b)) {
+                let BlockKind::Step { step } = block.kind else { continue };
+                let Some(number) = numbers.main.get(&step).copied() else { continue };
+                let layout = view::step_layout(block.rect, &block.style, number, boxes.step_tiles(step).len());
+                let camera = block.style.camera.or_else(|| model.step(step).and_then(|s| s.camera));
+                let words = words.get(&step).cloned().unwrap_or_default();
+                let look = Look { lift: ins::lift::lift_key_of(&words), ..Look::of(doc) };
+                let picture = PictureKey { step: Some(step), camera: camera_bits(camera), size: Self::picture_size(layout.picture), source, only: None, look };
+                wanted.push((page.id, index, block.id, number, picture, words));
+            }
+        }
+        let mut found = Vec::new();
+        for (page, index, block, number, picture, words) in wanted {
+            self.manual.lift_words.entry(picture.look.lift).or_insert_with(|| Arc::new(words));
+            if self.lift_overlay(picture).is_some_and(|o| o.leaves) {
+                found.push(ins::checks::lift_leaves_picture(page, index + 1, block, number));
+            }
+        }
+        self.manual.lift_checks = Some((key, found.clone()));
+        found
+    }
+
     /// The parts built through a step (or all of them), grouped for the
     /// renderer, and their bounds; with `only`, just those in that assembly.
     /// Through a step, `look` marks what it adds and pushes back the rest.
@@ -726,6 +969,7 @@ impl LitorApp {
         step: Option<StepId>,
         only: Option<SubmodelId>,
         look: Look,
+        lift: Option<&ins::StepLift>,
     ) -> Option<crate::ui::photo::Subject> {
         let last = match step {
             Some(step) => Some(model.step_index(step)?),
@@ -744,16 +988,22 @@ impl LitorApp {
                 continue;
             }
             let extent = self.catalog.size(inst.part).extent();
-            let b = inst.aabb(extent);
+            let offset = lift.and_then(|l| l.offset(inst.id));
+            let b = lifted_box(inst.aabb(extent), offset);
             bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
             let colour = self.catalog.color(inst.color);
             let (rgba, flags) = match (last, built) {
                 (Some(last), Some(built)) => look.paint(colour.linear(), built, last),
                 _ => (colour.linear(), 0),
             };
+            let mut matrix = inst.model_matrix(extent);
+            if let Some(o) = offset {
+                matrix[12] += o.x;
+                matrix[13] += o.y;
+                matrix[14] += o.z;
+            }
             grouped.entry(inst.part).or_default().push(
-                litor_render::Instance::new(inst.model_matrix(extent), rgba, flags)
-                    .with_material(litor_render::material_of(colour.material)),
+                litor_render::Instance::new(matrix, rgba, flags).with_material(litor_render::material_of(colour.material)),
             );
         }
         Some((grouped, Some(bounds?)))
@@ -777,13 +1027,14 @@ impl LitorApp {
 
     /// Render one picture: the model as built through the step, unposed and
     /// every part shown, cut out of its background.
-    fn render_manual_picture(&self, key: PictureKey) -> Option<Vec<u8>> {
+    fn render_manual_picture(&mut self, key: PictureKey) -> Option<Vec<u8>> {
         let frozen = self.picture_model(key.source);
         if key.source != 0 && frozen.is_none() {
             return None;
         }
+        let lift = self.lift_of(key);
         let model: &Model = frozen.as_deref().unwrap_or(self.workspace.model());
-        let subject = self.picture_subject(model, key.step, key.only.map(SubmodelId), key.look)?;
+        let subject = self.picture_subject(model, key.step, key.only.map(SubmodelId), key.look, lift.as_ref())?;
         let bounds = subject.1?;
         let mut scene = litor_photo::Scene::default();
         // Cut out, so the picture is printed on the page's own white.
@@ -840,6 +1091,7 @@ impl LitorApp {
         let page = &doc.pages[index];
         let editing = self.manual.editing.as_ref().map(|(id, _)| *id);
         let numbers = doc.numbers(model);
+        let words = doc.lift_words_by_step(model);
         page.blocks
             .iter()
             .map(|block| {
@@ -851,6 +1103,9 @@ impl LitorApp {
                             let layout = view::step_layout(block.rect, &block.style, number, tiles.len());
                             let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
                             let assembly = tiles.assembly.map(|a| (a, RectMm::new(0.0, 0.0, ins::layout::PART_MM, ins::layout::PART_MM)));
+                            let words = words.get(step).cloned().unwrap_or_default();
+                            let lift = if doc.lifts(block) { ins::lift::lift_key_of(&words) } else { 0 };
+                            let look = Look { lift, ..Look::of(doc) };
                             Want::Step {
                                 number,
                                 style: block.style,
@@ -859,7 +1114,8 @@ impl LitorApp {
                                 picture: layout.picture,
                                 camera,
                                 step: *step,
-                                look: Look::of(doc),
+                                look,
+                                words,
                             }
                         }
                     },
@@ -923,13 +1179,14 @@ impl LitorApp {
         picture: &mut PictureFn<'_>,
         part: &mut dyn FnMut(&mut Self, PartsLine) -> Option<egui::TextureId>,
         file: &mut dyn FnMut(&mut Self, &ins::ManualImage, RectMm) -> Picture,
+        arrows: &mut ArrowsFn<'_>,
     ) -> view::SheetView {
         let mut blocks = Vec::new();
         let plain = Look::default();
         for (id, rect, want) in plan {
             let what = match want {
                 Want::Ready(what) => what,
-                Want::Step { number, style, parts, assembly, picture: area, camera, step, look } => {
+                Want::Step { number, style, parts, assembly, picture: area, camera, step, look, words } => {
                     // The finished copy goes first, "×N" under it, as the
                     // picture of a part would.
                     let mut tiles: view::Callout = Vec::new();
@@ -941,8 +1198,12 @@ impl LitorApp {
                         tiles.push((made, a.times));
                     }
                     tiles.extend(parts.into_iter().map(|l| (part(self, l), l.count)));
+                    if look.lift != 0 {
+                        self.manual.lift_words.entry(look.lift).or_insert_with(|| Arc::new(words));
+                    }
                     let picture = picture(self, Some(step), camera, area, None, look);
-                    BlockWhat::Step { number, style, parts: tiles, picture }
+                    let arrows = if look.lift == 0 { Vec::new() } else { arrows(self, step, camera, area, look) };
+                    BlockWhat::Step { number, style, parts: tiles, picture, arrows }
                 }
                 Want::Sub { times, copy, steps, look } => BlockWhat::SubBuild {
                     times,
@@ -995,6 +1256,10 @@ impl LitorApp {
             },
             &mut |app, line| app.part_picture(line.part),
             &mut |app, image, _| app.file_picture(image),
+            &mut |app, step, camera, rect, look| {
+                let key = PictureKey { step: Some(step), camera: camera_bits(camera), size: Self::picture_size(rect), source, only: None, look };
+                app.lift_overlay(key).map(|o| o.arrows.clone()).unwrap_or_default()
+            },
         )
     }
 
@@ -1689,6 +1954,16 @@ impl LitorApp {
                 name: self.catalog.description(l.part).to_owned(),
             })
             .collect();
+        // The step's blocks on the pages: what the lift switch turns.
+        let blocks: Vec<ins::PageBlock> = doc
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .filter(|b| matches!(b.kind, BlockKind::Step { step } if step == current))
+            .cloned()
+            .collect();
+        let lift = blocks.first().map(|b| self.lift_props(&doc, current, doc.lifts(b)));
+        let rows: Vec<litor_model::PartInstanceId> = lift.as_ref().map(|(_, ids)| ids.clone()).unwrap_or_default();
         let action = view::step_props(
             ui,
             view::StepProps {
@@ -1700,6 +1975,7 @@ impl LitorApp {
                 view_saved: step.camera.is_some(),
                 dim_earlier: doc.dim_earlier,
                 highlight_new: doc.highlight_new,
+                lift: lift.map(|(props, _)| props),
                 note: &mut self.manual.note,
             },
         );
@@ -1726,6 +2002,10 @@ impl LitorApp {
             Some(StepPropsAction::HighlightNew(on)) => {
                 self.manual_edit("Highlight new parts", 0, |doc, _| doc.highlight_new = on);
                 self.uploaded = None;
+            }
+            Some(StepPropsAction::Lift(action)) => {
+                let ids: Vec<BlockId> = blocks.iter().map(|b| b.id).collect();
+                self.lift_action(&ids, &rows, action);
             }
             Some(StepPropsAction::Note) => {
                 let note = self.manual.note.clone();
@@ -1822,6 +2102,11 @@ impl LitorApp {
             self.manual.text = text.to_owned();
         }
         let is_step = matches!(block.kind, BlockKind::Step { .. });
+        let lift = match block.kind {
+            BlockKind::Step { step } => Some(self.lift_props(&doc, step, doc.lifts(&block))),
+            _ => None,
+        };
+        let rows: Vec<litor_model::PartInstanceId> = lift.as_ref().map(|(_, ids)| ids.clone()).unwrap_or_default();
         let has_words = block.kind.text().is_some();
         let arrow = matches!(block.kind, BlockKind::Arrow { .. }).then(|| {
             let (weight_pt, ends) = doc.styles.arrow(&block.style);
@@ -1873,6 +2158,7 @@ impl LitorApp {
                 image,
                 turn,
                 file,
+                lift: lift.map(|(props, _)| props),
             },
         );
         self.manual.text = text;
@@ -1923,13 +2209,85 @@ impl LitorApp {
             Some(BlockAction::Weight(w)) => edit(self, "Arrow weight", &|b| b.style.weight_pt = Some(w)),
             Some(BlockAction::Ends(e)) => edit(self, "Arrow ends", &|b| b.style.ends = Some(e)),
             Some(BlockAction::ImageStep(step)) => edit(self, "Picture", &|b| b.kind = BlockKind::Image { step }),
+            Some(BlockAction::Lift(action)) => self.lift_action(&[id], &rows, action),
             Some(BlockAction::Delete) => self.delete_block(id),
             Some(BlockAction::PageSetup) => self.open_page_setup(),
             None => {}
         }
     }
 
+    /// The lift controls for a step, its picture lifting or not: while it
+    /// does, a row for each part the step adds, with the way and distance
+    /// the automatic lift found and the builder's word on it. The parts'
+    /// ids come back in the rows' order.
+    fn lift_props(&mut self, doc: &InstructionDocument, step: StepId, on: bool) -> (view::LiftProps, Vec<litor_model::PartInstanceId>) {
+        if !on {
+            return (view::LiftProps { on, parts: Vec::new() }, Vec::new());
+        }
+        let model = self.workspace.model();
+        let words = doc.lift_words(model, step);
+        let lift = ins::lift::lift_key_of(&words);
+        let names: HashMap<litor_model::PartInstanceId, PartId> = model.parts_in_step(step).map(|p| (p.id, p.part)).collect();
+        self.manual.lift_words.entry(lift).or_insert_with(|| Arc::new(words));
+        let key = PictureKey { step: Some(step), camera: None, size: (1, 1), source: 0, only: None, look: Look { lift, ..Look::default() } };
+        let Some(found) = self.lift_of(key) else { return (view::LiftProps { on, parts: Vec::new() }, Vec::new()) };
+        let mut ids = Vec::new();
+        let parts = found
+            .auto
+            .iter()
+            .map(|a| {
+                ids.push(a.part);
+                let word = doc.part_lift(a.part);
+                let way = if word.flip { -a.way } else { a.way };
+                view::LiftRow {
+                    name: names.get(&a.part).map_or_else(String::new, |p| self.catalog.description(*p).to_owned()),
+                    lifted: !word.stay,
+                    flipped: word.flip,
+                    distance: word.distance.unwrap_or(a.distance),
+                    own_distance: word.distance.is_some(),
+                    way: view::lift_way(way.to_array()),
+                    loose: !a.held,
+                }
+            })
+            .collect();
+        (view::LiftProps { on, parts }, ids)
+    }
+
+    /// What the lift controls asked for, done to these step blocks and,
+    /// for a part, to the part on that row. One undo each; dragging a
+    /// part's distance is one undo for the whole drag.
+    fn lift_action(&mut self, blocks: &[BlockId], rows: &[litor_model::PartInstanceId], action: view::LiftAction) {
+        let word = |app: &mut Self, row: usize, change: &dyn Fn(&mut ins::PartLift)| {
+            let Some(part) = rows.get(row).copied() else { return };
+            app.manual_edit("Lift a part", 0x4c49_4654_0000_0000 ^ part.0, |doc, _| {
+                let mut word = doc.part_lift(part);
+                change(&mut word);
+                doc.set_part_lift(word);
+            });
+        };
+        match action {
+            view::LiftAction::Lift(on) => {
+                let blocks = blocks.to_vec();
+                self.manual_edit("Lift new parts out", 0, |doc, _| {
+                    for id in &blocks {
+                        if let Some(block) = doc.block_mut(*id) {
+                            block.style.lift = Some(on);
+                        }
+                    }
+                });
+                self.uploaded = None;
+            }
+            view::LiftAction::PartLifted(row, lifted) => word(self, row, &|w| w.stay = !lifted),
+            view::LiftAction::PartFlipped(row, flipped) => word(self, row, &|w| w.flip = flipped),
+            view::LiftAction::PartDistance(row, d) => {
+                let d = d.map(|d| d.clamp(*ins::lift::LIFT_RANGE.start(), *ins::lift::LIFT_RANGE.end()).round());
+                word(self, row, &|w| w.distance = d);
+            }
+        }
+    }
+
     /// INS-08's right dock: the checks.
+
     fn manual_checks_dock(&mut self, ui: &mut egui::Ui) {
         let found = self.manual_findings();
         let shown: Vec<view::Check> = found.iter().map(view::Check::of).collect();
@@ -1989,11 +2347,22 @@ impl LitorApp {
             None => t("Finished model").to_owned(),
         };
         let saved = block.style.camera.or_else(|| step.and_then(|s| model.step(s)).and_then(|s| s.camera));
-        let Some(subject_parts) = self.picture_subject(model, step, None, Look::default()) else { return };
+        let lift = match (step, doc.lift_key(model, &block)) {
+            (Some(step), lift) if lift != 0 => {
+                let look = Look { lift, ..Look::of(doc) };
+                let words = doc.lift_words(model, step);
+                self.manual.lift_words.entry(lift).or_insert_with(|| Arc::new(words));
+                let key = PictureKey { step: Some(step), camera: None, size: ORBIT_PX, source: 0, only: None, look };
+                self.lift_of(key).map(Arc::new)
+            }
+            _ => None,
+        };
+        let model = self.workspace.model();
+        let Some(subject_parts) = self.picture_subject(model, step, None, Look::default(), lift.as_deref()) else { return };
         let Some(bounds) = subject_parts.1 else { return };
         let scene = litor_photo::Scene::default();
         let camera = Self::picture_camera(&scene, saved, bounds, ORBIT_PX.0 as f32 / ORBIT_PX.1 as f32);
-        self.manual.camera = Some(CameraEdit { block: id, subject, step, camera, own: block.style.camera.is_some(), texture: None, dirty: true });
+        self.manual.camera = Some(CameraEdit { block: id, subject, step, camera, own: block.style.camera.is_some(), texture: None, dirty: true, lift });
     }
 
     /// Draw the orbit view's picture again when its camera has moved.
@@ -2003,7 +2372,8 @@ impl LitorApp {
             return;
         }
         let model = self.workspace.model();
-        let Some(subject) = self.picture_subject(model, edit.step, None, Look::default()) else { return };
+        let Some(subject) = self.picture_subject(model, edit.step, None, Look::default(), edit.lift.as_deref()) else { return };
+
         let mut scene = litor_photo::Scene::default();
         scene.backdrop = litor_photo::Backdrop::Transparent;
         let mut camera = edit.camera;
@@ -2071,8 +2441,14 @@ impl LitorApp {
     fn manual_findings(&mut self) -> Vec<Finding> {
         let Some(doc) = self.manual_doc().cloned() else { return Vec::new() };
         let frozen = self.frozen_source(&doc).is_some();
-        doc.checks(self.workspace.model(), frozen)
+        let mut found = doc.checks(self.workspace.model(), frozen);
+        // After the others of their weight: Look at comes before Notes.
+        let lifted = self.lift_findings(&doc);
+        let at = found.iter().position(|f| f.severity > ins::Severity::LookAt).unwrap_or(found.len());
+        found.splice(at..at, lifted);
+        found
     }
+
 
     /// Start writing: the file opened, the first page next frame.
     fn start_export(&mut self, settings: ExportSettings) {
@@ -2161,9 +2537,7 @@ impl LitorApp {
             index,
             plan,
             &mut |app, step, camera, rect, only, look| {
-                let (w, h) = (rect.w * px_per_mm, rect.h * px_per_mm);
-                let shrink = (PRINT_PICTURE_MAX / w.max(h).max(1.0)).min(1.0);
-                let size = (((w * shrink).round() as u32).max(16), ((h * shrink).round() as u32).max(16));
+                let size = print_size(rect, px_per_mm);
                 let key = PictureKey { step, camera: camera_bits(camera), size, source, only: only.map(|s| s.0), look };
                 match app.render_manual_picture(key) {
                     Some(pixels) => {
@@ -2194,6 +2568,10 @@ impl LitorApp {
                     }
                     Err(_) => Picture::Pending,
                 }
+            },
+            &mut |app, step, camera, rect, look| {
+                let key = PictureKey { step: Some(step), camera: camera_bits(camera), size: print_size(rect, px_per_mm), source, only: None, look };
+                app.lift_overlay(key).map(|o| o.arrows.clone()).unwrap_or_default()
             },
         );
         let size_px = crate::print::page_px(sheet.size_mm, dpi);
@@ -2688,6 +3066,40 @@ impl LitorApp {
     pub(super) fn manual_split(&mut self) {
         self.split_current_step();
     }
+
+    /// Page setup's New parts switch, applied: every step block that says
+    /// nothing of its own lifts, or does not.
+    pub(super) fn manual_lift_all(&mut self, on: bool) {
+        self.manual_edit("Lift new parts out", 0, |doc, _| doc.styles.lift_new = on);
+    }
+
+    /// The open document.
+    pub(super) fn manual_open_doc(&self) -> Option<InstructionDocument> {
+        self.manual_doc().cloned()
+    }
+
+    /// What the checks find in the open document, as the Validation tab
+    /// lists them.
+    pub(super) fn manual_found(&mut self) -> Vec<Finding> {
+        self.manual_findings()
+    }
+
+    /// A page of the open document as the canvas resolves it, with its
+    /// pictures drawn first, as the frames would one at a time.
+    pub(super) fn manual_drawn_sheet(&mut self, index: usize, ctx: &egui::Context) -> Option<view::SheetView> {
+        let doc = self.manual_doc().cloned()?;
+        if index >= doc.pages.len() {
+            return None;
+        }
+        for _ in 0..64 {
+            let sheet = self.sheet_view(&doc, index, true);
+            if self.manual.wanted.is_empty() {
+                return Some(sheet);
+            }
+            self.manual_pictures(ctx);
+        }
+        Some(self.sheet_view(&doc, index, true))
+    }
 }
 
 /// Remove a file or a folder of pages.
@@ -2768,9 +3180,77 @@ mod tests {
     }
 
     #[test]
+    fn a_lifted_picture_is_filed_apart_and_again_when_a_part_is_changed() {
+        let mut model = Model::new();
+        let id = model.allocate_id();
+        model.insert(PartInstance::on_grid(id, PartId(0), 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        let mut doc = InstructionDocument::blank(&model);
+        let block = ins::PageBlock {
+            id: BlockId(1),
+            kind: BlockKind::Step { step: StepId::FIRST },
+            rect: RectMm::new(0.0, 0.0, 100.0, 100.0),
+            style: ins::BlockStyle::default(),
+        };
+        let plain = Look::of_block(&doc, &model, &block);
+        assert_eq!(plain, Look::of(&doc), "off unless asked for");
+        doc.styles.lift_new = true;
+        let lifted = Look::of_block(&doc, &model, &block);
+        assert_ne!(lifted.lift, 0);
+        assert_ne!(lifted.suffix(), plain.suffix(), "kept under a name of its own");
+        let key = |look| PictureKey { step: Some(StepId::FIRST), camera: None, size: (64, 64), source: 7, only: None, look };
+        assert_ne!(key(lifted), key(plain));
+        // A block that says no; a word on one of the step's parts.
+        let mut no = block.clone();
+        no.style.lift = Some(false);
+        assert_eq!(Look::of_block(&doc, &model, &no).lift, 0);
+        doc.set_part_lift(ins::PartLift { flip: true, ..ins::PartLift::auto(id) });
+        let worded = Look::of_block(&doc, &model, &block);
+        assert!(worded.lift != 0 && worded.lift != lifted.lift);
+        assert_ne!(worded.suffix(), lifted.suffix());
+    }
+
+    #[test]
+    fn a_lift_up_is_an_arrow_down_the_picture_and_a_tight_view_is_caught() {
+        use glam::Vec3;
+        let seat = litor_model::Aabb { min: [0.0, 0.0, 0.0], max: [40.0, 24.0, 40.0] };
+        let group = ins::lift::LiftGroup {
+            parts: vec![litor_model::PartInstanceId(1)],
+            way: Vec3::Y,
+            distance: 48.0,
+            seat,
+            arrow: (Vec3::new(20.0, 64.0, 20.0), Vec3::new(20.0, 32.0, 20.0)),
+        };
+        let lift = ins::StepLift { groups: vec![group], ..Default::default() };
+        let mut camera = crate::camera::OrbitCamera::default();
+        camera.frame(Vec3::new(-10.0, 0.0, -10.0), Vec3::new(50.0, 80.0, 50.0), 1.0);
+        let seen = project_lift(&lift, camera.view_projection(1.0), 1.0);
+        assert_eq!(seen.arrows.len(), 1);
+        let [from, to] = seen.arrows[0];
+        assert!(from[1] < to[1], "from the lifted part down to its place: {from:?} {to:?}");
+        assert!(!seen.leaves, "framed on everything");
+        // Seen from far off, the lift is small on the paper; its arrow is
+        // not, and it still ends where the parts go.
+        let mut far = camera;
+        far.distance *= 12.0;
+        let small = project_lift(&lift, far.view_projection(1.0), 1.0);
+        let [from, to] = small.arrows[0];
+        let length = ((to[0] - from[0]).powi(2) + (to[1] - from[1]).powi(2)).sqrt();
+        assert!((length - SHORTEST_ARROW).abs() < 1e-3 && from[1] < to[1], "{from:?} {to:?}");
+        // Close in on the seat: the lifted part runs off the top.
+        camera.target = Vec3::new(20.0, 0.0, 20.0);
+        camera.distance = 60.0;
+        assert!(project_lift(&lift, camera.view_projection(1.0), 1.0).leaves);
+        // Looked at straight down the lift, there is no arrow worth drawing.
+        camera.pitch = 1.5;
+        camera.distance = 600.0;
+        camera.target = Vec3::new(20.0, 30.0, 20.0);
+        assert!(project_lift(&lift, camera.view_projection(1.0), 1.0).arrows.is_empty());
+    }
+
+    #[test]
     fn a_step_picture_marks_what_is_new_and_lightens_what_came_before() {
         let red = [0.6, 0.02, 0.02, 1.0];
-        let both = Look { highlight: true, dim: true };
+        let both = Look { highlight: true, dim: true, lift: 0 };
         // Built in this step: its own colour, with the edge.
         assert_eq!(both.paint(red, 4, 4), (red, litor_render::FLAG_NEW));
         // Built before: lighter, towards the paper, still red-ish, not
@@ -2780,15 +3260,15 @@ mod tests {
         assert!(earlier[0] > red[0] && earlier[1] > red[1] && earlier[0] > earlier[1], "{earlier:?}");
         assert_eq!(earlier[3], 1.0, "lightened, not transparent");
         // Each switch on its own.
-        assert_eq!(Look { highlight: false, dim: true }.paint(red, 4, 4), (red, 0));
-        assert_eq!(Look { highlight: true, dim: false }.paint(red, 2, 4), (red, 0));
+        assert_eq!(Look { highlight: false, dim: true, lift: 0 }.paint(red, 4, 4), (red, 0));
+        assert_eq!(Look { highlight: true, dim: false, lift: 0 }.paint(red, 2, 4), (red, 0));
         assert_eq!(Look::default().paint(red, 2, 4), (red, 0));
         // A document's switches are its look, and a plain look keeps the
         // names pictures were kept under before there were looks.
         let doc = InstructionDocument::blank(&litor_model::Model::new());
         assert_eq!(Look::of(&doc), both);
         assert_eq!(Look::default().suffix(), "");
-        assert_ne!(both.suffix(), Look { highlight: true, dim: false }.suffix());
+        assert_ne!(both.suffix(), Look { highlight: true, dim: false, lift: 0 }.suffix());
     }
 
     /// A picture file of this size, in a folder of its own.

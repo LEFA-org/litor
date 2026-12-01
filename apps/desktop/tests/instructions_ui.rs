@@ -286,6 +286,7 @@ fn the_step_shows_what_it_adds_and_goes_to_build() {
             view_saved: true,
             dim_earlier: true,
             highlight_new: true,
+            lift: None,
             note: &mut s.note,
         };
         if let Some(action) = view::step_props(ui, props) {
@@ -313,12 +314,12 @@ fn sheet() -> SheetView {
             BlockView {
                 id: BlockId(1),
                 rect: RectMm::new(12.0, 12.0, 132.0, 178.0),
-                what: BlockWhat::Step { number: 8, style, parts: vec![(None, 2), (None, 4)], picture: Picture::Pending },
+                what: BlockWhat::Step { number: 8, style, parts: vec![(None, 2), (None, 4)], picture: Picture::Pending, arrows: Vec::new() },
             },
             BlockView {
                 id: BlockId(2),
                 rect: RectMm::new(152.0, 12.0, 132.0, 178.0),
-                what: BlockWhat::Step { number: 9, style, parts: vec![(None, 8)], picture: Picture::Pending },
+                what: BlockWhat::Step { number: 9, style, parts: vec![(None, 8)], picture: Picture::Pending, arrows: Vec::new() },
             },
         ],
         ..SheetView::blank((297.0, 210.0), 10)
@@ -529,7 +530,7 @@ fn a_dragged_block_snaps_to_the_margin() {
     sheet.blocks.push(BlockView {
         id: BlockId(5),
         rect: RectMm::new(40.0, 30.0, 132.0, 100.0),
-        what: BlockWhat::Step { number: 4, style, parts: vec![(None, 2)], picture: Picture::Pending },
+        what: BlockWhat::Step { number: 4, style, parts: vec![(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
     });
     let mut h = canvas(sheet, Some(BlockId(5)), PageTool::Select);
     let zoom = h.state().zoom;
@@ -607,6 +608,63 @@ fn words_are_edited_on_the_page_with_a_double_click() {
     h.event(press(false));
     h.step();
     assert_eq!(h.state().last, Some(CanvasAction::EditText(BlockId(9))));
+}
+
+#[test]
+fn a_step_blocks_lift_is_one_switch_and_each_part_can_be_told_otherwise() {
+    use litor_desktop::ui::instructions::{LiftAction, LiftProps, LiftRow};
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let row = |name: &str, lifted: bool, own: bool, loose: bool| LiftRow {
+        name: name.into(),
+        lifted,
+        flipped: false,
+        distance: 48.0,
+        own_distance: own,
+        way: "Up",
+        loose,
+    };
+    // Off: the switch, and nothing else.
+    let mut h = harness(egui::vec2(300.0, 900.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            step: Some((StepId(3), "Step 4".into())),
+            lift: Some(LiftProps { on: false, parts: Vec::new() }),
+            ..BlockProps::plain("Step block", "Page 3 · left".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(!has(&h, "Flip"));
+    h.get_by_label("Show new parts lifted out").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Lift(LiftAction::Lift(true))));
+
+    // On: a row a part, the way read off its connections said, a part
+    // nothing holds said so.
+    let steps: Vec<(StepId, String)> = Vec::new();
+    let parts = vec![row("Plate 1 x 3", true, false, false), row("Tile 1 x 2", true, true, true), row("Brick 1 x 1", false, false, false)];
+    let mut h = harness(egui::vec2(300.0, 900.0), None, move |ui, out: &mut Option<BlockAction>| {
+        let props = BlockProps {
+            step: Some((StepId(3), "Step 4".into())),
+            lift: Some(LiftProps { on: true, parts: parts.clone() }),
+            ..BlockProps::plain("Step block", "Page 3 · left".into(), &steps)
+        };
+        if let Some(action) = view::block_props(ui, props) {
+            *out = Some(action);
+        }
+    });
+    assert!(has(&h, "Plate 1 x 3") && has(&h, "Up") && has(&h, "Drawn in place"));
+    assert_eq!(h.query_all_by_label("Flip").count(), 2, "no flip for a part drawn in place");
+    h.query_all_by_label("Flip").next().unwrap().click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Lift(LiftAction::PartFlipped(0, true))));
+    h.query_all_by_label("Lift").nth(2).unwrap().click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Lift(LiftAction::PartLifted(2, true))));
+    // The one with a distance of its own goes back to the automatic one.
+    h.get_by_label("Auto").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Lift(LiftAction::PartDistance(1, None))));
 }
 
 #[test]

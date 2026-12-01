@@ -484,6 +484,8 @@ pub struct Settings {
     pub shortcuts: crate::app::keymap::Overrides,
     /// LEFA: which server, and what happens without being asked.
     pub lefa: Lefa,
+    /// Export › 3D model as it was last set: the format, meshes, units.
+    pub model_export: crate::ui::export::ModelExport,
 }
 
 /// The language the interface is drawn in.

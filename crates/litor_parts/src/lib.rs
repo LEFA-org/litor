@@ -894,6 +894,19 @@ impl Catalog {
         }
     }
 
+    /// The edge colour of a colour code — what LDraw's code 24 means on a
+    /// part placed in it: `LDConfig.ldr`'s `EDGE`, or without the table the
+    /// complement the renderer draws (dark on a light colour, light on a
+    /// dark one).
+    pub fn edge_color(&self, code: u16) -> [u8; 3] {
+        if let Some(table) = &self.colors {
+            return table.resolve(code).edge;
+        }
+        let [r, g, b, _] = self.color(code).linear();
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if luma > 0.06 { [51, 51, 51] } else { [221, 221, 221] }
+    }
+
     /// LDraw's name for a colour code.
     pub fn color_name(&self, code: u16) -> &str {
         if let Some(name) = self.colors.as_ref().and_then(|t| t.name(code)) {
@@ -1997,6 +2010,17 @@ mod tests {
         assert_eq!(def.size_grade, DataGrade::Curated, "the name states the footprint");
         assert!(c.mesh(id).edges.len() > 50, "real parts ship hard edges");
         assert_eq!(c.resolved_count(), 1, "the second call must hit the cache");
+    }
+
+    #[test]
+    fn an_edge_colour_is_the_tables_or_the_complement() {
+        // Without the table: dark on a light colour, light on a dark one.
+        let procedural = Catalog::new();
+        assert_eq!(procedural.edge_color(15), [51, 51, 51], "white");
+        assert_eq!(procedural.edge_color(0), [221, 221, 221], "black");
+        // With it: LDConfig's EDGE.
+        let Some(c) = ldraw_catalog() else { return };
+        assert_ne!(c.edge_color(0), c.color(0).rgb, "black's edge is not black");
     }
 
     #[test]

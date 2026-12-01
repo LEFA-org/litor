@@ -10,6 +10,7 @@
 
 use egui::{Margin, RichText, Sense, Stroke, Ui, vec2};
 use litor_build::bom::Scope;
+use serde::{Deserialize, Serialize};
 use ultima_egui::icons as lucide;
 
 use crate::i18n::{plural, t, tf};
@@ -25,6 +26,8 @@ pub enum Kind {
     /// A Studio `.io`, as current Studio saves one.
     Studio,
     LitorCopy,
+    /// The geometry, for other 3D tools: GLB, STL or OBJ.
+    Model3d,
     Shots,
     PartsCsv,
     BrickLinkXml,
@@ -36,7 +39,7 @@ pub enum Kind {
 impl Kind {
     /// The groups of the list, each with its kinds.
     pub const GROUPS: [(&'static str, &'static [Kind]); 5] = [
-        ("Model", &[Kind::Ldr, Kind::Mpd, Kind::Studio, Kind::LitorCopy]),
+        ("Model", &[Kind::Ldr, Kind::Mpd, Kind::Studio, Kind::LitorCopy, Kind::Model3d]),
         ("Media", &[Kind::Shots]),
         ("Lists", &[Kind::PartsCsv, Kind::BrickLinkXml]),
         ("Analysis", &[Kind::Analysis]),
@@ -49,6 +52,7 @@ impl Kind {
             Self::Mpd => ".mpd",
             Self::Studio => t("Studio file (.io)"),
             Self::LitorCopy => t(".litor copy"),
+            Self::Model3d => t("3D model · GLB / STL / OBJ"),
             Self::Shots => t("Shots · PNG / WebP"),
             Self::PartsCsv => t("Parts list CSV"),
             Self::BrickLinkXml => "BrickLink XML",
@@ -74,6 +78,7 @@ impl Kind {
             Self::Mpd => t("LDraw multi-part model (.mpd)"),
             Self::Studio => t("Studio file (.io)"),
             Self::LitorCopy => t("Litor project copy (.litor)"),
+            Self::Model3d => t("3D model"),
             Self::Shots => t("Shots · PNG / WebP"),
             Self::PartsCsv => t("Parts list CSV"),
             Self::BrickLinkXml => "BrickLink XML",
@@ -94,6 +99,9 @@ impl Kind {
             Self::Studio => t("For opening in Studio. Saved as a current Studio file."),
             Self::LitorCopy => t(
                 "The whole project as it is now, with rig, poses and shots. The open project stays where it is and keeps its history.",
+            ),
+            Self::Model3d => t(
+                "The model's shape and colours for Blender, a game engine or a 3D printer. Rig, poses, steps and edge lines are not included.",
             ),
             Self::Shots => {
                 t("Saved shots, rendered by PHOTO's render queue at the format and size PHOTO's Output sets.")
@@ -136,6 +144,69 @@ impl Kind {
     }
 }
 
+/// The file format of a 3D model export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MeshFormat {
+    /// glTF 2.0 binary.
+    #[default]
+    Glb,
+    /// Binary STL, for a slicer.
+    Stl,
+    /// Wavefront OBJ with its MTL.
+    Obj,
+}
+
+impl MeshFormat {
+    pub const ALL: [Self; 3] = [Self::Glb, Self::Stl, Self::Obj];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Glb => "glb",
+            Self::Stl => "stl",
+            Self::Obj => "obj",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Glb => "GLB",
+            Self::Stl => "STL",
+            Self::Obj => "OBJ + MTL",
+        }
+    }
+}
+
+/// What the 3D model export is set to. Remembered between launches, so the
+/// format chosen last is the one offered next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelExport {
+    pub format: MeshFormat,
+    /// GLB and OBJ: one mesh for the whole model rather than one per part.
+    pub merged: bool,
+    /// GLB: millimetres rather than glTF's metres.
+    pub millimetres: bool,
+    /// STL: a folder with a file per colour rather than one file.
+    pub per_colour: bool,
+    /// Parts hidden in the viewport go out too.
+    pub include_hidden: bool,
+}
+
+impl ModelExport {
+    /// The writer's format for these choices.
+    pub fn format(&self) -> litor_mesh_export::Format {
+        use litor_mesh_export::{Format, Grouping, Units};
+        let grouping = if self.merged { Grouping::Merged } else { Grouping::PerPart };
+        match self.format {
+            MeshFormat::Glb => {
+                Format::Glb(if self.millimetres { Units::Millimetres } else { Units::Metres }, grouping)
+            }
+            MeshFormat::Stl => Format::Stl { per_colour: self.per_colour },
+            MeshFormat::Obj => Format::Obj(grouping),
+        }
+    }
+}
+
 /// What the dialog edits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportForm {
@@ -153,6 +224,8 @@ pub struct ExportForm {
     /// For the analysis results: the file format, and which results.
     pub analysis_format: litor_build::report::Format,
     pub sections: litor_build::report::Sections,
+    /// For the 3D model: format, meshes, units.
+    pub model: ModelExport,
     /// Where it goes, as typed or picked.
     pub path: String,
 }
@@ -163,6 +236,7 @@ impl ExportForm {
     pub fn extension(&self) -> Option<&'static str> {
         match self.kind {
             Kind::Analysis => Some(self.analysis_format.extension()),
+            Kind::Model3d => Some(self.model.format.extension()),
             kind => kind.extension(),
         }
     }
@@ -178,6 +252,7 @@ impl Default for ExportForm {
             scope: Scope::All,
             analysis_format: litor_build::report::Format::Json,
             sections: litor_build::report::Sections::ALL,
+            model: ModelExport::default(),
             path: String::new(),
         }
     }
@@ -204,6 +279,9 @@ pub struct ListSummary {
 pub enum Progress {
     #[default]
     NotStarted,
+    /// Being written on a worker: what it is doing (English source text,
+    /// translated when shown), and how far through it is when it can tell.
+    Running { stage: &'static str, fraction: Option<f32> },
     /// Written: where, and how big.
     Done { file: String, bytes: u64 },
     Failed(String),
@@ -232,6 +310,8 @@ pub struct ExportView<'a> {
     /// For the analysis results: the state they are of, "As built" or the
     /// pose's name.
     pub analysis_state: &'a str,
+    /// Parts hidden in the viewport, which a 3D model leaves out unless asked.
+    pub hidden: usize,
     pub progress: &'a Progress,
 }
 
@@ -243,6 +323,10 @@ pub enum ExportAction {
     Browse,
     /// The kind or an option changed: the estimate needs working out again.
     Changed,
+    /// Stop the export running on a worker.
+    Stop,
+    /// Show what was written in its folder.
+    Reveal,
 }
 
 /// The footer's words.
@@ -295,7 +379,8 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
             asked
         },
         |ui| {
-            let enabled = can_export(kind, &drawn, view);
+            let running = matches!(view.progress, Progress::Running { .. });
+            let enabled = can_export(kind, &drawn, view) && !running;
             let label = if kind == Kind::Shots { t("Send to render queue") } else { t("Export") };
             let button = ultima_egui::Button::new(label)
                 .primary()
@@ -305,7 +390,8 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
                 action = Some(ExportAction::Export);
             }
             if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
-                action = Some(ExportAction::Close);
+                // While a worker writes, Cancel stops it and the dialog stays.
+                action = Some(if running { ExportAction::Stop } else { ExportAction::Close });
             }
         },
     );
@@ -323,6 +409,7 @@ pub fn export_center(ctx: &egui::Context, form: &mut ExportForm, view: &ExportVi
 pub fn can_export(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> bool {
     match kind {
         Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy => view.has_model,
+        Kind::Model3d => view.has_model && view.scopes[scope_slot(form.scope)].is_some(),
         Kind::Analysis => view.has_model && form.sections.any(),
         Kind::Shots => view.shots > 0,
         Kind::PartsCsv | Kind::BrickLinkXml => view.list.as_ref().is_some_and(|l| l.parts > 0),
@@ -335,7 +422,7 @@ fn blocked_reason(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> &'sta
         Kind::Shots if view.shots == 0 => t("Save a shot in PHOTO first"),
         Kind::Analysis if view.has_model && !form.sections.any() => t("Tick at least one result"),
         Kind::Analysis => t("There are no parts to export"),
-        Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml => {
+        Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy | Kind::Model3d | Kind::PartsCsv | Kind::BrickLinkXml => {
             t("There are no parts to export")
         }
         _ => kind.later().unwrap_or_default(),
@@ -392,7 +479,14 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     ui.add_space(theme::space::XS);
 
     match form.kind {
-        Kind::Ldr | Kind::Mpd | Kind::Studio | Kind::LitorCopy | Kind::PartsCsv | Kind::BrickLinkXml | Kind::Analysis => {}
+        Kind::Ldr
+        | Kind::Mpd
+        | Kind::Studio
+        | Kind::LitorCopy
+        | Kind::Model3d
+        | Kind::PartsCsv
+        | Kind::BrickLinkXml
+        | Kind::Analysis => {}
         Kind::Shots => {
             shots(ui, view);
             return;
@@ -463,6 +557,9 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     if form.kind == Kind::Analysis {
         analysis_options(ui, form, view);
     }
+    if form.kind == Kind::Model3d {
+        model_options(ui, form, view);
+    }
     if form.kind.is_list() {
         field_row(ui, t("Parts"), |ui| {
             if let Some(scope) = scope_choice(ui, form.scope, &view.scopes, true) {
@@ -477,7 +574,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     ui.add_space(theme::space::XS);
     ui.label(muted(t("You will get")));
     result_line(ui, view.result_name, view.result_detail);
-    progress(ui, view.progress);
+    progress(ui, view.progress, asked);
 }
 
 /// Which parts a list takes: all, the selection, or the current submodel,
@@ -667,6 +764,101 @@ fn analysis_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
     );
 }
 
+/// Where a scope's words are in [`ExportView::scopes`].
+pub fn scope_slot(scope: Scope) -> usize {
+    match scope {
+        Scope::All => 0,
+        Scope::Selected => 1,
+        Scope::Submodel => 2,
+    }
+}
+
+/// The 3D model: format, which parts, how it is cut into meshes or files,
+/// and the units and axes the file is written in.
+fn model_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
+    field_row(ui, t("Format"), |ui| {
+        ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
+            ui.push_id("litor.export.mesh_format", |ui| {
+                theme::segmented(ui, &mut form.model.format, &MeshFormat::ALL, MeshFormat::label);
+            });
+        });
+    });
+    // The path follows the format.
+    if form.extension().is_some_and(|ext| !form.path.ends_with(&format!(".{ext}"))) {
+        swap_extension(form);
+    }
+    field_row(ui, t("Parts"), |ui| {
+        if let Some(scope) = scope_choice(ui, form.scope, &view.scopes, true) {
+            form.scope = scope;
+        }
+    });
+    field_row(ui, t("Hidden"), |ui| {
+        let label = match view.hidden {
+            0 => t("Include hidden parts").to_owned(),
+            n => plural(n, "Include {n} hidden part", "Include {n} hidden parts"),
+        };
+        kit::checkbox(ui, &mut form.model.include_hidden, label);
+    });
+    let m = &mut form.model;
+    match m.format {
+        MeshFormat::Glb | MeshFormat::Obj => field_row(ui, t("Meshes"), |ui| {
+            ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
+                ui.push_id("litor.export.meshes", |ui| {
+                    theme::segmented(ui, &mut m.merged, &[false, true], |merged| {
+                        if merged { t("Merged") } else { t("One mesh per part") }
+                    });
+                });
+            });
+        }),
+        MeshFormat::Stl => field_row(ui, t("Files"), |ui| {
+            ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
+                ui.push_id("litor.export.stl_files", |ui| {
+                    theme::segmented(ui, &mut m.per_colour, &[false, true], |split| {
+                        if split { t("One file per colour") } else { t("Whole model") }
+                    });
+                });
+            });
+        }),
+    }
+    field_row(ui, t("Units"), |ui| match m.format {
+        MeshFormat::Glb => {
+            ui.allocate_ui(vec2(300.0, theme::metric::ROW + 6.0), |ui| {
+                ui.push_id("litor.export.units", |ui| {
+                    theme::segmented(ui, &mut m.millimetres, &[false, true], |mm| {
+                        if mm { t("Millimetres") } else { t("Metres") }
+                    });
+                });
+            });
+        }
+        MeshFormat::Stl | MeshFormat::Obj => {
+            static_field(ui, t("Millimetres"));
+        }
+    });
+    field_row(ui, t("Axes"), |ui| {
+        let (axes, why) = match m.format {
+            MeshFormat::Stl => (t("Z up · as slicers expect"), t("A slicer's bed is the XY plane, so up is Z.")),
+            MeshFormat::Glb | MeshFormat::Obj => (
+                t("Y up, right-handed · front facing +Z"),
+                t("glTF's convention, which Blender and game engines read as upright. 1 LDU is 0.4 mm."),
+            ),
+        };
+        static_field(ui, axes).on_hover_text(why);
+    });
+    if m.format == MeshFormat::Stl {
+        note_block(
+            ui,
+            lucide::INFO,
+            theme::INK_MUTED,
+            t("Library parts are not always watertight; a slicer may need to repair them."),
+            if m.per_colour {
+                t("Each colour is a file in a folder named after the model, a print's faces in the print's colour.")
+            } else {
+                t("STL has no colour: the whole model is one body.")
+            },
+        );
+    }
+}
+
 /// A field that shows its one value: there is nothing else to choose.
 fn static_field(ui: &mut Ui, text: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::hover());
@@ -724,9 +916,16 @@ fn result_line(ui: &mut Ui, name: &str, detail: &str) {
         });
 }
 
-fn progress(ui: &mut Ui, progress: &Progress) {
+fn progress(ui: &mut Ui, progress: &Progress, asked: &mut Option<ExportAction>) {
     let (fraction, words, ink) = match progress {
         Progress::NotStarted => (0.0, t("Not started").to_owned(), theme::INK_MUTED),
+        Progress::Running { stage, fraction } => {
+            let words = match fraction {
+                Some(f) => tf("{stage} · {n}%", &[("stage", &t(stage)), ("n", &((f * 100.0).floor() as u32))]),
+                None => t(stage).to_owned(),
+            };
+            (fraction.unwrap_or(0.0), words, theme::INK_MUTED)
+        }
         Progress::Done { file, bytes } => (
             1.0,
             tf("Written · {file} · {size}", &[("file", &file), ("size", &size_words(*bytes))]),
@@ -735,7 +934,20 @@ fn progress(ui: &mut Ui, progress: &Progress) {
         Progress::Failed(why) => (0.0, tf("Not written — {why}", &[("why", &why)]), theme::BAD),
     };
     kit::progress(ui, fraction);
-    ui.label(RichText::new(words).size(theme::text::LABEL).color(ink));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(words).size(theme::text::LABEL).color(ink));
+        if matches!(progress, Progress::Done { .. }) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let open = ultima_egui::Button::new(t("Open folder"))
+                    .secondary()
+                    .leading_icon(lucide::FOLDER_OPEN)
+                    .size(ultima_egui::Size::Sm);
+                if ui.add(open).clicked() {
+                    *asked = Some(ExportAction::Reveal);
+                }
+            });
+        }
+    });
 }
 
 /// `about 4 MB`, `about 120 KB`, `812 bytes`.

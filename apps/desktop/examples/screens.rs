@@ -572,6 +572,31 @@ const SCENARIOS: &[Scenario] = &[
             app.headless_export_now();
         },
     },
+    // The 3D model, written: a GLB, and an STL a file per colour.
+    Scenario {
+        file: "export-3d-glb.png",
+        setup: |app| {
+            sample(app);
+            let to = out_dir().join("exports").join("Voltron.glb");
+            app.headless_model_export(litor_desktop::ui::export::ModelExport::default());
+            app.headless_export_center(ExportKind::Model3d, Scope::All, &to);
+            app.headless_export_now();
+        },
+    },
+    Scenario {
+        file: "export-3d-stl.png",
+        setup: |app| {
+            sample(app);
+            let to = out_dir().join("exports").join("Voltron.stl");
+            let choices = litor_desktop::ui::export::ModelExport {
+                format: litor_desktop::ui::export::MeshFormat::Stl,
+                per_colour: true,
+                ..Default::default()
+            };
+            app.headless_model_export(choices);
+            app.headless_export_center(ExportKind::Model3d, Scope::All, &to);
+        },
+    },
 ];
 
 /// A LEFA revision, as the server lists it.

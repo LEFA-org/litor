@@ -12,6 +12,7 @@ members = [
     "crates/litor_io",
     "crates/litor_pack",
     "crates/litor_lefa",
+    "crates/litor_mesh_export",
     "crates/litor_video",
 ]
 
@@ -31,6 +32,7 @@ litor_render = { path = "crates/litor_render" }
 litor_snap = { path = "crates/litor_snap" }
 litor_io = { path = "crates/litor_io" }
 litor_lefa = { path = "crates/litor_lefa" }
+litor_mesh_export = { path = "crates/litor_mesh_export" }
 litor_video = { path = "crates/litor_video" }
 
 # `accesskit` hands the labels every widget already carries to the OS, so

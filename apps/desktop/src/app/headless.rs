@@ -404,6 +404,12 @@ impl LitorApp {
         self.headless_export_form(kind, scope, path);
     }
 
+    /// Set the 3D model's choices, as the dialog's controls would.
+    pub fn headless_model_export(&mut self, choices: crate::ui::export::ModelExport) {
+        self.settings.model_export = choices;
+        self.open_export();
+    }
+
     /// The kind Export has chosen and the path it will write, as the dialog
     /// shows them.
     pub fn headless_export_target(&self) -> (crate::ui::export::Kind, String) {

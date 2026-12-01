@@ -24,8 +24,11 @@
 //! test, and the one that matters is still downstream: a clip is only joined
 //! when a bar lies on its line.
 //!
-//! Turntables are not read: no primitive draws one and no shape tells one
-//! apart from any other ring.
+//! * The hinges of before the click hinge are drawn with `h1.dat` and
+//!   `h2.dat`, two fingers and three, and read where those are placed.
+//!
+//! Turntables are not read here: no primitive draws one and no shape tells
+//! one apart from any other ring. Their names do; see `litor_parts`.
 
 use glam::{Mat4, Vec3};
 
@@ -35,8 +38,6 @@ use crate::connectors::{Connector, ConnectorKind};
 pub const BAR_RADIUS: f32 = 4.0;
 /// How far a radius may be off and still be that size: drawing error.
 const RADIUS_SLOP: f32 = 0.15;
-/// Ball joint radii, LDU: from a Joint-8 ball to a Technic ball.
-const BALL_RADII: std::ops::RangeInclusive<f32> = 5.0..=13.0;
 /// The radii a click hinge's pivot circles are drawn at.
 const HINGE_RADII: std::ops::RangeInclusive<f32> = 2.0..=4.5;
 /// Shorter than this is a bead or a fillet, not a bar.
@@ -80,6 +81,10 @@ pub enum Within {
     Stud,
     /// Inside any other named connector, whose round shapes are its own.
     Connector,
+    /// Inside a stud tube: its own, but for a bore a pin goes through that
+    /// runs on through the part — a Technic plate's holes are drawn half
+    /// in the plate and half in the tubes under it.
+    Tube,
     /// Inside a `Click Lock Hinge` primitive; `true` for the dual finger.
     Hinge(bool),
 }
@@ -128,6 +133,31 @@ pub fn hinge_of(description: &str) -> Option<bool> {
         Some(false)
     } else {
         None
+    }
+}
+
+/// What a finger hinge primitive is, from its description — the hinges of
+/// before the click hinge, `h1.dat` and `h2.dat`: `Some(true)` for the
+/// three fingers, which the two go between, `Some(false)` for the two.
+pub fn finger_hinge_of(description: &str) -> Option<bool> {
+    match description.trim().trim_start_matches('~').trim() {
+        "Hinge Plate 3 Fingers" => Some(true),
+        "Hinge Plate 2 Fingers" => Some(false),
+        _ => None,
+    }
+}
+
+/// A finger hinge where its primitive is placed: the line its fingers turn
+/// about, through the knobs on them at y 10, along z, at their middle.
+/// Both primitives draw it there, so two halves of a hinge put together —
+/// a 4276 and a 4275 face to face — have theirs in one place.
+pub fn finger_hinge(fork: bool, transform: Mat4) -> Connector {
+    Connector {
+        kind: if fork { ConnectorKind::HingeFork } else { ConnectorKind::HingeFinger },
+        position: transform.transform_point3(Vec3::new(0.0, 10.0, 0.0)),
+        axis: transform.transform_vector3(Vec3::Z).normalize_or(Vec3::Z),
+        depth: 0.0,
+        middle: 0.0,
     }
 }
 
@@ -260,7 +290,7 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
             (Within::Hinge(fork), Round::Cylinder | Round::Circle) if HINGE_RADII.contains(&radius) => {
                 hinge_points.push((fork, centre + axis * (length * 0.5), axis));
             }
-            (Within::Hinge(_) | Within::Connector, _) => {}
+            (Within::Hinge(_) | Within::Connector | Within::Tube, _) => {}
             (within, Round::Cylinder) if (radius - BAR_RADIUS).abs() <= RADIUS_SLOP => {
                 // A stud's outside is its own; its bore is a bar hole.
                 match (piece.inward, within) {
@@ -269,7 +299,7 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
                     _ => {}
                 }
             }
-            (Within::Body, Round::Sphere) if BALL_RADII.contains(&radius) => {
+            (Within::Body, Round::Sphere) if crate::sockets::is_ball_size(radius) => {
                 let same = spheres.iter_mut().find(|(c, r, inside, _)| {
                     *inside == piece.inward && c.distance(centre) <= 0.5 && (r - radius).abs() <= 0.3
                 });
@@ -314,6 +344,62 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
     }
     out.extend(hinges(&hinge_points));
     out
+}
+
+/// A Technic pin hole's radius.
+const PIN_RADIUS: f32 = 6.0;
+/// A bore shorter than a plate is thick is a recess — a minifig leg's
+/// socket for its hip, a Duplo tube's mouth — not a hole.
+const MIN_BORE: f32 = 7.5;
+
+/// A stretch of a round bore a pin fits, along `axis` from `origin`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bore {
+    pub origin: Vec3,
+    pub axis: Vec3,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+/// Bores a pin fits, drawn by hand rather than with a hole primitive: a
+/// pin hole's radius from the inside, all the way round, at least some of
+/// it in the part's own body rather than in a stud tube — every tube is
+/// round inside at that radius, and only a tube a hole in the plate above
+/// runs into is a hole. Whether it is open at both ends, which is what
+/// tells a hole from a socket a stud goes into, the part's faces say; see
+/// [`crate::Library::load`].
+pub fn pin_bores(pieces: &[Piece]) -> Vec<Bore> {
+    let mut all = Vec::new();
+    let mut body = Vec::new();
+    for piece in pieces {
+        if !piece.inward || piece.round != Round::Cylinder || !matches!(piece.within, Within::Body | Within::Tube) {
+            continue;
+        }
+        let Some((centre, axis, radius, length)) = circle(piece) else { continue };
+        if (radius - PIN_RADIUS).abs() > RADIUS_SLOP {
+            continue;
+        }
+        all.push((centre, axis, length, piece.fraction));
+        if piece.within == Within::Body {
+            body.push((centre, axis, length, piece.fraction));
+        }
+    }
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let body = stretches(&body);
+    stretches(&all)
+        .into_iter()
+        .filter(|s| s.hi - s.lo >= MIN_BORE && s.wrap() >= HOLE_WRAP)
+        .filter(|s| {
+            body.iter().any(|b| {
+                let d = b.origin - s.origin;
+                let t = (b.at(b.lo) - s.origin).dot(s.axis);
+                b.axis.dot(s.axis).abs() > 0.999 && d.reject_from(s.axis).length() <= 0.5 && t >= s.lo - 0.5 && t <= s.hi + 0.5
+            })
+        })
+        .map(|s| Bore { origin: s.origin, axis: s.axis, lo: s.lo, hi: s.hi })
+        .collect()
 }
 
 /// A click hinge's pivot circles, gathered by line and by nearness along it:
@@ -391,6 +477,20 @@ mod tests {
         assert_eq!(round_of("4-4con3.dat"), None);
         assert_eq!(round_of("stud.dat"), None);
         assert_eq!(round_of("box5.dat"), None);
+    }
+
+    #[test]
+    fn finger_hinge_primitives_say_which_half_they_are_and_turn_where_their_knobs_are() {
+        // Verbatim from p/h1.dat and p/h2.dat.
+        assert_eq!(finger_hinge_of("Hinge Plate 2 Fingers"), Some(false));
+        assert_eq!(finger_hinge_of("Hinge Plate 3 Fingers"), Some(true));
+        assert_eq!(finger_hinge_of("Click Lock Hinge Single Finger for Plate Top"), None);
+        // 4276b's: `1 16 20 4 0 0 1 0 1 0 0 0 0 1 h1.dat`.
+        let placed = Mat4::from_cols_array(&[0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 4.0, 0.0, 1.0]);
+        let hinge = finger_hinge(false, placed);
+        assert_eq!(hinge.kind, ConnectorKind::HingeFinger);
+        assert!((hinge.position - Vec3::new(30.0, 4.0, 0.0)).length() < 1e-5, "{hinge:?}");
+        assert!(hinge.axis.z.abs() > 0.99);
     }
 
     #[test]

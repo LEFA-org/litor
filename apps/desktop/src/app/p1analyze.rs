@@ -941,7 +941,7 @@ impl LitorApp {
                 ));
                 based_on.push(Basis::new(
                     BasisKind::Assumption,
-                    t("Bars, clips, balls and click hinges are read off the parts' round shapes; turntables are not read"),
+                    t("Bars, clips, balls and click hinges are read off the parts' round shapes, ball sockets off where a ball fits, turntables off their names"),
                 ));
                 if !coverage.without.is_empty() {
                     let placed: usize = coverage.without.iter().map(|u| u.count).sum();

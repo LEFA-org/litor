@@ -1016,6 +1016,57 @@ fn placeholder(entry: &Entry) -> PartDef {
     }
 }
 
+/// Whether a part's name says it takes a ball: what the rig reads as a
+/// socket (see [`joints`]), and the sockets named otherwise — a Technic
+/// ball joint's socket, a connector's ball or axle socket, a hemispherical
+/// one, a steering link's towball cups.
+fn names_a_socket(description: &str) -> bool {
+    let d = description.to_ascii_lowercase();
+    joints::port_of(description) == Some(joints::Port::Socket)
+        || (d.contains("socket") && (d.contains("ball") || d.contains("joint-8")))
+        || d.contains("hemispherical socket")
+        || d.contains("technic steering link")
+}
+
+/// A turntable half, from its name: what it is before any "with" says top,
+/// or base or bottom.
+///
+/// No primitive draws a turntable and no shape tells one apart from any
+/// other ring, but the library puts the two halves of each at one origin —
+/// `3403c01`, `3680c01`, `76421` are the halves at the identity — so the
+/// pivot is there, the top facing down out of it and the base up. A flat
+/// base sits a plate under its top (`61485c01`), and its pivot a plate up.
+fn turntable_of(description: &str) -> Option<litor_ldraw::Connector> {
+    let d = description.trim();
+    if d.starts_with('~') || d.starts_with("Sticker") {
+        return None;
+    }
+    let what = d.split(" with ").next().unwrap_or(d);
+    if !what.split_whitespace().any(|w| w == "Turntable") {
+        return None;
+    }
+    let has = |word: &str| what.split_whitespace().any(|w| w == word);
+    // A base named with its top is both halves, turning on each other
+    // inside it: `4508c01`, a base "with Light Grey Top".
+    let (kind, axis) = if has("Top") {
+        (litor_ldraw::ConnectorKind::TurntableTop, glam::Vec3::NEG_Y)
+    } else if (has("Base") || has("Bottom")) && !d.split_whitespace().any(|w| w == "Top") {
+        (litor_ldraw::ConnectorKind::TurntableBase, glam::Vec3::Y)
+    } else {
+        return None;
+    };
+    let up = if what.contains("Flat Base") { 8.0 } else { 0.0 };
+    Some(litor_ldraw::Connector { kind, position: glam::Vec3::new(0.0, up, 0.0), axis, depth: 0.0, middle: 0.0 })
+}
+
+/// How many sockets a part's name says it has: two for "Double" or
+/// "Sockets", and for a steering link, a towball's at either end; one
+/// otherwise.
+fn sockets_named(description: &str) -> usize {
+    let d = description.to_ascii_lowercase();
+    if d.contains("sockets") || d.contains("double") || d.contains("two ball socket") || d.contains("steering link") { 2 } else { 1 }
+}
+
 fn resolve_from_library(
     library: &litor_ldraw::Library,
     entry: &Entry,
@@ -1092,13 +1143,31 @@ fn resolve_from_library(
             ([0, 1, 2].map(|k| glam::Vec3::from(at(k).position)), normal)
         })
         .collect();
-    let mut found = litor_ldraw::connectors::merge_holes_fitted(
-        litor_ldraw::connectors::dedup(connectors, 1.0),
-        1.0,
-        &faces,
-    );
+    //  * an axle drawn with one tip runs back as far as its shaft is drawn:
+    //    see `lone_axle_ends`.
+    let mut connectors = litor_ldraw::connectors::dedup(connectors, 1.0);
+    let ends = litor_ldraw::connectors::lone_axle_ends(&connectors, &faces);
+    connectors.extend(ends);
+    let mut found = litor_ldraw::connectors::merge_holes_fitted(connectors, 1.0, &faces);
     found.retain(|c| c.kind != litor_ldraw::ConnectorKind::StudTube);
     found.extend(litor_ldraw::receptacles::derive(&built, &found));
+    //  * a ball socket is where a ball fits, on a part that names one and
+    //    is not drawn with the one socket primitive there is: see
+    //    `litor_ldraw::sockets`.
+    if names_a_socket(&entry.description) && !found.iter().any(|c| c.kind == litor_ldraw::ConnectorKind::Socket) {
+        found.extend(litor_ldraw::sockets::sockets(&faces, sockets_named(&entry.description)));
+    }
+    //  * a ball drawn by hand rather than with the sphere primitive, on a
+    //    part that names one: see `litor_ldraw::sockets::balls`.
+    if joints::port_of(&entry.description) == Some(joints::Port::Ball)
+        && !found.iter().any(|c| c.kind == litor_ldraw::ConnectorKind::Ball)
+    {
+        found.extend(litor_ldraw::sockets::balls(&faces));
+    }
+    //  * a turntable's top and base turn on each other about the line
+    //    through their origins, where the library puts both halves of one:
+    //    see `turntable_of`.
+    found.extend(turntable_of(&entry.description));
 
     // Re-origin: centre in X/Z and drop the underside onto Y = 0.
     let offset = glam::Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);

@@ -794,6 +794,8 @@
 "Ball socket" = "볼 소켓"
 "Hinge finger" = "힌지 손가락"
 "Hinge fork" = "힌지 포크"
+"Turntable top" = "턴테이블 윗판"
+"Turntable base" = "턴테이블 받침"
 "{n} plate" = "{n} 플레이트"
 "{w} × {d} × {h}{unit} · {studs} studs × {plates} plates" = "{w} × {d} × {h}{unit} · {studs} 스터드 × {plates} 플레이트"
 "Click a part to measure from it." = "재기 시작할 부품을 클릭하세요."

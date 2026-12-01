@@ -13,7 +13,7 @@
 //! | Bar hole | no | the same radius, faces in, all the way round |
 //! | Ball, socket | 5 and 6 parts | a sphere a ball joint's size, out or in |
 //! | Hinge | 84 click hinge parts | the `Click Lock Hinge` primitives' pivot circles |
-//! | Turntable | no | not read |
+//! | Turntable | no | the part's name: top or base, at its origin |
 //!
 //! Radius alone is not a discriminator — the bar parts and the hinge parts
 //! carry a thousand radius-4 cylinders between them — and that is why the
@@ -112,6 +112,8 @@ pub fn mating(a: ConnectorKind, b: ConnectorKind) -> Option<Mating> {
         // A ball turns every way; `Rotate` is the nearest this has.
         (Ball, Socket) | (Socket, Ball) => rule(Freedom::Rotate, Grip::Friction),
         (HingeFinger, HingeFork) | (HingeFork, HingeFinger) => rule(Freedom::Rotate, Grip::Friction),
+        // A turntable's top turns on its base about the line through both.
+        (TurntableTop, TurntableBase) | (TurntableBase, TurntableTop) => rule(Freedom::Rotate, Grip::Clutch),
         _ => None,
     }
 }

@@ -220,7 +220,7 @@ pub struct EndSnap {
 }
 
 /// Every connector kind, for asking which of them one mates with.
-const KINDS: [ConnectorKind; 13] = [
+const KINDS: [ConnectorKind; 15] = [
     ConnectorKind::Stud,
     ConnectorKind::StudTube,
     ConnectorKind::PinHole,
@@ -234,6 +234,8 @@ const KINDS: [ConnectorKind; 13] = [
     ConnectorKind::Socket,
     ConnectorKind::HingeFinger,
     ConnectorKind::HingeFork,
+    ConnectorKind::TurntableTop,
+    ConnectorKind::TurntableBase,
 ];
 
 /// What a family's end goes into, when its end piece says nothing itself.

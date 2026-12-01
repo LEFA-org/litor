@@ -32,6 +32,7 @@ pub mod release;
 mod scan_cache;
 pub mod shapes;
 pub mod skip;
+pub mod sockets;
 pub mod texmap;
 
 pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
@@ -274,6 +275,19 @@ struct Ctx {
     /// inside it is a piece of it, not another one. See
     /// [`connectors::counts_inside`].
     connector: Option<ConnectorKind>,
+}
+
+/// What a referenced primitive is, read off its description.
+#[derive(Debug, Clone, Copy)]
+struct Primitive {
+    /// The connector it is, if it is one.
+    kind: Option<ConnectorKind>,
+    /// How many of it: a pin two halves long is two.
+    halves: usize,
+    /// A click hinge half: `Some(true)` for the dual finger.
+    click: Option<bool>,
+    /// A finger hinge half: `Some(true)` for the three fingers.
+    fingers: Option<bool>,
 }
 
 /// One `!TEXMAP START` open in the file being read.
@@ -802,15 +816,22 @@ impl Library {
             .is_some_and(|path| path.starts_with(self.root.join("p")))
     }
 
-    /// Classify a referenced file as a connector, if it is one, and as a
-    /// click hinge half, if it is one of those.
-    fn primitive_kind(&self, key: &str) -> (Option<ConnectorKind>, Option<bool>) {
+    /// Classify a referenced file as a connector, if it is one — and how
+    /// many it is, a pin two halves long being two — and as a click hinge
+    /// half, if it is one of those.
+    fn primitive_kind(&self, key: &str) -> Primitive {
+        let none = Primitive { kind: None, halves: 0, click: None, fingers: None };
         if !self.is_primitive(key) {
-            return (None, None);
+            return none;
         }
-        let Some(file) = self.file(key).ok() else { return (None, None) };
-        let Some(description) = file.description.as_deref() else { return (None, None) };
-        (connectors::classify(description), shapes::hinge_of(description))
+        let Some(file) = self.file(key).ok() else { return none };
+        let Some(description) = file.description.as_deref() else { return none };
+        Primitive {
+            kind: connectors::classify(description),
+            halves: connectors::halves(description),
+            click: shapes::hinge_of(description),
+            fingers: shapes::finger_hinge_of(description),
+        }
     }
 
     /// A piece of a pin drawn in pieces, if `key` is a primitive that is one.
@@ -848,6 +869,8 @@ impl Library {
         let pins = connectors::pins_from_pieces(&pin_pieces, &found);
         found.extend(pins);
         found.extend(shapes::derive(&pieces));
+        let holes = through_holes(&mesh, &shapes::pin_bores(&pieces), &found);
+        found.extend(holes);
         Ok((mesh, found))
     }
 
@@ -964,12 +987,18 @@ impl Library {
                     let child_name = parse::normalize_name(child);
                     let accumulated = ctx.transform * *transform;
 
-                    let (kind, hinge) = self.primitive_kind(&child_name);
+                    let Primitive { kind, halves, click: hinge, fingers } = self.primitive_kind(&child_name);
                     if let Some(kind) = kind
                         && connectors::counts_inside(ctx.connector, kind)
                     {
-                        found.push(connectors::place(kind, accumulated));
+                        let first = connectors::place(kind, accumulated);
+                        found.extend((0..halves.max(1)).map(|k| connectors::Connector { position: first.position + first.axis * (k as f32 * connectors::PIN_HALF), ..first }));
                     }
+                    // A finger hinge is where its primitive puts it; what it
+                    // is drawn with is its own.
+                    let fingers = fingers.filter(|_| ctx.connector.is_none()).map(|fork| shapes::finger_hinge(fork, accumulated));
+                    found.extend(fingers);
+                    let kind = kind.or(fingers.map(|f| f.kind));
                     // A piece of a pin drawn in pieces is no pin of its own,
                     // and still a pin's: what is under it is the pin's shape.
                     let piece = self.pin_piece(&child_name, accumulated);
@@ -982,6 +1011,7 @@ impl Library {
                     // shapes under it may be.
                     let within = match (ctx.within, named, hinge) {
                         (shapes::Within::Body | shapes::Within::Stud, Some(ConnectorKind::Stud), _) => shapes::Within::Stud,
+                        (shapes::Within::Body, Some(ConnectorKind::StudTube), _) => shapes::Within::Tube,
                         (shapes::Within::Body | shapes::Within::Stud, Some(_), _) => shapes::Within::Connector,
                         (shapes::Within::Body, None, Some(fork)) => shapes::Within::Hinge(fork),
                         (inherited, ..) => inherited,
@@ -1075,6 +1105,73 @@ impl Library {
 }
 
 /// Code 16 means "inherit"; anything else is explicit.
+/// Pin holes drawn by hand: the bores of [`shapes::pin_bores`] that are
+/// open at both ends and on no line a hole is drawn on already, each as its
+/// two mouths — the hole is put together from them as one drawn with a
+/// hole primitive at each face is (see [`connectors::merge_holes_fitted`]).
+///
+/// Open is looked for just inside the bore's wall, where a pin's shaft
+/// goes: a tube's inside is as round as a hole's and ends at the plate
+/// above it, a round brick's at the ring round its open stud.
+fn through_holes(mesh: &RawMesh, bores: &[shapes::Bore], found: &[Connector]) -> Vec<Connector> {
+    if bores.is_empty() {
+        return Vec::new();
+    }
+    let triangles: Vec<[Vec3; 3]> = mesh
+        .indices
+        .chunks_exact(3)
+        .map(|t| [mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]])
+        .collect();
+    let mut out = Vec::new();
+    for bore in bores {
+        let drawn = found.iter().any(|c| {
+            matches!(c.kind, ConnectorKind::PinHole | ConnectorKind::AxleHole)
+                && c.axis.dot(bore.axis).abs() > 0.99
+                && (c.position - bore.origin).reject_from(bore.axis).length() <= 1.0
+        });
+        if drawn {
+            continue;
+        }
+        let side = if bore.axis.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
+        let (u, v) = (bore.axis.cross(side).normalize(), bore.axis.cross(bore.axis.cross(side)).normalize());
+        let mid = (bore.lo + bore.hi) * 0.5;
+        let reach = (bore.hi - bore.lo) * 0.5 + 2.0;
+        let open = [u, -u, v, -v].iter().all(|w| {
+            let from = bore.origin + bore.axis * mid + *w * 5.0;
+            [bore.axis, -bore.axis].iter().all(|dir| !triangles.iter().any(|t| hit(from, *dir, t).is_some_and(|d| d <= reach)))
+        });
+        if open {
+            for t in [bore.lo, bore.hi] {
+                out.push(Connector { kind: ConnectorKind::PinHole, position: bore.origin + bore.axis * t, axis: bore.axis, depth: 0.0, middle: 0.0 });
+            }
+        }
+    }
+    out
+}
+
+/// How far along `dir` from `from` a ray meets a triangle (Möller–Trumbore).
+fn hit(from: Vec3, dir: Vec3, t: &[Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = from - t[0];
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = dir.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let d = e2.dot(q) * inv;
+    (d > 1e-4).then_some(d)
+}
+
 fn resolve_color(color: u16, inherited: u16) -> u16 {
     if color == parse::COLOR_INHERIT { inherited } else { color }
 }

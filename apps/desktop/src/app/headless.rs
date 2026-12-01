@@ -216,6 +216,27 @@ impl LitorApp {
         self.manual_export_run()
     }
 
+    /// INSTRUCTIONS: Page setup's New parts switch, applied.
+    pub fn headless_manual_lift(&mut self, on: bool) {
+        self.manual_lift_all(on);
+    }
+
+    /// INSTRUCTIONS: what the checks find in the open document.
+    pub fn headless_manual_findings(&mut self) -> Vec<litor_build::instructions::Finding> {
+        self.manual_found()
+    }
+
+    /// INSTRUCTIONS: the `index`th page as the canvas shows it, its
+    /// pictures drawn.
+    pub fn headless_manual_sheet(&mut self, index: usize, ctx: &egui::Context) -> Option<crate::ui::instructions::SheetView> {
+        self.manual_drawn_sheet(index, ctx)
+    }
+
+    /// INSTRUCTIONS: the open document.
+    pub fn headless_manual_doc(&self) -> Option<litor_build::instructions::InstructionDocument> {
+        self.manual_open_doc()
+    }
+
     /// Move a step to another place in the build, as dragging it does.
     pub fn headless_move_step(&mut self, from: usize, to: usize) {
         if let Some(id) = self.workspace.model().steps().get(from).map(|s| s.id) {

@@ -27,7 +27,13 @@ pub use crate::carry::{SavedTexture, TexturedPart};
 /// whose bytes the manual carries in base64 (`images`), an image keeping
 /// its shape unless told not to (`keep_aspect`). A build that reads 15
 /// would stop at the first of them, so the number moves; a version 15 file
-/// opens as it was, with no grids, signs or images.
+/// opens as it was, with no grids, signs or images. Lifting a step's new
+/// parts out came later inside 16, with no new number: three optional
+/// fields on records a 16 build already reads (`lift_new` in a manual's
+/// styles, `lift` in a block's, the manual's `lifts`), each absent unless
+/// used. A file without them lifts nothing; a 16 build that predates them
+/// opens a file with them, draws its steps in place, and drops the fields
+/// if it saves — as with the LEFA link's account under 13.
 /// Version 15 lets a manual's pages hold a sub-build's frame — an assembly
 /// built once and placed several times, its steps framed once with "×N" —
 /// and a parts list that goes on from one page to the next (`from`), and
@@ -2072,6 +2078,42 @@ mod tests {
         assert!(loaded.model.step(second).is_some());
         assert!(page >= 2, "after the cover and the parts list");
         assert!(loaded.instructions[0].is_current(&loaded.model), "nothing changed in the round trip");
+    }
+
+    #[test]
+    fn lifted_new_parts_and_the_words_on_them_are_saved_with_no_new_number() {
+        use crate::instructions::{BlockKind, PartLift, Template, create_from_steps};
+        let mut m = model();
+        let second = m.add_step("Roof");
+        let id = m.iter().nth(1).unwrap().id;
+        m.set_part_step(id, second);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        doc.styles.lift_new = true;
+        let block = doc.pages.iter_mut().flat_map(|p| &mut p.blocks).find(|b| b.kind == BlockKind::Step { step: second }).unwrap();
+        block.style.lift = Some(false);
+        doc.set_part_lift(PartLift { flip: true, distance: Some(48.0), stay: false, part: id });
+        let save = |doc: &crate::instructions::InstructionDocument| {
+            to_json_document(
+                &m,
+                "manual",
+                |_| "3001".into(),
+                &crate::rig::PoseLibrary::default(),
+                &crate::rig::RigEdits::default(),
+                None,
+                &[],
+                std::slice::from_ref(doc),
+            )
+        };
+        // Optional fields, read by a build that knows them and passed over by
+        // one that does not: no new number.
+        let json = save(&doc);
+        assert!(json.contains(&format!("\"schema_version\": {SCHEMA_VERSION}")) && json.contains("\"lift_new\": true"), "{json}");
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.instructions, vec![doc.clone()]);
+        assert_eq!(loaded.instructions[0].part_lift(id).distance, Some(48.0));
+        // A manual that lifts nothing writes what it wrote before lifting.
+        let plain = create_from_steps(&m, Template::OnePerPage);
+        assert!(!save(&plain).contains("lift"));
     }
 
     #[test]

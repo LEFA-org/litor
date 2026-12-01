@@ -415,6 +415,10 @@ pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAct
                     ui.set_width(200.0);
                     theme::segmented(ui, &mut setup.styles.note, &NoteTint::ALL, |n| t(n.label()));
                 });
+                row(ui, t("New parts"), |ui| {
+                    ui.add(ultima_egui::Switch::new(&mut setup.styles.lift_new, t("Lifted out, with an arrow")))
+                        .tip(t("Every step's picture draws what it adds a little off the model, the way it goes on; a step block can say otherwise"));
+                });
             });
         },
         |ui| {

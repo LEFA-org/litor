@@ -495,3 +495,42 @@ fn a_turntable_top_goes_on_its_base() {
     let id = click(&mut w, catalog, "3679", snap);
     assert!(joined(&w, id, base));
 }
+
+/// A part with a towball, aimed at the socket on a plate, goes into the
+/// socket: it went onto the plate's four studs beside it, more joints than
+/// the one the pointer was on.
+#[test]
+fn a_towball_aimed_at_a_plates_socket_goes_into_it_not_onto_its_studs() {
+    let Some(catalog) = library() else { return };
+    for ball in ["3731", "15456"] {
+        let mut w = Workspace::new();
+        let plate = put(&mut w, catalog, "3730", Pos::new(0, 0, 0));
+        let socket = kinds(catalog, "3730", ConnectorKind::Socket)[0];
+        let snap = aim(&w, catalog, ball, socket.position + Vec3::new(120.0, -200.0, 90.0), socket.position);
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.mine, joint.theirs), (ConnectorKind::Ball, ConnectorKind::Socket), "{ball}: {snap:?}");
+        let id = click(&mut w, catalog, ball, snap);
+        assert!(joined(&w, id, plate), "{ball}");
+    }
+}
+
+/// A wheel with pin holes round its hub, aimed at an axle standing in a
+/// beam, goes on: it was turned onto the axle by one of those holes, into
+/// the beam, and refused, where it fits by its hub.
+#[test]
+fn a_wheel_with_pin_holes_round_its_hub_goes_onto_an_axle_and_fits() {
+    let Some(catalog) = library() else { return };
+    for wheel in ["4266", "3739"] {
+        let mut w = Workspace::new();
+        let beam = put(&mut w, catalog, "32523", Pos::new(0, 0, 0));
+        let standing = aim(&w, catalog, "3705", Vec3::new(70.0, 220.0, 140.0), Vec3::new(0.0, 20.0, 0.0));
+        let axle = click(&mut w, catalog, "3705", standing);
+        assert!(joined(&w, axle, beam));
+        let tips: Vec<Vec3> = sockets(&w, axle).iter().filter(|s| s.kind == ConnectorKind::Axle).map(|s| s.pos).collect();
+        let far = *tips.iter().max_by(|a, b| a.y.total_cmp(&b.y)).expect("a tip");
+        let at = far - Vec3::Y * 20.0;
+        let snap = aim(&w, catalog, wheel, at + Vec3::new(200.0, 60.0, 120.0), at);
+        let id = click(&mut w, catalog, wheel, snap);
+        assert!(joined(&w, id, axle), "{wheel}: {snap:?}");
+    }
+}

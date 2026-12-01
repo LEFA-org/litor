@@ -638,7 +638,7 @@ impl Workspace {
                 *aimed <= litor_snap::AIM_LDU && p.joint.is_some_and(|j| j.mine == litor_ldraw::ConnectorKind::Pin) && !self.pin_from_far_face(catalog, part, p, ray.origin)
             };
             return match (as_held, turned) {
-                (_, Some(turned)) if near(&turned) => Some(turned.0),
+                (held, Some(turned)) if near(&turned) && (turned.0.valid || !held.is_some_and(|(h, _)| h.valid)) => Some(turned.0),
                 (held, turned) => held.or(turned).map(|(p, _)| p),
             };
         }
@@ -658,7 +658,12 @@ impl Workspace {
         let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, reach);
         match (as_held, turned) {
             (Some((held, held_aim)), Some((turned, turned_aim))) => {
-                Some(if turned_aim <= litor_snap::AIM_LDU && turned_aim + NEARER < held_aim { turned } else { held })
+                // Never turned into a seat Prevent refuses when held fits:
+                // a wheel with pin holes round its hub turned onto the axle
+                // by one of them, into the beam, where held it went on by
+                // its hub.
+                let nearer = turned_aim <= litor_snap::AIM_LDU && turned_aim + NEARER < held_aim;
+                Some(if nearer && (turned.valid || !held.valid) { turned } else { held })
             }
             (held, turned) => held.or(turned).map(|(p, _)| p),
         }
@@ -863,6 +868,19 @@ impl Workspace {
             if let Some(fits) = along {
                 return Some((fits, aimed));
             }
+        }
+        // Still refused: the same thing in the model taken another way —
+        // by another of the part's holes, or the part turned another way
+        // about the joint — no worse by more than a joint. A wheel with pin
+        // holes round its hub went onto the axle turned, by one of those,
+        // into the beam; by its hub it fits.
+        let others = found
+            .iter()
+            .filter(|s| s.primary.1 == best.primary.1 && s.score >= best.score - 10.0 && !std::ptr::eq(*s, first))
+            .take(32)
+            .find_map(&mut fits);
+        if let Some(p) = others {
+            return Some((p, aimed));
         }
         Some((chosen, aimed))
     }

@@ -227,6 +227,10 @@ const AIMED: f32 = 15.0;
 /// into from the side it faces. Only when something faces the builder.
 const BEHIND: f32 = 1000.0;
 
+/// What a joint read off a round shape is worth when it is what the
+/// pointer is on, nearer than any stud: more than any count of studs.
+const POINTED: f32 = 100.0;
+
 /// Whether a stud or a tube at `pos`, facing `axis`, is seen from behind
 /// from `eye`: past square to the line of sight by a little, so a stud
 /// seen edge on is not.
@@ -599,6 +603,11 @@ pub fn candidates(
     for (snap, (distance, source, behind)) in found.iter_mut().zip(&aimed) {
         match source {
             Source::Read if *distance > named => snap.score -= AIMED,
+            // A ball, a socket, a clip or a bar pointed at, nearer the
+            // pointer than any stud, is what is meant however many studs
+            // the part could land on beside it: a towball aimed at the
+            // socket of a plate went onto the plate's four studs.
+            Source::Read if *distance <= AIM_LDU && *distance < studs => snap.score += POINTED,
             Source::Technic if *distance <= AIM_LDU && *distance <= studs => snap.score += AIMED,
             _ => {}
         }

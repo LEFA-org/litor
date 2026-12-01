@@ -553,7 +553,7 @@ struct Counts {
     lifted_ldu: f32,
     steps: usize,
     submodels: usize,
-    /// Parts under a texture, which come in plain with the texture kept.
+    /// Parts under a texture, drawn with it and the texture kept.
     textured: usize,
 }
 
@@ -657,7 +657,7 @@ fn notes_for(c: &Counts) -> Vec<Note> {
         notes.push(note(
             Tone::Info,
             tf("{parts} under a texture", &[("parts", &plural(c.textured, "{n} part", "{n} parts"))]),
-            t("Drawn plain. The texture is kept with the project and written back on an LDraw export"),
+            t("Drawn with their images. The texture is kept with the project and written back on an LDraw export"),
         ));
     }
     if c.lifted_ldu > 0.0 {
@@ -795,6 +795,10 @@ pub(super) fn read_model(catalog: &Catalog, path: &Path, ticket: &crate::jobs::T
 /// catalog lacks.
 fn part_files(catalog: &Catalog, imported: &litor_io::Imported, at: u64, lines: &mut Vec<ReportLine>) -> Option<Arc<Catalog>> {
     let (larger, added) = litor_build::import::catalog_for(catalog, imported)?;
+    if added.is_empty() {
+        // Only the images its textures use.
+        return Some(Arc::new(larger));
+    }
     const SHOWN: usize = 5;
     let mut names = added.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
     if added.len() > SHOWN {
@@ -848,22 +852,37 @@ fn read_import(
         let tone = if row.view.why == Why::Substituted { Tone::Info } else { Tone::Warn };
         lines.push(line(at, tone, row.log.clone()));
     }
-    // Litor draws no textures, but keeps them: saved with the project and
-    // written back on an LDraw export. Said, so plain parts are not taken
-    // for a texture lost.
+    // Drawn with their images, and kept: saved with the project and written
+    // back on an LDraw export. An image the file names and nothing has is
+    // said, so plain parts are not taken for a texture drawn.
     let textured = imported.textured;
     if textured.parts + textured.lines > 0 {
         lines.push(line(
             at,
             Tone::Info,
             format!(
-                "{} under a TEXMAP · drawn plain, the texture is kept and written back on export{}",
+                "{} under a TEXMAP · drawn with its image, the texture is kept and written back on export{}",
                 en_plural(textured.parts, "{n} part", "{n} parts"),
                 if imported.images.is_empty() {
                     String::new()
                 } else {
                     format!(" · {} kept with it", en_plural(imported.images.len(), "{n} image", "{n} images"))
                 }
+            ),
+        ));
+    }
+    // An image a texture names that neither the file nor the library has,
+    // or that is not a PNG that can be read: its parts are drawn plain.
+    let unreadable: Vec<String> =
+        imported.texture_images().into_iter().filter(|name| catalog.texture_image(name).is_err()).collect();
+    if !unreadable.is_empty() {
+        lines.push(line(
+            at,
+            Tone::Warn,
+            format!(
+                "{} not drawn · {} · not found, or not a PNG that can be read; the parts under it are drawn in their own colours",
+                en_plural(unreadable.len(), "{n} texture image", "{n} texture images"),
+                unreadable.join(", ")
             ),
         ));
     }
@@ -1028,6 +1047,7 @@ impl LitorApp {
         self.note_flexibles(file.clone(), &read.report.flex_notes);
         // Saved with the project from its first save on, which is below.
         self.opened.carried = std::mem::take(&mut read.carried);
+        self.refresh_model_textures();
         self.undo_log.clear(&self.workspace);
         self.selection.clear();
         self.hover = None;

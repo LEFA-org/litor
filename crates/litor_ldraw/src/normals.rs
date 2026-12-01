@@ -36,6 +36,16 @@ pub struct Mesh {
     pub face_colors: Vec<u16>,
     /// Detail level per triangle, for level-of-detail selection.
     pub detail: Vec<Detail>,
+    /// The texture per triangle, as [`RawMesh::face_textures`] has it.
+    /// Empty when nothing is textured.
+    pub face_textures: Vec<u32>,
+    /// Where on its texture's image each vertex falls; zero for a vertex
+    /// of a face with no texture. Empty when nothing is textured.
+    pub uvs: Vec<[f32; 2]>,
+    /// The textures, as [`RawMesh::textures`].
+    pub textures: Vec<crate::PlacedTexMap>,
+    /// As [`RawMesh::missing_textures`].
+    pub missing_textures: Vec<String>,
 }
 
 impl Mesh {
@@ -93,7 +103,15 @@ pub fn build(raw: &RawMesh, crease_degrees: f32) -> Mesh {
         }
     }
 
-    let mut mesh = Mesh::default();
+    let mut mesh = Mesh {
+        textures: raw.textures.clone(),
+        missing_textures: raw.missing_textures.clone(),
+        ..Mesh::default()
+    };
+    // A point of the mesh measured against a projection is taken back into
+    // the frame the projection was written in.
+    let back: Vec<glam::Mat4> = raw.textures.iter().map(|t| t.frame.inverse()).collect();
+    let textured = !raw.textures.is_empty();
     for t in 0..triangles {
         if weighted[t].length_squared() <= f32::EPSILON {
             continue;
@@ -125,6 +143,17 @@ pub fn build(raw: &RawMesh, crease_degrees: f32) -> Mesh {
         mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
         mesh.face_colors.push(raw.face_colors[t]);
         mesh.detail.push(raw.detail.get(t).copied().unwrap_or(Detail::Body));
+        let texture = raw.face_textures.get(t).copied().unwrap_or(0);
+        let uv = match texture.checked_sub(1).map(|i| i as usize) {
+            Some(i) if i < back.len() => {
+                raw.textures[i].map.triangle(p.map(|c| back[i].transform_point3(c))).map(|c| c.to_array())
+            }
+            _ => [[0.0; 2]; 3],
+        };
+        if textured {
+            mesh.face_textures.push(texture);
+            mesh.uvs.extend_from_slice(&uv);
+        }
 
         if raw.double_sided.get(t).copied().unwrap_or(false) {
             let base = mesh.vertices.len() as u32;
@@ -137,6 +166,10 @@ pub fn build(raw: &RawMesh, crease_degrees: f32) -> Mesh {
             mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
             mesh.face_colors.push(raw.face_colors[t]);
             mesh.detail.push(raw.detail.get(t).copied().unwrap_or(Detail::Body));
+            if textured {
+                mesh.face_textures.push(texture);
+                mesh.uvs.extend_from_slice(&[uv[0], uv[2], uv[1]]);
+            }
         }
     }
 

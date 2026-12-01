@@ -1332,16 +1332,32 @@ impl CarriedFiles {
 /// `None` when there is nothing to add, and the caller goes on with the
 /// catalog it has.
 pub fn catalog_for(file: &ProjectFile, catalog: &litor_parts::Catalog) -> Option<litor_parts::Catalog> {
-    if file.part_files.is_empty() || file.parts.iter().all(|p| catalog.find(&p.part).is_some()) {
+    let lacking = !file.part_files.is_empty() && file.parts.iter().any(|p| catalog.find(&p.part).is_none());
+    if !lacking && file.images.is_empty() {
         return None;
     }
-    let (part_files, _, _) = crate::carry::within_limits(file.part_files.clone(), Default::default());
-    larger(catalog, part_files)
+    let (part_files, images, _) = crate::carry::within_limits(file.part_files.clone(), file.images.clone());
+    larger(catalog, if lacking { part_files } else { Default::default() }, &images)
 }
 
-fn larger(catalog: &litor_parts::Catalog, files: std::collections::BTreeMap<String, String>) -> Option<litor_parts::Catalog> {
+/// The catalog with these part files and texture images added; `None` when
+/// that adds nothing.
+fn larger(
+    catalog: &litor_parts::Catalog,
+    files: std::collections::BTreeMap<String, String>,
+    images: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> Option<litor_parts::Catalog> {
     let files: Vec<(String, String)> = files.into_iter().collect();
-    catalog.with_parts(&files).filter(|(_, added)| !added.is_empty()).map(|(c, _)| c)
+    let grown = if files.is_empty() {
+        None
+    } else {
+        catalog.with_parts(&files).filter(|(_, added)| !added.is_empty()).map(|(c, _)| c)
+    };
+    if images.is_empty() {
+        return grown;
+    }
+    let images: Vec<(String, Vec<u8>)> = images.iter().map(|(n, b)| (n.clone(), b.clone())).collect();
+    grown.as_ref().unwrap_or(catalog).with_images(&images)
 }
 
 /// Read a project as the app opens one: against `catalog`, made larger by
@@ -1362,7 +1378,8 @@ pub fn from_json_in(
     }
     let files = CarriedFiles::take(&mut file);
     let lacking = file.parts.iter().any(|p| catalog.find(&p.part).is_none());
-    let grown = if lacking && !files.part_files.is_empty() { larger(catalog, files.part_files.clone()) } else { None };
+    let part_files = if lacking { files.part_files.clone() } else { Default::default() };
+    let grown = larger(catalog, part_files, &files.images);
     let using = grown.as_ref().unwrap_or(catalog);
     let loaded = from_file(file, files, |d| using.find(d), |p| using.size(p).extent())?;
     Ok((loaded, grown))

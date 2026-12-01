@@ -142,7 +142,7 @@ impl LitorApp {
                 return;
             }
             bounds = Some(bounds.map_or(b, |acc| acc.union(b)));
-            grouped.entry(part.part).or_default().push(instance);
+            self.each_drawn(part, instance, &mut |drawn, i| grouped.entry(drawn).or_default().push(i));
         });
         (grouped, bounds)
     }

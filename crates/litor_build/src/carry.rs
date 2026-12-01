@@ -3,9 +3,10 @@
 //!
 //! An import reads them ([`litor_io::Imported`]), a `.litor` keeps them
 //! ([`crate::project::Carried`]) and an LDraw export writes them back
-//! ([`crate::export::to_exchange_carrying`]). Litor draws every part plain
-//! and shows no texture; all of this is kept so that what the file held is
-//! still there after it has been through Litor.
+//! ([`crate::export::to_exchange_carrying`]); all of this is kept so that
+//! what the file held is still there after it has been through Litor. The
+//! textures are drawn too, as parts of their own: see
+//! [`crate::model_textures`].
 //!
 //! **A textured part that moves takes its texture with it.** A projection's
 //! points and its `0 !:` lines are in the frame of the file the parts are

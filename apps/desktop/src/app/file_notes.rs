@@ -23,7 +23,7 @@ pub(super) struct Opened {
     /// save of this document.
     pub carried: Carried,
     file: String,
-    lines: Vec<ReportLine>,
+    pub(super) lines: Vec<ReportLine>,
     /// The list is up.
     open: bool,
     /// The list has been looked at; the health line stops asking.
@@ -186,6 +186,7 @@ impl LitorApp {
         let lines = lines(notes, super::import_flow::now());
         let count = lines.len();
         self.opened = Opened { carried, file, lines, open: false, seen: count == 0 };
+        self.model_textures = Default::default();
         count
     }
 
@@ -215,6 +216,15 @@ impl LitorApp {
     /// carried from the last file.
     pub(super) fn forget_file_notes(&mut self) {
         self.opened = Opened::default();
+        self.model_textures = Default::default();
+    }
+
+    /// One more line in the file's notes, for something found about the
+    /// file after it was read.
+    pub(super) fn note_file(&mut self, tone: Tone, text: String) {
+        let at = super::import_flow::now();
+        self.opened.lines.push(ReportLine { at, tone, text });
+        self.opened.seen = false;
     }
 
     /// How many lines the list has, while it has not been looked at — the

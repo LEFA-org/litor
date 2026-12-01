@@ -32,11 +32,12 @@ pub mod release;
 mod scan_cache;
 pub mod shapes;
 pub mod skip;
+pub mod texmap;
 
 pub use colors::{ColorGroup, ColorTable, LdrawColor, Material};
 pub use connectors::{Connector, ConnectorKind};
 pub use normals::Mesh;
-pub use parse::{Bfc, Command, ParsedFile, Winding};
+pub use parse::{Bfc, Command, ParsedFile, TexMapLine, Winding};
 
 /// LDraw's Y axis points down; ours points up. Mirroring one axis reverses
 /// handedness, so this matrix also flips every polygon's winding — which the
@@ -199,6 +200,23 @@ pub struct RawMesh {
     pub edges: Vec<[Vec3; 2]>,
     /// Detail level of each edge.
     pub edge_detail: Vec<Detail>,
+    /// The texture each triangle is drawn with: 0 for none, otherwise one
+    /// more than its index in [`RawMesh::textures`].
+    pub face_textures: Vec<u32>,
+    /// The `!TEXMAP`s whose images were found, in the order they were met.
+    pub textures: Vec<PlacedTexMap>,
+    /// Images a `!TEXMAP` named that are nowhere to be found: the block is
+    /// drawn as a program without textures draws it, fallback and all.
+    pub missing_textures: Vec<String>,
+}
+
+/// A `!TEXMAP` and where it was: `frame` takes a point in the frame of the
+/// file it was written in to the mesh's, so a point of the mesh is measured
+/// against the projection by taking it back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedTexMap {
+    pub map: texmap::TexMap,
+    pub frame: Mat4,
 }
 
 impl RawMesh {
@@ -213,6 +231,7 @@ impl RawMesh {
         color: u16,
         double_sided: bool,
         detail: Detail,
+        texture: u32,
     ) {
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(&v);
@@ -224,6 +243,7 @@ impl RawMesh {
         self.face_colors.push(color);
         self.double_sided.push(double_sided);
         self.detail.push(detail);
+        self.face_textures.push(texture);
     }
 }
 
@@ -246,6 +266,20 @@ struct Ctx {
     /// Inside a round primitive already recorded: `4-4cylo.dat` is
     /// `4-4cyli.dat` and its edges, and counting both doubles the turn.
     in_round: bool,
+    /// The texture laid over what is drawn here, as
+    /// [`RawMesh::face_textures`] counts: a subfile under a `!TEXMAP` is
+    /// under it too, unless it has one of its own.
+    texture: u32,
+}
+
+/// One `!TEXMAP START` open in the file being read.
+#[derive(Debug, Clone, Copy)]
+struct OpenTexture {
+    /// As [`Ctx::texture`]; `None` for one whose image is not to be had,
+    /// which is drawn as a program without textures draws it.
+    texture: Option<u32>,
+    /// Past its `FALLBACK`.
+    fallback: bool,
 }
 
 /// An opened LDraw parts library.
@@ -271,6 +305,24 @@ pub struct Library {
     memory: HashMap<String, Arc<str>>,
     /// Which of those are parts rather than subparts or primitives.
     memory_parts: HashSet<String>,
+    /// Images a model brought with it for its textures, by
+    /// [`texture_key`]. Searched before the folders, since a model's own
+    /// image is the one its texture was drawn with.
+    images: HashMap<String, Arc<[u8]>>,
+    /// Where each texture image asked for was found, or that it was not.
+    image_paths: Mutex<HashMap<String, Option<PathBuf>>>,
+}
+
+/// The most of an image file a texture reads. The library's own are a few
+/// hundred kilobytes; this is for a file that says it is something else.
+pub const MAX_TEXTURE_FILE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// An image's name as texture names are compared: lower-cased, slashes
+/// forward, and without the `textures/` folder every search path keeps
+/// them in.
+pub fn texture_key(name: &str) -> String {
+    let lower = name.trim().replace('\\', "/").to_lowercase();
+    lower.strip_prefix("textures/").unwrap_or(&lower).to_owned()
 }
 
 impl Library {
@@ -355,6 +407,8 @@ impl Library {
             colors,
             memory: HashMap::new(),
             memory_parts: HashSet::new(),
+            images: HashMap::new(),
+            image_paths: Mutex::new(HashMap::new()),
         })
     }
 
@@ -425,8 +479,90 @@ impl Library {
             colors: self.colors.clone(),
             memory,
             memory_parts,
+            images: self.images.clone(),
+            image_paths: Mutex::new(self.image_paths.lock().expect("image paths not poisoned").clone()),
         };
         (library, added)
+    }
+
+    /// This library, and these texture images besides: a model's own, by the
+    /// name its textures give them. As with [`Library::with_files`], what
+    /// was read already is shared. An image the model carries comes before
+    /// one of the same name in the library's folders.
+    pub fn with_images(&self, images: &[(String, Vec<u8>)]) -> Self {
+        let mut kept = self.images.clone();
+        for (name, bytes) in images {
+            if bytes.len() as u64 <= MAX_TEXTURE_FILE_BYTES {
+                kept.insert(texture_key(name), Arc::from(bytes.as_slice()));
+            }
+        }
+        Self {
+            root: self.root.clone(),
+            extras: self.extras.clone(),
+            parts_dirs: self.parts_dirs.clone(),
+            index: self.index.clone(),
+            fingerprint: self.fingerprint,
+            cache: Mutex::new(self.cache.lock().expect("cache not poisoned").clone()),
+            colors: self.colors.clone(),
+            memory: self.memory.clone(),
+            memory_parts: self.memory_parts.clone(),
+            images: kept,
+            image_paths: Mutex::new(self.image_paths.lock().expect("image paths not poisoned").clone()),
+        }
+    }
+
+    /// The images [`Library::with_images`] added, by their compared name.
+    pub fn carried_images(&self) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = self.images.iter().map(|(k, v)| (k.clone(), v.to_vec())).collect();
+        out.sort();
+        out
+    }
+
+    /// Whether a texture's image is to be had: one the model carries, or a
+    /// file where LDraw looks — `textures/` under `parts/`, `p/` and
+    /// `models/` of each root, then those folders themselves.
+    pub fn has_texture_image(&self, name: &str) -> bool {
+        self.images.contains_key(&texture_key(name)) || self.texture_path(name).is_some()
+    }
+
+    /// A texture's image file, as bytes: `None` when there is none, or it
+    /// is larger than [`MAX_TEXTURE_FILE_BYTES`] or cannot be read.
+    pub fn texture_image(&self, name: &str) -> Option<Arc<[u8]>> {
+        if let Some(bytes) = self.images.get(&texture_key(name)) {
+            return Some(bytes.clone());
+        }
+        let path = self.texture_path(name)?;
+        if std::fs::metadata(&path).ok()?.len() > MAX_TEXTURE_FILE_BYTES {
+            return None;
+        }
+        std::fs::read(path).ok().map(Arc::from)
+    }
+
+    fn texture_path(&self, name: &str) -> Option<PathBuf> {
+        let key = texture_key(name);
+        if key.is_empty() || key.split('/').any(|p| p == "..") || key.starts_with('/') || key.contains(':') {
+            return None;
+        }
+        if let Some(hit) = self.image_paths.lock().expect("image paths not poisoned").get(&key) {
+            return hit.clone();
+        }
+        let given = name.trim().replace('\\', "/");
+        let given = given.strip_prefix("textures/").unwrap_or(&given).to_owned();
+        let roots = std::iter::once(&self.root).chain(&self.extras);
+        let mut found = None;
+        'search: for root in roots {
+            for dir in ["parts/textures", "p/textures", "models/textures", "parts", "p", "models"] {
+                for file in [&given, &key] {
+                    let path = root.join(dir).join(file);
+                    if path.is_file() {
+                        found = Some(path);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        self.image_paths.lock().expect("image paths not poisoned").insert(key, found.clone());
+        found
     }
 
     /// The further roots that were actually usable, in search order.
@@ -689,6 +825,7 @@ impl Library {
             inward: false,
             within: shapes::Within::Body,
             in_round: false,
+            texture: 0,
         };
         self.flatten(name, ctx, &mut mesh, &mut found, &mut pieces)?;
         // The named connectors, then the ones read off the round shapes.
@@ -725,15 +862,76 @@ impl Library {
         let mut winding = base;
         let mut invert_next = false;
         let mut clip = true;
+        // The `!TEXMAP`s started in this file and not yet ended, innermost
+        // last, and a `NEXT` waiting for its line.
+        let mut open: Vec<OpenTexture> = Vec::new();
+        let mut next: Option<Option<u32>> = None;
 
         for command in commands.iter() {
+            // A texture-only line is read as its geometry while a texture is
+            // drawn here, and is a comment otherwise — as it is to a program
+            // that draws none.
+            let command = match command {
+                Command::TextureOnly(line) => {
+                    let drawn = match (next, open.last()) {
+                        (Some(pending), _) => pending.is_some(),
+                        (None, Some(innermost)) => innermost.texture.is_some() && !innermost.fallback,
+                        (None, None) => ctx.texture != 0,
+                    };
+                    if !drawn {
+                        next = None;
+                        continue;
+                    }
+                    &**line
+                }
+                other => other,
+            };
+            // What a geometry line here is drawn with — or that it is not
+            // drawn at all, being the plain stand-in for a texture that is.
+            let texture = if let Some(pending) = next {
+                pending.unwrap_or(ctx.texture)
+            } else {
+                let mut texture = Some(ctx.texture);
+                for block in open.iter().rev() {
+                    let Some(t) = block.texture else { continue };
+                    texture = if block.fallback { None } else { Some(t) };
+                    break;
+                }
+                match texture {
+                    Some(t) => t,
+                    // Everything in it, a `BFC INVERTNEXT` meant for a
+                    // stand-in included; only the `!TEXMAP`s that close it
+                    // are read.
+                    None if !matches!(command, Command::TexMap(_)) => continue,
+                    None => ctx.texture,
+                }
+            };
+            if matches!(command, Command::Triangle { .. } | Command::Quad { .. } | Command::SubFile { .. } | Command::Line { .. } | Command::OptionalLine) {
+                next = None;
+            }
             match command {
+                Command::TexMap(statement) => match statement {
+                    TexMapLine::Start(map) => {
+                        open.push(OpenTexture { texture: self.texture_slot(map.as_ref(), &ctx, mesh), fallback: false });
+                    }
+                    TexMapLine::Next(map) => next = Some(self.texture_slot(map.as_ref(), &ctx, mesh)),
+                    TexMapLine::Fallback => {
+                        if let Some(innermost) = open.last_mut() {
+                            innermost.fallback = true;
+                        }
+                    }
+                    TexMapLine::End => {
+                        open.pop();
+                    }
+                },
+                Command::TextureOnly(_) => {}
                 Command::Meta(Bfc::Winding(w)) => winding = *w,
                 Command::Meta(Bfc::InvertNext) => invert_next = true,
                 Command::Meta(Bfc::Clip(on)) => clip = *on,
-                Command::Meta(Bfc::Certify(_) | Bfc::NoCertify)
-                | Command::Comment
-                | Command::OptionalLine => {}
+                Command::Meta(Bfc::Certify(_) | Bfc::NoCertify) | Command::OptionalLine => {}
+                // A comment between `NEXT` and its line: the `NEXT` is spent
+                // on nothing, as the specification has it.
+                Command::Comment => next = None,
 
                 // Edges are geometry-only: no winding, no culling, just the
                 // transform.
@@ -788,6 +986,7 @@ impl Library {
                         inward,
                         within,
                         in_round: ctx.in_round || round.is_some(),
+                        texture,
                     };
                     invert_next = false;
 
@@ -807,6 +1006,7 @@ impl Library {
                         color,
                         !clip || !certified,
                         ctx.detail,
+                        texture,
                     );
                 }
                 Command::Quad { color, v } => {
@@ -814,12 +1014,34 @@ impl Library {
                     let p = v.map(|p| ctx.transform.transform_point3(p));
                     let reverse = needs_reverse(winding, ctx.invert);
                     let double = !clip || !certified;
-                    mesh.push_triangle([p[0], p[1], p[2]], reverse, color, double, ctx.detail);
-                    mesh.push_triangle([p[0], p[2], p[3]], reverse, color, double, ctx.detail);
+                    mesh.push_triangle([p[0], p[1], p[2]], reverse, color, double, ctx.detail, texture);
+                    mesh.push_triangle([p[0], p[2], p[3]], reverse, color, double, ctx.detail, texture);
                 }
             }
         }
         Ok(())
+    }
+
+    /// A `!TEXMAP` met while flattening, as [`OpenTexture::texture`] has it:
+    /// added to the mesh's textures when its image is here, and noted as
+    /// missing when it is not.
+    fn texture_slot(&self, map: Option<&texmap::TexMap>, ctx: &Ctx, mesh: &mut RawMesh) -> Option<u32> {
+        let map = map?;
+        if !self.has_texture_image(&map.image) {
+            if !mesh.missing_textures.contains(&map.image) {
+                mesh.missing_textures.push(map.image.clone());
+            }
+            return None;
+        }
+        let placed = PlacedTexMap { map: map.clone(), frame: ctx.transform };
+        let at = match mesh.textures.iter().position(|t| *t == placed) {
+            Some(at) => at,
+            None => {
+                mesh.textures.push(placed);
+                mesh.textures.len() - 1
+            }
+        };
+        Some(at as u32 + 1)
     }
 }
 
@@ -1008,5 +1230,143 @@ mod tests {
         assert!(needs_reverse(Winding::Cw, false));
         assert!(needs_reverse(Winding::Ccw, true));
         assert!(!needs_reverse(Winding::Cw, true), "two flips cancel");
+    }
+
+    /// A part on the floor whose top is a textured square: the `!:` quad
+    /// under a planar image, a plain red quad as its fallback.
+    const TEXTURED: &str = "0 Textured Tile\n0 BFC CERTIFY CCW\n\
+0 !TEXMAP START PLANAR -10 0 -10 10 0 -10 -10 0 10 face.png\n\
+0 !: 4 16 -10 0 -10 -10 0 10 10 0 10 10 0 -10\n\
+0 !TEXMAP FALLBACK\n\
+4 4 -10 0 -10 -10 0 10 10 0 10 10 0 -10\n\
+2 24 -10 0 -10 10 0 -10\n\
+0 !TEXMAP END\n\
+4 16 -10 4 -10 10 4 -10 10 4 10 -10 4 10\n";
+
+    fn textured_library(tag: &str, with_image: bool) -> Library {
+        let mut files = vec![("parts/tex.dat", TEXTURED)];
+        if with_image {
+            files.push(("parts/textures/face.png", "png"));
+        }
+        Library::open(scratch(tag, &files)).unwrap()
+    }
+
+    #[test]
+    fn the_textured_geometry_is_drawn_and_its_fallback_is_not() {
+        let library = textured_library("tex-drawn", true);
+        let (mesh, _) = library.load("tex.dat").unwrap();
+        assert_eq!(mesh.triangle_count(), 4, "the !: quad and the plain underside, not the fallback");
+        assert_eq!(mesh.face_textures, vec![1, 1, 0, 0]);
+        assert_eq!(mesh.face_colors[..2], [16, 16], "the textured face is the part's colour, not the fallback's red");
+        assert!(mesh.edges.is_empty(), "the fallback's edge goes with it");
+        assert_eq!(mesh.textures.len(), 1);
+        assert!(mesh.missing_textures.is_empty());
+
+        let built = normals::build(&mesh, normals::DEFAULT_CREASE_DEGREES);
+        assert_eq!(built.uvs.len(), built.vertices.len());
+        // Corners of the square land on the corners of the image, whatever
+        // the mirror into Litor's frame did to the positions.
+        for (v, uv) in built.vertices.iter().zip(&built.uvs).take(6) {
+            let p = v.position;
+            let want = [(p[0] + 10.0) / 20.0, (p[2] + 10.0) / 20.0];
+            assert!((uv[0] - want[0]).abs() < 1e-5 && (uv[1] - want[1]).abs() < 1e-5, "{p:?} -> {uv:?}");
+        }
+        assert!(built.uvs[6..].iter().all(|uv| *uv == [0.0, 0.0]));
+    }
+
+    #[test]
+    fn a_texture_without_its_image_is_drawn_as_its_fallback() {
+        let library = textured_library("tex-missing", false);
+        let (mesh, _) = library.load("tex.dat").unwrap();
+        assert_eq!(mesh.missing_textures, vec!["face.png".to_owned()]);
+        assert!(mesh.textures.is_empty());
+        assert_eq!(mesh.triangle_count(), 4, "the fallback quad and the underside");
+        assert_eq!(mesh.face_colors[..2], [4, 4], "the fallback's own red");
+        assert_eq!(mesh.edges.len(), 1);
+        assert!(mesh.face_textures.iter().all(|t| *t == 0));
+        assert!(normals::build(&mesh, normals::DEFAULT_CREASE_DEGREES).uvs.is_empty());
+    }
+
+    #[test]
+    fn an_image_the_model_carries_stands_in_for_the_folder() {
+        let library = textured_library("tex-carried", false).with_images(&[("textures/Face.PNG".into(), b"png".to_vec())]);
+        assert!(library.has_texture_image("face.png"));
+        assert_eq!(library.texture_image("FACE.png").as_deref(), Some(&b"png"[..]));
+        let (mesh, _) = library.load("tex.dat").unwrap();
+        assert_eq!(mesh.textures.len(), 1);
+        assert!(library.texture_image("../secret.png").is_none());
+    }
+
+    #[test]
+    fn next_covers_one_line_and_a_subfile_takes_the_texture_with_it() {
+        let root = scratch(
+            "tex-next",
+            &[
+                ("parts/textures/a.png", "png"),
+                ("parts/s/square.dat", "0 ~Square\n0 BFC CERTIFY CCW\n4 16 0 0 0 0 0 1 1 0 1 1 0 0\n"),
+                (
+                    "parts/next.dat",
+                    "0 Next\n0 BFC CERTIFY CCW\n\
+0 !TEXMAP NEXT PLANAR 0 0 0 20 0 0 0 0 20 a.png\n\
+1 16 0 0 0 20 0 0 0 1 0 0 0 20 s\\square.dat\n\
+1 16 0 8 0 20 0 0 0 1 0 0 0 20 s\\square.dat\n",
+                ),
+            ],
+        );
+        let library = Library::open(root).unwrap();
+        let (mesh, _) = library.load("next.dat").unwrap();
+        assert_eq!(mesh.face_textures, vec![1, 1, 0, 0], "NEXT covers the one reference after it");
+        let built = normals::build(&mesh, normals::DEFAULT_CREASE_DEGREES);
+        // The subfile is a unit square scaled by 20: the texture is measured
+        // in the frame it was written in, so it spans the image exactly.
+        let (lo, hi) = built.uvs[..6].iter().fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), uv| {
+            ([lo[0].min(uv[0]), lo[1].min(uv[1])], [hi[0].max(uv[0]), hi[1].max(uv[1])])
+        });
+        assert!(
+            lo[0].abs() < 1e-5 && lo[1].abs() < 1e-5 && (hi[0] - 1.0).abs() < 1e-5 && (hi[1] - 1.0).abs() < 1e-5,
+            "{lo:?} {hi:?}"
+        );
+    }
+
+    #[test]
+    fn a_stand_ins_bfc_statement_does_not_reach_past_it() {
+        let square = "0 ~Square\n0 BFC CERTIFY CCW\n4 16 0 0 0 0 0 1 1 0 1 1 0 0\n";
+        let part = |fallback: &str| {
+            format!(
+                "0 Part\n0 BFC CERTIFY CCW\n0 !TEXMAP START PLANAR 0 0 0 1 0 0 0 0 1 a.png\n0 !TEXMAP FALLBACK\n{fallback}0 !TEXMAP END\n1 16 0 0 0 1 0 0 0 1 0 0 0 1 s\\square.dat\n"
+            )
+        };
+        let plain = part("");
+        let inverted = part("0 BFC INVERTNEXT\n");
+        let root = scratch(
+            "tex-bfc",
+            &[("parts/textures/a.png", "png"), ("parts/s/square.dat", square), ("parts/a.dat", &plain), ("parts/b.dat", &inverted)],
+        );
+        let library = Library::open(root).unwrap();
+        let (a, _) = library.load("a.dat").unwrap();
+        let (b, _) = library.load("b.dat").unwrap();
+        assert_eq!(a.indices, b.indices, "the square after the block is wound as it would be without the stand-in");
+    }
+
+    #[test]
+    fn the_official_textured_parts_load_their_images() {
+        let Some(root) = official() else { return };
+        let library = Library::open(root).unwrap();
+        if !library.contains("13710f.dat") {
+            return;
+        }
+        let (mesh, _) = library.load("13710f.dat").unwrap();
+        assert!(mesh.missing_textures.is_empty(), "{:?}", mesh.missing_textures);
+        assert_eq!(mesh.textures.len(), 1);
+        let textured = mesh.face_textures.iter().filter(|t| **t != 0).count();
+        assert!(textured > 50, "the sticker's top is textured: {textured}");
+        let built = normals::build(&mesh, normals::DEFAULT_CREASE_DEGREES);
+        let inside = built
+            .uvs
+            .iter()
+            .zip(built.face_textures.iter().flat_map(|t| [*t; 3]))
+            .filter(|(_, t)| *t != 0)
+            .all(|(uv, _)| (-0.01..=1.01).contains(&uv[0]) && (-0.01..=1.01).contains(&uv[1]));
+        assert!(inside, "the sticker lies within its image");
     }
 }

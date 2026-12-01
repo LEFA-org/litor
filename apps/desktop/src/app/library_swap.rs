@@ -89,6 +89,12 @@ impl LitorApp {
             Some((larger, _)) if !carried.is_empty() => larger,
             _ => catalog,
         };
+        // And the images their textures, and the model's, are drawn with.
+        let images = self.catalog.carried_images();
+        let catalog = match catalog.with_images(&images) {
+            Some(larger) if !images.is_empty() => larger,
+            _ => catalog,
+        };
 
         // The open model, by designation.
         let model = self.workspace.model();
@@ -126,6 +132,9 @@ impl LitorApp {
         self.refresh_results();
         if had_parts {
             self.workspace.load_model(&self.catalog, moved);
+            // The parts the model's textures are drawn as are this
+            // catalog's now.
+            self.refresh_model_textures();
             // The undo history holds the model under the old ids.
             self.undo_log.clear(&self.workspace);
             self.last_written = Some(self.workspace.model().clone());

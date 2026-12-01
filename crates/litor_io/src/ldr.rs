@@ -84,10 +84,12 @@ pub struct TexturePart {
 
 /// A `!TEXMAP`: an image projected onto the parts under it.
 ///
-/// Litor draws parts plain, so this is kept only to be written back: the
-/// projection, the lines only a program that draws textures reads, and —
-/// through [`ImportedPart::texture`] — which parts it covers and which are
-/// its plain stand-ins.
+/// Kept as the file has it, to be drawn and written back: the projection,
+/// the lines only a program that draws textures reads, and — through
+/// [`ImportedPart::texture`] — which parts it covers and which are its
+/// plain stand-ins. The stand-ins come in as parts like any other; what is
+/// drawn in their place is the drawing's business (`litor_build`'s
+/// `model_textures`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedTexture {
     /// `NEXT`: the image is laid on the one line after it. Otherwise a
@@ -278,9 +280,8 @@ pub struct Imported {
     /// its text; see `litor_parts::Catalog::with_parts`.
     pub part_files: Vec<(String, String)>,
     /// Parts placed under a `!TEXMAP` — an image projected onto them — and
-    /// lines only a program that draws textures reads (`0 !:`). Litor draws
-    /// no textures, so the parts come in plain; counted so the import can
-    /// say so.
+    /// lines only a program that draws textures reads (`0 !:`); counted so
+    /// the import can say so.
     pub textured: Textured,
     /// Those textures, kept to be written back: one per placement of the
     /// file each is in, in the model's frame as the parts are. The parts

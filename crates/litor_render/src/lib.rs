@@ -12,7 +12,8 @@
 //! 49 million triangles in total, so only the handful a model actually uses
 //! ever reaches the GPU.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -36,6 +37,8 @@ pub mod export;
 /// Pulling the blended pass a hair toward the eye settles it the same way
 /// everywhere. A hair is the word: the offset is far below one LDU, so nothing
 /// moves, and the pass still loses to anything genuinely in front of it.
+mod textures;
+
 const CONTACT_BIAS: wgpu::DepthBiasState =
     wgpu::DepthBiasState { constant: -16, slope_scale: -1.5, clamp: 0.0 };
 
@@ -582,6 +585,26 @@ struct PartGeometry {
     /// Some face is printed in a colour that is not opaque, so the part is
     /// drawn with the transparent ones whatever its own colour.
     translucent_paint: bool,
+    /// The faces an image is laid on, for a part with a `!TEXMAP`.
+    textured: Option<textures::TexturedGeometry>,
+}
+
+impl PartGeometry {
+    /// The indices drawn as any part's are, of the first `indices`: all of
+    /// them, or for a textured part those either side of its textured faces
+    /// — unless its images are not on the GPU yet, when every face is drawn
+    /// plain rather than not at all.
+    fn plain(&self, indices: u32) -> [Range<u32>; 2] {
+        match &self.textured {
+            Some(t) if t.bound() => [0..t.span.start.min(indices), t.span.end.min(indices)..indices],
+            _ => [0..indices, indices..indices],
+        }
+    }
+
+    /// The textured faces to draw with their images, when they can be.
+    fn textured(&self) -> Option<&textures::TexturedGeometry> {
+        self.textured.as_ref().filter(|t| t.bound())
+    }
 }
 
 /// An instance buffer that grows but never shrinks, so steady-state editing
@@ -724,6 +747,8 @@ pub struct Renderer {
     device: wgpu::Device,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
+    /// The same with the image of a textured face as group 2.
+    textured_layout: wgpu::PipelineLayout,
     pipes: Pipelines,
     shadow: wgpu::RenderPipeline,
     /// Samples per pixel in the main pass: 1, or more to smooth edges.
@@ -745,6 +770,13 @@ pub struct Renderer {
 
     /// Uploaded geometry, keyed by part. Filled in as parts are used.
     geometry: HashMap<u16, PartGeometry>,
+    /// Which of those have textured faces: the only ones the textured
+    /// passes look at.
+    textured_parts: BTreeSet<u16>,
+    /// Some textured part's images are not on the GPU yet.
+    textures_pending: bool,
+    /// The images textured faces are drawn with.
+    part_textures: textures::PartTextures,
     /// Instance batches, keyed by part.
     ///
     /// Ordered, not hashed: draw order decides the winner where two surfaces
@@ -1291,6 +1323,11 @@ struct Pipelines {
     solid: wgpu::RenderPipeline,
     ghost: wgpu::RenderPipeline,
     ghost_front: wgpu::RenderPipeline,
+    /// The same three for the faces an image is laid on: a third vertex
+    /// buffer, the image as group 2. See [`textures`].
+    solid_tex: wgpu::RenderPipeline,
+    ghost_tex: wgpu::RenderPipeline,
+    ghost_front_tex: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
@@ -1298,11 +1335,22 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn build(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &wgpu::ShaderModule, samples: u32) -> Self {
+    fn build(
+        device: &wgpu::Device,
+        layout: &wgpu::PipelineLayout,
+        textured_layout: &wgpu::PipelineLayout,
+        shader: &wgpu::ShaderModule,
+        samples: u32,
+    ) -> Self {
         let vertex_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<GpuVertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm16x4, 9 => Unorm8x4],
+        };
+        let uv_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 2]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![10 => Float32x2],
         };
         let instance_layout = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Instance>() as u64,
@@ -1336,6 +1384,29 @@ impl Pipelines {
         let instance_layout_for_edges = instance_layout.clone();
         let vertex_layout_for_front = vertex_layout.clone();
         let instance_layout_for_front = instance_layout.clone();
+        // Textured faces: as the three above, with their places on the image.
+        let textured_buffers =
+            [Some(vertex_layout.clone()), Some(instance_layout.clone()), Some(uv_layout)];
+        let solid_tex = make_pipeline(
+            device, samples, textured_layout, shader, "litor.solid.textured",
+            &textured_buffers,
+            wgpu::PrimitiveTopology::TriangleList, "vs_tex", "fs_tex",
+            true, None,
+        );
+        let ghost_tex = make_pipeline_with(
+            device, samples, textured_layout, shader, "litor.blended.back.textured",
+            &textured_buffers,
+            wgpu::PrimitiveTopology::TriangleList, "vs_tex", "fs_tex",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Front),
+            CONTACT_BIAS,
+        );
+        let ghost_front_tex = make_pipeline_with(
+            device, samples, textured_layout, shader, "litor.blended.front.textured",
+            &textured_buffers,
+            wgpu::PrimitiveTopology::TriangleList, "vs_tex", "fs_tex",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Back),
+            CONTACT_BIAS,
+        );
         let ghost = make_pipeline_with(
             device, samples, layout, shader, "litor.blended.back",
             &[Some(vertex_layout), Some(instance_layout)],
@@ -1395,7 +1466,7 @@ impl Pipelines {
             false, Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
-        Self { solid, ghost, ghost_front, edges, lines, sky, sweep }
+        Self { solid, ghost, ghost_front, solid_tex, ghost_tex, ghost_front_tex, edges, lines, sky, sweep }
     }
 }
 
@@ -1562,7 +1633,13 @@ impl Renderer {
                 6 => Float32x4, 7 => Uint32, 8 => Uint32
             ],
         };
-        let pipes = Pipelines::build(device, &layout, &shader, samples);
+        let part_textures = textures::PartTextures::new(device);
+        let textured_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("litor.pipeline.layout.textured"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&shadow_layout), Some(&part_textures.layout)],
+            immediate_size: 0,
+        });
+        let pipes = Pipelines::build(device, &layout, &textured_layout, &shader, samples);
 
         // Depth only: the shadow pass has no colour target and no fragment
         // stage at all. It also needs its *own* layout without the shadow bind
@@ -1616,6 +1693,7 @@ impl Renderer {
             device: device.clone(),
             shader,
             pipeline_layout: layout,
+            textured_layout,
             pipes,
             samples,
             msaa: None,
@@ -1633,6 +1711,9 @@ impl Renderer {
             env: None,
             sweep_quad,
             geometry: HashMap::new(),
+            textured_parts: BTreeSet::new(),
+            textures_pending: false,
+            part_textures,
             batches: BTreeMap::new(),
             ghost_batches: BTreeMap::new(),
             blended_batches: BTreeMap::new(),
@@ -1668,7 +1749,7 @@ impl Renderer {
             return;
         }
         self.samples = samples;
-        self.pipes = Pipelines::build(&self.device, &self.pipeline_layout, &self.shader, samples);
+        self.pipes = Pipelines::build(&self.device, &self.pipeline_layout, &self.textured_layout, &self.shader, samples);
         self.decals.pipeline =
             Decals::pipeline(&self.device, &self.decals.shader, &self.decals.pipeline_layout, samples);
         self.post = Post::new(&self.device, samples);
@@ -1849,7 +1930,12 @@ impl Renderer {
 
     /// What is held on the GPU now. See [`GpuMemory`].
     pub fn memory(&self) -> GpuMemory {
-        let geometry = self.geometry.values().map(|g| g.vertices.size() + g.indices.size() + g.edges.size()).sum();
+        let geometry = self
+            .geometry
+            .values()
+            .map(|g| g.vertices.size() + g.indices.size() + g.edges.size() + g.textured.as_ref().map_or(0, |t| t.uvs.size()))
+            .sum::<u64>()
+            + self.part_textures.bytes();
         let instances = [&self.batches, &self.ghost_batches, &self.blended_batches]
             .iter()
             .flat_map(|m| m.values())
@@ -1998,9 +2084,32 @@ impl Renderer {
 
     /// Upload a part's geometry if it has not been seen before.
     fn ensure_geometry(&mut self, device: &wgpu::Device, catalog: &Catalog, part: PartId) {
-        self.geometry
-            .entry(part.0)
-            .or_insert_with(|| upload_mesh(device, &catalog.mesh(part), catalog));
+        if self.geometry.contains_key(&part.0) {
+            return;
+        }
+        let geometry = upload_mesh(device, &catalog.mesh(part), catalog);
+        if geometry.textured.is_some() {
+            self.textured_parts.insert(part.0);
+            self.textures_pending = true;
+        }
+        self.geometry.insert(part.0, geometry);
+    }
+
+    /// Put on the GPU the images of textured parts uploaded without a queue
+    /// to hand ([`Self::upload_part`]).
+    fn bind_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !self.textures_pending {
+            return;
+        }
+        self.textures_pending = false;
+        for part in &self.textured_parts {
+            let Some(textured) = self.geometry.get_mut(part).and_then(|g| g.textured.as_mut()) else { continue };
+            for run in &mut textured.runs {
+                if run.bind.is_none() {
+                    run.bind = Some(self.part_textures.bind(device, queue, &run.image));
+                }
+            }
+        }
     }
 
     /// Drop every part's geometry and instance batch. A part id names a part
@@ -2008,6 +2117,9 @@ impl Renderer {
     /// what is on the GPU under an id may be some other part's shape.
     pub fn forget_geometry(&mut self) {
         self.geometry.clear();
+        self.textured_parts.clear();
+        self.textures_pending = false;
+        self.part_textures.clear();
         self.batches.clear();
         self.blended_batches.clear();
         self.ghost_batches.clear();
@@ -2050,6 +2162,7 @@ impl Renderer {
             upload(device, queue, &mut self.batches, part.0, &opaque, bounds);
             upload(device, queue, &mut self.blended_batches, part.0, &blended, bounds);
         }
+        self.bind_textures(device, queue);
     }
 
     /// Every part that is drawn with blending, by part id.
@@ -2103,6 +2216,7 @@ impl Renderer {
             queue.write_buffer(&batch.buffer, 0, bytemuck::cast_slice(&instances));
             self.ghost_batches.insert(part, batch);
         }
+        self.bind_textures(device, queue);
     }
 
     /// Per-frame overlay lines (centre of mass, support polygon, placement).
@@ -2328,12 +2442,26 @@ impl Renderer {
             pass.set_vertex_buffer(0, geo.vertices.slice(..));
             pass.set_vertex_buffer(1, batch.buffer.slice(..));
             pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for r in &ranges {
-                pass.draw_indexed(0..indices, 0, r.clone());
-                stats.draw_calls += 1;
+            if geo.textured.is_none() {
+                for r in &ranges {
+                    pass.draw_indexed(0..indices, 0, r.clone());
+                    stats.draw_calls += 1;
+                }
+            } else {
+                for r in &ranges {
+                    for plain in geo.plain(indices).into_iter().filter(|p| !p.is_empty()) {
+                        pass.draw_indexed(plain, 0, r.clone());
+                        stats.draw_calls += 1;
+                    }
+                }
             }
             stats.instances += drawn;
             stats.triangles += indices / 3 * drawn;
+        }
+        // Their textured faces, with their images.
+        if !self.textured_parts.is_empty() {
+            pass.set_pipeline(&self.pipes.solid_tex);
+            stats.draw_calls += draw_textured(&mut pass, &self.textured_parts, &self.batches, &self.geometry, frustum.as_ref(), &mut ranges);
         }
 
         // Part outlines, instanced exactly like the surfaces they belong to.
@@ -2426,9 +2554,22 @@ impl Renderer {
                     pass.set_vertex_buffer(1, batch.buffer.slice(..));
                     pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
                     for r in &ranges {
-                        pass.draw_indexed(0..indices, 0, r.clone());
-                        stats.draw_calls += 1;
+                        for plain in geo.plain(indices).into_iter().filter(|p| !p.is_empty()) {
+                            pass.draw_indexed(plain, 0, r.clone());
+                            stats.draw_calls += 1;
+                        }
                     }
+                }
+                if !self.textured_parts.is_empty() {
+                    pass.set_pipeline([&self.pipes.ghost_tex, &self.pipes.ghost_front_tex][index]);
+                    stats.draw_calls += draw_textured(
+                        &mut pass,
+                        &self.textured_parts,
+                        &self.blended_batches,
+                        &self.geometry,
+                        frustum.as_ref(),
+                        &mut ranges,
+                    );
                 }
             }
         }
@@ -2444,8 +2585,15 @@ impl Renderer {
                 pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
                 // Full detail: the preview is under the cursor, and a ghosted
                 // step is what the builder is looking at next.
-                pass.draw_indexed(0..geo.lod_indices[0], 0, 0..batch.len);
-                stats.draw_calls += 1;
+                for plain in geo.plain(geo.lod_indices[0]).into_iter().filter(|p| !p.is_empty()) {
+                    pass.draw_indexed(plain, 0, 0..batch.len);
+                    stats.draw_calls += 1;
+                }
+            }
+            if self.ghost_batches.keys().any(|p| self.textured_parts.contains(p)) {
+                pass.set_pipeline(&self.pipes.ghost_front_tex);
+                stats.draw_calls +=
+                    draw_textured(&mut pass, &self.textured_parts, &self.ghost_batches, &self.geometry, None, &mut ranges);
             }
         }
 
@@ -2624,7 +2772,43 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh, catalog: &Catalo
             (Vec3::from(lo), Vec3::from(hi))
         },
         translucent_paint,
+        textured: textures::upload(device, mesh),
     }
+}
+
+/// Draw the textured faces of these parts' instances in `batches`, with
+/// whichever textured pipeline is set. The draw calls it took.
+fn draw_textured(
+    pass: &mut wgpu::RenderPass<'_>,
+    parts: &BTreeSet<u16>,
+    batches: &BTreeMap<u16, InstanceBatch>,
+    geometry: &HashMap<u16, PartGeometry>,
+    frustum: Option<&Frustum>,
+    ranges: &mut Vec<Range<u32>>,
+) -> u32 {
+    let mut calls = 0;
+    for part in parts {
+        let Some(batch) = batches.get(part).filter(|b| b.len > 0) else { continue };
+        let Some(geo) = geometry.get(part) else { continue };
+        let Some(textured) = geo.textured() else { continue };
+        batch.ranges(frustum, ranges);
+        if ranges.is_empty() {
+            continue;
+        }
+        pass.set_vertex_buffer(0, geo.vertices.slice(..));
+        pass.set_vertex_buffer(1, batch.buffer.slice(..));
+        pass.set_vertex_buffer(2, textured.uvs.slice(..));
+        pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+        for run in &textured.runs {
+            let Some(bind) = &run.bind else { continue };
+            pass.set_bind_group(2, &**bind, &[]);
+            for r in ranges.iter() {
+                pass.draw_indexed(run.indices.clone(), 0, r.clone());
+                calls += 1;
+            }
+        }
+    }
+    calls
 }
 
 /// A mesh's vertices as the GPU reads them, and whether a face is printed

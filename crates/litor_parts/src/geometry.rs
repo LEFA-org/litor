@@ -63,6 +63,17 @@ pub struct Mesh {
     /// own colour, [`EDGE_COLOUR`] for its edge colour, any other for that
     /// fixed colour.
     pub vertex_colors: Vec<u16>,
+    /// Where on its texture's image each vertex falls, for a part with a
+    /// `!TEXMAP` whose image was read; **empty** for every other part.
+    pub uvs: Vec<[f32; 2]>,
+    /// The faces an image is laid on: runs of [`Mesh::indices`] inside the
+    /// body, one per image, drawn with it over the colour of the face. Empty
+    /// for a part with no texture.
+    pub textures: Vec<MeshTexture>,
+    /// Images a texture of the part names that are not drawn, and why: its
+    /// faces are drawn in their own colour instead (or, when the image was
+    /// not found at all, the part's plain stand-in for the texture is).
+    pub missing_textures: Vec<(String, crate::texture::TextureError)>,
 
     /// How many indices to draw at each level of detail, 0 being full.
     ///
@@ -82,6 +93,15 @@ pub struct Mesh {
     /// Anything asking where the geometry is — ray picking, above all — has to
     /// ask the geometry.
     pub(crate) bounds: ([f32; 3], [f32; 3]),
+}
+
+/// One image laid on a run of a mesh's faces. See [`Mesh::textures`].
+#[derive(Debug, Clone)]
+pub struct MeshTexture {
+    pub image: std::sync::Arc<crate::texture::TextureImage>,
+    /// The run, in indices: `first .. first + count` of [`Mesh::indices`].
+    pub first: u32,
+    pub count: u32,
 }
 
 impl Mesh {
@@ -116,6 +136,21 @@ impl Mesh {
     /// Whether any face is painted other than in the part's own colour.
     pub fn is_printed(&self) -> bool {
         !self.vertex_colors.is_empty()
+    }
+
+    /// Whether an image is laid on any face.
+    pub fn is_textured(&self) -> bool {
+        !self.textures.is_empty()
+    }
+
+    /// The indices the textured faces take up, or an empty range at the end
+    /// of the body for a part with none: every textured face is in it, and
+    /// nothing else is.
+    pub fn textured_span(&self) -> std::ops::Range<u32> {
+        match (self.textures.first(), self.textures.last()) {
+            (Some(first), Some(last)) => first.first..last.first + last.count,
+            _ => self.lod_indices[LOD_LEVELS - 1]..self.lod_indices[LOD_LEVELS - 1],
+        }
     }
 
     /// Index count for a level of detail, clamped to what exists.

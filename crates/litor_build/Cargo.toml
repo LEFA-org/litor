@@ -13,3 +13,7 @@ litor_io.workspace = true
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# Images for the texture tests (`model_textures.rs`).
+png = "0.18"

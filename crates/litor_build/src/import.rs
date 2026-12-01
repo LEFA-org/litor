@@ -34,8 +34,9 @@ pub struct Report {
     pub lifted_ldu: f32,
     /// Assemblies brought in, not counting the model itself.
     pub submodels: usize,
-    /// The `!TEXMAP`s on the parts placed, bound to their ids. Drawn plain;
-    /// kept to be saved and written back (see [`crate::carry`]).
+    /// The `!TEXMAP`s on the parts placed, bound to their ids: kept to be
+    /// saved and written back (see [`crate::carry`]), and drawn (see
+    /// [`crate::model_textures`]).
     pub textures: Vec<crate::carry::SavedTexture>,
     /// Hoses, cables and bands read as one (see [`crate::flex`]).
     pub flexibles: usize,
@@ -100,20 +101,30 @@ impl Report {
 /// The catalog an import needs: this one, with the part files the model
 /// brought added, when any of them is a part this catalog lacks.
 ///
+/// The images the file brought for its textures come with it, so a part
+/// with a texture draws the image the file has for it.
+///
 /// `None` when there is nothing to add — no files, or every part the model
-/// uses is already here — and the caller goes on with the catalog it has.
-/// Otherwise the larger catalog and the parts it gained. Every part already
-/// in the catalog keeps its id, so the caller can swap it in under an open
-/// model (see `litor_parts::Catalog::with_parts`).
+/// uses is already here, and no images — and the caller goes on with the
+/// catalog it has. Otherwise the larger catalog and the parts it gained,
+/// which may be none when only images were added. Every part already in the
+/// catalog keeps its id, so the caller can swap it in under an open model
+/// (see `litor_parts::Catalog::with_parts`).
 pub fn catalog_for(catalog: &Catalog, imported: &Imported) -> Option<(Catalog, Vec<String>)> {
-    if imported.part_files.is_empty() {
-        return None;
+    let lacking = !imported.part_files.is_empty()
+        && imported.parts.iter().any(|p| catalog.find_redirecting(&p.designation).is_none());
+    let larger = if lacking {
+        catalog.with_parts(&imported.part_files).filter(|(_, added)| !added.is_empty())
+    } else {
+        None
+    };
+    if imported.images.is_empty() {
+        return larger;
     }
-    let lacking = imported.parts.iter().any(|p| catalog.find_redirecting(&p.designation).is_none());
-    if !lacking {
-        return None;
+    match larger {
+        Some((larger, added)) => larger.with_images(&imported.images).map(|c| (c, added)),
+        None => catalog.with_images(&imported.images).map(|c| (c, Vec::new())),
     }
-    catalog.with_parts(&imported.part_files).filter(|(_, added)| !added.is_empty())
 }
 
 /// What a project keeps of an import beyond its parts: the part files the

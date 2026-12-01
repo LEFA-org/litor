@@ -83,9 +83,25 @@ impl LitorApp {
         let Some(inst) = self.workspace.model().get(id).cloned() else { return false };
         let Some((axis, _)) = self.workspace.slide_of(&self.catalog, &inst) else { return false };
         let Some(sign) = slide_sign(view, axis, key) else { return false };
+        let before = inst.transform().translation();
         let r = self.workspace.slide_part(&self.catalog, id, sign);
+        if r.is_ok()
+            && let Some(after) = self.workspace.model().get(id).map(|i| i.transform().translation())
+        {
+            self.move_guide_slid(after - before);
+        }
         self.report(r, t("Slid along the axle half a stud."));
         true
+    }
+
+    /// Whether the selection is one part that slides along an axle — for
+    /// the key card, which then lists Left and Right.
+    pub(super) fn selection_slides(&self) -> bool {
+        if self.selection.len() != 1 {
+            return false;
+        }
+        let Some(inst) = self.selection.iter().next().and_then(|id| self.workspace.model().get(id)) else { return false };
+        self.workspace.slide_of(&self.catalog, inst).is_some()
     }
 
     /// Keep the slide while the part is aimed at the same joint, and start

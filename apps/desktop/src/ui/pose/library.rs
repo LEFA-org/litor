@@ -95,12 +95,16 @@ pub fn cards(ui: &mut Ui, cards: &[PoseCard], hovered: &mut Option<usize>, renam
                 if let Some(index) = card.index {
                     let mut note = card.note.clone();
                     ultima_egui::context_menu(&response, 260.0, |ui| {
+                        // The menu's width is only where it starts: a field
+                        // asking for all the width there is grew it a little
+                        // every frame until it spanned the window.
+                        ui.set_width(260.0);
                         ui.spacing_mut().item_spacing.y = theme::space::XS;
                         theme::label(ui, t("Name"));
                         if rename.is_empty() {
                             rename.clone_from(&card.name);
                         }
-                        let field = ui.add(kit::TextEdit::singleline(rename).desired_width(f32::INFINITY));
+                        let field = ui.add(kit::TextEdit::singleline(rename).desired_width(ui.available_width()));
                         crate::ui::name(&field, t("Pose name"));
                         let can = !rename.trim().is_empty() && rename.trim() != card.name;
                         if ui
@@ -126,7 +130,7 @@ pub fn cards(ui: &mut Ui, cards: &[PoseCard], hovered: &mut Option<usize>, renam
                             kit::TextEdit::multiline(&mut note)
                                 .hint_text(t("A note about this pose"))
                                 .desired_rows(2)
-                                .desired_width(f32::INFINITY),
+                                .desired_width(ui.available_width()),
                         );
                         crate::ui::name(&edit, t("Pose note"));
                         if edit.lost_focus() && note != card.note {

@@ -145,10 +145,30 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   stud along the axle, before the click and after it with that one part
   selected (`→` is towards the right of the screen, up it for an axle seen
   standing). The chip by the pointer names the joint: "Pin into pin hole",
-  "Axle into axle hole · Left and Right slide it".
+  "Axle into axle hole · Left and Right slide it". A slide once placed draws
+  the axis line a nudge does, its chip reading "+0.5 studs · along the
+  axle", and with such a part selected the key card lists Left / Right.
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
+  A part hanging on one pin or axle line — a beam on a pin, a beam on an
+  axle through its round hole — turns about that line without picking it:
+  the ring sits on the joint, and `R`, a typed angle and the ring all turn
+  about it, freely, snapping to Rotate's step. What is held rigidly to it
+  turns with it (an axle keyed into the beam's axle hole turns with the
+  beam); the joint's own overlap never refuses the turn, and the parts stay
+  joined. **Pivot › Part centre** turns about the part instead.
+  **Guides:** a turn (the ring, `R`, a typed angle) draws a dial on the
+  ring — ticks at the step, the arc from where it started — and says the
+  angle ("+45°"), what it is about ("about the pin") and, for one part about
+  a world axis, how it stands to the grid. A move (a gizmo arrow, an
+  `Option`-drag copy, the arrows, `Shift`+Up/Down) draws its axis through the
+  part with ticks at the step and says how far ("+2 studs · 16 mm", in your
+  length unit too); a key's guide stays about a second after the last press.
+  **Key hints:** with Move or Rotate in hand a translucent card in the
+  viewport's bottom-left corner (bottom-right when the gizmo reaches there)
+  lists the keys that apply now, as Preferences binds them; its × hides it
+  and **Preferences › Build › Show key hints** brings it back.
   **Custom steps:** Move's **Step** menu has the presets (0.25–8 studs
   across; 1 plate or 1 brick up) and a **Custom…** box for each — studs
   across, LDU up, or any length with `st`, `pl`, `ldu` or `mm` after it,

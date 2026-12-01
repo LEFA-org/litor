@@ -580,6 +580,12 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
             }
         },
     );
+    switch_row(
+        ui,
+        &mut b.show_key_hints,
+        t("Show key hints"),
+        t("A card in the viewport's corner lists the keys Move and Rotate answer to"),
+    );
     note(
         ui,
         t("Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it one rotation step at a time. Hold Shift for single LDU; Opt-drag drags a copy. Esc puts it back."),

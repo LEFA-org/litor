@@ -1492,7 +1492,7 @@ impl Workspace {
         probe.remove(&inst, extent);
         let moved = PartInstance { placement: to, ..inst.clone() };
         let mut blockers = probe.blockers(&moved, extent);
-        self.spare_joined(catalog, &moved, &[inst.id], &mut blockers);
+        self.spare_joints(catalog, &inst, &moved, extent, &[inst.id], false, &mut blockers);
         if !blockers.is_empty() && !self.allow_overlap {
             return Err(BuildError::Collision(blockers));
         }
@@ -1522,6 +1522,26 @@ impl Workspace {
         catalog: &Catalog,
         moves: &[(PartInstanceId, litor_model::Placement)],
     ) -> Result<(), BuildError> {
+        self.transform_many_as(catalog, moves, false)
+    }
+
+    /// The same move, as a turn: what each part already ran into where it
+    /// stood, and what it is joined to where it lands, are not in its way.
+    /// See [`Workspace::spare_joints`].
+    pub fn turn_many(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        self.transform_many_as(catalog, moves, true)
+    }
+
+    fn transform_many_as(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+        turning: bool,
+    ) -> Result<(), BuildError> {
         let mut edits = Vec::with_capacity(moves.len());
         let mut probe = self.occ.clone();
         let mut pending: Vec<(PartInstance, litor_model::Placement)> =
@@ -1542,7 +1562,7 @@ impl Workspace {
             let moved = PartInstance { placement: *to, ..inst.clone() };
             let mut blockers = probe.blockers(&moved, extent);
             self.spare_flexible(&flex, inst, extent, &mut blockers);
-            self.spare_joined(catalog, &moved, &moving, &mut blockers);
+            self.spare_joints(catalog, inst, &moved, extent, &moving, turning, &mut blockers);
             if !blockers.is_empty() && !self.allow_overlap {
                 return Err(BuildError::Collision(blockers));
             }
@@ -1554,23 +1574,6 @@ impl Workspace {
         Ok(())
     }
 
-    /// Take out of what a moving part runs into what it is joined to where
-    /// it goes and is not moving with it, as [`Workspace::add_part`] does: an
-    /// axle slid along through the beam it is in, a pin turned in its hole.
-    /// Boxes are all occupancy sees, and an axle's box is in its beam's.
-    fn spare_joined(
-        &self,
-        catalog: &Catalog,
-        moved: &PartInstance,
-        moving: &[PartInstanceId],
-        blockers: &mut Vec<PartInstanceId>,
-    ) {
-        if blockers.is_empty() {
-            return;
-        }
-        let joined = self.joined_at(catalog, moved);
-        blockers.retain(|b| moving.contains(b) || (!joined.contains(b) && !self.threaded(catalog, moved, &joined, *b)));
-    }
 
     /// Take out of what a moving part runs into what a hose is: its own
     /// segments lying in each other, and what a segment's box already took
@@ -1590,6 +1593,50 @@ impl Workspace {
         blockers.retain(|b| !flex.same(inst.id, *b) && !was.contains(b));
     }
 
+    /// Take out of what a moved or turned part runs into what its joints
+    /// put there, as [`Workspace::add_part`] does for a new one: what it is
+    /// joined to where it lands, and what shares a pin or an axle with it
+    /// face to face (see [`Workspace::threaded`]). When `turning`, also
+    /// what it already ran into where it stood, which the turn did not
+    /// bring it into.
+    ///
+    /// **A joint is not in its own way.** A beam turning on a pin has the
+    /// pin inside its hole, an axle slid along has its box in its beam's, and
+    /// two beams stacked on one pin have boxes a little deeper than the
+    /// beams, which overlap where the beams only touch; boxes are all
+    /// occupancy sees, and under Prevent every turn about a Technic joint and
+    /// every slide along an axle used to be refused for the joint itself. A
+    /// third part the move or the turn runs into is still in the way.
+    ///
+    /// A part moving with it stays: the index still has it where it was, and
+    /// what it is joined to there says nothing about where it goes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spare_joints(
+        &self,
+        catalog: &Catalog,
+        was: &PartInstance,
+        moved: &PartInstance,
+        extent: litor_model::Extent,
+        moving: &[PartInstanceId],
+        turning: bool,
+        blockers: &mut Vec<PartInstanceId>,
+    ) {
+        if blockers.is_empty() {
+            return;
+        }
+        if turning {
+            let already = self.occ.blockers(was, extent);
+            blockers.retain(|b| !already.contains(b));
+            if blockers.is_empty() {
+                return;
+            }
+        }
+        let joined = self.joined_at(catalog, moved);
+        blockers.retain(|b| {
+            moving.contains(b) || (!joined.contains(b) && !self.threaded(catalog, moved, &joined, *b))
+        });
+    }
+
     /// The same move, previewed: applied to the model, kept out of the
     /// history.
     ///
@@ -1601,8 +1648,27 @@ impl Workspace {
         catalog: &Catalog,
         moves: &[(PartInstanceId, litor_model::Placement)],
     ) -> Result<(), BuildError> {
+        self.preview_as(catalog, moves, false)
+    }
+
+    /// A turn, previewed: [`Workspace::preview_transform`] held to what
+    /// [`Workspace::turn_many`] lets through.
+    pub fn preview_turn(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+    ) -> Result<(), BuildError> {
+        self.preview_as(catalog, moves, true)
+    }
+
+    fn preview_as(
+        &mut self,
+        catalog: &Catalog,
+        moves: &[(PartInstanceId, litor_model::Placement)],
+        turning: bool,
+    ) -> Result<(), BuildError> {
         let depth = self.history.depth();
-        let result = self.transform_many(catalog, moves);
+        let result = self.transform_many_as(catalog, moves, turning);
         // `transform_many` records; a preview must not. Taking it straight
         // back off is cheaper and less error-prone than a second copy of the
         // collision logic that could drift from it.

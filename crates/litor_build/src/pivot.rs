@@ -40,6 +40,9 @@ pub enum PivotKind {
     PinHole,
     Axle,
     AxleHole,
+    /// An axle turning in a round hole: a bearing. Free, as a pin is; an
+    /// axle in an axle hole is keyed and turns only with what it is in.
+    Bearing,
     /// A ratcheted hinge: a locking hinge plate, a Technic rotation joint.
     ClickHinge,
     /// A friction hinge.
@@ -64,13 +67,14 @@ pub const FREE_SNAP_DEGREES: f32 = 15.0;
 
 impl PivotKind {
     /// Every kind, for a test or a menu that must not miss one.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Stud,
         Self::Tube,
         Self::Pin,
         Self::PinHole,
         Self::Axle,
         Self::AxleHole,
+        Self::Bearing,
         Self::ClickHinge,
         Self::Hinge,
         Self::Clip,
@@ -86,6 +90,7 @@ impl PivotKind {
             Self::PinHole => "Pin hole",
             Self::Axle => "Axle",
             Self::AxleHole => "Axle hole",
+            Self::Bearing => "Axle in a round hole",
             Self::ClickHinge => "Click hinge",
             Self::Hinge => "Hinge",
             Self::Clip => "Clip",
@@ -101,7 +106,7 @@ impl PivotKind {
             Self::Stud | Self::Tube | Self::Axle | Self::AxleHole => TurnRule::Step(90.0),
             Self::ClickHinge => TurnRule::Step(22.5),
             Self::Hinge | Self::Clip | Self::Ball => TurnRule::Step(15.0),
-            Self::Pin | Self::PinHole | Self::Turntable => TurnRule::Free,
+            Self::Pin | Self::PinHole | Self::Bearing | Self::Turntable => TurnRule::Free,
         }
     }
 
@@ -135,7 +140,7 @@ impl PivotKind {
         match self {
             Self::Stud | Self::Tube | Self::Axle | Self::AxleHole => Some(90.0),
             Self::ClickHinge => Some(22.5),
-            Self::Hinge | Self::Clip | Self::Ball | Self::Pin | Self::PinHole | Self::Turntable => None,
+            Self::Hinge | Self::Clip | Self::Ball | Self::Pin | Self::PinHole | Self::Bearing | Self::Turntable => None,
         }
     }
 
@@ -299,6 +304,101 @@ fn held_by(index: &litor_snap::Index, id: PartInstanceId) -> Vec<(PivotKind, Vec
         .collect()
 }
 
+/// The line a set of parts hangs on, when it hangs on exactly one: a beam
+/// on a pin, a wheel on an axle, an arm keyed onto an axle that turns in a
+/// beam's round hole.
+///
+/// This is what Rotate turns about unless told otherwise, because it is the
+/// only way the parts can turn without coming off: the ring sits on the
+/// line, and the parts swing about it with everything held rigidly to them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JointLine {
+    /// [`PivotKind::Pin`] for a pin in a hole, [`PivotKind::Bearing`] for
+    /// an axle turning in a round hole. Both turn freely.
+    pub kind: PivotKind,
+    /// On the line, where the parts meet: the hole of the turning side, or
+    /// the first hole the line passes through.
+    pub pos: Vec3,
+    /// Unit, its sign settled as a connector's is.
+    pub axis: Vec3,
+    /// What turns: the parts asked for and everything held rigidly to them
+    /// — studs, an axle keyed in an axle hole — sorted.
+    pub parts: Vec<PartInstanceId>,
+}
+
+/// The most parts a joint turn carries along. Past this the parts asked
+/// for are held to a good part of the model, and turning all of that about
+/// one pin is not what a builder holding one part means.
+pub const JOINT_CARRY_MAX: usize = 256;
+
+/// How far a joint may be off the line and still be on it, in LDU: a pin
+/// is read where its own shape puts it, a fraction off the hole's centre.
+const ON_LINE_LDU: f32 = 1.5;
+
+/// The line `ids` hang on, if they hang on one. See [`JointLine`].
+///
+/// The parts asked for are widened by every confirmed joint that does not
+/// turn — a stud in a tube, an axle in an axle hole — and then every joint
+/// from the widened set to the rest of the model must turn, and all of them
+/// about one line: two pins side by side hold a beam still, and a part
+/// joined to nothing has nothing to turn on. At least one of them must be
+/// a pin or an axle, which is what a Technic joint is; a clip on a bar, a
+/// ball and a hinge offer their own lines through [`connectors_of`].
+pub fn joint_line(model: &Model, index: &litor_snap::Index, ids: &[PartInstanceId]) -> Option<JointLine> {
+    use std::collections::BTreeSet;
+    let mut group: BTreeSet<PartInstanceId> =
+        model.whole(ids).into_iter().filter(|id| model.get(*id).is_some()).collect();
+    if group.is_empty() {
+        return None;
+    }
+    let mut queue: Vec<PartInstanceId> = group.iter().copied().collect();
+    let mut turning: Vec<crate::connect::Mate> = Vec::new();
+    while let Some(id) = queue.pop() {
+        let own: Vec<litor_snap::Socket> = index.of_owner(id).map(|(_, s)| *s).collect();
+        for m in crate::connect::joins(index, &own) {
+            let other = if m.male.0 == id { m.female.0 } else { m.male.0 };
+            if other == id || group.contains(&other) || model.get(other).is_none() {
+                continue;
+            }
+            if m.freedom.rotates() {
+                turning.push(m);
+                continue;
+            }
+            // Held: it turns with them. A hose comes whole.
+            for part in model.whole(&[other]) {
+                if group.insert(part) {
+                    queue.push(part);
+                }
+            }
+            if group.len() > JOINT_CARRY_MAX {
+                return None;
+            }
+        }
+    }
+    turning.retain(|m| !(group.contains(&m.male.0) && group.contains(&m.female.0)));
+    let technic = |m: &crate::connect::Mate| matches!(m.male.1, ConnectorKind::Pin | ConnectorKind::Axle);
+    let first = *turning.iter().find(|m| technic(m))?;
+    let axis = canonical_axis(first.axis);
+    let origin = first.male_pos;
+    let on_line = |p: Vec3| {
+        let d = p - origin;
+        (d - axis * d.dot(axis)).length() <= ON_LINE_LDU
+    };
+    let one_line = turning.iter().all(|m| {
+        m.male.1 != ConnectorKind::Ball && m.axis.dot(axis).abs() >= 0.99 && on_line(m.male_pos) && on_line(m.pos)
+    });
+    if !one_line {
+        return None;
+    }
+    // A pin anywhere on the line makes it a pin; an axle alone, a bearing.
+    let kind = if turning.iter().any(|m| m.male.1 == ConnectorKind::Pin) { PivotKind::Pin } else { PivotKind::Bearing };
+    // Where the turning side's own hole is, when it has one on the line;
+    // otherwise where the line first passes through one.
+    let hole = turning.iter().filter(|m| technic(m)).find(|m| group.contains(&m.female.0)).unwrap_or(&first).pos;
+    let pos = origin + axis * (hole - origin).dot(axis);
+    Some(JointLine { kind, pos, axis, parts: group.into_iter().collect() })
+}
+
 /// The connector nearest a ray, if one is within `tolerance` LDU of it.
 ///
 /// Only what is in front of the eye counts. Two equally near — a stud and the
@@ -364,6 +464,11 @@ impl Workspace {
         connectors_of(&self.model, catalog, &self.sockets, id)
     }
 
+    /// The line `ids` hang on, if one: see [`joint_line`].
+    pub fn joint_line(&self, ids: &[PartInstanceId]) -> Option<JointLine> {
+        joint_line(&self.model, &self.sockets, ids)
+    }
+
     /// What a planned [`Workspace::transform_many`] would run into, without
     /// making it — whether or not overlaps are allowed.
     pub fn transform_clashes(
@@ -371,6 +476,17 @@ impl Workspace {
         catalog: &Catalog,
         moves: &[(PartInstanceId, Placement)],
     ) -> Vec<PartInstanceId> {
+        self.clashes_as(catalog, moves, false)
+    }
+
+    /// What a planned [`Workspace::turn_many`] would run into: the same,
+    /// leaving out what a turn is not blamed for — what each part already
+    /// ran into, and what it stays joined to.
+    pub fn turn_clashes(&self, catalog: &Catalog, moves: &[(PartInstanceId, Placement)]) -> Vec<PartInstanceId> {
+        self.clashes_as(catalog, moves, true)
+    }
+
+    fn clashes_as(&self, catalog: &Catalog, moves: &[(PartInstanceId, Placement)], turning: bool) -> Vec<PartInstanceId> {
         let mut probe = self.occ.clone();
         let mut pending: Vec<(PartInstance, Placement)> = Vec::with_capacity(moves.len());
         for (id, to) in moves {
@@ -388,6 +504,9 @@ impl Workspace {
             let moved = PartInstance { placement: to, ..inst.clone() };
             let mut blockers = probe.blockers(&moved, extent);
             self.spare_flexible(&flex, &inst, extent, &mut blockers);
+            if turning {
+                self.spare_turned(catalog, &inst, &moved, extent, &mut blockers);
+            }
             for b in blockers {
                 if !out.contains(&b) {
                     out.push(b);
@@ -422,14 +541,14 @@ impl Workspace {
         };
         let mut out = Turned::default();
         for k in 1..=steps {
-            let clashes = self.transform_clashes(catalog, &at(k));
+            let clashes = self.turn_clashes(catalog, &at(k));
             if !clashes.is_empty() && !self.allow_overlap {
                 out.blocked_by = clashes;
                 break;
             }
             out.steps = k;
         }
-        if out.steps > 0 && self.transform_many(catalog, &at(out.steps)).is_err() {
+        if out.steps > 0 && self.turn_many(catalog, &at(out.steps)).is_err() {
             // The probe said it fits; a refusal here is a bug in one of the
             // two, and the honest report is that nothing turned.
             out.steps = 0;
@@ -707,5 +826,241 @@ mod tests {
         let balls: Vec<_> = list.iter().filter(|c| c.kind == PivotKind::Ball).collect();
         assert_eq!(balls.len(), 1, "{list:?}");
         assert!((balls[0].pos - Vec3::new(0.0, 39.0, 0.0)).length() < 2.0, "{:?}", balls[0]);
+    }
+}
+
+/// Technic joints with real parts: the line Rotate offers, and a turn about
+/// it under Prevent that leaves the joint seated.
+///
+/// Built in Litor's own frame (Y up, each part on its box's floor), from the
+/// connectors the library declares: a beam's holes run along its local Y at
+/// 10 up, a pin and an axle lie along their local X.
+#[cfg(test)]
+mod technic_turns {
+    use super::*;
+    use litor_model::{Pos, StepId};
+
+    /// Local X up: a pin or an axle standing in a beam lying flat.
+    const ALONG_Y: [i8; 9] = [0, 1, 0, -1, 0, 0, 0, 0, 1];
+    /// Local X along Z: a pin in a Technic brick's side hole.
+    const ALONG_Z: [i8; 9] = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+    /// A beam stood on its edge, its holes along Z.
+    const HOLES_ALONG_Z: [i8; 9] = [1, 0, 0, 0, 0, 1, 0, -1, 0];
+
+    fn turned(m: [i8; 9]) -> Orientation {
+        Orientation::from_matrix(m).expect("a lattice turn")
+    }
+
+    fn catalog() -> Option<&'static Catalog> {
+        let c = Catalog::shared();
+        if !c.has_ldraw() {
+            litor_parts::skip::no_library();
+            return None;
+        }
+        Some(c)
+    }
+
+    /// Put a part where the assembly has it, overlapping or not: the boxes
+    /// of parts on a pin overlap, which is what the turn must not mind.
+    fn put(w: &mut Workspace, c: &Catalog, part: &str, pos: Pos, orient: Orientation) -> PartInstanceId {
+        w.set_allow_overlap(true);
+        let id = w.add_part(c, c.find(part).expect(part), 4, pos, orient, StepId::FIRST).expect("placed");
+        w.set_allow_overlap(false);
+        id
+    }
+
+    fn sockets(w: &Workspace, c: &Catalog, id: PartInstanceId) -> Vec<Vec3> {
+        let inst = w.model().get(id).expect("in the model");
+        let local = <Catalog as crate::connect::PartConnectors>::connectors(c, inst.part);
+        crate::connect::world_sockets(inst, &local).iter().map(|s| s.pos).collect()
+    }
+
+    fn same_points(a: &[Vec3], b: &[Vec3]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) < 0.01)
+    }
+
+    fn joined(w: &Workspace, a: PartInstanceId, b: PartInstanceId) -> bool {
+        let pair = if a < b { (a, b) } else { (b, a) };
+        w.relations()
+            .into_iter()
+            .any(|r| r.parts == pair && r.state == crate::connect::RelationState::Confirmed)
+    }
+
+    fn on_line(line: &JointLine, point: Vec3, axis: Vec3) {
+        assert!(line.axis.dot(axis).abs() > 0.999, "along {axis:?}: {line:?}");
+        let d = line.pos - point;
+        assert!((d - axis * d.dot(axis)).length() < ON_LINE_LDU, "through {point:?}: {line:?}");
+    }
+
+    /// Turn `line.parts` about the line by `degrees`, under Prevent, and
+    /// check the turn was made, `seated` did not move, and every pair in
+    /// `still` is still joined.
+    fn turn_and_check(
+        w: &mut Workspace,
+        c: &Catalog,
+        line: &JointLine,
+        degrees: f32,
+        seated: PartInstanceId,
+        still: &[(PartInstanceId, PartInstanceId)],
+    ) {
+        let before = sockets(w, c, seated);
+        let was: Vec<Placement> = line.parts.iter().map(|id| w.model().get(*id).unwrap().placement).collect();
+        let r = w.turn_about(c, &line.parts, line.pos, line.axis, degrees.to_radians(), 1);
+        assert_eq!(r.steps, 1, "turned under Prevent by {degrees}°: {r:?}");
+        let now: Vec<Placement> = line.parts.iter().map(|id| w.model().get(*id).unwrap().placement).collect();
+        assert_ne!(was, now, "they moved");
+        assert!(same_points(&before, &sockets(w, c, seated)), "the joint stays seated");
+        for (a, b) in still {
+            assert!(joined(w, *a, *b), "{a:?} and {b:?} are still joined after {degrees}°");
+        }
+    }
+
+    #[test]
+    fn a_beam_on_a_pin_turns_about_the_pin() {
+        // A 3L beam flat; a friction pin standing in its end hole; a 7L
+        // beam on the pin's upper half by its first hole.
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        let short = put(&mut w, c, "32523", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        let pin = put(&mut w, c, "2780", Pos::new(8, 20, 20), turned(ALONG_Y));
+        let long = put(&mut w, c, "32524", Pos::new(0, 20, 80), Orientation::IDENTITY);
+        assert!(joined(&w, short, pin) && joined(&w, pin, long), "{:?}", w.relations());
+
+        let line = w.joint_line(&[long]).expect("the long beam hangs on the pin");
+        assert_eq!(line.kind, PivotKind::Pin);
+        assert_eq!(line.kind.rule(), TurnRule::Free, "a pin turns to any angle");
+        on_line(&line, Vec3::new(0.0, 0.0, 20.0), Vec3::Y);
+        assert!((line.pos.y - 30.0).abs() < 0.5, "at the long beam's own hole: {line:?}");
+        assert_eq!(line.parts, vec![long], "the pin turns freely in both, and stays");
+
+        for degrees in [45.0, 22.5, 90.0, -157.5] {
+            turn_and_check(&mut w, c, &line, degrees, pin, &[(pin, long), (short, pin)]);
+        }
+        // The short beam hangs on the same pin.
+        let other = w.joint_line(&[short]).expect("and so does the short one");
+        on_line(&other, Vec3::new(0.0, 0.0, 20.0), Vec3::Y);
+        assert_eq!(other.parts, vec![short]);
+    }
+
+    #[test]
+    fn a_turn_back_and_forth_about_a_pin_comes_home() {
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        put(&mut w, c, "32523", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        put(&mut w, c, "2780", Pos::new(8, 20, 20), turned(ALONG_Y));
+        let long = put(&mut w, c, "32524", Pos::new(0, 20, 80), Orientation::IDENTITY);
+        let start = w.model().get(long).unwrap().placement;
+        let line = w.joint_line(&[long]).unwrap();
+        for _ in 0..4 {
+            assert_eq!(w.turn_about(c, &line.parts, line.pos, line.axis, 90f32.to_radians(), 1).steps, 1);
+        }
+        let end = w.model().get(long).unwrap().placement;
+        let (a, b) = (start.transform(), end.transform());
+        for k in 0..4 {
+            assert!(Vec3::from(a.cols[k]).distance(Vec3::from(b.cols[k])) < 0.01, "a whole turn comes home: {start:?} {end:?}");
+        }
+    }
+
+    #[test]
+    fn a_beam_on_an_axle_turns_about_the_axle() {
+        // A 4L axle standing in the middle hole of a 7L beam: a bearing.
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        let beam = put(&mut w, c, "32524", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        let axle = put(&mut w, c, "3705", Pos::new(6, 10, 0), turned(ALONG_Y));
+        let line = w.joint_line(&[beam]).expect("the beam hangs on the axle");
+        assert_eq!(line.kind, PivotKind::Bearing);
+        assert_eq!(line.kind.rule(), TurnRule::Free, "a round hole turns freely on an axle");
+        on_line(&line, Vec3::new(0.0, 0.0, 0.0), Vec3::Y);
+        assert_eq!(line.parts, vec![beam]);
+        for degrees in [30.0, 45.0, -90.0] {
+            turn_and_check(&mut w, c, &line, degrees, axle, &[(beam, axle)]);
+        }
+    }
+
+    #[test]
+    fn an_axle_keyed_into_an_arm_turns_with_it() {
+        // The same axle, keyed into a half-beam's axle hole above the 7L
+        // beam: the arm and the axle turn together in the beam's round
+        // hole; the beam stays. Held the other way, the beam turns and the
+        // arm and axle stay.
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        let beam = put(&mut w, c, "32524", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        let axle = put(&mut w, c, "3705", Pos::new(6, 10, 0), turned(ALONG_Y));
+        let arm = put(&mut w, c, "41677", Pos::new(0, 24, 10), Orientation::IDENTITY);
+        assert!(joined(&w, axle, arm) && joined(&w, beam, axle));
+
+        let line = w.joint_line(&[arm]).expect("the arm turns on what its axle turns in");
+        assert_eq!(line.kind, PivotKind::Bearing);
+        on_line(&line, Vec3::new(0.0, 0.0, 0.0), Vec3::Y);
+        let mut both = vec![axle, arm];
+        both.sort();
+        assert_eq!(line.parts, both, "the axle turns with the arm it is keyed into");
+        let axle_points = sockets(&w, c, axle);
+        let axle_was = w.model().get(axle).unwrap().placement;
+        turn_and_check(&mut w, c, &line, 45.0, beam, &[(axle, arm), (beam, axle)]);
+        assert_ne!(w.model().get(axle).unwrap().placement, axle_was, "the axle turned");
+        assert!(same_points(&axle_points, &sockets(&w, c, axle)), "about its own line");
+
+        let other = w.joint_line(&[beam]).expect("the beam turns on the axle");
+        assert_eq!(other.parts, vec![beam]);
+        turn_and_check(&mut w, c, &other, 90.0, axle, &[(beam, axle), (axle, arm)]);
+    }
+
+    #[test]
+    fn a_beam_on_a_pin_in_a_technic_brick_turns_about_the_level_line() {
+        // A pin in a 1 x 2 Technic brick's side hole; a 3L beam on its edge
+        // on the pin's other half.
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        let brick = put(&mut w, c, "3700", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        let pin = put(&mut w, c, "2780", Pos::new(0, 6, 10), turned(ALONG_Z));
+        let beam = put(&mut w, c, "32523", Pos::new(0, 14, 10), turned(HOLES_ALONG_Z));
+        assert!(joined(&w, brick, pin) && joined(&w, pin, beam), "{:?}", w.relations());
+        let line = w.joint_line(&[beam]).expect("the beam hangs on the pin");
+        assert_eq!(line.kind, PivotKind::Pin);
+        on_line(&line, Vec3::new(0.0, 14.0, 0.0), Vec3::Z);
+        for degrees in [45.0, 90.0, -30.0] {
+            turn_and_check(&mut w, c, &line, degrees, pin, &[(pin, beam), (brick, pin)]);
+        }
+    }
+
+    #[test]
+    fn two_pins_hold_a_beam_and_a_brick_on_studs_has_no_joint() {
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        put(&mut w, c, "32523", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        put(&mut w, c, "2780", Pos::new(8, 20, 20), turned(ALONG_Y));
+        put(&mut w, c, "2780", Pos::new(8, 20, 0), turned(ALONG_Y));
+        let long = put(&mut w, c, "32524", Pos::new(0, 20, 60), Orientation::IDENTITY);
+        assert_eq!(w.joint_line(&[long]), None, "two pins side by side hold it still");
+
+        let mut w = Workspace::new();
+        let brick = c.find("3001").unwrap();
+        w.add_part(c, brick, 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        let top = w.add_part(c, brick, 4, Pos::new(0, 24, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        assert_eq!(w.joint_line(&[top]), None, "studs do not turn");
+        let lone = w.add_part(c, brick, 4, Pos::new(200, 0, 0), Orientation::IDENTITY, StepId::FIRST).unwrap();
+        assert_eq!(w.joint_line(&[lone]), None, "joined to nothing");
+    }
+
+    #[test]
+    fn a_turn_about_a_pin_into_a_third_part_is_still_refused() {
+        let Some(c) = catalog() else { return };
+        let mut w = Workspace::new();
+        put(&mut w, c, "32523", Pos::new(0, 0, 0), Orientation::IDENTITY);
+        put(&mut w, c, "2780", Pos::new(8, 20, 20), turned(ALONG_Y));
+        let long = put(&mut w, c, "32524", Pos::new(0, 20, 80), Orientation::IDENTITY);
+        // Bricks level with the long beam where a quarter turn either way
+        // round the pin would lay it.
+        let wall = put(&mut w, c, "3005", Pos::new(-60, 20, 20), Orientation::IDENTITY);
+        let wall2 = put(&mut w, c, "3005", Pos::new(60, 20, 20), Orientation::IDENTITY);
+        let line = w.joint_line(&[long]).unwrap();
+        let start = w.model().get(long).unwrap().placement;
+        let r = w.turn_about(c, &line.parts, line.pos, line.axis, 90f32.to_radians(), 1);
+        assert_eq!(r.steps, 0, "{r:?}");
+        assert!(r.blocked_by.iter().all(|b| *b == wall || *b == wall2) && !r.blocked_by.is_empty(), "{r:?}");
+        assert_eq!(w.model().get(long).unwrap().placement, start);
     }
 }

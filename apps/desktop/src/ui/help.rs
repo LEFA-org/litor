@@ -139,6 +139,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Fine drag", "Hold Shift while dragging"),
     ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
     ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
+    ("Turn a part on its pin or axle", "Select it and pick up Rotate: the ring sits on the joint, R, a typed angle and the ring turn about it"),
     ("Bend a hose", "Double-click it and drag an end; arrow keys turn the end, Shift finer"),
     ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
     ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),

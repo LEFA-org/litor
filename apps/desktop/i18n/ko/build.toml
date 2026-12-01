@@ -554,6 +554,12 @@
 "Clip" = "클립"
 "Ball" = "볼"
 "Turntable" = "턴테이블"
+"Axle in a round hole" = "둥근 구멍 속 축"
+# Turning about the joint a selection hangs on (app/joint_turn.rs).
+"the pin" = "핀"
+"the axle" = "축"
+"No connector here · turning about {name}" = "커넥터가 아닌 곳이에요 · {name}을(를) 기준으로 돌려요"
+"Joint · {name}" = "연결 · {name}"
 
 # --- moving a submodel (ui/structure.rs, app/left_dock.rs) ------------------
 "Move out to the model" = "모델 바로 아래로 옮기기"

@@ -133,6 +133,13 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   `Option`-drag (`Alt` on Windows) drags a copy; `Shift` while dragging
   moves a single LDU.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
+  A part hanging on one pin or axle line — a beam on a pin, a beam on an
+  axle through its round hole — turns about that line without picking it:
+  the ring sits on the joint, and `R`, a typed angle and the ring all turn
+  about it, freely, snapping to Rotate's step. What is held rigidly to it
+  turns with it (an axle keyed into the beam's axle hole turns with the
+  beam); the joint's own overlap never refuses the turn, and the parts stay
+  joined. **Pivot › Part centre** turns about the part instead.
   **Custom steps:** Move's **Step** menu has the presets (0.25–8 studs
   across; 1 plate or 1 brick up) and a **Custom…** box for each — studs
   across, LDU up, or any length with `st`, `pl`, `ldu` or `mm` after it,

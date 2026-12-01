@@ -29,6 +29,23 @@ cargo run --release -p litor-desktop
 바로 실행됩니다. 만들어진 실행 파일은 `target/release/litor`
 (Windows는 `target\release\litor.exe`)이며, 이 파일만 따로 실행해도 됩니다.
 
+### macOS: 내 Mac용 Litor.app
+
+```sh
+scripts/install-local.sh
+```
+
+`~/Applications/Litor.app`을 만듭니다. Launchpad·Spotlight·Dock에서 여는
+보통 앱처럼 쓰지만 안에 Litor 사본이 들어 있지 않습니다. 열 때마다 이 폴더를
+`cargo build --release`로 빌드한 뒤 그 결과를 띄우므로, 이 폴더에 들어온 코드가
+다음 실행에 바로 반영됩니다. 바뀐 게 없으면 1~2초 만에 열리고, 빌드가 오래
+걸리면 알림으로 알려 줍니다. 빌드가 실패하면 마지막으로 빌드된 버전을 열고
+기록을 `~/Library/Logs/Litor/build.log`에 남깁니다.
+
+서명되지 않은, 이 Mac 전용 앱입니다. 폴더를 옮기면 스크립트를 다시 실행하고,
+지우려면 앱을 지웁니다. `~/ldraw`가 있으면 따로 설정하지 않아도 그 라이브러리를
+씁니다.
+
 ## 처음 실행하면
 
 - 홈 화면이 열립니다. 처음 한 번은 짧은 둘러보기가 나옵니다.

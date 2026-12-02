@@ -682,8 +682,79 @@ pub enum Reach {
     DriveMissing,
 }
 
+/// Whether macOS asks the person's permission before Litor looks at `path`:
+/// Documents, Desktop and Downloads, iCloud Drive, and drives (`/Volumes`).
+/// Even a `stat` or an `open` of a file in them can put "Litor would like to
+/// access files in your Documents folder" on screen, so nothing Litor does on
+/// its own (at launch, on Home, in a frame) looks there: it waits until the
+/// person does something with that file or folder. False on the other
+/// systems, which do not ask.
+pub fn is_protected(path: &Path) -> bool {
+    // The home as written and as the disk spells it: a recent file's path is
+    // stored with its links resolved (`/private/var/...`), `HOME` as set.
+    static HOMES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let homes = HOMES.get_or_init(|| {
+        let home = home_dir();
+        let resolved = home.as_deref().and_then(|h| std::fs::canonicalize(h).ok());
+        home.into_iter().chain(resolved).collect()
+    });
+    let os = Platform::host();
+    homes.iter().any(|home| is_protected_in(os, Some(home), path)) || is_protected_in(os, None, path)
+}
+
+/// [`is_protected`] on `os` with `home` as the home folder, for tests.
+pub fn is_protected_in(os: Platform, home: Option<&Path>, path: &Path) -> bool {
+    if os != Platform::Mac {
+        return false;
+    }
+    // The file system is case-insensitive, so `~/documents/x` is Documents.
+    let within = |dir: &Path| {
+        let (dir, path) = (dir.to_string_lossy().to_lowercase(), path.to_string_lossy().to_lowercase());
+        let dir = dir.trim_end_matches('/');
+        path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'))
+    };
+    if within(Path::new("/Volumes")) {
+        return true;
+    }
+    let Some(home) = home else { return false };
+    ["Documents", "Desktop", "Downloads", "Library/Mobile Documents", "Library/CloudStorage"]
+        .iter()
+        .any(|folder| within(&home.join(folder)))
+}
+
+static PROBES: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Start (or stop) writing down every path Litor looks at on its own account
+/// — a recent file's `open`, a document's modified time — for a test to read
+/// with [`probed`]. Off by default; a lock and a push per look when on.
+#[doc(hidden)]
+pub fn record_probes(on: bool) {
+    if let Ok(mut log) = PROBES.lock() {
+        *log = on.then(Vec::new);
+    }
+}
+
+/// The paths looked at since [`record_probes`] turned the log on.
+#[doc(hidden)]
+pub fn probed() -> Vec<PathBuf> {
+    PROBES.lock().ok().and_then(|log| log.clone()).unwrap_or_default()
+}
+
+/// Note a look at `path`, when a test is listening.
+pub(crate) fn note_probe(path: &Path) {
+    if let Ok(mut log) = PROBES.lock()
+        && let Some(log) = log.as_mut()
+    {
+        log.push(path.to_path_buf());
+    }
+}
+
 /// Ask the disk about a recent file. One `open` — cheap enough for a list.
+///
+/// Not for a file in a folder macOS guards ([`is_protected`]) unless the
+/// person has already done something with it: see `Home`.
 pub fn reach(path: &Path) -> Reach {
+    note_probe(path);
     match std::fs::File::open(path) {
         Ok(_) => Reach::Ready,
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Reach::NoPermission,
@@ -717,6 +788,27 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("litor-storage-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn macos_guards_documents_desktop_downloads_icloud_and_drives() {
+        let home = Path::new("/Users/mira");
+        let guarded = |p: &str| is_protected_in(Platform::Mac, Some(home), Path::new(p));
+        assert!(guarded("/Users/mira/Documents"));
+        assert!(guarded("/Users/mira/Documents/Models/x.litor"));
+        assert!(guarded("/Users/mira/documents/x.litor"), "the disk ignores case");
+        assert!(guarded("/Users/mira/Desktop/x.litor"));
+        assert!(guarded("/Users/mira/Downloads/x.litor"));
+        assert!(guarded("/Users/mira/Library/Mobile Documents/com~apple~CloudDocs/x.litor"));
+        assert!(guarded("/Volumes/Backup/x.litor"));
+        assert!(!guarded("/Users/mira/Models/x.litor"));
+        assert!(!guarded("/Users/mira/Documents2/x.litor"), "a name that only starts the same");
+        assert!(!guarded("/Users/mira/Library/Application Support/Litor/settings.json"));
+        assert!(!guarded("/Users/mira/ldraw/parts/3001.dat"));
+        assert!(!guarded("/Users/mira/Pictures/Litor/a.png"));
+        for os in [Platform::Windows, Platform::Linux] {
+            assert!(!is_protected_in(os, Some(home), Path::new("/Users/mira/Documents/x")), "only the Mac asks");
+        }
     }
 
     #[test]

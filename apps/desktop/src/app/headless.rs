@@ -28,6 +28,12 @@ impl LitorApp {
         self.lefa.without_keychain();
     }
 
+    /// Keep LEFA tokens in `store`, before the first frame: a test hands in
+    /// one that counts, or refuses, to prove what launch asks of it.
+    pub fn headless_token_store(&mut self, store: litor_lefa::TokenStore) {
+        self.lefa.set_store(store);
+    }
+
     /// Mark the welcome tour and every concept card as seen, so they do not
     /// cover the workspace being captured.
     pub fn headless_skip_tips(&mut self) {

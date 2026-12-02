@@ -84,7 +84,8 @@ impl Lefa {
         if self.remote.watching.is_some() || self.remote.watched.contains(id) || self.remote.latest.contains_key(id) {
             return;
         }
-        let Some(client) = self.client() else { return };
+        // On its own, once a session: not worth reading the keychain for.
+        let Some(client) = self.client_if_read() else { return };
         self.remote.watched.insert(id.to_owned());
         let project = id.to_owned();
         let job = self.jobs.run(move |_| client.project(&project));

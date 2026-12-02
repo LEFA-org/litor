@@ -64,10 +64,12 @@ pub mod connect;
 pub mod feedback;
 pub mod index;
 pub mod indicator;
+pub mod marker;
 pub mod remote;
 pub mod share;
 pub mod sync;
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -109,11 +111,30 @@ impl AccountState {
     }
 }
 
-/// What the startup check found.
+/// What a check found.
 #[derive(Debug)]
 enum Check {
     NoToken,
+    /// The token was read, and the server asked whose it is.
     Answer { token: String, me: Result<Me, LefaError> },
+    /// The token is already in hand: only the server was asked.
+    Again(Result<Me, LefaError>),
+}
+
+/// Whether the token has been read from the keychain yet.
+///
+/// A launch decides "linked or not" from [`marker::Marker`], a plain file,
+/// and leaves the keychain alone: reading it can make the OS ask the person
+/// for a password. The token is read the first time something needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seal {
+    /// The token is in the client, or there is none to read.
+    Open,
+    /// Linked by the marker; the keychain has not been asked.
+    Sealed,
+    /// The keychain was asked and gave no token. It is not asked again until
+    /// the person signs in or chooses Check connection.
+    Failed,
 }
 
 /// Something to do with LEFA, asked for from anywhere: a button, a menu,
@@ -236,6 +257,15 @@ pub struct Lefa {
     ctx: Option<egui::Context>,
     started: bool,
     account: AccountState,
+    /// Who is linked, from a file ([`marker`]): what launch goes by.
+    marker: marker::Marker,
+    seal: Cell<Seal>,
+    /// The token once read for a request, while the client is without it.
+    token: RefCell<Option<String>>,
+    /// Why the keychain gave none, until the next frame says so.
+    unreadable: RefCell<Option<String>>,
+    /// The keychain was read once for an install that has no marker.
+    legacy_probed: bool,
     me: Option<Me>,
     check: Option<Job<Check>>,
     checked_at: Option<Instant>,
@@ -269,11 +299,13 @@ impl std::fmt::Debug for Lefa {
 
 impl Lefa {
     /// LEFA at `server`, with the token in this machine's keychain and the
-    /// link index beside the preferences. Nothing is read until the first
-    /// frame: [`Lefa::poll`] starts the check on a worker thread.
+    /// link index and the marker beside the preferences. **The keychain is
+    /// not touched**, here or at the first frame: [`Lefa::poll`] says who is
+    /// linked from the marker, and the token is read when a request needs it.
     pub fn new(server: impl Into<String>) -> Self {
         let mut lefa = Self::with_store(server, crate::settings::Lefa::token_store());
         lefa.index = index::LinkIndex::load();
+        lefa.marker = marker::Marker::load();
         lefa
     }
 
@@ -289,6 +321,11 @@ impl Lefa {
             ctx: None,
             started: false,
             account: AccountState::Checking,
+            marker: marker::Marker::default(),
+            seal: Cell::new(Seal::Open),
+            token: RefCell::new(None),
+            unreadable: RefCell::new(None),
+            legacy_probed: false,
             me: None,
             check: None,
             checked_at: None,
@@ -306,6 +343,12 @@ impl Lefa {
             show_share_menu: false,
             share: share::Share::default(),
         }
+    }
+
+    /// Keep tokens in `store` instead: before the first frame, for tests.
+    #[doc(hidden)]
+    pub fn set_store(&mut self, store: TokenStore) {
+        self.store = store;
     }
 
     /// What opens a page in the browser. Tests record instead.
@@ -337,11 +380,63 @@ impl Lefa {
 
     /// A client signed in as the account; `None` when there is no token to
     /// use. Also `Some` while offline, so a retry can go ahead.
+    ///
+    /// **This is what reads the keychain**, the first time it is called for
+    /// an account the marker says is linked: ask for a client when a request
+    /// is about to be made, never to draw a frame. Background work asks
+    /// [`Lefa::client_if_read`] instead.
     pub fn client(&self) -> Option<Client> {
-        match self.account {
-            AccountState::Connected(_) | AccountState::Offline => Some(self.client.clone()),
-            AccountState::Checking if self.client.has_token() => Some(self.client.clone()),
-            _ => None,
+        if self.seal.get() == Seal::Sealed {
+            self.read_token();
+        }
+        self.client_if_read()
+    }
+
+    /// The same, without ever reading the keychain: `None` while the token
+    /// has not been read yet. For what Litor does on its own (checking for
+    /// feedback, asking after the open document's project): none of it is
+    /// worth a question from the OS.
+    pub fn client_if_read(&self) -> Option<Client> {
+        if !matches!(self.account, AccountState::Connected(_) | AccountState::Offline | AccountState::Checking) {
+            return None;
+        }
+        if self.seal.get() == Seal::Failed {
+            return None;
+        }
+        if self.client.has_token() {
+            return Some(self.client.clone());
+        }
+        if matches!(self.account, AccountState::Checking) {
+            return None;
+        }
+        self.token.borrow().clone().map(|t| self.client.with_token(Some(t)))
+    }
+
+    /// Whether the token is in hand, so a request can go without reading
+    /// the keychain.
+    pub fn token_is_read(&self) -> bool {
+        self.client_if_read().is_some()
+    }
+
+    /// Read the token from the keychain, once, for a request the person
+    /// made. A token that is not there, or that cannot be read, is left for
+    /// the next frame to turn into "Sign in again" ([`Lefa::poll`]); it is
+    /// not asked for again.
+    fn read_token(&self) {
+        match self.store.load(&self.server) {
+            Ok(Some(token)) if !token.is_empty() => {
+                *self.token.borrow_mut() = Some(token);
+                self.seal.set(Seal::Open);
+            }
+            Ok(_) => {
+                self.seal.set(Seal::Failed);
+                *self.unreadable.borrow_mut() = Some(t("the keychain has no token for this LEFA").to_owned());
+            }
+            Err(e) => {
+                eprintln!("lefa: {e}");
+                self.seal.set(Seal::Failed);
+                *self.unreadable.borrow_mut() = Some(t("the keychain did not answer").to_owned());
+            }
         }
     }
 
@@ -355,7 +450,7 @@ impl Lefa {
     }
 
     pub fn is_connected(&self) -> bool {
-        self.account.is_connected()
+        self.account.is_connected() && self.seal.get() != Seal::Failed
     }
 
     /// The account as last seen: kept through Offline and Reconnect needed,
@@ -456,17 +551,46 @@ impl Lefa {
 
     // -- the account, over time ----------------------------------------------
 
-    /// Read the token and ask the server whose it is, on a worker thread.
-    fn start_check(&mut self) {
+    /// Say who is linked from the marker, without reading the keychain: a
+    /// token was saved for this server and the marker names its account, or
+    /// there is none. What every launch does, and what switching server does.
+    fn begin(&mut self) {
         self.started = true;
+        self.check = None;
+        *self.token.borrow_mut() = None;
+        self.seal.set(Seal::Open);
         // Plain http to another machine: the token is not even read, let
         // alone sent (`LEFA_URL`, or a settings file from elsewhere).
+        if !self.client.is_secure() {
+            self.signed_out();
+            self.note = Some(insecure_words(&self.server));
+            return;
+        }
+        match self.marker.get(&self.server).map(marker::Linked::me) {
+            Some(me) => {
+                self.client = self.client.with_token(None);
+                self.me = Some(me.clone());
+                self.account = AccountState::Connected(me);
+                self.seal.set(Seal::Sealed);
+            }
+            None => self.signed_out(),
+        }
+    }
+
+    /// Read the token and ask the server whose it is, on a worker thread.
+    /// The person asked for this (Check connection, Retry, opening Account &
+    /// LEFA on an install the marker does not know), so the keychain is read.
+    fn start_check(&mut self) {
+        self.started = true;
+        self.legacy_probed = true;
         if !self.client.is_secure() {
             self.check = None;
             self.signed_out();
             self.note = Some(insecure_words(&self.server));
             return;
         }
+        self.seal.set(Seal::Open);
+        *self.unreadable.borrow_mut() = None;
         if !matches!(self.account, AccountState::Offline | AccountState::Connected(_)) {
             self.account = AccountState::Checking;
         }
@@ -487,7 +611,29 @@ impl Lefa {
         }));
     }
 
-    /// Ask again: Retry on the account card, and the offline timer.
+    /// Ask the server again whose the token is, with the token already in
+    /// hand: the offline timer's, which must not read the keychain.
+    fn start_recheck(&mut self) {
+        let Some(client) = self.client_if_read() else { return };
+        self.checked_at = Some(Instant::now());
+        self.check = Some(self.jobs.run(move |_| Ok(Check::Again(client.me()))));
+    }
+
+    /// Opening Account & LEFA: an install from before the marker may have a
+    /// token in the keychain, and this is the one place the keychain is read
+    /// for it, once, because the person went looking.
+    pub fn probe_legacy(&mut self) {
+        if self.legacy_probed || !self.started || self.check.is_some() {
+            return;
+        }
+        self.legacy_probed = true;
+        if self.account == AccountState::SignedOut && self.marker.get(&self.server).is_none() {
+            self.start_check();
+        }
+    }
+
+    /// Ask again: Retry on the account card and Check connection. Reads the
+    /// keychain.
     pub fn retry(&mut self) {
         if self.check.is_none() {
             self.start_check();
@@ -497,7 +643,10 @@ impl Lefa {
     /// Everything that finished since the last frame. Call once a frame.
     pub fn poll(&mut self) {
         if !self.started {
-            self.start_check();
+            self.begin();
+        }
+        if let Some(why) = self.unreadable.take() {
+            self.token_unreadable(&why);
         }
         if let Some(job) = &mut self.check
             && let Some(result) = job.poll()
@@ -523,7 +672,7 @@ impl Lefa {
             && self.check.is_none()
             && self.checked_at.is_none_or(|at| at.elapsed() >= OFFLINE_RETRY)
         {
-            self.start_check();
+            self.start_recheck();
         }
         if self.account == AccountState::Offline
             && let (Some(ctx), Some(at)) = (&self.ctx, self.checked_at)
@@ -534,7 +683,21 @@ impl Lefa {
 
     fn checked(&mut self, result: Result<Check, LefaError>) {
         match result {
-            Ok(Check::NoToken) => self.signed_out(),
+            Ok(Check::NoToken) => {
+                self.marker.forget(&self.server);
+                self.signed_out();
+            }
+            Ok(Check::Again(Ok(me))) => {
+                self.me = Some(me.clone());
+                self.marker.set(&self.server, &me);
+                self.account = AccountState::Connected(me);
+            }
+            Ok(Check::Again(Err(LefaError::Unauthorized { .. }))) => {
+                self.token.borrow_mut().take();
+                self.client = self.client.with_token(None);
+                self.account = AccountState::ReconnectNeeded;
+            }
+            Ok(Check::Again(Err(_))) => self.account = AccountState::Offline,
             Ok(Check::Answer { token, me: Ok(me) }) => self.connected(token, me),
             Ok(Check::Answer { token, me: Err(e) }) => match e {
                 LefaError::Unauthorized { .. } => {
@@ -546,15 +709,31 @@ impl Lefa {
                     self.account = AccountState::Offline;
                 }
             },
-            Err(e) => {
-                self.signed_out();
-                self.notice(tf("Could not read the LEFA token — {e}", &[("e", &crate::app::reasons::lefa(&e))]));
-            }
+            Err(e) => self.token_unreadable(&crate::app::reasons::lefa(&e)),
         }
+    }
+
+    /// The keychain would not give the token: the account is shown as
+    /// needing a sign in, with the reason, and the keychain is left alone
+    /// until the person signs in again or chooses Check connection.
+    fn token_unreadable(&mut self, why: &str) {
+        self.client = self.client.with_token(None);
+        self.token.borrow_mut().take();
+        self.seal.set(Seal::Failed);
+        if let AccountState::Connected(me) = &self.account {
+            self.me = Some(me.clone());
+        }
+        self.account = AccountState::ReconnectNeeded;
+        self.remote.forget();
+        let line = tf("Litor could not read your saved LEFA sign-in — {e}. Sign in again.", &[("e", &why)]);
+        self.note = Some(line.clone());
+        self.notice(line);
     }
 
     fn signed_out(&mut self) {
         self.client = self.client.with_token(None);
+        self.token.borrow_mut().take();
+        self.seal.set(Seal::Open);
         self.account = AccountState::SignedOut;
         self.me = None;
         self.remote.forget();
@@ -563,6 +742,9 @@ impl Lefa {
     /// The token works: keep it in the client and list the projects.
     fn connected(&mut self, token: String, me: Me) {
         self.client = self.client.with_token(Some(token));
+        self.token.borrow_mut().take();
+        self.seal.set(Seal::Open);
+        self.marker.set(&self.server, &me);
         self.me = Some(me.clone());
         self.account = AccountState::Connected(me);
         self.note = None;
@@ -576,10 +758,14 @@ impl Lefa {
         if matches!(self.account, AccountState::SignedOut) {
             return;
         }
-        let revoking = self.client.has_token().then(|| self.client.clone());
+        // Disconnecting is the person's own act: the token is read once, to
+        // revoke it on LEFA as well as forget it here.
+        let revoking = self.client();
         if let Err(e) = self.store.delete(&self.server) {
             self.notice(tf("Could not remove the token from the keychain — {e}", &[("e", &e.0)]));
         }
+        self.marker.forget(&self.server);
+        self.unreadable.take();
         self.check = None;
         self.signed_out();
         self.note = None;
@@ -605,8 +791,7 @@ impl Lefa {
         self.connect = None;
         self.me = None;
         self.remote.forget();
-        self.account = AccountState::Checking;
-        self.start_check();
+        self.begin();
     }
 
     /// The server written in Preferences, each frame: switched to once it
@@ -658,6 +843,7 @@ impl Lefa {
     #[doc(hidden)]
     pub fn without_keychain(&mut self) {
         self.store = TokenStore::memory();
+        self.marker = marker::Marker::default();
         self.started = false;
         self.check = None;
     }
@@ -668,6 +854,7 @@ impl Lefa {
     pub fn canned(&mut self, me: Option<Me>, projects: Vec<Project>) {
         self.started = true;
         self.check = None;
+        self.seal.set(Seal::Open);
         self.store = TokenStore::memory();
         match me {
             Some(me) => {
@@ -685,6 +872,7 @@ impl Lefa {
     pub fn canned_state(&mut self, state: AccountState) {
         self.started = true;
         self.check = None;
+        self.seal.set(Seal::Open);
         self.account = state;
     }
 }
@@ -763,6 +951,11 @@ impl LitorApp {
         self.lefa.attach(ctx);
         self.lefa.follow_server(self.settings.lefa.resolved_server());
         self.lefa.poll();
+        // Account & LEFA on screen: the one place an install from before the
+        // marker is looked for in the keychain, because the person came here.
+        if self.settings_window.open && self.settings_window.section == crate::ui::settings::Section::Account {
+            self.lefa.probe_legacy();
+        }
         self.lefa_refresh_saved_hash();
         self.lefa_note_model();
         self.lefa_watch_linked();
@@ -843,7 +1036,16 @@ impl LitorApp {
     /// — and returns false.
     pub fn lefa_require_connection(&mut self) -> bool {
         match self.lefa.account() {
-            AccountState::Connected(_) => true,
+            AccountState::Connected(_) => {
+                // A sign-in the marker knows of is read here, for the
+                // request the person is making; one that cannot be read is
+                // a sign in again.
+                if self.lefa.client().is_none() {
+                    self.lefa.open_connect();
+                    return false;
+                }
+                true
+            }
             AccountState::Offline => {
                 self.lefa.retry();
                 self.status = t("LEFA cannot be reached right now. Your work is saved on this Mac; try again in a moment.").into();
@@ -964,6 +1166,8 @@ mod tests {
         let store = TokenStore::memory();
         store.save(&mock.base, "lefa_good").unwrap();
         let mut lefa = Lefa::with_store(&mock.base, store);
+        // Launch does not read the keychain; Check connection does.
+        lefa.retry();
         until(&mut lefa, |l| l.is_connected() && l.projects().is_some());
         let AccountState::Connected(me) = lefa.account() else { unreachable!() };
         assert_eq!(me.user.handle, "creator");
@@ -977,6 +1181,7 @@ mod tests {
         let store = TokenStore::memory();
         store.save(&mock.base, "lefa_old").unwrap();
         let mut lefa = Lefa::with_store(&mock.base, store.clone());
+        lefa.retry();
         until(&mut lefa, settled);
         assert_eq!(lefa.account(), &AccountState::ReconnectNeeded);
         assert!(lefa.client().is_none(), "a refused token is not used again");
@@ -997,6 +1202,7 @@ mod tests {
         let store = TokenStore::memory();
         store.save(&base, "lefa_good").unwrap();
         let mut lefa = Lefa::with_store(&base, store);
+        lefa.retry();
         until(&mut lefa, settled);
         assert_eq!(lefa.account(), &AccountState::Offline);
         assert!(lefa.client().is_some(), "offline keeps the token for the retry");
@@ -1123,6 +1329,161 @@ mod tests {
         ] {
             assert!(crate::i18n::has(crate::i18n::Lang::Ko, english), "no Korean for {english:?}");
         }
+    }
+
+    fn me() -> Me {
+        serde_json::from_value(me_json("creator")).unwrap()
+    }
+
+    fn scratch(what: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("litor-lefa-{what}-{}-{}", std::process::id(), line!()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn launch_and_a_normal_frame_loop_never_touch_the_keychain() {
+        // A store that panics at the first call of any kind.
+        let (store, seen) = TokenStore::forbidden();
+        let mut lefa = Lefa::with_store("https://lefa.example", store);
+        lefa.marker.set("https://lefa.example", &me());
+        for _ in 0..200 {
+            lefa.poll();
+            assert!(lefa.client_if_read().is_none());
+            let _ = (lefa.account(), lefa.me(), lefa.is_connected(), lefa.token_is_read());
+        }
+        assert_eq!(seen.calls(), 0);
+        // Linked, as the marker says, and signed in as the person it names.
+        assert!(lefa.is_connected());
+        assert_eq!(lefa.me().map(|m| m.user.handle.as_str()), Some("creator"));
+        assert!(lefa.projects().is_none() && lefa.check.is_none(), "nothing asked of anyone");
+
+        // And with no marker at all: signed out, still nothing read.
+        let (store, seen) = TokenStore::forbidden();
+        let mut lefa = Lefa::with_store("https://lefa.example", store);
+        for _ in 0..50 {
+            lefa.poll();
+        }
+        assert_eq!(lefa.account(), &AccountState::SignedOut);
+        assert_eq!(seen.calls(), 0);
+    }
+
+    #[test]
+    fn the_background_work_does_not_read_the_keychain_but_a_request_does_once() {
+        let (store, seen) = TokenStore::watched();
+        store.save("https://lefa.example", "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store("https://lefa.example", store);
+        lefa.marker.set("https://lefa.example", &me());
+        lefa.poll();
+        // What Litor does on its own asks for a client that needs no read.
+        assert!(lefa.client_if_read().is_none());
+        assert_eq!(seen.loads(), 0);
+        // The person's request: read, once.
+        let client = lefa.client().expect("the token is read for the request");
+        assert!(client.has_token());
+        assert_eq!(seen.loads(), 1);
+        assert!(lefa.client().is_some() && lefa.client().is_some());
+        assert!(lefa.client_if_read().is_some(), "background work may use it now");
+        for _ in 0..20 {
+            lefa.poll();
+        }
+        assert_eq!(seen.loads(), 1, "read once, however many requests");
+        assert!(lefa.is_connected());
+    }
+
+    #[test]
+    fn a_token_the_keychain_will_not_give_is_a_sign_in_again_and_is_not_asked_for_twice() {
+        // The marker says linked; the keychain has nothing (or refuses).
+        let (store, seen) = TokenStore::watched();
+        let mut lefa = Lefa::with_store("https://lefa.example", store);
+        lefa.marker.set("https://lefa.example", &me());
+        lefa.poll();
+        assert!(lefa.is_connected());
+        assert!(lefa.client().is_none(), "no token to use");
+        assert!(lefa.client().is_none() && lefa.client().is_none());
+        assert_eq!(seen.loads(), 1, "asked once, not on every request");
+        lefa.poll();
+        lefa.poll();
+        assert_eq!(lefa.account(), &AccountState::ReconnectNeeded);
+        assert!(!lefa.is_connected());
+        assert_eq!(lefa.me().map(|m| m.user.handle.as_str()), Some("creator"), "whose it was is still said");
+        let note = lefa.note.clone().unwrap_or_default();
+        assert!(note.contains("Sign in again"), "{note}");
+        assert!(lefa.take_notices().iter().any(|n| n.contains("Sign in again")));
+        assert_eq!(seen.loads(), 1, "no loop");
+    }
+
+    #[test]
+    fn saving_a_token_writes_the_marker_and_disconnecting_removes_it() {
+        let dir = scratch("marker");
+        let path = dir.join(marker::FILE_NAME);
+        let (store, seen) = TokenStore::watched();
+        let mut lefa = Lefa::with_store("https://lefa.example", store);
+        lefa.marker = marker::Marker::load_from(&path);
+        lefa.started = true;
+        lefa.connected("lefa_secret_token".into(), me());
+        let text = std::fs::read_to_string(&path).expect("written");
+        assert!(text.contains("creator"), "{text}");
+        assert!(!text.contains("lefa_secret_token"), "never the token: {text}");
+        // The next launch, from the file alone.
+        let (store, again) = TokenStore::forbidden();
+        let mut next = Lefa::with_store("https://lefa.example", store);
+        next.marker = marker::Marker::load_from(&path);
+        next.poll();
+        assert!(next.is_connected());
+        assert_eq!(again.calls(), 0);
+        // Disconnecting forgets it, so the launch after is signed out.
+        lefa.disconnect();
+        assert_eq!(seen.deletes(), 1);
+        assert!(marker::Marker::load_from(&path).get("https://lefa.example").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_install_from_before_the_marker_is_found_once_when_the_person_opens_the_account_page() {
+        let mock = Mock::start(|_| Reply::json(200, me_json("creator")));
+        let dir = scratch("legacy");
+        let path = dir.join(marker::FILE_NAME);
+        let (store, seen) = TokenStore::watched();
+        store.save(&mock.base, "lefa_old").unwrap();
+        let mut lefa = Lefa::with_store(&mock.base, store);
+        lefa.marker = marker::Marker::load_from(&path);
+        // Launch and every frame after: signed out, nothing read.
+        for _ in 0..30 {
+            lefa.poll();
+        }
+        assert_eq!(lefa.account(), &AccountState::SignedOut);
+        assert_eq!(seen.loads(), 0);
+        // The person opens Account & LEFA: one read, then the marker.
+        lefa.probe_legacy();
+        until(&mut lefa, |l| l.is_connected() && l.check.is_none());
+        assert_eq!(seen.loads(), 1);
+        assert!(marker::Marker::load_from(&path).get(&mock.base).is_some(), "written, so the next launch reads no keychain");
+        // The page is drawn every frame; it does not read again.
+        for _ in 0..30 {
+            lefa.probe_legacy();
+            lefa.poll();
+        }
+        assert_eq!(seen.loads(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_offline_retry_does_not_read_the_keychain() {
+        let port = super::mock::closed_port();
+        let base = format!("http://127.0.0.1:{port}");
+        let (store, seen) = TokenStore::watched();
+        store.save(&base, "lefa_good").unwrap();
+        let mut lefa = Lefa::with_store(&base, store);
+        lefa.marker.set(&base, &me());
+        lefa.poll();
+        let client = lefa.client().expect("read for the request");
+        assert!(client.has_token());
+        lefa.note_error(&LefaError::Offline { message: "down".into() });
+        assert_eq!(lefa.account(), &AccountState::Offline);
+        lefa.checked_at = Some(Instant::now() - OFFLINE_RETRY - Duration::from_secs(1));
+        until(&mut lefa, |l| l.check.is_none() && l.checked_at.is_some_and(|at| at.elapsed() < Duration::from_secs(5)));
+        assert_eq!(seen.loads(), 1, "the retry used the token in hand");
     }
 
     #[test]

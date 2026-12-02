@@ -25,7 +25,7 @@ pub const SMALLEST: egui::Vec2 = egui::vec2(900.0, 600.0);
 /// The app reads and writes them under the home folder, and a test must
 /// touch neither the real ones nor see them: the first launch is the one
 /// tested. Every test in a binary calls this first, through [`app`].
-fn isolate() {
+pub fn isolate() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let name = std::env::current_exe()
@@ -79,6 +79,17 @@ pub fn app(size: egui::Vec2) -> Option<Harness<'static, LitorApp>> {
 /// and two clicks a frame apart are a double click.
 #[allow(dead_code)]
 pub fn app_stepping(size: egui::Vec2, step_dt: f32) -> Option<Harness<'static, LitorApp>> {
+    app_prepared(size, step_dt, |_| {})
+}
+
+/// The same, with `prepare` given the app before its first frame: to swap in
+/// a token store that counts, say.
+#[allow(dead_code)]
+pub fn app_prepared(
+    size: egui::Vec2,
+    step_dt: f32,
+    prepare: impl FnOnce(&mut LitorApp) + 'static,
+) -> Option<Harness<'static, LitorApp>> {
     isolate();
     let Some(state) = render_state() else {
         eprintln!("no wgpu adapter here — skipping");
@@ -88,7 +99,11 @@ pub fn app_stepping(size: egui::Vec2, step_dt: f32) -> Option<Harness<'static, L
         .with_size(size)
         .with_step_dt(step_dt)
         .with_context_setup(litor_desktop::theme::apply)
-        .build_eframe(move |_| LitorApp::with_render_state(&state));
+        .build_eframe(move |_| {
+            let mut app = LitorApp::with_render_state(&state);
+            prepare(&mut app);
+            app
+        });
     let start = Instant::now();
     while !harness.state().headless_catalog_ready() {
         assert!(start.elapsed() < Duration::from_secs(180), "the part library did not load");

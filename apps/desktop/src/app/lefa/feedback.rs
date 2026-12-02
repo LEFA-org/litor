@@ -659,7 +659,9 @@ impl LitorApp {
         let name = self.feedback_name(project.as_deref());
         let server = self.lefa.server_url().to_owned();
         self.lefa_feedback.poll(&mut self.lefa, &server, &name);
-        if project.is_some() && self.lefa.is_connected() && self.settings.lefa.check_feedback {
+        // The background check waits for the token to have been read for
+        // something the person did: it is not worth a keychain question.
+        if project.is_some() && self.lefa.is_connected() && self.lefa.token_is_read() && self.settings.lefa.check_feedback {
             if self.lefa_feedback.check_due() {
                 self.feedback_refresh();
             }

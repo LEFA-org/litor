@@ -245,7 +245,13 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   and treads follow what they go round and are not bent here.
 - **Pose** — **Run auto rig** finds the joints, each with a confidence;
   turn joints or drag a hand or foot; save poses. A pose never edits the
-  model.
+  model. A ball in its socket, a clip on a bar (or a bar in a hole), a
+  hinge, a turntable, a pin or an axle in a round hole and a click rotation
+  disk all become joints. Where the connectors say where the ball, the bar
+  or the hinge line is, the joint turns about exactly that, and its
+  confidence says so; a part held by two pins side by side, or by studs as
+  well, does not turn, and the rig shows it as one piece. A joint that is
+  still missing, or should not be there, is put right in the Joint dock.
 - **Analyze** — connections, collisions, weight, centre of mass, ground
   contact, stability, each with its result in words. Weights are estimates
   where nothing was measured: a reference, not a promise.

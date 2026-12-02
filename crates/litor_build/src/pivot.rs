@@ -297,6 +297,9 @@ fn held_by(index: &litor_snap::Index, id: PartInstanceId) -> Vec<(PivotKind, Vec
             let kind = match m.male.1 {
                 ConnectorKind::Ball => PivotKind::Ball,
                 ConnectorKind::HingeFinger => PivotKind::ClickHinge,
+                // A turntable's top turns freely on its base, not by a clip's
+                // steps.
+                ConnectorKind::TurntableTop => PivotKind::Turntable,
                 _ => PivotKind::Clip,
             };
             (kind, m.pos, m.axis)

@@ -689,11 +689,15 @@ pub fn welded_pairs_of(mates: &[Mate]) -> Vec<(PartInstanceId, PartInstanceId)> 
 /// part's geometry rather than inferred from a box.
 ///
 /// **Declared connectors only**, here and in [`welded_pairs_of`]. A clip on
-/// a bar, a ball in its socket and a click hinge are joints the rig already
-/// finds and shapes on its own terms ([`crate::rig`]); handing it the same
-/// joints a second way would give it two answers to reconcile. They join
-/// the connection graph, BUILD seats parts by them and Rotate turns a part
-/// about them ([`crate::pivot`]); the rig stays as it was.
+/// a bar, a ball in its socket and a click hinge are joints the rig finds
+/// from the parts' names and shapes on its own terms ([`crate::rig`]); they
+/// join the connection graph, BUILD seats parts by them and Rotate turns a
+/// part about them ([`crate::pivot`]), and the rig is told where they are
+/// by [`joint_pairs_of`], which it uses to place the joints the names found
+/// and to add the ones they did not.
+///
+/// A pair held about two lines by two pins is two turns, not one found
+/// twice, and both are given.
 pub fn turning_pairs(index: &Index) -> Vec<TurningPair> {
     turning_pairs_of(&mates(index))
 }
@@ -716,8 +720,25 @@ pub fn turning_pairs_of(mates: &[Mate]) -> Vec<TurningPair> {
             a.pivot.to_array().partial_cmp(&b.pivot.to_array()).unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    out.dedup_by_key(|p| (p.held, p.moves));
-    out
+    // One turn found twice is one: a pin's two halves, an axle's two ends. But
+    // two pins of one part in two holes of another turn about two lines, and
+    // that is not one turn found twice — it is what holds the part still. The
+    // rig locks two pieces held about two lines, and was never told of the
+    // second one.
+    let mut kept: Vec<TurningPair> = Vec::with_capacity(out.len());
+    for p in out {
+        let axis = p.axis.normalize_or_zero();
+        let same_line = |q: &TurningPair| {
+            let d = p.pivot - q.pivot;
+            (q.held, q.moves) == (p.held, p.moves)
+                && q.axis.normalize_or_zero().dot(axis).abs() >= MIN_ALIGNMENT
+                && (d - axis * d.dot(axis)).length() <= LINE_LDU
+        };
+        if !kept.iter().any(same_line) {
+            kept.push(p);
+        }
+    }
+    kept
 }
 
 /// A part that is not connected to anything, with the move that would seat
@@ -1073,6 +1094,67 @@ pub struct TurningPair {
     pub moves: PartInstanceId,
     pub pivot: glam::Vec3,
     pub axis: glam::Vec3,
+}
+
+/// One joint the connectors found that is not a pin or an axle: a ball in
+/// its socket, a clip on its bar, a bar in a hole, a hinge's finger between
+/// its fork's, a turntable's top on its base. In world LDU, measured off the
+/// connectors themselves.
+///
+/// The rig reads these joints off the parts' *names* first
+/// ([`litor_parts::joints`]), and names are a poor map of the geometry: a
+/// plate that carries a ball and a socket is read as a socket only, a
+/// constraction limb with ball joints says nothing, and a pivot taken from
+/// where two boxes overlap lands up to 22 LDU from the ball. The connectors
+/// say where the ball is. See [`crate::rig::auto_rig_connected`] for what
+/// the rig does with them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointPair {
+    /// The protruding half — the ball, the bar, the finger, the top — which
+    /// is the one that moves, as everywhere else.
+    pub moves: PartInstanceId,
+    /// The receiving half, which stays put.
+    pub held: PartInstanceId,
+    pub port: litor_parts::joints::Port,
+    /// The ball's centre; for the rest a point on the line.
+    pub pivot: glam::Vec3,
+    /// The line a bar, a hinge or a turntable turns about; a ball's stalk.
+    pub axis: glam::Vec3,
+}
+
+/// The confirmed joints of the connection graph that are not pins or axles,
+/// one a pair of parts: where a pair is held by several (two clips of one
+/// part on one bar), the nearest to the pair's first.
+///
+/// Sorted and deduplicated, so two runs give the same rig.
+pub fn joint_pairs(index: &Index) -> Vec<JointPair> {
+    joint_pairs_of(&mates(index))
+}
+
+/// The same, from mates already worked out.
+pub fn joint_pairs_of(mates: &[Mate]) -> Vec<JointPair> {
+    use litor_parts::joints::Port;
+    let mut out: Vec<JointPair> = mates
+        .iter()
+        .filter(|m| m.verdict == Verdict::Confirmed && !m.male.1.is_declared())
+        .filter_map(|m| {
+            let port = match (m.male.1, m.female.1) {
+                (ConnectorKind::Ball, ConnectorKind::Socket) => Port::Ball,
+                (ConnectorKind::Bar, ConnectorKind::Clip | ConnectorKind::BarHole) => Port::Bar,
+                (ConnectorKind::HingeFinger, ConnectorKind::HingeFork) => Port::Hinge,
+                (ConnectorKind::TurntableTop, ConnectorKind::TurntableBase) => Port::Turntable,
+                _ => return None,
+            };
+            Some(JointPair { moves: m.male.0, held: m.female.0, port, pivot: m.pos, axis: m.axis })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        (a.held, a.moves).cmp(&(b.held, b.moves)).then_with(|| {
+            a.pivot.to_array().partial_cmp(&b.pivot.to_array()).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+    out.dedup_by_key(|p| (p.held, p.moves));
+    out
 }
 
 /// How far apart two connectors may be and still count as joined.

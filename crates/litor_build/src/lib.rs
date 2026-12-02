@@ -1506,12 +1506,13 @@ impl Workspace {
                 .iter()
                 .map(|i| (i.stud, i.into))
                 .collect();
-        rig::auto_rig_measured(
+        rig::auto_rig_connected(
             &self.model,
             catalog,
             &connect::welded_pairs_of(&mates),
             &inserted,
             &connect::turning_pairs_of(&mates),
+            &connect::joint_pairs_of(&mates),
             held,
             edits,
         )

@@ -652,7 +652,7 @@ struct Turned<'a> {
     /// What [`Turned::seated`] has counted, by where the part was moved to.
     /// A brick's eight tubes over a plate's studs make the same placement
     /// many times over, one for each pair; it is counted once.
-    counted: std::cell::RefCell<std::collections::HashMap<[i32; 3], usize>>,
+    counted: std::cell::RefCell<crate::index::CellMap<[i32; 3], usize>>,
 }
 
 impl Turned<'_> {

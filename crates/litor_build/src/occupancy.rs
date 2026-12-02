@@ -10,24 +10,23 @@
 //! stay axis-aligned and whole. The cell hash survives as the broad phase that
 //! decides which boxes are worth comparing.
 
-use std::collections::HashMap;
-
 use glam::Vec3;
+use litor_snap::index::CellMap;
 use litor_model::{Extent, PartInstance, PartInstanceId, Placement, Pos};
 
 #[derive(Debug, Clone, Default)]
 pub struct Occupancy {
     /// Exact bounds per instance.
-    boxes: HashMap<PartInstanceId, (Pos, Pos)>,
+    boxes: CellMap<PartInstanceId, (Pos, Pos)>,
     /// Broad phase: which instances touch which stud-sized cell.
-    cells: HashMap<Pos, Vec<PartInstanceId>>,
+    cells: CellMap<Pos, Vec<PartInstanceId>>,
     /// The real, turned box of every part off the lattice.
     ///
     /// The axis-aligned box of a part turned 15° is much larger than the
     /// part, and comparing those alone reported two imported parts as
     /// colliding when they only sat near each other. Boxes that overlap are
     /// tested again here, as they really lie.
-    turned: HashMap<PartInstanceId, Obb>,
+    turned: CellMap<PartInstanceId, Obb>,
 }
 
 /// A box in any orientation: a centre, three unit axes and half the size
@@ -72,23 +71,27 @@ impl Obb {
     /// in least — negative when they are apart.
     pub fn depth(&self, other: &Self) -> f32 {
         let d = other.centre - self.centre;
-        let mut candidates: Vec<Vec3> = Vec::with_capacity(15);
-        candidates.extend(self.axes);
-        candidates.extend(other.axes);
+        let mut candidates = [Vec3::ZERO; 15];
+        let mut n = 0;
+        for axis in self.axes.into_iter().chain(other.axes) {
+            candidates[n] = axis;
+            n += 1;
+        }
         for a in self.axes {
             for b in other.axes {
                 let c = a.cross(b);
                 if c.length_squared() > 1e-6 {
-                    candidates.push(c.normalize());
+                    candidates[n] = c.normalize();
+                    n += 1;
                 }
             }
         }
         let radius = |obb: &Self, axis: Vec3| -> f32 {
             (0..3).map(|k| obb.half[k] * obb.axes[k].dot(axis).abs()).sum()
         };
-        candidates
-            .into_iter()
-            .map(|axis| radius(self, axis) + radius(other, axis) - d.dot(axis).abs())
+        candidates[..n]
+            .iter()
+            .map(|&axis| radius(self, axis) + radius(other, axis) - d.dot(axis).abs())
             .fold(f32::INFINITY, f32::min)
     }
 }

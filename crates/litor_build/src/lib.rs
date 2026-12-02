@@ -345,6 +345,29 @@ impl Workspace {
         if blockers.is_empty() {
             return;
         }
+        self.with_bodies(catalog, inst, |meets| blockers.retain(|b| except.contains(b) || meets(*b)));
+    }
+
+    /// Whether any of `blockers` is still one after [`Workspace::spare_untouched`]:
+    /// the same answer, which stops at the first part whose body is run
+    /// into rather than working out the rest. A placement that is refused,
+    /// and most of those asked about are, is told so by the first.
+    fn any_unspared(&self, catalog: &Catalog, inst: &PartInstance, blockers: &[PartInstanceId]) -> bool {
+        let mut any = false;
+        if !blockers.is_empty() {
+            self.with_bodies(catalog, inst, |meets| any = blockers.iter().any(|b| meets(*b)));
+        }
+        any
+    }
+
+    /// `body` with the question "does `inst`'s body run into the part's it
+    /// is asked of", answered from the cache of faces and pairs.
+    fn with_bodies(
+        &self,
+        catalog: &Catalog,
+        inst: &PartInstance,
+        body: impl FnOnce(&mut dyn FnMut(PartInstanceId) -> bool),
+    ) {
         let mut guard = self.bodies.lock().unwrap_or_else(|poisoned| {
             let mut guard = poisoned.into_inner();
             *guard = Default::default();
@@ -361,11 +384,8 @@ impl Workspace {
         }
         let cache = &mut *guard;
         let mine = inspect::shape(&mut cache.shapes, catalog, inst.part);
-        blockers.retain(|b| {
-            if except.contains(b) {
-                return true;
-            }
-            let Some(other) = self.model.get(*b) else { return true };
+        let mut meets = |b: PartInstanceId| {
+            let Some(other) = self.model.get(b) else { return true };
             let pair = {
                 use std::hash::{Hash, Hasher};
                 let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -384,7 +404,8 @@ impl Workspace {
             let met = mine.is_empty() || theirs.is_empty() || inspect::bodies_meet(&mine, inst, &theirs, other);
             cache.met.insert(pair, met);
             met
-        });
+        };
+        body(&mut meets);
     }
 
     /// The floor and contact cache, emptied for a different catalog, and
@@ -490,6 +511,19 @@ impl Workspace {
         let probe =
             PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, pos, orient, StepId::FIRST);
         self.blockers_of(catalog, &probe)
+    }
+
+    /// Whether `inst` would run into anything where it is, leaving out what
+    /// it would be joined to: [`Workspace::blockers_of`] empty, asked so that
+    /// it stops at the first part in the way.
+    fn is_blocked(&self, catalog: &Catalog, inst: &PartInstance) -> bool {
+        let mut blockers = self.occ.blockers(inst, catalog.size(inst.part).extent());
+        if blockers.is_empty() {
+            return false;
+        }
+        let joined = self.joined_at(catalog, inst);
+        blockers.retain(|b| !joined.contains(b) && !self.threaded(catalog, inst, &joined, *b));
+        self.any_unspared(catalog, inst, &blockers)
     }
 
     /// What `inst` would run into where it is, leaving out what it would be
@@ -765,7 +799,7 @@ impl Workspace {
             // Valid when all it runs into is what it is joined to; the
             // volume above still counts that, which is what tells a hinge
             // folded into its fork from one laid out flat.
-            let valid = blockers.is_empty() || (check && self.blockers_of(catalog, &probe).is_empty());
+            let valid = blockers.is_empty() || (check && !self.is_blocked(catalog, &probe));
             let placement = SnapPlacement {
                 pos,
                 orient: snap.orientation,
@@ -2974,6 +3008,34 @@ mod snap_tests {
         assert_eq!(snap.joints, 8, "landing square engages all eight studs");
         assert_eq!(snap.pos.y, 24, "one brick up");
         assert!(snap.valid, "resting on top is not a collision");
+    }
+
+    /// Whether a placement is blocked is asked of the first part in the way
+    /// where it used to be asked of every one: the same answer, which the
+    /// parts of the sample over most of the places a hover reaches say.
+    #[test]
+    fn the_first_part_in_the_way_is_the_answer_the_whole_list_gives() {
+        let Some(library) = library_catalog() else { return };
+        let sample = crate::demo::sample(library);
+        let catalog = sample.catalog.as_ref().unwrap_or(library);
+        let w = &sample.workspace;
+        let (mut blocked, mut free) = (0, 0);
+        for name in ["32524", "3001", "2780", "3705"] {
+            let part = catalog.find(name).expect("in the library");
+            for inst in w.model().iter().step_by(61).take(40) {
+                for by in [(0, 0, 0), (0, -8, 0), (10, 0, 10), (-20, 8, 0), (0, -48, 0)] {
+                    let o = inst.origin();
+                    let at = Pos::new(o.x.round() as i32 + by.0, o.y.round() as i32 + by.1, o.z.round() as i32 + by.2);
+                    for orient in [Orientation::IDENTITY, Orientation::ALL[7]] {
+                        let probe = PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, at, orient, first());
+                        let all = w.blockers_of(catalog, &probe);
+                        assert_eq!(w.is_blocked(catalog, &probe), !all.is_empty(), "{name} at {at:?} {orient:?}: {all:?}");
+                        if all.is_empty() { free += 1 } else { blocked += 1 }
+                    }
+                }
+            }
+        }
+        assert!(blocked > 100 && free > 50, "both answers asked: {blocked} blocked, {free} free");
     }
 
     #[test]

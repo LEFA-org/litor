@@ -25,6 +25,7 @@ use glam::{Mat4, Vec3};
 
 pub mod colors;
 pub mod connectors;
+pub mod crosses;
 pub mod normals;
 pub mod receptacles;
 pub mod parse;
@@ -845,6 +846,22 @@ impl Library {
 
     /// Flatten a part into triangles and connector candidates.
     pub fn load(&self, name: &str) -> Result<(RawMesh, Vec<Connector>), Error> {
+        let (mesh, mut found) = self.load_without_crosses(name)?;
+        // The axle holes drawn as a cross by hand: see [`crosses`].
+        let triangles: Vec<[Vec3; 3]> = mesh
+            .indices
+            .chunks_exact(3)
+            .map(|t| [mesh.positions[t[0] as usize], mesh.positions[t[1] as usize], mesh.positions[t[2] as usize]])
+            .collect();
+        let crosses = crosses::axle_holes(&triangles, &found);
+        found.extend(crosses);
+        Ok((mesh, found))
+    }
+
+    /// [`Library::load`] without the axle holes read off the faces by
+    /// [`crosses`]: what it gave before they were — for a probe to say which
+    /// parts gain one.
+    pub fn load_without_crosses(&self, name: &str) -> Result<(RawMesh, Vec<Connector>), Error> {
         let mut mesh = RawMesh::default();
         let mut found = Vec::new();
         let mut pieces = Vec::new();

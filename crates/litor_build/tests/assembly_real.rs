@@ -703,6 +703,96 @@ fn an_axle_goes_into_a_gears_drawn_hole_and_a_gear_goes_onto_an_axle() {
     }
 }
 
+/// Where the pointer goes to be on a hole's mouth, on the side the eye looks
+/// from: the mouth, as the audit aims.
+fn mouth_of(hole: &litor_ldraw::Connector, eye: Vec3) -> Vec3 {
+    let middle = hole.position + hole.axis * hole.middle;
+    let depth = if hole.depth > 0.5 { hole.depth } else { 20.0 };
+    let out = if hole.axis.dot(eye - middle) < 0.0 { -hole.axis } else { hole.axis };
+    middle + out * depth * 0.5
+}
+
+/// Which joint a part aimed at `at` from `eye` makes, as `(mine, theirs)`,
+/// and the connector of the model's it is on (the nearest of `of`'s kind).
+fn joint_aimed(w: &Workspace, catalog: &Catalog, designation: &str, eye: Vec3, at: Vec3) -> (SnapPlacement, (ConnectorKind, ConnectorKind)) {
+    let snap = aim(w, catalog, designation, eye, at);
+    let joint = snap.joint.map(|j| (j.mine, j.theirs)).unwrap_or_else(|| panic!("{designation} from {eye}: no joint: {snap:?}"));
+    (snap, joint)
+}
+
+/// An axle, or a part with an axle among its connectors, aimed at the mouth
+/// of a gear's cross goes into the cross — not into one of the round holes
+/// round the hub, which the pointer's line passes a few LDU from deeper in,
+/// and not the studs of the hollow stud the cross is in. A pin aimed at the
+/// round hole goes into it all the same.
+#[test]
+fn an_axle_aimed_at_a_hub_goes_into_the_cross_not_a_hole_beside_it() {
+    let Some(catalog) = library() else { return };
+    let eyes = [Vec3::new(110.0, 102.0, -200.0), Vec3::new(-90.0, 82.0, 200.0), Vec3::new(30.0, 40.0, -220.0)];
+    // The axle pins have a pin at one end and an axle at the other: aimed at
+    // the cross it is the axle that goes in. 22961 and 5713 are an axle with
+    // a perpendicular pin hole, whose axle end is read as a tube as well.
+    let axles = ["3705", "4519", "32073", "3749", "43093", "11214", "18651", "65249", "22961", "5713"];
+    for gear in ["3648a", "3648b"] {
+        let hole = kinds(catalog, gear, ConnectorKind::AxleHole)[0];
+        for axle in axles {
+            for eye in eyes {
+                let mut w = Workspace::new();
+                let base = put(&mut w, catalog, gear, Pos::new(0, 0, 0));
+                let (snap, joint) = joint_aimed(&w, catalog, axle, eye, mouth_of(&hole, eye));
+                assert_eq!(joint, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{axle} at the hub of {gear} from {eye}: {snap:?}");
+                let id = click(&mut w, catalog, axle, snap);
+                assert!(joined(&w, id, base), "{axle} in {gear} from {eye}");
+                // In the cross: an axle of the part on the hole's line.
+                let middle = hole.position + hole.axis * hole.middle;
+                assert!(
+                    sockets(&w, id).iter().any(|s| s.kind == ConnectorKind::Axle && s.axis.dot(hole.axis).abs() > 0.99 && (middle - s.pos).reject_from(hole.axis).length() < 1.5),
+                    "{axle} through the cross of {gear} from {eye}"
+                );
+            }
+        }
+        // And a pin or an axle pin aimed at one of the gear's round holes goes
+        // into that hole by its pin.
+        for hole in kinds(catalog, gear, ConnectorKind::PinHole) {
+            for pin in ["3673", "2780", "3749", "43093"] {
+                let eye = Vec3::new(40.0, 60.0, -200.0);
+                let mut w = Workspace::new();
+                let base = put(&mut w, catalog, gear, Pos::new(0, 0, 0));
+                let (snap, joint) = joint_aimed(&w, catalog, pin, eye, mouth_of(&hole, eye));
+                assert_eq!(joint, (ConnectorKind::Pin, ConnectorKind::PinHole), "{pin} at a round hole of {gear}: {snap:?}");
+                let id = click(&mut w, catalog, pin, snap);
+                assert!(joined(&w, id, base), "{pin} in a round hole of {gear}");
+            }
+        }
+    }
+    // The hollow stud of the cone, from above, where the stud and the cross
+    // are one place: a part with tubes and an axle goes onto the axle hole
+    // by its axle, which is what the pointer is on.
+    let cone = kinds(catalog, "3942c", ConnectorKind::AxleHole)[0];
+    for axle in ["3705", "22961", "5713", "98135"] {
+        let eye = Vec3::new(50.0, 240.0, -90.0);
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, "3942c", Pos::new(0, 0, 0));
+        let (snap, joint) = joint_aimed(&w, catalog, axle, eye, mouth_of(&cone, eye));
+        assert_eq!(joint, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{axle} at the cone: {snap:?}");
+        let id = click(&mut w, catalog, axle, snap);
+        assert!(joined(&w, id, base), "{axle} in the cone");
+    }
+    // The motorcycles' wheel hole, drawn by hand: an axle aimed at it goes in.
+    for bike in ["52035c01", "85983c01"] {
+        let hole = kinds(catalog, bike, ConnectorKind::AxleHole)[0];
+        for axle in ["3705", "3749"] {
+            let eye = hole.position + hole.axis * 220.0 + Vec3::new(40.0, 60.0, 30.0);
+            let mut w = Workspace::new();
+            let base = put(&mut w, catalog, bike, Pos::new(0, 0, 0));
+            let (snap, joint) = joint_aimed(&w, catalog, axle, eye, mouth_of(&hole, eye));
+            assert_eq!(joint, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{axle} at the wheel of {bike}: {snap:?}");
+            let id = click(&mut w, catalog, axle, snap);
+            assert!(joined(&w, id, base), "{axle} in the wheel of {bike}");
+        }
+    }
+}
+
 /// The pins of the wheel rims drawn with `connect.dat` — three of them, on
 /// the hub's back — are read where that primitive is placed: at the collar,
 /// the shaft running out along the axis to the tip 20 LDU on. Not the

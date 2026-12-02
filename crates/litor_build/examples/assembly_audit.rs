@@ -1310,7 +1310,7 @@ mod place {
         let allow = if turned { litor_snap::Allowed::Any } else { litor_snap::Allowed::Only(Orientation::IDENTITY) };
         let params = litor_snap::Params { allow, sight: Some((ray.origin, ray.dir)), centre: Some((lo + hi) * 0.5), ..Default::default() };
         let found = litor_snap::candidates(&local, w.sockets(), cursor, params);
-        for s in found.iter().take(14) {
+        for s in found.iter().take(std::env::var("TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(14)) {
             let theirs = w.sockets().get(s.primary.1).copied();
             let _ = writeln!(
                 out,

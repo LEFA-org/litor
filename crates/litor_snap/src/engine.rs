@@ -235,6 +235,17 @@ const NEAR_FACE: f32 = 5.0;
 /// pointer is on, nearer than any stud: more than any count of studs.
 const POINTED: f32 = 100.0;
 
+/// What a looser seat on a part is worth off the score when a tighter one is
+/// on the same part, nearer the pointer's mouth: more than any count of joints
+/// and any of the pointed-at bonuses. See [`MOUTH_MARGIN`].
+const LOOSER: f32 = 40.0;
+
+/// How much nearer the pointer's line a hole's mouth must run to another
+/// hole's of the same part for that one to be the hole the pointer is on, in
+/// LDU. A gear's pin holes are a hub's width from its axle hole (14); the
+/// pointer's line past the hub's face runs into them as it goes in.
+const MOUTH_MARGIN: f32 = 3.0;
+
 /// Whether a stud or a tube at `pos`, facing `axis`, is seen from behind
 /// from `eye`: past square to the line of sight by a little, so a stud
 /// seen edge on is not.
@@ -429,6 +440,9 @@ pub fn candidates(
     // For each of `found`: how far its joint is from the pointer, and where
     // it came from.
     let mut aimed: Vec<(f32, Source, bool)> = Vec::new();
+    // For each of `found`: the hole its Technic seat is in, when it is in
+    // one; see [`Mouth`].
+    let mut mouths: Vec<Option<Mouth>> = Vec::new();
     for orientation in params.allow.orientations() {
         // The part's connectors, turned but not yet moved.
         let turned: Vec<(Vec3, Vec3)> = local
@@ -482,6 +496,7 @@ pub fn candidates(
             });
             let behind = params.sight.is_some_and(|(eye, _)| index.get(primary.1).is_some_and(|s| seen_from_behind(s.kind, s.pos, s.axis, eye)));
             aimed.push((aimed_at, if read { Source::Read } else { Source::Named }, behind));
+            mouths.push(None);
         };
 
         for (i, socket) in local.iter().enumerate() {
@@ -592,6 +607,7 @@ pub fn candidates(
                 aimed: technic::aim(&o.target, &pointer),
             });
             aimed.push((technic::aim(&o.target, &pointer), Source::Technic, false));
+            mouths.push(Mouth::of(&o, index, &pointer));
         }
     }
     // A named joint nearer the cursor than a read one is the one pointed at.
@@ -626,6 +642,27 @@ pub fn candidates(
             snap.score -= BEHIND;
         }
     }
+    // The pointer is on one hole of a part: the one whose mouth its line
+    // runs through. A pin or an axle that has an axle hole of that part to
+    // go into — the cross a gear's hub has — does not go into a round hole
+    // beside it, which seats as many joints and is as near the line past the
+    // face. Which pairs seat at all is the mating table's, as before: this
+    // only ranks, and only against a seat on the same part whose axle hole
+    // the pointer is nearer.
+    let on_an_axle_hole: Vec<Mouth> = found
+        .iter()
+        .zip(&mouths)
+        .filter_map(|(snap, mouth)| mouth.filter(|m| m.kinds == (ConnectorKind::Axle, ConnectorKind::AxleHole) && snap.aimed <= AIM_LDU))
+        .collect();
+    if !on_an_axle_hole.is_empty() {
+        for (snap, mouth) in found.iter_mut().zip(&mouths) {
+            let Some(m) = mouth else { continue };
+            let round = m.kinds.1 == ConnectorKind::PinHole;
+            if round && on_an_axle_hole.iter().any(|a| a.owner == m.owner && a.distance + MOUTH_MARGIN < m.distance) {
+                snap.score -= LOOSER;
+            }
+        }
+    }
 
     // Best first, and deterministic all the way down: the same model and the
     // same cursor must propose the same connection every frame.
@@ -638,6 +675,41 @@ pub fn candidates(
             .then(a.primary.1.cmp(&b.primary.1))
     });
     found
+}
+
+/// The hole a pin or an axle of the part goes into, and how far the pointer
+/// is from its mouth, for telling which hole the pointer is on.
+///
+/// [`technic::aim`] is the pointer's line against the hole's whole length,
+/// and the line runs on past the face it meets: a slanted one goes in at a
+/// gear's axle hole and passes within a few LDU of the pin holes beside it,
+/// deeper in. Which hole the pointer is *on* is where the line crosses the
+/// plane of the mouth the builder looks into.
+#[derive(Debug, Clone, Copy)]
+struct Mouth {
+    owner: litor_model::PartInstanceId,
+    /// The part's pin or axle, then the hole's kind.
+    kinds: (ConnectorKind, ConnectorKind),
+    /// From the pointer's line at the mouth's plane to the mouth's centre.
+    distance: f32,
+}
+
+impl Mouth {
+    fn of(offer: &technic::Offer, index: &Index, pointer: &technic::Pointer) -> Option<Self> {
+        let (mine, theirs) = offer.kinds;
+        if !matches!(mine, ConnectorKind::Pin | ConnectorKind::Axle) || !matches!(theirs, ConnectorKind::PinHole | ConnectorKind::AxleHole) {
+            return None;
+        }
+        let owner = index.get(offer.primary.1)?.owner;
+        let line = offer.target;
+        let (a, b) = (line.start, line.end());
+        let (eye, dir) = pointer.sight.map_or((pointer.cursor, Vec3::NEG_Y), |(eye, dir)| (eye, dir.normalize_or(Vec3::NEG_Y)));
+        let mouth = if a.distance(eye) <= b.distance(eye) { a } else { b };
+        let across = dir.dot(line.axis);
+        let t = if across.abs() > 0.05 { (mouth - eye).dot(line.axis) / across } else { -1.0 };
+        let at = if t >= 0.0 { eye + dir * t } else { eye + dir * (mouth - eye).dot(dir).max(0.0) };
+        Some(Self { owner, kinds: offer.kinds, distance: at.distance(mouth) })
+    }
 }
 
 /// The part being placed, turned one way.
@@ -1144,5 +1216,58 @@ mod tests {
         let held = Params { allow: Allowed::Only(Orientation::IDENTITY), ..Params::default() };
         let snap = solve(&bar, &index, Vec3::new(10.0, 10.0, 0.0), held).expect("a snap");
         assert_eq!(snap.joints, 2, "both clips grip it");
+    }
+
+    /// A gear's hub: the cross in the middle, four round holes 12 LDU from
+    /// it, all along Z.
+    fn hub() -> Index {
+        let mut sockets = vec![Socket::new(PartInstanceId(1), ConnectorKind::AxleHole, Vec3::ZERO, Vec3::Z).with_hole(16.0, 0.0)];
+        for (x, y) in [(12.0, 0.0), (-12.0, 0.0), (0.0, 12.0), (0.0, -12.0)] {
+            sockets.push(Socket::new(PartInstanceId(1), ConnectorKind::PinHole, Vec3::new(x, y, 0.0), Vec3::Z).with_hole(16.0, 0.0));
+        }
+        index_of(sockets)
+    }
+
+    /// Aimed from a slant at `at`: the cursor where the line meets the hub's
+    /// box, which is its front face.
+    fn aimed_at(at: Vec3) -> Params {
+        let eye = Vec3::new(70.0, 90.0, -220.0);
+        Params { sight: Some((eye, at - eye)), centre: Some(Vec3::ZERO), ..Params::default() }
+    }
+
+    #[test]
+    fn an_axle_aimed_at_a_hubs_cross_goes_in_the_cross_not_the_round_hole_beside_it() {
+        let index = hub();
+        // An axle pin: a pin at one end of the line, an axle at the other.
+        let axle_pin = [
+            one(ConnectorKind::Pin, Vec3::new(0.0, 0.0, -20.0), Vec3::NEG_Z),
+            one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, 20.0), Vec3::Z),
+        ];
+        let plain = [one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, -40.0), Vec3::NEG_Z), one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, 40.0), Vec3::Z)];
+        let mouth = Vec3::new(0.0, 0.0, -8.0);
+        for part in [&axle_pin[..], &plain[..]] {
+            let cursor = mouth + Vec3::new(0.2, 0.3, -2.0);
+            let snaps = candidates(part, &index, cursor, aimed_at(mouth));
+            let best = snaps.first().expect("a seat");
+            assert_eq!(best.kinds, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{best:?}");
+        }
+    }
+
+    #[test]
+    fn a_pin_or_an_axle_aimed_at_a_round_hole_goes_in_it() {
+        let index = hub();
+        let axle_pin = [
+            one(ConnectorKind::Pin, Vec3::new(0.0, 0.0, -20.0), Vec3::NEG_Z),
+            one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, 20.0), Vec3::Z),
+        ];
+        let mouth = Vec3::new(12.0, 0.0, -8.0);
+        let cursor = mouth + Vec3::new(0.2, 0.3, -2.0);
+        let best = candidates(&axle_pin, &index, cursor, aimed_at(mouth)).into_iter().next().expect("a seat");
+        assert_eq!(best.kinds.1, ConnectorKind::PinHole, "{best:?}");
+        // An axle alone goes through the round hole too: that pairing is
+        // real, and is not taken away.
+        let axle = [one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, -40.0), Vec3::NEG_Z), one(ConnectorKind::Axle, Vec3::new(0.0, 0.0, 40.0), Vec3::Z)];
+        let best = candidates(&axle, &index, cursor, aimed_at(mouth)).into_iter().next().expect("a seat");
+        assert_eq!(best.kinds, (ConnectorKind::Axle, ConnectorKind::PinHole), "{best:?}");
     }
 }

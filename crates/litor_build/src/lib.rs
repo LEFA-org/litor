@@ -663,6 +663,23 @@ impl Workspace {
         // the far side of the beam from the builder. Turned, it goes in
         // from the face pointed at, and that is what is meant.
         let far = may_turn && as_held.as_ref().is_some_and(|(p, _)| self.pin_from_far_face(catalog, part, p, ray.origin));
+        // A part with an axle, held so that the axle cannot go into the hole
+        // pointed at: what it fits held is not by the axle — the studs of a
+        // hollow stud that has the cross in it, a pin at the other end of an
+        // axle pin, a bar read off its shaft — and the pointer is as much on
+        // the axle hole, or more. Held is not the answer the pointer asks for
+        // while the part, turned, has its axle in the hole the pointer is on.
+        if may_turn && !far && as_held.as_ref().is_some_and(|(p, aimed)| *aimed <= ON_POINTER && p.joint.is_some_and(|j| j.mine != litor_ldraw::ConnectorKind::Axle)) {
+            let axle = |p: &SnapPlacement| p.joint.is_some_and(|j| (j.mine, j.theirs) == (litor_ldraw::ConnectorKind::Axle, litor_ldraw::ConnectorKind::AxleHole));
+            if connect::PartConnectors::connectors(catalog, part).iter().any(|c| c.kind == litor_ldraw::ConnectorKind::Axle) {
+                let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, None);
+                if let (Some((_, held_aim)), Some((turned, turned_aim))) = (&as_held, turned) {
+                    if axle(&turned) && turned_aim <= litor_snap::AIM_LDU && turned_aim < *held_aim {
+                        return Some(turned);
+                    }
+                }
+            }
+        }
         if !may_turn || (!far && as_held.as_ref().is_some_and(|(_, aimed)| *aimed <= ON_POINTER)) {
             return as_held.map(|(p, _)| p);
         }

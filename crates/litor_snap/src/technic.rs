@@ -91,7 +91,7 @@ impl Stretch {
         self.start + self.axis * t
     }
 
-    fn end(&self) -> Vec3 {
+    pub fn end(&self) -> Vec3 {
         self.at(self.len)
     }
 

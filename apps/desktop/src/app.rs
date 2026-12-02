@@ -68,6 +68,7 @@ mod measure;
 mod viewport_image;
 mod reasons;
 pub mod lefa;
+mod ai;
 mod inspector;
 mod onboarding;
 mod pose_docks;
@@ -790,6 +791,9 @@ pub struct LitorApp {
     /// LEFA's comments on the open project, the Feedback drawer and the
     /// exports to LEFA. See `app/lefa/feedback.rs`.
     lefa_feedback: lefa::feedback::Feedback,
+    /// Online AI: the gate, the photo step, the rephrasing. Nothing in it
+    /// runs, reads or asks until a feature is used. See `app/ai.rs`.
+    ai: ai::AiState,
 }
 
 /// How long frames are taking, smoothed, and the resolution that follows.
@@ -1048,6 +1052,7 @@ impl LitorApp {
             lefa_link: None,
             lefa,
             lefa_feedback: lefa::feedback::Feedback::new(),
+            ai: ai::AiState::new(),
         };
         app
     }
@@ -5075,12 +5080,18 @@ impl LitorApp {
         });
         // Open, not Import: Open takes a project or a model by its extension,
         // and Home tells people a .litor can be dropped too.
-        if let Some(path) = dropped.first() {
-            self.guard(Pending::Open(path.clone()));
+        // A picture is not a model: on Build's side of the app it is the
+        // start of "Find by photo", which only previews it — nothing is
+        // sent until Send is pressed.
+        match dropped.first() {
+            Some(path) if ai::is_photo(path) && !self.home_open => self.ai_open_photo(path.clone()),
+            Some(path) => self.guard(Pending::Open(path.clone())),
+            None => {}
         }
         self.preferences_window(ui.ctx());
         // Over Preferences, which can open Connect.
         self.lefa_windows(ui.ctx());
+        self.ai_frame(ui.ctx());
         if let Some(complaint) = self.settings_complaint.take() {
             self.status = tf("Preferences file ignored — {complaint}", &[("complaint", &complaint)]);
         }

@@ -45,11 +45,13 @@ pub enum Section {
     Files,
     /// The LEFA account, sync and the server (LF-02).
     Account,
+    /// Online AI: the switch, what is allowed, the key, the limit, the log.
+    Ai,
     Advanced,
 }
 
 impl Section {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::General,
         Self::Build,
         Self::Parts,
@@ -61,6 +63,7 @@ impl Section {
         Self::Input,
         Self::Files,
         Self::Account,
+        Self::Ai,
         Self::Advanced,
     ];
 
@@ -77,6 +80,7 @@ impl Section {
             Self::Input => t("Input"),
             Self::Files => t("Files"),
             Self::Account => t("Account & LEFA"),
+            Self::Ai => t("AI"),
             Self::Advanced => t("Advanced"),
         }
     }
@@ -93,6 +97,19 @@ pub struct Window {
     pub scope: Option<Scope>,
     /// Input's key recorder: the row waiting for a key, and what it heard.
     pub keys: crate::app::keymap::Recorder,
+    /// AI's key field: what is being typed. Prints as nothing; the app
+    /// takes it when Save is pressed.
+    pub ai_key: KeyEntry,
+}
+
+/// A key as it is typed. Its `Debug` says nothing of it.
+#[derive(Default, Clone, PartialEq, Eq)]
+pub struct KeyEntry(pub String);
+
+impl std::fmt::Debug for KeyEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyEntry(…)")
+    }
 }
 
 /// One cell of the diagnostics card.
@@ -142,6 +159,27 @@ pub struct View {
     pub cache: String,
     /// The LEFA account, for Account & LEFA.
     pub account: AccountView,
+    /// Online AI's page.
+    pub ai: AiView,
+}
+
+/// What the AI page shows of the key, the day's use and the log. Never any
+/// part of the key.
+#[derive(Debug, Clone, Default)]
+pub struct AiView {
+    /// "Found in .env", "Not found", "Saved in the keychain".
+    pub key: String,
+    /// A key is saved in the keychain, so it can be removed.
+    pub key_saved: bool,
+    pub used: u32,
+    /// Newest last: time, what, size, outcome.
+    pub log: Vec<[String; 4]>,
+    pub logged: usize,
+    /// Check connection: waiting, or how it went.
+    pub checking: bool,
+    pub check: Option<(bool, String)>,
+    /// What saving or removing the key said.
+    pub note: Option<String>,
 }
 
 /// What Account & LEFA shows of the account. Never the token.
@@ -236,6 +274,15 @@ pub enum Action {
     DiscardLibrary,
     /// Go back to the library in use before the last change here.
     PreviousLibrary,
+    /// AI: keep the typed key in the keychain.
+    AiSaveKey,
+    /// AI: forget the key in the keychain.
+    AiForgetKey,
+    /// AI: look for the key again (a `.env` was edited).
+    AiLookAgain,
+    /// AI: one tiny request, counted in the limit.
+    AiCheck,
+    AiClearLog,
 }
 
 /// Hand this frame's key presses to Input's recorder, when it is listening,
@@ -384,6 +431,7 @@ fn page(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &View, 
         Section::Input => input(ui, window, settings, &view.shortcuts),
         Section::Files => files(ui, settings, view, actions),
         Section::Account => account(ui, settings, &view.account, actions),
+        Section::Ai => ai(ui, window, settings, &view.ai, actions),
         Section::Advanced => advanced(ui, settings, view, actions),
     }
 }
@@ -1231,6 +1279,114 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
     }
 }
 
+fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, actions: &mut Vec<Action>) {
+    use litor_ai::Feature;
+    ui.add(egui::Label::new(muted(t("Optional. Searching by words, similar parts, checks and analysis all run on this computer and need none of this."))).wrap());
+    let a = &mut settings.ai;
+
+    group(ui, t("Online AI"));
+    switch_row(ui, &mut a.online, t("Online AI"), t("Off until you turn it on. While it is off, Litor sends nothing anywhere."));
+    for (feature, title, what) in [
+        (Feature::PartPhoto, t("Find a part by photo"), t("Sends one photo you choose, each time you press Send, to Google Gemini.")),
+        (Feature::PartSentence, t("Ask the AI to rephrase a search"), t("Sends only the words you typed, to Google Gemini.")),
+    ] {
+        let mut on = a.consented(feature);
+        let before = on;
+        switch_row(ui, &mut on, title, what);
+        if on != before {
+            a.consent(feature, on);
+        }
+    }
+    note(ui, t("Each feature is allowed on its own. Changing what a feature sends asks again."));
+
+    group(ui, t("Gemini key"));
+    setting(ui, t("Key"), t("The key is never shown. Litor looks in the environment, then a .env file here or in a folder above, then the keychain."), |ui| {
+        fixed(ui, &view.key);
+    });
+    setting(
+        ui,
+        t("Enter a key"),
+        t("Kept in the system keychain. Litor reads it only when you first use an AI feature, never when it opens."),
+        |ui| {
+            if button(ui, t("Save to keychain")).clicked() && !window.ai_key.0.trim().is_empty() {
+                actions.push(Action::AiSaveKey);
+            }
+            ui.add(ultima_egui::TextInput::new(&mut window.ai_key.0).password(true).hint(t("Paste a Gemini API key")).width(240.0));
+        },
+    );
+    if view.key_saved || view.note.is_some() {
+        setting(ui, t("Saved key"), view.note.as_deref().unwrap_or(""), |ui| {
+            if view.key_saved && button(ui, t("Remove from keychain")).clicked() {
+                actions.push(Action::AiForgetKey);
+            }
+        });
+    }
+    setting(ui, t("Look for the key again"), t("After editing a .env file"), |ui| {
+        if button(ui, t("Look again")).clicked() {
+            actions.push(Action::AiLookAgain);
+        }
+    });
+
+    setting(
+        ui,
+        t("Check connection"),
+        t("Sends one tiny request with no content and counts it in the limit."),
+        |ui| {
+            if view.checking {
+                ui.add(egui::Spinner::new());
+            } else if button(ui, t("Check connection")).clicked() {
+                actions.push(Action::AiCheck);
+            }
+        },
+    );
+    if let Some((_, text)) = &view.check {
+        note(ui, text);
+    }
+
+    group(ui, t("Model and limit"));
+    setting(ui, t("Model"), t("The Gemini model id. The default is a small, low-cost one that reads pictures."), |ui| {
+        ui.add(kit::TextEdit::singleline(&mut a.model).hint_text(litor_ai::DEFAULT_MODEL).desired_width(240.0));
+    });
+    setting(ui, t("Daily limit"), &tf("{used} of {cap} requests used today", &[("used", &view.used), ("cap", &a.daily_cap)]), |ui| {
+        let mut cap = a.daily_cap as f32;
+        slider(ui, &mut cap, 1.0..=200.0, "");
+        a.daily_cap = (cap.round() as u32).clamp(1, 200);
+    });
+    group(ui, t("What is sent"));
+    for line in [
+        t("Sent: a photo you choose and send, shrunk to 1024 px with its camera, place and time removed."),
+        t("Sent: the words of a search you ask the AI to rephrase, and a fixed list of part, size and colour names."),
+        t("Never sent: your models, project names, file names or paths, your screen, or anything from LEFA."),
+        t("Sent to: Google Gemini, with your key. See Google's terms for how Google handles it."),
+    ] {
+        ui.add(egui::Label::new(RichText::new(line).size(theme::text::BODY).color(theme::ink())).wrap());
+        ui.add_space(theme::space::XS);
+    }
+
+    group(ui, t("Sent log"));
+    ui.add(egui::Label::new(muted(t("Time, what, size and outcome only. Never what was sent or the key."))).wrap());
+    ui.add_space(theme::space::MD);
+    if view.log.is_empty() {
+        fixed(ui, t("Nothing sent yet"));
+    } else {
+        egui::Grid::new("litor.ai.log").num_columns(4).spacing([theme::space::XL, theme::space::XS]).show(ui, |ui| {
+            for row in view.log.iter().rev() {
+                for cell in row {
+                    ui.label(muted(cell));
+                }
+                ui.end_row();
+            }
+        });
+        if view.logged > view.log.len() {
+            note(ui, &tf("{n} entries in all; the newest are shown", &[("n", &view.logged)]));
+        }
+        ui.add_space(theme::space::MD);
+        if button(ui, t("Clear log")).clicked() {
+            actions.push(Action::AiClearLog);
+        }
+    }
+}
+
 fn advanced(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec<Action>) {
     let a = &mut settings.advanced;
     switch_row(ui, &mut a.diagnostics, t("Show diagnostics in the status bar"), t("Draw calls, triangles and loading after the work info"));
@@ -1305,7 +1461,7 @@ mod tests {
         for section in Section::ALL {
             assert!(seen.insert(section.label()), "duplicate {}", section.label());
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 13);
     }
 
     #[test]

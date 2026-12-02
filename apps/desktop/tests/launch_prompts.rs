@@ -17,7 +17,13 @@
 //! - the folder is made **unreadable**, as a refused permission is, so a
 //!   look inside would turn the row to "Grant access…" at once;
 //! - **nothing was created**: no `Desktop`, `Downloads`, `Pictures/Litor` or
-//!   `Models` folder appeared in the home.
+//!   `Models` folder appeared in the home;
+//! - **Online AI did nothing**: the gate the app was built with has a counting
+//!   keychain and a key provider that counts its searches, a Gemini key sits
+//!   in the environment it would look in, and a marker beside the other files
+//!   says one is saved in the keychain — and neither the keychain, nor the
+//!   environment, nor a `.env` was asked for the key; no usage count or log
+//!   was written; nothing was sent (the stand-in server was asked nothing).
 //!
 //! What it does not prove: that no code path anywhere reaches Documents. It
 //! proves launch, Home, recents and the frame loop do not. A file the person
@@ -64,8 +70,22 @@ fn launching_and_idling_on_home_asks_neither_the_keychain_nor_documents() {
     .unwrap();
 
     let (store, seen) = TokenStore::forbidden();
+
+    // Online AI: a key in the environment, a marker that says one is saved
+    // in the keychain, and a key search that counts. All of it must sit
+    // untouched until something asks.
+    let (ai_store, ai_seen) = TokenStore::forbidden();
+    let mock = litor_ai::mock::Mock::start(vec![litor_ai::mock::Reply::status(500, "{}")]);
+    std::fs::write(support.join("ai-key.json"), r#"{"stored":true}"#).unwrap();
+    let keys = litor_ai::KeyProvider::new(ai_store, Some(&support))
+        .with_surroundings(vec![("GEMINI_API_KEY".into(), "AIzaSyCANARY-launch".into())], Some(documents.clone()));
+    let gate = litor_ai::AiGate::new(Some(support.clone()), keys.clone()).with_endpoint(&mock.url(), std::time::Duration::from_secs(2), vec![]);
+
     storage::record_probes(true);
-    let Some(mut harness) = support::app_prepared(support::SMALLEST, 1.0, move |app| app.headless_token_store(store)) else {
+    let Some(mut harness) = support::app_prepared(support::SMALLEST, 1.0, move |app| {
+        app.headless_token_store(store);
+        app.headless_ai_gate(gate);
+    }) else {
         return;
     };
 
@@ -77,6 +97,12 @@ fn launching_and_idling_on_home_asks_neither_the_keychain_nor_documents() {
     set_mode(&documents, 0o755);
 
     assert_eq!(seen.calls(), 0, "the keychain was asked something at launch or while idle");
+    assert_eq!(ai_seen.calls(), 0, "Online AI asked the keychain for the key at launch or while idle");
+    assert_eq!(keys.lookups(), 0, "Online AI looked for a key (environment, .env, keychain) at launch or while idle");
+    assert_eq!(mock.count(), 0, "Online AI sent something at launch or while idle");
+    for written in ["ai-usage.json", "ai-log.json"] {
+        assert!(!support.join(written).exists(), "launch wrote {written}");
+    }
     assert!(
         !widgets.iter().any(|w| w.label.contains("Grant access")),
         "Home looked inside Documents and was refused: {:?}",

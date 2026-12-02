@@ -168,6 +168,14 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),
     ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),
     ("Lock or delete a point", "Pick it, then L locks it and Delete removes it"),
+    (
+        "Find a part by photo",
+        "Parts, Find by photo, or drop a picture on Build: Litor shows what would be sent, and sends it only when you press Send. Needs Online AI in Preferences, AI",
+    ),
+    (
+        "Ask the AI to rephrase a search",
+        "When a search is not understood, Ask the AI to rephrase sends only the words you typed; its answer is shown beside yours",
+    ),
     ("Stop placing / deselect / close", "Esc"),
 ];
 

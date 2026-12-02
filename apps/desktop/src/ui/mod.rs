@@ -14,6 +14,7 @@
 use self::kit::Tip;
 use egui::{Color32, RichText, Ui};
 
+pub mod ai;
 pub mod analyze;
 pub mod build;
 pub mod dialogs;

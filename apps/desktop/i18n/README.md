@@ -28,6 +28,7 @@ files; add keys only to your catalog.
 | prefs | `prefs.toml` | `ui/settings.rs`, `app/prefs.rs`, `settings.rs` (labels of the enums), `ui/command_palette.rs`, `app/palette.rs`, `ui/shortcuts.rs`, `ui/help.rs`, `app/onboarding.rs`, `ui/onboarding.rs` |
 | instructions | `instructions.toml` | `app/instructions.rs`, `app/instructions/review.rs`, `ui/instructions.rs`, `ui/instructions_print.rs`, `ui/instructions_review.rs`, `print.rs` |
 | lefa | `lefa.toml` | `app/lefa/` (all of it: the core, `share.rs`, `feedback.rs`), `ui/lefa.rs`, and the LEFA parts of `ui/home.rs`, `ui/settings.rs`, `app/prefs.rs`, `app/shell.rs`, `app/command.rs`. Shared by the LEFA work: add keys under your own heading |
+| ai | `ai.toml` | `app/ai.rs`, `ui/ai.rs`, the AI page of `ui/settings.rs`, the AI parts of `app/left_dock.rs` and `app/command.rs`, and the messages of `litor_ai` (`crates/litor_ai/src/{error,parts}.rs`) |
 
 Labels defined in another crate are translated by the area that shows them,
 at the call site (`t(port.label())`): `litor_parts::Port` (joint kinds) is

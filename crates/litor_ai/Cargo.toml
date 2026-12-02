@@ -1,0 +1,28 @@
+[package]
+name = "litor_ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Online AI: the one place Litor talks to Google Gemini, and the gate every
+# such call goes through (switch, consent, budget, audit). No UI. The desktop
+# app builds its screens on this; `docs/ai-part-search.md` says what is and
+# is not sent.
+#
+# Nothing here is new to the tree: the HTTP stack is `litor_lefa`'s (ureq on
+# rustls, blocking, on worker threads), the secret store is `litor_lefa`'s
+# `TokenStore`, and `image` is the desktop's.
+[dependencies]
+litor_model.workspace = true
+litor_parts.workspace = true
+litor_lefa.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+# Only to read a photo, turn it upright, shrink it and write it again without
+# its metadata: the same crate as the desktop's, with a subset of its features.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[dev-dependencies]
+# A PNG with a text chunk, to see it is not carried over. In the tree through the desktop.
+png = "0.18"

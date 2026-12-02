@@ -2047,6 +2047,7 @@ dependencies = [
  "gif",
  "glam",
  "image",
+ "litor_ai",
  "litor_build",
  "litor_io",
  "litor_lefa",
@@ -2070,6 +2071,20 @@ dependencies = [
  "ureq",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "litor_ai"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "litor_lefa",
+ "litor_model",
+ "litor_parts",
+ "png",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

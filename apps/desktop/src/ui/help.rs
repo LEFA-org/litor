@@ -155,7 +155,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
     (
         "Look at the model another way",
-        "S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view",
+        "S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view, or Copy viewport image puts it on the clipboard",
     ),
     ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),
     ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),

@@ -221,6 +221,11 @@ What is known about Linux, for whoever tries it:
 - Drawing goes through wgpu, so it needs a Vulkan (or GL) driver.
 - File dialogs go through the XDG desktop portal (`xdg-desktop-portal` and
   a backend such as `-gtk` or `-kde`); without one, Open and Save do nothing.
+- The clipboard (Measure's Copy, Copy viewport image, a diagnostics report)
+  goes through `arboard` on X11 and `smithay-clipboard` on Wayland, both
+  Rust and opened at run time; no system package is needed to build it.
+  When neither can be reached, egui falls back to a clipboard private to
+  the app and logs it, and Litor cannot tell.
 - The LEFA token is kept in a `0600` file in Litor's settings folder
   (`$XDG_CONFIG_HOME/litor`, else `~/.config/litor`), not in a keyring.
 - Shortcuts and words are written as on Windows (`Ctrl+S`, "this

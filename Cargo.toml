@@ -37,7 +37,9 @@ litor_video = { path = "crates/litor_video" }
 
 # `accesskit` hands the labels every widget already carries to the OS, so
 # VoiceOver and Narrator can read the app. Without it they reach nothing.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit"] }
+# `clipboard` is egui-winit's arboard backend: without it `copy_text` and
+# `copy_image` only fill a buffer private to the app, and nothing reaches the OS.
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "clipboard"] }
 egui = "0.37.0"
 egui-wgpu = "0.37.0"
 # The design system: tokens, Wanted Sans, lucide, widgets. Pinned to a commit,

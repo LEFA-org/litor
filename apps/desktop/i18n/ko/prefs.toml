@@ -459,7 +459,7 @@
 "See-through parts · the selected part stays solid" = "비쳐 보이는 부품 · 선택한 부품은 꽉 찬 채로 있어요"
 "Viewport size" = "뷰포트 크기"
 "Look at the model another way" = "모델을 다른 방식으로 보기"
-"S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view" = "S 음영, E 윤곽선 포함 음영, W 와이어프레임, X 투시. 뷰포트 모서리의 표시 버튼에도 있고, 뷰포트 이미지 저장으로 지금 보이는 모습을 이미지로 만들 수 있어요"
+"S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view, or Copy viewport image puts it on the clipboard" = "S 음영, E 윤곽선 포함 음영, W 와이어프레임, X 투시. 뷰포트 모서리의 표시 버튼에도 있고, 뷰포트 이미지 저장으로 지금 보이는 모습을 이미지로 만들거나, 뷰포트 이미지 복사로 클립보드에 넣을 수 있어요"
 "Display style" = "표시 방식"
 "How parts are drawn · the Display button over the viewport and the View menu change it too" = "부품을 그리는 방식 · 뷰포트 위의 표시 버튼과 보기 메뉴에서도 바꿀 수 있어요"
 "Shaded draws them when this is on; Shaded + edges, Wireframe and X-ray always do" = "음영은 이 설정이 켜져 있을 때 그려요. 음영 + 윤곽선, 와이어프레임, 엑스레이는 늘 그려요"

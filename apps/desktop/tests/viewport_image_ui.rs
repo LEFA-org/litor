@@ -169,3 +169,54 @@ fn it_is_not_offered_in_photo_or_without_parts_and_says_why() {
     harness.run_steps(6);
     assert_eq!(harness.state().headless_blocked(Command::SaveViewportImage), Some("The model has no parts yet"));
 }
+
+#[test]
+fn copy_is_a_command_held_back_exactly_when_save_is() {
+    let Some((mut harness, _)) = ready() else { return };
+    assert!(Command::all().contains(&Command::CopyViewportImage));
+    assert_eq!(harness.state().headless_blocked(Command::CopyViewportImage), None);
+
+    harness.state_mut().headless_command(Command::Mode(Tab::Photo));
+    harness.run_steps(4);
+    let why = harness.state().headless_blocked(Command::SaveViewportImage);
+    assert!(why.is_some());
+    assert_eq!(harness.state().headless_blocked(Command::CopyViewportImage), why, "the same reason in PHOTO");
+    assert!(harness.state_mut().headless_copy_viewport_image().is_err());
+
+    harness.state_mut().headless_command(Command::Mode(Tab::Build));
+    harness.state_mut().headless_use_model(Model::new());
+    harness.run_steps(6);
+    assert_eq!(harness.state().headless_blocked(Command::CopyViewportImage), Some("The model has no parts yet"));
+}
+
+#[test]
+fn the_copied_image_is_the_size_chosen_and_has_the_bricks_in_it() {
+    let Some((mut harness, _)) = ready() else { return };
+    let options = harness.state_mut().headless_viewport_image_options();
+    options.size = ImageSize::Custom;
+    options.width = 480;
+    options.height = 300;
+    options.transparent = true;
+    options.show_grid = false;
+    let image = harness.state_mut().headless_copy_viewport_image().expect("a picture for the clipboard");
+    assert_eq!([image.width(), image.height()], [480, 300]);
+    assert_eq!(image.pixels.len(), 480 * 300);
+    assert_eq!(image.pixels[0].a(), 0, "the clear corner is clear");
+    let solid = image.pixels.iter().filter(|p| p.a() == 255).count();
+    assert!(solid > 3_000, "and the bricks are solid: {solid}");
+}
+
+#[test]
+fn a_copy_over_the_clipboards_limit_is_drawn_smaller_in_the_same_shape() {
+    let Some((mut harness, _)) = ready() else { return };
+    let options = harness.state_mut().headless_viewport_image_options();
+    options.size = ImageSize::Custom;
+    options.width = 6000;
+    options.height = 3000;
+    // 4096 a side at most, in the shape of 2 : 1. A device that cannot draw
+    // that refuses with a sentence, which is also the honest answer.
+    match harness.state_mut().headless_copy_viewport_image() {
+        Ok(image) => assert_eq!([image.width(), image.height()], [4096, 2048]),
+        Err(why) => assert!(!why.is_empty()),
+    }
+}

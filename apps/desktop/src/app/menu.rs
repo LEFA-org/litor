@@ -261,7 +261,11 @@ fn file(facts: &Facts<'_>) -> Menu {
         // §23. `.litor` is Save; the rest are conversions, all in the export
         // center. A photograph is still taken in PHOTO, where the camera and
         // the light are. (Export is never blocked, so no facts are needed.)
-        live(vec![command(&Facts::idle(), Command::Export), command(facts, Command::SaveViewportImage)]),
+        live(vec![
+            command(&Facts::idle(), Command::Export),
+            command(facts, Command::SaveViewportImage),
+            command(facts, Command::CopyViewportImage),
+        ]),
         Entry::Separator,
         // A save with something to say about it. The note goes into the
         // build log beside the project; everything else about the save is
@@ -904,6 +908,13 @@ mod tests {
         assert_eq!(label, "Save viewport image…");
         assert_eq!(shortcut.map(|s| s.label_on(Platform::Mac)).as_deref(), Some("Shift+Cmd+E"));
         assert!(*enabled);
+        // Copy is the next row, and as available as Save.
+        let copy = at(Command::CopyViewportImage).expect("Copy viewport image");
+        assert_eq!(copy, image + 1);
+        let Row::Item { label, shortcut, enabled: copy_enabled, .. } = &file[copy] else { panic!() };
+        assert_eq!(label, "Copy viewport image");
+        assert!(shortcut.is_none());
+        assert_eq!(copy_enabled, enabled);
     }
 
     #[test]

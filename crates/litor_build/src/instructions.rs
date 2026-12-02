@@ -30,6 +30,7 @@ pub mod lift;
 pub mod lint;
 pub mod objects;
 pub mod page_edit;
+pub mod review;
 pub mod subbuild;
 pub mod turns;
 

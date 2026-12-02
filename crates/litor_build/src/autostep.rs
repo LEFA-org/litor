@@ -147,6 +147,20 @@ impl Graph {
     pub fn neighbours(&self, id: PartInstanceId) -> &[PartInstanceId] {
         self.near.get(&id).map(Vec::as_slice).unwrap_or(&[])
     }
+
+    /// The pieces that move as one.
+    pub fn rigid(&self) -> &[Vec<PartInstanceId>] {
+        &self.rigid
+    }
+
+    /// Every pair of parts that hold each other, once, smaller id first,
+    /// sorted: what two graphs are compared by.
+    pub fn pairs(&self) -> Vec<(PartInstanceId, PartInstanceId)> {
+        let mut out: Vec<(PartInstanceId, PartInstanceId)> =
+            self.near.iter().flat_map(|(a, list)| list.iter().filter(move |b| a < *b).map(move |b| (*a, *b))).collect();
+        out.sort_unstable();
+        out
+    }
 }
 
 /// One step of the build as a plan would leave it.
@@ -682,6 +696,108 @@ fn merge_copies(model: &Model, copies: Vec<Vec<Draft>>) -> Vec<Draft> {
     out
 }
 
+/// What holds a part: the floors of the model and of every assembly in it,
+/// the parts standing on one, and the rig's relations. Worked out once and
+/// asked about step by step — by [`unheld`] for a plan, and by the
+/// instruction review for the steps a model has.
+pub struct Holding<'a> {
+    model: &'a Model,
+    graph: &'a Graph,
+    floor: HashSet<PartInstanceId>,
+    loose: HashSet<PartInstanceId>,
+}
+
+impl<'a> Holding<'a> {
+    /// `loose`: parts nothing joins to a floor, which count as held (they
+    /// start a piece of their own).
+    pub fn new(model: &'a Model, graph: &'a Graph, parts: &impl PartMetrics, loose: impl IntoIterator<Item = PartInstanceId>) -> Self {
+        let bottom: HashMap<PartInstanceId, f32> = model.iter().map(|i| (i.id, i.aabb(parts.extent(i.part)).min[1])).collect();
+        let mut floors: HashMap<SubmodelId, f32> = HashMap::new();
+        for inst in model.iter() {
+            let mut sub = Some(inst.submodel);
+            let mut guard = 0;
+            while let Some(s) = sub {
+                let f = floors.entry(s).or_insert(f32::INFINITY);
+                *f = f.min(bottom[&inst.id]);
+                sub = model.submodel(s).and_then(|s| s.parent);
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+            }
+        }
+        let mut floor = HashSet::new();
+        for inst in model.iter() {
+            let mut sub = Some(inst.submodel);
+            let mut guard = 0;
+            while let Some(s) = sub {
+                if floors.get(&s).is_some_and(|f| bottom[&inst.id] - f < LDU_PER_PLATE * 0.5) {
+                    floor.insert(inst.id);
+                    break;
+                }
+                sub = model.submodel(s).and_then(|s| s.parent);
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+            }
+        }
+        Self { model, graph, floor, loose: loose.into_iter().collect() }
+    }
+
+    /// Whether a part stands on the bottom of the model or of an assembly it
+    /// is in.
+    pub fn on_a_floor(&self, id: PartInstanceId) -> bool {
+        self.floor.contains(&id)
+    }
+
+    /// Parts nothing joins to a floor, held by definition.
+    pub fn loose(&self) -> &HashSet<PartInstanceId> {
+        &self.loose
+    }
+
+    pub fn graph(&self) -> &Graph {
+        self.graph
+    }
+
+    /// The same parts, with `loose` held by definition.
+    pub fn with_loose(mut self, loose: impl IntoIterator<Item = PartInstanceId>) -> Self {
+        self.loose = loose.into_iter().collect();
+        self
+    }
+
+    /// The parts of one step that nothing holds: not on a floor, not
+    /// joined to a part of `before`, and not joined by a chain of the
+    /// step's own parts to one that is.
+    pub fn unreached(&self, step: &[PartInstanceId], before: &HashSet<PartInstanceId>) -> Vec<PartInstanceId> {
+        self.unreached_by(step, &|q| before.contains(&q))
+    }
+
+    /// [`Self::unreached`] with "built before" as a question rather than a
+    /// set, for a caller that moves parts about and would otherwise copy
+    /// the set at every step.
+    pub fn unreached_by(&self, step: &[PartInstanceId], before: &dyn Fn(PartInstanceId) -> bool) -> Vec<PartInstanceId> {
+        // Grow from what holds: earlier parts and the floor.
+        let mut reached: HashSet<PartInstanceId> = step
+            .iter()
+            .copied()
+            .filter(|p| self.loose.contains(p) || self.floor.contains(p) || self.graph.neighbours(*p).iter().any(|q| before(*q)))
+            .collect();
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for p in step {
+                let hose = || self.model.whole(&[*p]).iter().any(|q| q != p && reached.contains(q));
+                if !reached.contains(p) && (self.graph.neighbours(*p).iter().any(|q| reached.contains(q)) || hose()) {
+                    reached.insert(*p);
+                    grew = true;
+                }
+            }
+        }
+        step.iter().copied().filter(|p| !reached.contains(p)).collect()
+    }
+}
+
 /// How a finished plan holds together, checked on its own terms rather
 /// than trusted: for each new step, the parts it adds that nothing before
 /// it holds and that do not stand on a floor.
@@ -692,61 +808,12 @@ fn merge_copies(model: &Model, copies: Vec<Vec<Draft>>) -> Vec<Draft> {
 /// the part is in — a sub-assembly is built in hand, standing on its own
 /// lowest layer.
 pub fn unheld(model: &Model, graph: &Graph, parts: &impl PartMetrics, plan: &Plan) -> Vec<(usize, Vec<PartInstanceId>)> {
-    let bottom: HashMap<PartInstanceId, f32> = model.iter().map(|i| (i.id, i.aabb(parts.extent(i.part)).min[1])).collect();
-    let mut floor: HashMap<SubmodelId, f32> = HashMap::new();
-    for inst in model.iter() {
-        let mut sub = Some(inst.submodel);
-        let mut guard = 0;
-        while let Some(s) = sub {
-            let f = floor.entry(s).or_insert(f32::INFINITY);
-            *f = f.min(bottom[&inst.id]);
-            sub = model.submodel(s).and_then(|s| s.parent);
-            guard += 1;
-            if guard > 64 {
-                break;
-            }
-        }
-    }
-    let on_a_floor = |id: PartInstanceId| {
-        let Some(inst) = model.get(id) else { return false };
-        let mut sub = Some(inst.submodel);
-        let mut guard = 0;
-        while let Some(s) = sub {
-            if floor.get(&s).is_some_and(|f| bottom[&id] - f < LDU_PER_PLATE * 0.5) {
-                return true;
-            }
-            sub = model.submodel(s).and_then(|s| s.parent);
-            guard += 1;
-            if guard > 64 {
-                break;
-            }
-        }
-        false
-    };
-    let loose: HashSet<PartInstanceId> = plan.loose.iter().copied().collect();
+    let holding = Holding::new(model, graph, parts, plan.loose.iter().copied());
     let mut before: HashSet<PartInstanceId> = HashSet::new();
     let mut out = Vec::new();
     for (i, step) in plan.steps.iter().enumerate() {
         if step.keep.is_none() {
-            // Grow from what holds: earlier parts and the floor.
-            let mut reached: HashSet<PartInstanceId> = step
-                .parts
-                .iter()
-                .copied()
-                .filter(|p| loose.contains(p) || on_a_floor(*p) || graph.neighbours(*p).iter().any(|q| before.contains(q)))
-                .collect();
-            let mut grew = true;
-            while grew {
-                grew = false;
-                for p in &step.parts {
-                    let hose = || model.whole(&[*p]).iter().any(|q| q != p && reached.contains(q));
-                    if !reached.contains(p) && (graph.neighbours(*p).iter().any(|q| reached.contains(q)) || hose()) {
-                        reached.insert(*p);
-                        grew = true;
-                    }
-                }
-            }
-            let left: Vec<PartInstanceId> = step.parts.iter().copied().filter(|p| !reached.contains(p)).collect();
+            let left = holding.unreached(&step.parts, &before);
             if !left.is_empty() {
                 out.push((i, left));
             }

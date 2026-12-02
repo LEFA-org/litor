@@ -290,6 +290,9 @@ pub struct ManualView {
     page: Option<PageId>,
     /// The block selected on it.
     block: Option<BlockId>,
+    /// The piece of that step block the handles are round, when not the
+    /// block as a whole.
+    piece: Option<(BlockId, ins::Piece)>,
     /// Sections folded away in the outline.
     collapsed: HashSet<SectionId>,
     /// A document whose Review changes is open.
@@ -590,7 +593,7 @@ impl LitorApp {
 
     /// Change the open document, as one undoable step. `key` folds
     /// consecutive changes of the same thing into one, as a slider does.
-    fn manual_edit(&mut self, label: &'static str, key: u64, change: impl FnOnce(&mut InstructionDocument, &litor_model::Model)) {
+    pub(super) fn manual_edit(&mut self, label: &'static str, key: u64, change: impl FnOnce(&mut InstructionDocument, &litor_model::Model)) {
         let Some(index) = self.manual_index() else { return };
         self.side_edit(label, key);
         change(&mut self.manuals[index], self.workspace.model());
@@ -1238,6 +1241,8 @@ impl LitorApp {
             safe: doc.safe_area(),
             styles: doc.styles,
             lang: view::manual_lang(&doc.language),
+            background: doc.pages[index].background,
+            grid_mm: doc.snap_grid_mm,
         }
     }
 
@@ -1533,7 +1538,8 @@ impl LitorApp {
         let tool = self.manual.tool;
         let mut editing = self.manual.editing.take();
         let editing_in = editing.as_mut().filter(|(id, _)| doc.pages[index].block(*id).is_some()).map(|(id, text)| (*id, text));
-        let (action, zoom) = view::canvas(ui, view::CanvasIn { sheet: &sheet, selected, tool, editing: editing_in });
+        let piece = self.manual.piece.filter(|(id, _)| Some(*id) == selected).map(|(_, p)| p);
+        let (action, zoom) = view::canvas(ui, view::CanvasIn { sheet: &sheet, selected, tool, editing: editing_in, piece });
         self.manual.editing = editing;
         self.manual.zoom = Some(zoom);
         let page = doc.pages[index].id;
@@ -1558,6 +1564,9 @@ impl LitorApp {
         match action {
             CanvasAction::Select(block) => {
                 self.commit_editing();
+                if self.manual.piece.is_some_and(|(id, _)| Some(id) != block) {
+                    self.manual.piece = None;
+                }
                 self.manual.block = block;
                 self.manual.page = Some(page);
             }
@@ -1566,6 +1575,13 @@ impl LitorApp {
                 self.manual.block = Some(id);
                 self.manual_edit("Move block", drag.wrapping_mul(31).wrapping_add(u64::from(id.0)) | 1, |doc, _| {
                     doc.place_block(id, rect);
+                });
+            }
+            CanvasAction::Piece { id, piece, rect, drag } => {
+                self.manual.block = Some(id);
+                self.manual.piece = Some((id, piece));
+                self.manual_edit("Move piece", drag.wrapping_mul(31).wrapping_add(u64::from(id.0)) | 1, |doc, _| {
+                    doc.set_piece(id, piece, Some(rect));
                 });
             }
             CanvasAction::Arrow { id, from, to, drag } => {
@@ -2051,8 +2067,55 @@ impl LitorApp {
                 PageLayout::Blank => (t("A page of your own").to_owned(), None),
             };
             let page_id = page.id;
-            match view::page_props(ui, &tf("Page {caption}", &[("caption", &caption)]), &layout, page.blocks.len(), cut) {
+            let arrange = view::PageArrange {
+                background: page.background,
+                grid_mm: doc.snap_grid_mm,
+                hand_made: doc.page_is_hand_made(page_id),
+            };
+            let safe = doc.safe_area();
+            match view::page_props(ui, &tf("Page {caption}", &[("caption", &caption)]), &layout, page.blocks.len(), cut, &arrange) {
                 Some(view::PageAction::Setup) => self.open_page_setup(),
+                Some(view::PageAction::Background(colour)) => {
+                    self.manual_edit("Paper colour", 0, |doc, _| {
+                        doc.set_page_background(page_id, colour);
+                    });
+                }
+                Some(view::PageAction::BackgroundAll(colour)) => {
+                    self.manual_edit("Paper colour", 0, |doc, _| {
+                        doc.set_all_backgrounds(colour);
+                    });
+                    self.status = t("Every page has this paper colour.").into();
+                }
+                Some(view::PageAction::Grid(step)) => {
+                    self.manual_edit("Snap grid", 0, |doc, _| doc.set_snap_grid(step));
+                    self.status = match step {
+                        Some(mm) => tf("Blocks snap to a {mm} mm grid from the margins.", &[("mm", &mm)]),
+                        None => t("Blocks snap to the margins and to each other only.").to_owned(),
+                    };
+                }
+                Some(view::PageAction::Reset) => {
+                    let mut changed = false;
+                    self.manual_edit("Reset page", 0, |doc, model| changed = doc.reset_page(model, page_id));
+                    self.manual.block = None;
+                    self.manual.piece = None;
+                    self.status = if changed {
+                        t("The page is as the layout made it · Cmd+Z brings your changes back.").to_owned()
+                    } else {
+                        t("This page is as the layout made it.").to_owned()
+                    };
+                }
+                Some(view::PageAction::AddText) => {
+                    let at = [safe.x + 4.0, safe.y + 4.0];
+                    self.add_block(
+                        page_id,
+                        view::NewBlock { tool: PageTool::Text, rect: RectMm::new(at[0], at[1], 60.0, 10.0), from: at, to: at },
+                    );
+                }
+                Some(view::PageAction::AddImage) => {
+                    if let Some(path) = rfd::FileDialog::new().add_filter(t("Image"), &["png", "jpg", "jpeg"]).pick_file() {
+                        self.add_image_file(page_id, &path, RectMm::new(safe.x + 4.0, safe.y + 4.0, 80.0, 60.0));
+                    }
+                }
                 Some(view::PageAction::Template(template)) => {
                     let first = doc.pages[index].steps().next();
                     self.manual_edit("Page layout", 0, |doc, model| {
@@ -2178,6 +2241,12 @@ impl LitorApp {
                 file,
                 lift: lift.map(|(props, _)| props),
                 ruler: block.ruler_studs(),
+                pieces: is_step.then(|| view::PiecesProps {
+                    current: self.manual.piece.filter(|(id, _)| *id == block.id).map(|(_, p)| p),
+                    moved: !block.style.pieces.is_auto(),
+                }),
+                order: (!matches!(block.kind, BlockKind::Step { .. } | BlockKind::SubBuild { .. }))
+                    .then(|| ins::Order::ALL.map(|o| doc.can_reorder(block.id, o))),
             },
         );
         self.manual.text = text;
@@ -2234,6 +2303,20 @@ impl LitorApp {
             Some(BlockAction::Ends(e)) => edit(self, "Arrow ends", &|b| b.style.ends = Some(e)),
             Some(BlockAction::ImageStep(step)) => edit(self, "Picture", &|b| b.kind = BlockKind::Image { step }),
             Some(BlockAction::Lift(action)) => self.lift_action(&[id], &rows, action),
+            Some(BlockAction::Piece(piece)) => self.manual.piece = piece.map(|p| (id, p)),
+            Some(BlockAction::ResetPieces) => {
+                self.manual_edit("Reset pieces", key, |doc, _| {
+                    doc.clear_pieces(id);
+                });
+                self.manual.piece = None;
+                self.status = t("The number, the parts box and the picture are where the layout puts them.").into();
+            }
+            Some(BlockAction::Order(order)) => {
+                self.manual_edit("Stack order", 0, |doc, _| {
+                    doc.reorder_block(id, order);
+                });
+                self.status = tf("{what} · {order}.", &[("what", &t(block.label())), ("order", &t(order.label()))]);
+            }
             Some(BlockAction::Delete) => self.delete_block(id),
             Some(BlockAction::PageSetup) => self.open_page_setup(),
             None => {}
@@ -2545,7 +2628,7 @@ impl LitorApp {
 
     /// Draw one page for an export, at its resolution.
     fn export_page(&mut self, job: &mut ExportJob, doc: &InstructionDocument, index: usize) -> crate::print::Raster {
-        let dpi = job.settings.quality.dpi();
+        let dpi = job.settings.dpi(doc.preset.dimensions_mm());
         let px_per_mm = dpi / 25.4;
         let frozen = self.frozen_source(doc);
         let source = frozen.as_ref().map_or(0, |(fp, _)| *fp);
@@ -2626,7 +2709,7 @@ impl LitorApp {
                     .page(at, pt, &jpeg, (raster.w, raster.h))
                     .map_err(|e| e.to_string())
             }),
-            ExportFormat::Png => crate::print::png(&raster, job.settings.quality.dpi())
+            ExportFormat::Png => crate::print::png(&raster, job.settings.dpi(doc.preset.dimensions_mm()))
                 .and_then(|png| std::fs::write(job.temp.join(format!("page-{:03}.png", index + 1)), png).map_err(|e| e.to_string())),
         };
         if let Err(reason) = written {
@@ -2696,13 +2779,22 @@ impl LitorApp {
                     .collect();
                 let sections: Vec<(SectionId, String)> = doc.outline(self.workspace.model()).iter().map(|(s, _)| (s.id, s.name.clone())).collect();
                 let pages = self.export_pages(&doc, &settings).len();
-                let (w, h) = crate::print::page_px(doc.preset.dimensions_mm(), settings.quality.dpi());
+                let (w, h) = crate::print::page_px(doc.preset.dimensions_mm(), settings.dpi(doc.preset.dimensions_mm()));
                 // About a sixth of a byte a pixel as JPEG, two as PNG.
                 let per_page = match settings.format {
                     ExportFormat::Pdf => f64::from(w * h) * 0.16,
                     ExportFormat::Png => f64::from(w * h) * 0.5,
                 };
-                let size = tf("{pages} · about {size}", &[("pages", &view::pages(pages)), ("size", &print_view::bytes((per_page * pages as f64) as u64))]);
+                let size = tf(
+                    "{pages} · about {size} · {w} × {h} px a page at {dpi} dpi",
+                    &[
+                        ("pages", &view::pages(pages)),
+                        ("size", &print_view::bytes((per_page * pages as f64) as u64)),
+                        ("w", &w),
+                        ("h", &h),
+                        ("dpi", &settings.dpi(doc.preset.dimensions_mm()).round()),
+                    ],
+                );
                 let file = Path::new(settings.path.trim())
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -3046,6 +3138,13 @@ impl LitorApp {
                 s.from = from;
                 s.to = to;
             }
+        }
+    }
+
+    /// The open export dialog's dots per inch.
+    pub(super) fn manual_export_dpi(&mut self, dpi: u32) {
+        if let ExportState::Settings(s) = &mut self.manual.export {
+            s.custom_dpi = dpi;
         }
     }
 

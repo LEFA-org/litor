@@ -199,9 +199,13 @@ impl InstructionDocument {
                     // -- rulers -----------------------------------------------
                     BlockKind::Shape if block.is_ruler() => {
                         let (w, h) = self.preset.dimensions_mm();
-                        let m = self.preset.margin_mm;
+                        let m = self.preset.margins();
                         let r = block.rect;
-                        if r.x < m - SLACK_MM || r.y < m - SLACK_MM || r.x + r.w > w - m + SLACK_MM || r.y + r.h > h - m + SLACK_MM {
+                        if r.x < m.left - SLACK_MM
+                            || r.y < m.top - SLACK_MM
+                            || r.x + r.w > w - m.right + SLACK_MM
+                            || r.y + r.h > h - m.bottom + SLACK_MM
+                        {
                             out.push(Finding {
                                 severity: Severity::LookAt,
                                 title: format!("The ruler on page {n} runs past the margins"),

@@ -116,7 +116,30 @@ impl SnapLines {
         }
         Self { xs, ys }
     }
+
+    /// The same, and a grid `step` millimetres apart counted from the
+    /// safe area's top left corner. `None`, or a step too fine to be a
+    /// grid, adds nothing.
+    pub fn with_grid(mut self, (w, h): (f32, f32), safe: RectMm, step: Option<f32>) -> Self {
+        let Some(step) = step.filter(|s| s.is_finite() && *s >= GRID_MIN_MM) else { return self };
+        let mut x = safe.x;
+        while x <= w {
+            self.xs.push(x);
+            x += step;
+        }
+        let mut y = safe.y;
+        while y <= h {
+            self.ys.push(y);
+            y += step;
+        }
+        self
+    }
 }
+
+/// The finest grid worth snapping to, in millimetres.
+pub const GRID_MIN_MM: f32 = 2.0;
+/// The grid spacings the page offers, in millimetres.
+pub const GRID_STEPS_MM: [f32; 4] = [2.5, 5.0, 10.0, 20.0];
 
 /// The nearest line to any of `edges`, within `tol`: how far to shift, and
 /// the line.
@@ -137,8 +160,8 @@ fn nearest(edges: &[f32], lines: &[f32], tol: f32) -> Option<(f32, f32)> {
 /// survive the trim.
 pub fn safe_area(preset: &PagePreset) -> RectMm {
     let (w, h) = preset.dimensions_mm();
-    let m = preset.margin_mm.clamp(0.0, w.min(h) / 4.0);
-    RectMm::new(m, m, w - 2.0 * m, h - 2.0 * m)
+    let m = preset.margins();
+    RectMm::new(m.left, m.top, w - m.left - m.right, h - m.top - m.bottom)
 }
 
 /// A rectangle grabbed by `grip` and dragged by `delta` millimetres, snapped

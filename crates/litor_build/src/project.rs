@@ -2139,6 +2139,53 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_arranged_page_and_other_paper_are_saved_with_no_new_number() {
+        use crate::instructions::{
+            CustomSheet, Margins, PageOrientation, PagePreset, PageSize, Piece, RectMm, SizeUnit, Template, create_from_steps,
+        };
+        let m = model();
+        let save = |doc: &crate::instructions::InstructionDocument| {
+            to_json_document(
+                &m,
+                "manual",
+                |_| "3001".into(),
+                &crate::rig::PoseLibrary::default(),
+                &crate::rig::RigEdits::default(),
+                None,
+                &[],
+                std::slice::from_ref(doc),
+            )
+        };
+        // A manual on A4 and untouched writes none of the new keys.
+        let plain = create_from_steps(&m, Template::OnePerPage);
+        let json = save(&plain);
+        for key in ["background", "snap_grid_mm", "pieces", "\"margins\"", "\"custom\""] {
+            assert!(!json.contains(key), "{key}: {json}");
+        }
+        // Every new thing used: the colour, a moved piece, the grid, a custom
+        // sheet in inches with a margin on each side.
+        let mut doc = plain.clone();
+        let page = doc.pages.iter().find(|p| p.layout.is_steps()).unwrap().id;
+        let block = doc.page(page).unwrap().blocks[0].id;
+        doc.set_page_background(page, Some([250, 244, 224]));
+        doc.set_piece(block, Piece::Picture, Some(RectMm::new(30.0, 30.0, 80.0, 60.0)));
+        doc.set_snap_grid(Some(10.0));
+        let mut preset = PagePreset { size: PageSize::Custom, orientation: PageOrientation::Portrait, ..PagePreset::default() };
+        preset.custom = CustomSheet { width_mm: 8.5 * 25.4, height_mm: 11.0 * 25.4, unit: SizeUnit::Inch };
+        preset.set_margins(Margins { top: 6.0, right: 8.0, bottom: 10.0, left: 12.0 });
+        doc.set_preset(&m, preset);
+        let json = save(&doc);
+        assert!(json.contains(&format!("\"schema_version\": {SCHEMA_VERSION}")), "{json}");
+        for key in ["background", "snap_grid_mm", "pieces", "\"margins\"", "\"custom\""] {
+            assert!(json.contains(key), "{key}: {json}");
+        }
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.instructions, vec![doc.clone()]);
+        assert_eq!(loaded.instructions[0].preset.dimensions_mm(), doc.preset.dimensions_mm());
+        assert_eq!(loaded.instructions[0].preset.margins(), doc.preset.margins());
+    }
+
+    #[test]
     fn part_lengths_off_and_a_ruler_are_saved_with_no_new_number() {
         use crate::instructions::{Template, create_from_steps};
         let m = model();

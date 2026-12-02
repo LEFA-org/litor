@@ -248,6 +248,22 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   printed at 100% ("Actual size", not "Fit to page"). Exported as PNG
   pages, the export lists a Look at by each ruler, since not every program
   prints a PNG at its own resolution.
+  **Paper and pages by hand.** Page setup › **Size** is A4, A3, A5, B5,
+  Letter, Legal, Tabloid, Square or **Custom** (width × height typed in mm
+  or inches, 50 to 1000 mm a side), portrait or landscape, with one margin
+  or a margin for each side; the document bar's page-size menu offers the
+  standard sheets too. Files made before keep their A4 or Letter and one
+  margin. With nothing selected on a page the right dock has **Paper
+  colour** (eight pale tints and white, or one colour for every page),
+  **Snap to grid** (2.5, 5, 10 or 20 mm from the margins), **Text box** and
+  **Image…** to add, and **Reset page to auto layout**, which puts the
+  page's colour, moved pieces and step blocks back as the template made
+  them and leaves what you added. Select a step block and **Arrange › Move**
+  picks its number, parts box or picture to drag and resize on its own
+  inside the block, snapping to the margins and the grid; **Back to
+  automatic** undoes it. Any other block moves up or down the stack with
+  **Order**. All of it is one undo each, is saved with the project, and is
+  what Preview, PDF, PNG and the checks read.
 
 ## Export
 
@@ -304,8 +320,11 @@ Exporting writes files on this computer and uploads nothing.
   MP4 yet: a bundled H.264 encoder carries patent fees; the operating
   system's own encoder is the plan.
 - **Manual**: in a document, **Export…** — PDF or PNG pages, all / a range /
-  a section, print (300 dpi) or screen (150 dpi), a credit line. Problems that
-  block export are listed first.
+  a section, print (300 dpi), screen (150 dpi) or **Custom** (72 to 600 dpi,
+  written into a PNG so it prints at its paper's size; a very large sheet is
+  drawn finer than a page of about 110 million pixels allows, and the dialog
+  says how many pixels a page is), a credit line. Problems that block export
+  are listed first.
 
 ## LEFA
 

@@ -330,7 +330,7 @@ fn sheet() -> SheetView {
 fn a_click_on_a_block_selects_it_and_the_paper_lets_go() {
     let page = sheet();
     let mut h = harness(egui::vec2(900.0, 700.0), (None, None::<BlockId>), move |ui, s: &mut (Option<CanvasAction>, Option<BlockId>)| {
-        let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &page, selected: s.1, tool: PageTool::Select, editing: None });
+        let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &page, selected: s.1, tool: PageTool::Select, editing: None, piece: None });
         assert!(zoom > 0.0);
         if let Some(action) = action {
             s.0 = Some(action);
@@ -493,7 +493,7 @@ fn canvas(sheet: SheetView, selected: Option<BlockId>, tool: PageTool) -> Harnes
         .with_context_setup(litor_desktop::theme::apply)
         .build_ui_state(
             |ui, s: &mut CanvasState| {
-                let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &s.sheet, selected: s.selected, tool: s.tool, editing: None });
+                let (action, zoom) = view::canvas(ui, CanvasIn { sheet: &s.sheet, selected: s.selected, tool: s.tool, editing: None, piece: None });
                 s.zoom = zoom;
                 if action.is_some() {
                     s.last = action;
@@ -914,7 +914,7 @@ fn page_setup_edits_the_paper_and_the_styles() {
             s.1 = Some(a);
         }
     });
-    for label in ["Page setup", "English", "A4", "Letter", "Landscape", "Arrow ends", "Note"] {
+    for label in ["Page setup", "English", "A4", "Landscape", "Arrow ends", "Note", "Same on all sides"] {
         assert!(has(&h, label), "{label} is missing");
     }
     h.get_by_label("Portrait").click();
@@ -979,7 +979,7 @@ fn a_step_page_can_be_cut_its_own_way_and_handed_back() {
     use litor_build::instructions::PageGrid;
     use litor_desktop::ui::instructions::PageAction;
     let mut h = harness(egui::vec2(320.0, 700.0), (None, None), |ui, s: &mut (Option<Template>, Option<PageAction>)| {
-        if let Some(action) = view::page_props(ui, "Page 4 · Steps 3-4", "2 steps per page", 2, Some((s.0, Template::TwoPerPage))) {
+        if let Some(action) = view::page_props(ui, "Page 4 · Steps 3-4", "2 steps per page", 2, Some((s.0, Template::TwoPerPage)), &view::PageArrange::default()) {
             s.1 = Some(action);
         }
     });
@@ -998,7 +998,7 @@ fn a_step_page_can_be_cut_its_own_way_and_handed_back() {
     assert_eq!(h.state().1, Some(PageAction::Template(None)));
     // A cover has no layout of its own to choose.
     let h = harness(egui::vec2(320.0, 500.0), (), |ui, _| {
-        let _ = view::page_props(ui, "Page 1 · Cover", "The cover", 2, None);
+        let _ = view::page_props(ui, "Page 1 · Cover", "The cover", 2, None, &view::PageArrange::default());
     });
     assert!(!has(&h, "This page's layout"));
 }
@@ -1115,4 +1115,236 @@ fn the_toolbar_offers_a_turn_sign_and_an_image_file() {
     h.get_by_label("Image file").click();
     h.run();
     assert_eq!(*h.state(), Some(PageTool::File));
+}
+
+// -- editing a page by hand, paper and resolution (08-19, 08-20) ----------------------
+
+use litor_build::instructions::{CustomSheet, Order, PageSize, Piece, SizeUnit};
+
+fn arrange_harness(
+    props: impl Fn(&[(StepId, String)]) -> BlockProps<'_> + 'static,
+) -> Harness<'static, Option<BlockAction>> {
+    let steps: Vec<(StepId, String)> = vec![(StepId(3), "Step 4".to_owned())];
+    harness(egui::vec2(320.0, 900.0), None, move |ui, out: &mut Option<BlockAction>| {
+        if let Some(action) = view::block_props(ui, props(&steps)) {
+            *out = Some(action);
+        }
+    })
+}
+
+#[test]
+fn a_step_blocks_number_parts_box_and_picture_are_chosen_one_by_one() {
+    let mut h = arrange_harness(|steps| BlockProps {
+        step: Some((StepId(3), "Step 4".into())),
+        pieces: Some(view::PiecesProps { current: None, moved: false }),
+        ..BlockProps::plain("Step block", "Page 3 · left".into(), steps)
+    });
+    for label in ["Arrange", "Move", "Back to automatic"] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    assert!(h.get_by_label("Back to automatic").accesskit_node().is_disabled(), "nothing moved, nothing to put back");
+    h.get_by_label("Move").click();
+    h.run();
+    h.get_by_label("Step picture").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Piece(Some(Piece::Picture))));
+
+    let mut h = arrange_harness(|steps| BlockProps {
+        step: Some((StepId(3), "Step 4".into())),
+        pieces: Some(view::PiecesProps { current: Some(Piece::Number), moved: true }),
+        ..BlockProps::plain("Step block", "Page 3 · left".into(), steps)
+    });
+    h.get_by_label("Back to automatic").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ResetPieces));
+}
+
+#[test]
+fn a_block_that_is_not_a_step_goes_up_and_down_the_stack() {
+    let mut h = arrange_harness(|steps| BlockProps {
+        order: Some([true, true, false, false]),
+        ..BlockProps::plain("Box", "Page 3 · left".into(), steps)
+    });
+    assert!(has(&h, "Order"));
+    assert!(h.get_by_label("Send backward").accesskit_node().is_disabled(), "already at the back");
+    assert!(h.get_by_label("Send to back").accesskit_node().is_disabled());
+    h.get_by_label("Bring to front").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Order(Order::Front)));
+    h.get_by_label("Bring forward").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::Order(Order::Forward)));
+    // A step block has no order of its own to set.
+    let h = arrange_harness(|steps| BlockProps {
+        step: Some((StepId(3), "Step 4".into())),
+        ..BlockProps::plain("Step block", "Page 3 · left".into(), steps)
+    });
+    assert!(!has(&h, "Order"));
+}
+
+struct PageState {
+    arrange: view::PageArrange,
+    asked: Option<view::PageAction>,
+}
+
+fn page_harness(arrange: view::PageArrange) -> Harness<'static, PageState> {
+    harness(egui::vec2(320.0, 1100.0), PageState { arrange, asked: None }, |ui, s: &mut PageState| {
+        if let Some(a) = view::page_props(ui, "Page 4 · Steps 3-4", "2 steps per page", 2, None, &s.arrange) {
+            s.asked = Some(a);
+        }
+    })
+}
+
+#[test]
+fn a_page_has_a_paper_colour_a_grid_and_a_way_back_to_the_layout() {
+    use litor_desktop::ui::instructions::PageAction;
+    let mut h = page_harness(view::PageArrange::default());
+    for label in ["Paper colour", "Snap to grid", "Add to this page", "Layout by hand", "Reset page to auto layout"] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    assert!(h.get_by_label("Reset page to auto layout").accesskit_node().is_disabled(), "a page as the layout made it has nothing to reset");
+    assert!(!has(&h, "Use this colour on every page"), "white is every page's already");
+    h.get_by_label("Cream").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::Background(Some([250, 244, 224]))));
+    h.get_by_label("Text box").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::AddText));
+    h.get_by_label("Image…").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::AddImage));
+
+    // Coloured, gridded and moved by hand.
+    let mut h = page_harness(view::PageArrange { background: Some([250, 244, 224]), grid_mm: Some(5.0), hand_made: true });
+    assert_eq!(h.state().arrange.grid_mm, Some(5.0));
+    h.get_by_label("Paper white").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::Background(None)));
+    h.get_by_label("Use this colour on every page").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::BackgroundAll(Some([250, 244, 224]))));
+    h.get_by_label("Reset page to auto layout").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::Reset));
+    h.get_by_label("Grid spacing").click();
+    h.run();
+    h.get_by_label("10 mm").click();
+    h.run();
+    assert_eq!(h.state().asked, Some(PageAction::Grid(Some(10.0))));
+}
+
+#[test]
+fn page_setup_offers_every_paper_and_a_custom_one_in_either_unit() {
+    let setup = print::PageSetup { preset: PagePreset::default(), styles: Default::default(), lang: litor_desktop::i18n::Lang::En };
+    let mut h = harness(egui::vec2(900.0, 900.0), (setup, None), |ui, s: &mut (print::PageSetup, Option<print::SetupAction>)| {
+        if let Some(a) = print::page_setup(ui.ctx(), &mut s.0) {
+            s.1 = Some(a);
+        }
+    });
+    assert!(!has(&h, "Sheet width"), "only a custom sheet has its own sides");
+    h.get_by_label("A4").click();
+    h.run();
+    for size in ["A3", "A5", "B5", "Letter", "Legal", "Tabloid", "Square", "Custom"] {
+        assert!(has(&h, size), "{size} is missing from the list");
+    }
+    h.get_by_label("A3").click();
+    h.run();
+    assert_eq!(h.state().0.preset.size, PageSize::A3);
+    h.get_by_label("A3").click();
+    h.run();
+    h.get_by_label("Custom").click();
+    h.run();
+    assert_eq!(h.state().0.preset.size, PageSize::Custom);
+    assert!(has(&h, "Sheet width") && has(&h, "Sheet height"));
+    h.get_by_label("in").click();
+    h.run();
+    assert_eq!(h.state().0.preset.custom.unit, SizeUnit::Inch);
+    assert_eq!(h.state().0.preset.custom, CustomSheet { unit: SizeUnit::Inch, ..CustomSheet::default() }, "the size itself stays");
+    // The margins: one, or each side its own.
+    h.get_by_label("Same on all sides").click();
+    h.run();
+    assert!(h.state().0.preset.margins.is_some());
+    let margins = h.state().0.preset.margins.expect("each side has its own now");
+    assert_eq!(margins, litor_build::instructions::Margins::all(h.state().0.preset.margin_mm));
+    h.get_by_label("Same on all sides").click();
+    h.run();
+    assert_eq!(h.state().0.preset.margins, None);
+}
+
+#[test]
+fn export_offers_a_dpi_of_your_own_and_never_a_page_too_large_to_draw() {
+    let mut h = export(Vec::new(), "/tmp/Voltron - Full build.pdf");
+    assert!(!has(&h, "Dots per inch"), "the two fixed qualities have no dial");
+    h.get_by_label("Custom").click();
+    h.run();
+    assert_eq!(h.state().settings.quality, print::Quality::Custom);
+    assert!(has(&h, "Dots per inch"));
+    // The choice is the dpi, held to what can be drawn.
+    let mut s = h.state().settings.clone();
+    let a4 = (297.0, 210.0);
+    s.custom_dpi = 450;
+    assert_eq!(s.dpi(a4), 450.0);
+    s.custom_dpi = 9_000;
+    assert_eq!(s.dpi(a4), 600.0, "no finer than {} dpi", print::DPI_MAX);
+    s.custom_dpi = 1;
+    assert_eq!(s.dpi(a4), 72.0);
+    s.custom_dpi = 600;
+    let poster = (1000.0, 1000.0);
+    let fitted = s.dpi(poster);
+    assert!(fitted < 600.0 && fitted >= 72.0, "{fitted}");
+    let (w, h_px) = (poster.0 / 25.4 * fitted, poster.1 / 25.4 * fitted);
+    assert!(f64::from(w) * f64::from(h_px) <= print::PAGE_PIXELS_MAX, "{w} x {h_px}");
+    s.quality = print::Quality::Screen;
+    assert_eq!(s.dpi(a4), 150.0);
+}
+
+#[test]
+fn a_piece_dragged_on_the_page_is_asked_for_as_a_piece_not_a_block() {
+    let style = BlockStyle::default();
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(5),
+        rect: RectMm::new(20.0, 20.0, 160.0, 150.0),
+        what: BlockWhat::Step { number: 4, style, parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
+    });
+    let laid = view::step_layout(RectMm::new(20.0, 20.0, 160.0, 150.0), &style, 4, 1);
+    let state = CanvasState { sheet, selected: Some(BlockId(5)), tool: PageTool::Select, last: None, zoom: 0.0 };
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
+    let mut h = Harness::<CanvasState>::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut CanvasState| {
+                let (action, zoom) = view::canvas(
+                    ui,
+                    CanvasIn { sheet: &s.sheet, selected: s.selected, tool: s.tool, editing: None, piece: Some(Piece::Picture) },
+                );
+                s.zoom = zoom;
+                if action.is_some() {
+                    s.last = action;
+                }
+            },
+            state,
+        );
+    h.run();
+    let zoom = h.state().zoom;
+    let block = h.get_by_label("Step 4 block").rect();
+    // The sheet's top left, from the block: 20 mm in.
+    let origin = block.left_top() - egui::vec2(20.0 * zoom, 20.0 * zoom);
+    let at = |p: [f32; 2]| origin + egui::vec2(p[0] * zoom, p[1] * zoom);
+    let inside = at([laid.picture.x + laid.picture.w / 2.0, laid.picture.y + laid.picture.h / 2.0]);
+    let end = inside + egui::vec2(-10.0 * zoom, 0.0);
+    h.hover_at(inside);
+    h.drag_at(inside);
+    h.run();
+    for t in [0.4, 1.0] {
+        h.hover_at(inside + (end - inside) * t);
+        h.run();
+    }
+    let Some(CanvasAction::Piece { id, piece, rect, .. }) = h.state().last else { panic!("{:?}", h.state().last) };
+    assert_eq!((id, piece), (BlockId(5), Piece::Picture));
+    assert!((rect.w - laid.picture.w).abs() < 1e-3 && (rect.h - laid.picture.h).abs() < 1e-3, "a move keeps the size: {rect:?}");
+    assert!(rect.x < laid.picture.x - 1.0, "it moved left: {rect:?} from {:?}", laid.picture);
+    h.drop_at(end);
+    h.run();
 }

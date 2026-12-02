@@ -29,6 +29,7 @@ pub mod layout;
 pub mod lift;
 pub mod lint;
 pub mod objects;
+pub mod page_edit;
 pub mod subbuild;
 pub mod turns;
 
@@ -37,6 +38,8 @@ pub use grid::PageGrid;
 pub use images::{ImageData, ImageId, ManualImage};
 pub use lift::{Joins, PartLift, StepLift};
 pub use objects::{Grip, Guide, Snapped};
+pub use page_edit::Order;
+pub use layout::{Piece, Pieces};
 pub use subbuild::{Assembly, Numbers, StepTiles, SubBuild};
 
 // ---------------------------------------------------------------------------
@@ -64,28 +67,65 @@ pub struct SectionId(pub u32);
 // ---------------------------------------------------------------------------
 
 /// A sheet size.
+///
+/// A4 and Letter are what every older document is on; the rest were added
+/// later, so a build that predates them cannot open a document that uses
+/// one. `Custom` is whatever width and height the preset says
+/// ([`PagePreset::custom`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PageSize {
     #[default]
     A4,
     Letter,
+    A3,
+    A5,
+    /// ISO B5, 176 × 250 mm.
+    B5,
+    /// US Legal, 8.5 × 14 in.
+    Legal,
+    /// US Tabloid (Ledger), 11 × 17 in.
+    Tabloid,
+    /// 210 × 210 mm, the same either way up.
+    Square,
+    Custom,
 }
 
 impl PageSize {
-    pub const ALL: [Self; 2] = [Self::A4, Self::Letter];
+    /// Every size, in the order the page-size list shows them.
+    pub const ALL: [Self; 9] =
+        [Self::A4, Self::A3, Self::A5, Self::B5, Self::Letter, Self::Legal, Self::Tabloid, Self::Square, Self::Custom];
 
-    /// Width and height in millimetres, portrait.
+    /// The sizes with a width and height of their own: everything but
+    /// `Custom`.
+    pub const STANDARD: [Self; 8] =
+        [Self::A4, Self::A3, Self::A5, Self::B5, Self::Letter, Self::Legal, Self::Tabloid, Self::Square];
+
+    /// Width and height in millimetres, portrait. `Custom` has none of its
+    /// own — the preset holds it — so it answers as A4.
     pub fn portrait_mm(self) -> (f32, f32) {
         match self {
-            Self::A4 => (210.0, 297.0),
+            Self::A4 | Self::Custom => (210.0, 297.0),
+            Self::A3 => (297.0, 420.0),
+            Self::A5 => (148.0, 210.0),
+            Self::B5 => (176.0, 250.0),
             Self::Letter => (215.9, 279.4),
+            Self::Legal => (215.9, 355.6),
+            Self::Tabloid => (279.4, 431.8),
+            Self::Square => (210.0, 210.0),
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::A4 => "A4",
+            Self::A3 => "A3",
+            Self::A5 => "A5",
+            Self::B5 => "B5",
             Self::Letter => "Letter",
+            Self::Legal => "Legal",
+            Self::Tabloid => "Tabloid",
+            Self::Square => "Square",
+            Self::Custom => "Custom",
         }
     }
 }
@@ -109,7 +149,102 @@ impl PageOrientation {
     }
 }
 
+/// The unit a custom sheet's size is typed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SizeUnit {
+    #[default]
+    Mm,
+    Inch,
+}
+
+impl SizeUnit {
+    pub const ALL: [Self; 2] = [Self::Mm, Self::Inch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mm => "mm",
+            Self::Inch => "in",
+        }
+    }
+
+    /// Millimetres in one of them.
+    pub fn mm(self) -> f32 {
+        match self {
+            Self::Mm => 1.0,
+            Self::Inch => 25.4,
+        }
+    }
+}
+
+/// The smallest and largest side of a custom sheet, in millimetres: a
+/// postcard to a poster.
+pub const CUSTOM_MIN_MM: f32 = 50.0;
+pub const CUSTOM_MAX_MM: f32 = 1000.0;
+
+/// A custom sheet: two sides in millimetres, and the unit the builder types
+/// them in. Which is the width is the orientation's to say.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomSheet {
+    pub width_mm: f32,
+    pub height_mm: f32,
+    pub unit: SizeUnit,
+}
+
+impl Default for CustomSheet {
+    fn default() -> Self {
+        Self { width_mm: 210.0, height_mm: 297.0, unit: SizeUnit::Mm }
+    }
+}
+
+impl CustomSheet {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Both sides held to what a sheet can be.
+    pub fn clamped(self) -> Self {
+        let side = |v: f32| if v.is_finite() { v.clamp(CUSTOM_MIN_MM, CUSTOM_MAX_MM) } else { 210.0 };
+        Self { width_mm: side(self.width_mm), height_mm: side(self.height_mm), unit: self.unit }
+    }
+
+    /// The short side, then the long.
+    pub fn portrait_mm(self) -> (f32, f32) {
+        let c = self.clamped();
+        (c.width_mm.min(c.height_mm), c.width_mm.max(c.height_mm))
+    }
+}
+
+/// The space kept clear at each edge of the sheet, in millimetres.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Margins {
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub left: f32,
+}
+
+impl Margins {
+    pub fn all(mm: f32) -> Self {
+        Self { top: mm, right: mm, bottom: mm, left: mm }
+    }
+
+    /// The widest of the four.
+    pub fn widest(&self) -> f32 {
+        self.top.max(self.right).max(self.bottom).max(self.left)
+    }
+
+    pub fn is_even(&self) -> bool {
+        [self.right, self.bottom, self.left].iter().all(|m| (m - self.top).abs() < 1e-3)
+    }
+}
+
 /// The paper a document is laid out on.
+///
+/// `margin_mm` is the margin on all four sides, as every older document
+/// has it. `margins`, when present, gives each side its own and wins; it is
+/// written only then, and `margin_mm` then holds the widest side so that a
+/// build which predates per-side margins keeps everything inside them.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PagePreset {
@@ -117,19 +252,31 @@ pub struct PagePreset {
     pub orientation: PageOrientation,
     /// The same on all four sides.
     pub margin_mm: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margins: Option<Margins>,
+    /// The sides of a [`PageSize::Custom`] sheet.
+    #[serde(skip_serializing_if = "CustomSheet::is_default")]
+    pub custom: CustomSheet,
 }
 
 impl Default for PagePreset {
     fn default() -> Self {
-        Self { size: PageSize::A4, orientation: PageOrientation::Landscape, margin_mm: 12.0 }
+        Self {
+            size: PageSize::A4,
+            orientation: PageOrientation::Landscape,
+            margin_mm: 12.0,
+            margins: None,
+            custom: CustomSheet::default(),
+        }
     }
 }
 
 impl PagePreset {
-    /// Every size in both orientations, as the page-size menu offers them.
+    /// A4 and Letter, each both ways up: the sheets older documents are
+    /// on, and what the layout checks are swept over.
     pub fn choices() -> Vec<Self> {
         let mut out = Vec::new();
-        for size in PageSize::ALL {
+        for size in [PageSize::A4, PageSize::Letter] {
             for orientation in PageOrientation::ALL {
                 out.push(Self { size, orientation, ..Self::default() });
             }
@@ -137,31 +284,84 @@ impl PagePreset {
         out
     }
 
+    /// Every standard size in both orientations — a square once — as the
+    /// page-size menu offers them.
+    pub fn menu() -> Vec<Self> {
+        let mut out = Vec::new();
+        for size in PageSize::STANDARD {
+            for orientation in PageOrientation::ALL {
+                if size == PageSize::Square && orientation == PageOrientation::Portrait {
+                    continue;
+                }
+                out.push(Self { size, orientation, ..Self::default() });
+            }
+        }
+        out
+    }
+
+    /// The margin on each side, each held to a third of the shorter side.
+    pub fn margins(&self) -> Margins {
+        let m = self.margins.unwrap_or_else(|| Margins::all(self.margin_mm));
+        let (w, h) = self.dimensions_mm();
+        let most = w.min(h) / 3.0;
+        let side = |v: f32| if v.is_finite() { v.clamp(0.0, most) } else { 0.0 };
+        Margins { top: side(m.top), right: side(m.right), bottom: side(m.bottom), left: side(m.left) }
+    }
+
+    /// Set the margins: one on all four sides, or each its own.
+    pub fn set_margins(&mut self, m: Margins) {
+        self.margin_mm = m.widest();
+        self.margins = if m.is_even() { None } else { Some(m) };
+    }
+
     /// Width and height of the sheet in millimetres.
     pub fn dimensions_mm(&self) -> (f32, f32) {
-        let (w, h) = self.size.portrait_mm();
+        let (w, h) = match self.size {
+            PageSize::Custom => self.custom.portrait_mm(),
+            other => other.portrait_mm(),
+        };
         match self.orientation {
             PageOrientation::Portrait => (w, h),
             PageOrientation::Landscape => (h, w),
         }
     }
 
-    /// "A4 landscape".
+    /// "A4 landscape", "Custom 200 × 150 mm landscape".
     pub fn label(&self) -> String {
-        format!("{} {}", self.size.label(), self.orientation.label())
+        match self.size {
+            PageSize::Custom => {
+                let (w, h) = self.dimensions_mm();
+                let unit = self.custom.unit;
+                format!("Custom {} × {} {} {}", shown_side(w, unit), shown_side(h, unit), unit.label(), self.orientation.label())
+            }
+            PageSize::Square => "Square".into(),
+            _ => format!("{} {}", self.size.label(), self.orientation.label()),
+        }
     }
 
     /// Whether two presets are the same sheet, margins aside.
     pub fn same_sheet(&self, other: &Self) -> bool {
-        self.size == other.size && self.orientation == other.orientation
+        self.orientation == other.orientation
+            && self.size == other.size
+            && (self.size != PageSize::Custom || self.custom.portrait_mm() == other.custom.portrait_mm())
     }
 
     /// The area inside the margins, less a band at the foot for the page
     /// number.
     pub fn content(&self) -> RectMm {
         let (w, h) = self.dimensions_mm();
-        let m = self.margin_mm.clamp(0.0, w.min(h) / 4.0);
-        RectMm { x: m, y: m, w: w - 2.0 * m, h: h - 2.0 * m - FOOTER_MM }
+        let m = self.margins();
+        RectMm { x: m.left, y: m.top, w: w - m.left - m.right, h: h - m.top - m.bottom - FOOTER_MM }
+    }
+}
+
+/// A side of the sheet as the builder reads it: millimetres to a tenth,
+/// inches to a hundredth, without trailing noise.
+pub fn shown_side(mm: f32, unit: SizeUnit) -> String {
+    let v = mm / unit.mm();
+    match unit {
+        SizeUnit::Mm => format!("{}", (v * 10.0).round() / 10.0),
+        SizeUnit::Inch => format!("{}", (v * 100.0).round() / 100.0),
     }
 }
 
@@ -458,6 +658,11 @@ pub struct BlockStyle {
     /// it saves — as with `lift`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ruler: Option<u8>,
+    /// Where the builder has moved or resized the pieces of a step block
+    /// — its number, parts box and picture — when not where the layout puts
+    /// them ([`layout::Pieces`]). Written only when something is moved.
+    #[serde(default, skip_serializing_if = "Pieces::is_auto")]
+    pub pieces: Pieces,
 }
 
 fn is_true(b: &bool) -> bool {
@@ -478,6 +683,7 @@ impl Default for BlockStyle {
             keep_aspect: true,
             lift: None,
             ruler: None,
+            pieces: Pieces::default(),
         }
     }
 }
@@ -651,6 +857,9 @@ pub struct InstructionPage {
     pub layout: PageLayout,
     #[serde(default)]
     pub blocks: Vec<PageBlock>,
+    /// The colour of the paper, red green blue, when it is not white.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[u8; 3]>,
 }
 
 impl InstructionPage {
@@ -880,6 +1089,11 @@ pub struct InstructionDocument {
     /// ([`lift`]). Only parts with something to say are here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lifts: Vec<PartLift>,
+    /// Blocks snap to a grid this many millimetres apart, counted from the
+    /// margins, as well as to the margins and to each other. `None`: no
+    /// grid, as every older document has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snap_grid_mm: Option<f32>,
 }
 
 impl InstructionDocument {
@@ -903,10 +1117,11 @@ impl InstructionDocument {
             sub_builds: true,
             images: Vec::new(),
             lifts: Vec::new(),
+            snap_grid_mm: None,
         };
         doc.sections = doc.derive_sections(model);
         let id = doc.page_id();
-        doc.pages.push(InstructionPage { id, layout: PageLayout::Blank, blocks: Vec::new() });
+        doc.pages.push(InstructionPage { id, layout: PageLayout::Blank, blocks: Vec::new(), background: None });
         doc
     }
 
@@ -1219,7 +1434,7 @@ impl InstructionDocument {
             })
             .collect();
         let per_page = grid.capacity().min(usize::from(u8::MAX)) as u8;
-        InstructionPage { id, layout: PageLayout::Steps { per_page, template: own }, blocks }
+        InstructionPage { id, layout: PageLayout::Steps { per_page, template: own }, blocks, background: None }
     }
 
     /// Cut cells into step pages: each page as its own template says when
@@ -1265,32 +1480,46 @@ impl InstructionDocument {
 
     /// The cover: the title over the finished model.
     fn cover_page(&mut self) -> InstructionPage {
-        let c = self.preset.content();
-        let title = 22.0;
+        let (title, picture) = self.cover_rects();
         let id = self.page_id();
         let blocks = vec![
             PageBlock {
                 id: self.block_id(),
                 kind: BlockKind::Text { text: self.title.clone() },
-                rect: RectMm::new(c.x, c.y, c.w, title),
+                rect: title,
                 style: BlockStyle { text_pt: 28.0, ..BlockStyle::default() },
             },
             PageBlock {
                 id: self.block_id(),
                 kind: BlockKind::Image { step: None },
-                rect: RectMm::new(c.x, c.y + title + GAP_MM, c.w, c.h - title - GAP_MM),
+                rect: picture,
                 style: BlockStyle::default(),
             },
         ];
-        InstructionPage { id, layout: PageLayout::Cover, blocks }
+        InstructionPage { id, layout: PageLayout::Cover, blocks, background: None }
+    }
+
+    /// Where the cover's title and picture go on this paper.
+    fn cover_rects(&self) -> (RectMm, RectMm) {
+        let c = self.preset.content();
+        let title = 22.0;
+        (RectMm::new(c.x, c.y, c.w, title), RectMm::new(c.x, c.y + title + GAP_MM, c.w, c.h - title - GAP_MM))
+    }
+
+    /// Where a parts page's heading and list go on this paper.
+    fn parts_rects(&self) -> (RectMm, RectMm) {
+        let c = self.preset.content();
+        let heading = 12.0;
+        (
+            RectMm::new(c.x, c.y, c.w, heading),
+            RectMm::new(c.x, c.y + heading + GAP_MM / 2.0, c.w, c.h - heading - GAP_MM / 2.0),
+        )
     }
 
     /// Every part the build uses, under a heading: as many pages as its
     /// lines need, each going on from where the one before stopped.
     fn parts_pages(&mut self, model: &Model) -> Vec<InstructionPage> {
-        let c = self.preset.content();
-        let heading = 12.0;
-        let list = RectMm::new(c.x, c.y + heading + GAP_MM / 2.0, c.w, c.h - heading - GAP_MM / 2.0);
+        let (heading_rect, list) = self.parts_rects();
         let per = layout::parts_capacity(list).max(1);
         let lines = parts_list(model, None).len();
         (0..lines.div_ceil(per).max(1))
@@ -1300,7 +1529,7 @@ impl InstructionDocument {
                     PageBlock {
                         id: self.block_id(),
                         kind: BlockKind::Text { text: "Parts".into() },
-                        rect: RectMm::new(c.x, c.y, c.w, heading),
+                        rect: heading_rect,
                         style: BlockStyle { text_pt: 18.0, ..BlockStyle::default() },
                     },
                     PageBlock {
@@ -1310,7 +1539,7 @@ impl InstructionDocument {
                         style: BlockStyle::default(),
                     },
                 ];
-                InstructionPage { id, layout: PageLayout::PartsList, blocks }
+                InstructionPage { id, layout: PageLayout::PartsList, blocks, background: None }
             })
             .collect()
     }
@@ -1405,9 +1634,16 @@ impl InstructionDocument {
                 _ => None,
             })
             .collect();
+        // A page's colour stays with the step it starts at.
+        let tints: HashMap<StepId, [u8; 3]> =
+            self.pages.iter().filter_map(|p| Some((p.steps().next()?, p.background?))).collect();
         let at = self.pages.iter().position(|p| p.layout.is_steps()).unwrap_or(self.pages.len());
         self.pages.retain(|p| !p.layout.is_steps());
-        let laid = self.lay_out_steps(model, Some(&styles), &own);
+        let mut laid = self.lay_out_steps(model, Some(&styles), &own);
+        for page in &mut laid {
+            let first = page.steps().next();
+            page.background = first.and_then(|s| tints.get(&s).copied());
+        }
         let at = at.min(self.pages.len());
         self.pages.splice(at..at, laid);
         signs.put_back(self, model);
@@ -1468,6 +1704,7 @@ impl InstructionDocument {
 }
 
 /// What one cell of a step page holds while the pages are being cut.
+#[derive(Clone)]
 enum Cell {
     Step(StepId),
     Sub { steps: Vec<StepId>, copies: Vec<u32>, placed: StepId, first: u32 },
@@ -1914,7 +2151,7 @@ mod tests {
     fn other_paper_keeps_blocks_on_the_sheet() {
         let m = model(4, 1);
         let mut doc = create_from_steps(&m, Template::TwoPerPage);
-        let letter = PagePreset { size: PageSize::Letter, orientation: PageOrientation::Portrait, margin_mm: 10.0 };
+        let letter = PagePreset { size: PageSize::Letter, orientation: PageOrientation::Portrait, margin_mm: 10.0, ..PagePreset::default() };
         doc.set_preset(&m, letter);
         let (w, h) = letter.dimensions_mm();
         for block in doc.pages.iter().flat_map(|p| &p.blocks) {
@@ -1951,5 +2188,162 @@ mod tests {
         let json = serde_json::to_string(&doc).unwrap();
         let back: InstructionDocument = serde_json::from_str(&json).unwrap();
         assert_eq!(back, doc);
+    }
+
+    fn mm(preset: PagePreset) -> (f32, f32) {
+        let (w, h) = preset.dimensions_mm();
+        ((w * 10.0).round() / 10.0, (h * 10.0).round() / 10.0)
+    }
+
+    #[test]
+    fn every_standard_sheet_has_its_size_and_turns_with_its_orientation() {
+        let sheet = |size, orientation| mm(PagePreset { size, orientation, ..PagePreset::default() });
+        use PageOrientation::{Landscape, Portrait};
+        assert_eq!(sheet(PageSize::A4, Portrait), (210.0, 297.0));
+        assert_eq!(sheet(PageSize::A3, Landscape), (420.0, 297.0));
+        assert_eq!(sheet(PageSize::A5, Portrait), (148.0, 210.0));
+        assert_eq!(sheet(PageSize::B5, Portrait), (176.0, 250.0));
+        assert_eq!(sheet(PageSize::Letter, Portrait), (215.9, 279.4));
+        assert_eq!(sheet(PageSize::Legal, Landscape), (355.6, 215.9));
+        assert_eq!(sheet(PageSize::Tabloid, Portrait), (279.4, 431.8));
+        assert_eq!(sheet(PageSize::Square, Portrait), sheet(PageSize::Square, Landscape));
+        assert_eq!(sheet(PageSize::Square, Portrait), (210.0, 210.0));
+        // The menu offers each once and a square once; the checks' sweep is the old four.
+        assert_eq!(PagePreset::menu().len(), 7 * 2 + 1);
+        assert_eq!(PagePreset::choices().len(), 4);
+        assert!(PagePreset::menu().iter().all(|p| p.size != PageSize::Custom));
+    }
+
+    #[test]
+    fn a_custom_sheet_is_what_was_typed_held_to_what_a_sheet_can_be() {
+        let mut preset = PagePreset { size: PageSize::Custom, orientation: PageOrientation::Landscape, ..PagePreset::default() };
+        preset.custom = CustomSheet { width_mm: 200.0, height_mm: 150.0, unit: SizeUnit::Mm };
+        assert_eq!(preset.dimensions_mm(), (200.0, 150.0));
+        preset.orientation = PageOrientation::Portrait;
+        assert_eq!(preset.dimensions_mm(), (150.0, 200.0), "portrait is the short side across, whichever was typed first");
+        preset.custom = CustomSheet { width_mm: 5.0, height_mm: 99_999.0, unit: SizeUnit::Inch };
+        assert_eq!(preset.dimensions_mm(), (CUSTOM_MIN_MM, CUSTOM_MAX_MM));
+        preset.custom = CustomSheet { width_mm: f32::NAN, height_mm: 120.0, unit: SizeUnit::Mm };
+        let (w, h) = preset.dimensions_mm();
+        assert!(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0);
+        // Inches are typed in and shown as inches.
+        preset.custom = CustomSheet { width_mm: 8.5 * 25.4, height_mm: 11.0 * 25.4, unit: SizeUnit::Inch };
+        preset.orientation = PageOrientation::Portrait;
+        assert!(preset.label().starts_with("Custom 8.5 × 11 in"), "{}", preset.label());
+        assert!(preset.same_sheet(&preset));
+        let mut other = preset;
+        other.custom.height_mm = 300.0;
+        assert!(!preset.same_sheet(&other));
+    }
+
+    #[test]
+    fn margins_are_per_side_and_the_content_follows_them() {
+        let mut preset = PagePreset::default();
+        let even = preset.content();
+        assert_eq!((even.x, even.y), (12.0, 12.0));
+        preset.set_margins(Margins { top: 10.0, right: 20.0, bottom: 30.0, left: 5.0 });
+        let (w, h) = preset.dimensions_mm();
+        let c = preset.content();
+        assert_eq!((c.x, c.y), (5.0, 10.0));
+        assert!((c.w - (w - 25.0)).abs() < 1e-3);
+        assert!((c.h - (h - 40.0 - FOOTER_MM)).abs() < 1e-3);
+        let safe = objects::safe_area(&preset);
+        assert_eq!((safe.x, safe.y, safe.w, safe.h), (5.0, 10.0, w - 25.0, h - 40.0));
+        assert_eq!(preset.margin_mm, 30.0, "the common margin holds the widest, so an older build keeps inside every side");
+        // Even sides are the common margin again, and write no per-side field.
+        preset.set_margins(Margins::all(8.0));
+        assert_eq!(preset.margins, None);
+        assert!(!serde_json::to_string(&preset).unwrap().contains("margins"));
+        // Nonsense is held in.
+        preset.set_margins(Margins { top: -4.0, right: 9_999.0, bottom: f32::NAN, left: 0.0 });
+        let m = preset.margins();
+        assert!(m.top == 0.0 && m.bottom == 0.0 && m.right <= w.min(h) / 3.0 + 1e-3, "{m:?}");
+    }
+
+    #[test]
+    fn older_documents_open_on_the_paper_they_were_made_on() {
+        // A preset as every file before this had it: size, orientation, one margin.
+        let old: PagePreset = serde_json::from_str(r#"{"size":"Letter","orientation":"Portrait","margin_mm":10.0}"#).unwrap();
+        assert_eq!(old, PagePreset { size: PageSize::Letter, orientation: PageOrientation::Portrait, margin_mm: 10.0, ..PagePreset::default() });
+        assert_eq!(old.margins(), Margins::all(10.0));
+        // And an untouched preset writes what it always wrote.
+        let json = serde_json::to_string(&PagePreset::default()).unwrap();
+        assert_eq!(json, r#"{"size":"A4","orientation":"Landscape","margin_mm":12.0}"#);
+        // A document with none of the newer fields.
+        let m = model(3, 1);
+        let doc = create_from_steps(&m, Template::TwoPerPage);
+        let mut value = serde_json::to_value(&doc).unwrap();
+        let text = value.to_string();
+        for field in ["background", "snap_grid_mm", "pieces", "\"margins\"", "\"custom\""] {
+            assert!(!text.contains(field), "{field} is written only when it is used");
+        }
+        value.as_object_mut().unwrap().remove("snap_grid_mm");
+        let back: InstructionDocument = serde_json::from_value(value).unwrap();
+        assert_eq!(back, doc);
+    }
+
+    #[test]
+    fn what_the_builder_arranged_on_a_page_round_trips() {
+        let m = model(3, 2);
+        let mut doc = create_from_steps(&m, Template::TwoPerPage);
+        doc.preset = PagePreset { size: PageSize::Custom, orientation: PageOrientation::Landscape, ..PagePreset::default() };
+        doc.preset.custom = CustomSheet { width_mm: 300.0, height_mm: 200.0, unit: SizeUnit::Inch };
+        doc.preset.set_margins(Margins { top: 6.0, right: 8.0, bottom: 10.0, left: 12.0 });
+        doc.set_snap_grid(Some(5.0));
+        let page = doc.pages.iter().find(|p| p.layout.is_steps()).unwrap().id;
+        let block = doc.page(page).unwrap().blocks[0].id;
+        doc.set_page_background(page, Some([250, 244, 224]));
+        doc.set_piece(block, Piece::Parts, Some(RectMm::new(20.0, 20.0, 60.0, 30.0)));
+        let json = serde_json::to_string(&doc).unwrap();
+        for field in ["background", "snap_grid_mm", "pieces", "margins", "custom"] {
+            assert!(json.contains(field), "{field}");
+        }
+        let back: InstructionDocument = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, doc);
+        assert_eq!(back.preset.dimensions_mm(), doc.preset.dimensions_mm());
+    }
+
+    #[test]
+    fn every_menu_sheet_keeps_every_step_once_and_every_block_on_the_paper() {
+        let m = model(9, 3);
+        let mut sheets = PagePreset::menu();
+        sheets.push(PagePreset {
+            size: PageSize::Custom,
+            custom: CustomSheet { width_mm: 120.0, height_mm: 90.0, unit: SizeUnit::Mm },
+            ..PagePreset::default()
+        });
+        for preset in sheets {
+            for template in [Template::OnePerPage, Template::TwoPerPage, Template::Auto] {
+                let doc = create_from_steps_on(&m, template, preset);
+                let (w, h) = preset.dimensions_mm();
+                let mut shown: Vec<_> = doc.pages.iter().flat_map(|p| p.steps().collect::<Vec<_>>()).collect();
+                shown.sort_by_key(|s| s.0);
+                shown.dedup();
+                assert_eq!(shown.len(), 9, "{} {template:?}", preset.label());
+                for block in doc.pages.iter().flat_map(|p| &p.blocks) {
+                    let r = block.rect;
+                    assert!(r.x >= -0.01 && r.y >= -0.01 && r.x + r.w <= w + 0.01 && r.y + r.h <= h + 0.01, "{}: {r:?}", preset.label());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_paper_takes_the_blocks_and_the_hand_work_with_it() {
+        let m = model(4, 2);
+        let mut doc = create_from_steps(&m, Template::TwoPerPage);
+        let page = doc.pages.iter().find(|p| p.layout.is_steps()).unwrap().id;
+        let block = doc.page(page).unwrap().blocks[0].id;
+        doc.set_page_background(page, Some([222, 236, 250]));
+        doc.set_piece(block, Piece::Picture, Some(doc.page(page).unwrap().blocks[0].rect));
+        let first = doc.page(page).unwrap().steps().next().unwrap();
+        // Tabloid portrait: another orientation, so the step pages are cut again.
+        doc.set_preset(&m, PagePreset { size: PageSize::Tabloid, orientation: PageOrientation::Portrait, ..PagePreset::default() });
+        let at = doc.page_of_step(first).unwrap();
+        assert_eq!(doc.pages[at].background, Some([222, 236, 250]), "the colour stays with the page");
+        let (w, h) = doc.preset.dimensions_mm();
+        assert_eq!((w, h), (279.4, 431.8));
+        let step = doc.pages[at].blocks.iter().find(|b| b.kind == BlockKind::Step { step: first }).unwrap();
+        assert!(step.style.pieces.picture.is_some(), "the piece stays a share of its block");
     }
 }

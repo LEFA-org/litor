@@ -6,7 +6,10 @@
 //! decides what to show and acts on what comes back.
 
 use egui::{Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use litor_build::instructions::{ArrowEnds, DocStyles, NoteTint, PageOrientation, PagePreset, PageSize, SectionId, Severity};
+use litor_build::instructions::{
+    ArrowEnds, CUSTOM_MAX_MM, CUSTOM_MIN_MM, DocStyles, Margins, NoteTint, PageOrientation, PagePreset, PageSize, SectionId,
+    Severity, SizeUnit, shown_side,
+};
 use ultima_egui::icons as lucide;
 
 use crate::i18n::{plural, t, tf};
@@ -348,6 +351,93 @@ fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// The paper's rows in Page setup: its size, the sides of a custom one and
+/// the unit they are typed in, which way up, and the margins — one for all
+/// four sides, or each side its own.
+fn paper_rows(ui: &mut Ui, preset: &mut PagePreset) {
+    row(ui, t("Size"), |ui| {
+        let button = ui.add(
+            ultima_egui::Button::new(size_label(preset.size)).secondary().size(sm()).leading_icon(lucide::FILE).trailing_icon(lucide::CHEVRON_DOWN),
+        );
+        ultima_egui::dropdown_menu(&button, 180.0, |ui| {
+            for size in PageSize::ALL {
+                let item = ultima_egui::Button::new(size_label(size)).full_width(true);
+                if ui.add(if preset.size == size { item.secondary() } else { item.ghost() }).clicked() {
+                    preset.size = size;
+                    ui.close();
+                }
+            }
+        });
+        if preset.size != PageSize::Custom {
+            let (w, h) = preset.dimensions_mm();
+            ui.label(muted(tf("{w} × {h} mm", &[("w", &shown_side(w, SizeUnit::Mm)), ("h", &shown_side(h, SizeUnit::Mm))])));
+        }
+    });
+    if preset.size == PageSize::Custom {
+        let unit = preset.custom.unit;
+        row(ui, t("Width × height"), |ui| {
+            let (lo, hi) = (CUSTOM_MIN_MM / unit.mm(), CUSTOM_MAX_MM / unit.mm());
+            let decimals = if unit == SizeUnit::Mm { 1 } else { 2 };
+            let speed = if unit == SizeUnit::Mm { 1.0 } else { 0.05 };
+            let mut w = preset.custom.width_mm / unit.mm();
+            let mut h = preset.custom.height_mm / unit.mm();
+            let by = ui.add(crate::ui::kit::DragValue::new(&mut w).range(lo..=hi).speed(speed).max_decimals(decimals).prefix("W "));
+            let bh = ui.add(crate::ui::kit::DragValue::new(&mut h).range(lo..=hi).speed(speed).max_decimals(decimals).prefix("H "));
+            crate::ui::name(&by, t("Sheet width"));
+            crate::ui::name(&bh, t("Sheet height"));
+            if by.changed() {
+                preset.custom.width_mm = w * unit.mm();
+            }
+            if bh.changed() {
+                preset.custom.height_mm = h * unit.mm();
+            }
+            let mut picked = unit;
+            ui.scope(|ui| {
+                ui.set_width(90.0);
+                theme::segmented(ui, &mut picked, &SizeUnit::ALL, |u| u.label());
+            });
+            preset.custom.unit = picked;
+        });
+        ui.label(muted(t("Between 50 mm and 1000 mm a side. The longer side is the height when the page is portrait.")));
+    }
+    row(ui, t("Orientation"), |ui| {
+        ui.set_width(200.0);
+        theme::segmented(ui, &mut preset.orientation, &PageOrientation::ALL, orientation_label);
+    });
+    let mut same = preset.margins.is_none();
+    row(ui, t("Margins"), |ui| {
+        if ui
+            .add(ultima_egui::Switch::new(&mut same, t("Same on all sides")))
+            .tip(t("Off, each side has its own margin; the safe area is inside them"))
+            .changed()
+        {
+            preset.margins = if same { None } else { Some(Margins::all(preset.margin_mm)) };
+        }
+    });
+    match preset.margins {
+        None => {
+            row(ui, t("All sides"), |ui| {
+                ui.add(crate::ui::kit::DragValue::new(&mut preset.margin_mm).range(0.0..=60.0).suffix(" mm").max_decimals(1));
+            });
+        }
+        Some(mut m) => {
+            let before = m;
+            row(ui, t("Top · bottom"), |ui| {
+                ui.add(crate::ui::kit::DragValue::new(&mut m.top).range(0.0..=60.0).prefix(format!("{} ", t("Top"))).suffix(" mm").max_decimals(1));
+                ui.add(crate::ui::kit::DragValue::new(&mut m.bottom).range(0.0..=60.0).prefix(format!("{} ", t("Bottom"))).suffix(" mm").max_decimals(1));
+            });
+            row(ui, t("Left · right"), |ui| {
+                ui.add(crate::ui::kit::DragValue::new(&mut m.left).range(0.0..=60.0).prefix(format!("{} ", t("Left"))).suffix(" mm").max_decimals(1));
+                ui.add(crate::ui::kit::DragValue::new(&mut m.right).range(0.0..=60.0).prefix(format!("{} ", t("Right"))).suffix(" mm").max_decimals(1));
+            });
+            if m != before {
+                preset.margins = Some(m);
+                preset.margin_mm = m.widest();
+            }
+        }
+    }
+}
+
 /// "Page setup": the paper, its margins, and how text, arrows and boxes
 /// look on every page.
 pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAction> {
@@ -372,18 +462,7 @@ pub fn page_setup(ctx: &egui::Context, setup: &mut PageSetup) -> Option<SetupAct
                     theme::segmented(ui, &mut setup.lang, &[crate::i18n::Lang::En, crate::i18n::Lang::Ko], |l| l.native_name());
                 });
                 ui.label(muted(t("The words printed on the pages: headings and notes Litor writes")));
-                row(ui, t("Size"), |ui| {
-                    ui.set_width(200.0);
-                    theme::segmented(ui, &mut setup.preset.size, &PageSize::ALL, size_label);
-                });
-                row(ui, t("Orientation"), |ui| {
-                    ui.set_width(200.0);
-                    theme::segmented(ui, &mut setup.preset.orientation, &PageOrientation::ALL, orientation_label);
-                });
-                row(ui, t("Margins"), |ui| {
-                    ui.add(crate::ui::kit::DragValue::new(&mut setup.preset.margin_mm).range(3.0..=40.0).suffix(" mm").max_decimals(1))
-                        .tip(t("The same on all four sides; the safe area is inside them"));
-                });
+                paper_rows(ui, &mut setup.preset);
             });
             dialogs::section(ui, true, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::MD;
@@ -583,26 +662,39 @@ pub enum Quality {
     #[default]
     Print,
     Screen,
+    /// The dots per inch the builder typed ([`ExportSettings::custom_dpi`]).
+    Custom,
 }
+
+/// The least and most dots per inch a page is drawn at.
+pub const DPI_MIN: u32 = 72;
+pub const DPI_MAX: u32 = 600;
+/// The most pixels one page may have: what a drawn page costs in memory, so
+/// a poster at 600 dpi is drawn at the finest it can be.
+pub const PAGE_PIXELS_MAX: f64 = 110.0e6;
 
 impl Quality {
     pub fn label(self) -> &'static str {
         match self {
             Self::Print => t("Print · 300 dpi"),
             Self::Screen => t("Screen · 150 dpi"),
+            Self::Custom => t("Custom"),
         }
     }
 
+    /// The dots per inch of the two fixed choices; a custom one is the
+    /// settings' own ([`ExportSettings::dpi`]).
     pub fn dpi(self) -> f32 {
         match self {
             Self::Print => 300.0,
             Self::Screen => 150.0,
+            Self::Custom => 300.0,
         }
     }
 }
 
 /// The export dialog's choices.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ExportSettings {
     pub format: ExportFormat,
     pub range: PageRange,
@@ -611,10 +703,51 @@ pub struct ExportSettings {
     pub to: usize,
     pub section: Option<SectionId>,
     pub quality: Quality,
+    /// The dots per inch when `quality` is custom.
+    pub custom_dpi: u32,
     /// Printed at the foot of every page.
     pub credit: String,
     /// Where it goes: the PDF, or the folder the PNG pages go in.
     pub path: String,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::default(),
+            range: PageRange::default(),
+            from: 0,
+            to: 0,
+            section: None,
+            quality: Quality::default(),
+            custom_dpi: 300,
+            credit: String::new(),
+            path: String::new(),
+        }
+    }
+}
+
+impl ExportSettings {
+    /// The dots per inch a page of this size is drawn at: the quality's, or
+    /// the custom one held between [`DPI_MIN`] and [`DPI_MAX`], and in any
+    /// case no finer than a page of [`PAGE_PIXELS_MAX`] pixels allows.
+    pub fn dpi(&self, size_mm: (f32, f32)) -> f32 {
+        let asked = match self.quality {
+            Quality::Custom => self.custom_dpi.clamp(DPI_MIN, DPI_MAX) as f32,
+            other => other.dpi(),
+        };
+        fit_dpi(size_mm, asked)
+    }
+}
+
+/// `dpi`, or less when a sheet this size would have more than
+/// [`PAGE_PIXELS_MAX`] pixels at it.
+pub fn fit_dpi(size_mm: (f32, f32), dpi: f32) -> f32 {
+    let pixels = f64::from(size_mm.0) / 25.4 * f64::from(dpi) * (f64::from(size_mm.1) / 25.4 * f64::from(dpi));
+    if pixels <= PAGE_PIXELS_MAX {
+        return dpi;
+    }
+    (f64::from(dpi) * (PAGE_PIXELS_MAX / pixels).sqrt()).floor() as f32
 }
 
 /// What the export dialog shows besides the choices.
@@ -715,9 +848,20 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                     }
                 });
                 row(ui, t("Quality"), |ui| {
-                    ui.set_width(260.0);
-                    theme::segmented(ui, &mut s.quality, &[Quality::Print, Quality::Screen], Quality::label);
+                    ui.scope(|ui| {
+                        ui.set_width(320.0);
+                        theme::segmented(ui, &mut s.quality, &[Quality::Print, Quality::Screen, Quality::Custom], Quality::label);
+                    });
                 });
+                if s.quality == Quality::Custom {
+                    row(ui, t("Resolution"), |ui| {
+                        let r = ui.add(
+                            crate::ui::kit::DragValue::new(&mut s.custom_dpi).range(DPI_MIN..=DPI_MAX).speed(5.0).suffix(" dpi"),
+                        );
+                        crate::ui::name(&r, t("Dots per inch"));
+                        ui.label(muted(tf("{min} to {max} dpi, for PNG pages and PDF alike", &[("min", &DPI_MIN), ("max", &DPI_MAX)])));
+                    });
+                }
                 row(ui, t("Credit line"), |ui| {
                     ui.add(ultima_egui::TextInput::new(&mut s.credit).hint(t("Printed at the foot of every page")).id_salt("litor.manual.credit"));
                 });

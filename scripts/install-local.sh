@@ -7,12 +7,55 @@
 # opens next time. While a real build runs, a notification says so; if it
 # fails, the last build that worked is started instead and the log is kept.
 #
-# For this machine only: the app is not signed and names this folder by path.
-# Run it again after moving the checkout. To remove: delete the app.
+# The build is signed with a certificate of its own, made once on this Mac
+# and kept in the login keychain. macOS remembers "Always Allow" for the
+# Documents folder and the keychain by who signed a program, and an unsigned
+# program is a stranger after every build, so it asked every time. Signed
+# with the same certificate each time, it is the same program to macOS.
+#
+# For this machine only: the app names this folder by path. Run it again
+# after moving the checkout. To remove: delete the app (and, if you like,
+# the "Litor Local" certificate in Keychain Access).
 set -euo pipefail
 
 repo=${0:A:h:h}
 app=${LITOR_APP:-/Applications/Litor.app}
+identity="Litor Local"
+keychain="$HOME/Library/Keychains/login.keychain-db"
+
+# Makes the signing certificate once. Importing it needs nothing from you; the
+# trust that lets codesign use it asks for your Mac password (a system dialog).
+ensure_identity() {
+  if security find-identity -p codesigning 2>/dev/null | grep -q "\"$identity\""; then
+    return 0
+  fi
+  local work
+  work=$(mktemp -d)
+  cat > "$work/cert.cnf" <<CNF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $identity
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+CNF
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$work/cert.cnf" \
+    -keyout "$work/key.pem" -out "$work/cert.pem" >/dev/null 2>&1
+  openssl pkcs12 -export -inkey "$work/key.pem" -in "$work/cert.pem" \
+    -out "$work/id.p12" -passout pass:litor >/dev/null 2>&1
+  security import "$work/id.p12" -k "$keychain" -P litor -T /usr/bin/codesign >/dev/null
+  print "Trusting the \"$identity\" certificate for signing code; macOS asks for your password."
+  if ! security add-trusted-cert -r trustRoot -p codeSign -k "$keychain" "$work/cert.pem"; then
+    print "Could not trust it. Open Keychain Access, find \"$identity\", Get Info, Trust, Code Signing: Always Trust."
+  fi
+  rm -rf "$work"
+}
+
+ensure_identity || print "No signing certificate; the app will still run, but macOS will ask again after each build."
 
 mkdir -p "$app/Contents/MacOS"
 
@@ -70,7 +113,14 @@ if kill -0 $build 2>/dev/null; then
   notify "Building the latest code…"
 fi
 
+# Signed by the same certificate every time, so macOS keeps what it was told
+# ("Always Allow" for the keychain, the Documents folder). Unsigned still runs.
+sign() {
+  codesign --force --sign "Litor Local" --identifier org.lefa.litor.local "$binary" >>"$log" 2>&1 || true
+}
+
 if wait $build; then
+  sign
   exec "$binary"
 fi
 

@@ -274,6 +274,30 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   pages, the export lists a Look at by each ruler, since not every program
   prints a PNG at its own resolution.
 
+### Mouse and appearance
+
+The camera in every workspace turns, slides and dollies by the mouse scheme
+chosen in **Preferences › Controls**, which also shows what each button does
+under it. The viewport's mouse hints (**View › Mouse hints**) and the `F1`
+window follow the choice.
+
+| Scheme | Orbit | Pan | Zoom |
+|---|---|---|---|
+| Litor (default) | Right button; outside Build the left button too | Middle button, or `Shift` + right button | Wheel |
+| Studio-like | Right button | Middle button, or `Cmd` + right button | Wheel |
+| Blender-like | Middle button | `Shift` + middle button | Wheel, or `Cmd` + middle button |
+| Trackpad | Right button (a two-finger click), or `Cmd` + left drag; outside Build the left button too | Two-finger scroll | Pinch |
+
+In every scheme a click on a part selects it, the left drag in Build's
+select tools draws a box, and a gizmo handle or the end of a hose being bent
+takes the left drag before the camera does. A pinch zooms in all of them.
+
+**Preferences › General › Appearance** is Dark, Light or System (follow the
+machine). It starts dark, and the choice is remembered. The light theme
+changes the panels and the 3D view's ground, grid and marks together; photos
+and instruction pages are drawn the same in both, since they are what is
+exported and printed.
+
 ## Export
 
 Exporting writes files on this computer and uploads nothing.

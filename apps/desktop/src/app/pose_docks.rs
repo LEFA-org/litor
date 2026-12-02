@@ -504,7 +504,7 @@ impl LitorApp {
         let font = egui::FontId::proportional(theme::text::LABEL);
         let tabs: f32 = super::shell::tabs_for(super::Tab::Pose)
             .iter()
-            .map(|t| ui.painter().layout_no_wrap(t.label().to_owned(), font.clone(), theme::INK).size().x + theme::space::XL * 2.0)
+            .map(|t| ui.painter().layout_no_wrap(t.label().to_owned(), font.clone(), theme::ink()).size().x + theme::space::XL * 2.0)
             .sum();
         let left = row.left() + theme::space::XS + tabs + theme::space::XL;
         let right = row.right() - theme::space::MD * 2.0 - theme::metric::ROW;

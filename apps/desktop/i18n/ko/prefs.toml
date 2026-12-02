@@ -368,7 +368,6 @@
 "Select it and pick up Rotate: the ring sits on the joint, R, a typed angle and the ring turn about it" = "부품을 고르고 회전 도구를 들면 고리가 연결 위에 놓이고, R·입력한 각도·고리가 모두 그 연결을 기준으로 돌려요"
 "Stop placing / deselect / close" = "배치 멈추기 / 선택 해제 / 닫기"
 "Pan" = "화면 이동"
-"Middle-drag, or Shift + right-drag" = "가운데 드래그, 또는 Shift + 오른쪽 드래그"
 
 # --- first-run guidance (ui/onboarding.rs) --------------------------------
 "{n} of {total}" = "{n}/{total}"
@@ -464,3 +463,35 @@
 "Display style" = "표시 방식"
 "How parts are drawn · the Display button over the viewport and the View menu change it too" = "부품을 그리는 방식 · 뷰포트 위의 표시 버튼과 보기 메뉴에서도 바꿀 수 있어요"
 "Shaded draws them when this is on; Shaded + edges, Wireframe and X-ray always do" = "음영은 이 설정이 켜져 있을 때 그려요. 음영 + 윤곽선, 와이어프레임, 엑스레이는 늘 그려요"
+
+# Preferences, General: Appearance (settings.rs, ui/settings.rs)
+"Appearance" = "화면 모드"
+"Dark, light, or whichever the machine is set to. The 3D view's ground and grid change with it; photos and instruction pages never do." = "어두운 모드, 밝은 모드, 또는 기기 설정을 따라요. 3D 화면의 바닥과 격자도 함께 바뀌지만 사진과 설명서 페이지는 바뀌지 않아요."
+"Dark theme" = "어두운 모드"
+"Light theme" = "밝은 모드"
+
+# Preferences, Controls: the mouse (mouse.rs, ui/settings.rs, ui/help.rs)
+"Controls" = "조작"
+"Mouse" = "마우스"
+"Which buttons orbit, pan and zoom the 3D view" = "3D 화면을 회전, 이동, 확대/축소하는 버튼을 골라요"
+"What each button does" = "버튼별 동작"
+"A click on a part always selects it. A handle on the gizmo takes the left drag before the camera does, and so does a hose being bent." = "부품을 클릭하면 항상 선택돼요. 기즈모 핸들과 구부리는 호스는 카메라보다 먼저 왼쪽 드래그를 가져가요."
+"Litor" = "Litor"
+"Studio-like" = "Studio 방식"
+"Blender-like" = "Blender 방식"
+"Trackpad" = "트랙패드"
+"Right button orbits, middle pans, the wheel zooms. Elsewhere than BUILD the left button orbits too." = "오른쪽 버튼은 회전, 가운데 버튼은 화면 이동, 휠은 확대/축소예요. 빌드가 아닌 곳에서는 왼쪽 버튼도 회전해요."
+"As in Studio: right button orbits, the middle button or Cmd+right button pans. The left button only selects." = "Studio처럼 오른쪽 버튼은 회전, 가운데 버튼이나 Cmd+오른쪽 버튼은 화면 이동이에요. 왼쪽 버튼은 선택만 해요."
+"As in Blender: the middle button orbits, Shift+middle pans, Cmd+middle zooms. Left selects; right is left free." = "Blender처럼 가운데 버튼은 회전, Shift+가운데 버튼은 화면 이동, Cmd+가운데 버튼은 확대/축소예요. 왼쪽은 선택, 오른쪽은 비워 둬요."
+"For a laptop with no middle button: two-finger scroll pans, pinch zooms, Cmd+drag orbits." = "가운데 버튼이 없는 노트북용이에요. 두 손가락 스크롤은 화면 이동, 핀치는 확대/축소, Cmd+드래그는 회전이에요."
+"Left button" = "왼쪽 버튼"
+"Right button" = "오른쪽 버튼"
+"Middle button" = "가운데 버튼"
+"Left-drag" = "왼쪽 드래그"
+"Orbit" = "회전"
+"Pinch" = "핀치"
+"Two-finger scroll" = "두 손가락 스크롤"
+"Wheel or two-finger scroll" = "휠 또는 두 손가락 스크롤"
+"Drag draws a box in BUILD" = "빌드에서는 드래그로 영역 선택"
+"elsewhere than BUILD's box select" = "빌드의 영역 선택이 아닌 곳에서"
+"Not used" = "사용 안 함"

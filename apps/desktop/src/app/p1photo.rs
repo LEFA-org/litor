@@ -667,7 +667,7 @@ impl LitorApp {
                 self.photo.thumbs.insert(keys[index], texture);
             } else {
                 // Nothing to photograph: an empty model. Do not try every frame.
-                let blank = egui::ColorImage::new([1, 1], vec![theme::SLOT]);
+                let blank = egui::ColorImage::new([1, 1], vec![theme::slot()]);
                 self.photo.thumbs.insert(keys[index], ctx.load_texture("litor.shot.blank", blank, egui::TextureOptions::LINEAR));
             }
             ctx.request_repaint();

@@ -517,8 +517,8 @@ impl LitorApp {
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                crate::ui::inspector::glyph(ui, lucide::LOCK, theme::INK_MUTED);
-                ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::INK_MUTED));
+                crate::ui::inspector::glyph(ui, lucide::LOCK, theme::ink_muted());
+                ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::ink_muted()));
             });
             ui.add_space(theme::space::SM);
         }
@@ -593,7 +593,7 @@ impl LitorApp {
             } else {
                 tf("{n} of this part", &[("n", &of_part)])
             };
-            ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::INK));
+            ui.label(egui::RichText::new(line).size(theme::text::BODY).color(theme::ink()));
             ui.add_space(theme::space::XS);
             let mut grow = None;
             ui.horizontal(|ui| {

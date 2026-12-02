@@ -187,15 +187,15 @@ pub fn zoom_label(points_per_mm: f32) -> String {
 // ---------------------------------------------------------------------------
 
 fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text.into()).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text.into()).size(theme::text::BODY).color(theme::ink())
 }
 
 fn title(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(theme::text::TITLE).color(theme::INK)
+    RichText::new(text.into()).size(theme::text::TITLE).color(theme::ink())
 }
 
 fn sm() -> ultima_egui::Size {
@@ -307,24 +307,24 @@ pub const NEEDS_STEPS: &str = "Split the build into steps first · BUILD > Steps
 pub fn documents_bar(ui: &mut Ui, count: usize) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
     let left = rect.left() + theme::space::XL;
-    let head = ui.painter().layout_no_wrap(t("Instructions").into(), FontId::proportional(theme::text::BODY), theme::INK);
+    let head = ui.painter().layout_no_wrap(t("Instructions").into(), FontId::proportional(theme::text::BODY), theme::ink());
     let under = match count {
         0 => t("No documents for this project yet").to_owned(),
         n => plural(n, "{n} document for this project", "{n} documents for this project"),
     };
-    let u = ui.painter().layout_no_wrap(under, FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let u = ui.painter().layout_no_wrap(under, FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let top = rect.center().y - (head.size().y + u.size().y + theme::space::XXS) / 2.0;
     let below = top + head.size().y + theme::space::XXS;
-    ui.painter().galley(pos2(left, top), head, theme::INK);
-    ui.painter().galley(pos2(left, below), u, theme::INK_MUTED);
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().galley(pos2(left, top), head, theme::ink());
+    ui.painter().galley(pos2(left, below), u, theme::ink_muted());
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
 }
 
 /// INS-04: the model's documents as cards, and the ways to make one.
 pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
     let mut action = None;
     let blocked = page.needs_steps.is_some().then_some(t(NEEDS_STEPS));
-    ui.painter().rect_filled(ui.available_rect_before_wrap(), 0, theme::CANVAS);
+    ui.painter().rect_filled(ui.available_rect_before_wrap(), 0, theme::canvas());
     egui::ScrollArea::vertical().id_salt("litor.manual.documents").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::NONE
             .inner_margin(egui::Margin { left: 40, right: 40, top: 40, bottom: 24 })
@@ -338,7 +338,7 @@ pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
                             ui.label(
                                 RichText::new(tf("Instructions for {model}", &[("model", &page.model)]))
                                     .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                                    .color(theme::INK),
+                                    .color(theme::ink()),
                             );
                             ui.add(
                                 egui::Label::new(muted(t(
@@ -411,8 +411,8 @@ pub fn documents(ui: &mut Ui, page: &Documents<'_>) -> Option<DocsAction> {
 fn needs_steps(ui: &mut Ui, parts: usize) -> Option<DocsAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin::same(theme::space::XXL as i8))
         .show(ui, |ui| {
@@ -420,8 +420,8 @@ fn needs_steps(ui: &mut Ui, parts: usize) -> Option<DocsAction> {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::XL;
                 let (tile, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                ui.painter().rect_filled(tile, theme::radius::CARD, theme::SLOT);
-                glyph(ui, lucide::BOOK_OPEN, Rect::from_center_size(tile.center(), vec2(16.0, 16.0)), theme::INK);
+                ui.painter().rect_filled(tile, theme::radius::CARD, theme::slot());
+                glyph(ui, lucide::BOOK_OPEN, Rect::from_center_size(tile.center(), vec2(16.0, 16.0)), theme::ink());
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XS;
                     ui.label(title(t("Instructions need steps first")));
@@ -453,8 +453,8 @@ fn needs_steps(ui: &mut Ui, parts: usize) -> Option<DocsAction> {
 fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin::same(theme::space::XL as i8))
         .show(ui, |ui| ui.vertical(|ui| {
@@ -485,7 +485,7 @@ fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
                 },
                 |ui| {
                     egui::Frame::NONE
-                        .fill(theme::RAISED)
+                        .fill(theme::raised())
                         .corner_radius(theme::radius::ITEM)
                         .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, 2))
                         .show(ui, |ui| ui.label(muted(&card.tag)));
@@ -499,7 +499,7 @@ fn doc_card(ui: &mut Ui, card: &DocCard, width: f32) -> Option<DocsAction> {
                     |ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::MD;
                         let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, theme::metric::ICON_SM), Sense::hover());
-                        glyph(ui, lucide::TRIANGLE_ALERT, rect, theme::WARN);
+                        glyph(ui, lucide::TRIANGLE_ALERT, rect, theme::warn());
                         ui.add(egui::Label::new(muted(stale)).wrap());
                     },
                     |ui| {
@@ -644,7 +644,7 @@ fn template_choices(ui: &mut Ui, current: Option<Template>) -> Option<Template> 
 pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
     let mut action = None;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), BAR), Sense::hover());
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
     let mut row = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(vec2(theme::space::MD, 0.0)))
@@ -721,7 +721,7 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
             let response = ui.label(muted(note));
             let _ = response.tip(t("The revision these pages were made from could not be rebuilt, so the pictures are of the model as it is now"));
             let (r, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, theme::metric::ICON_SM), Sense::hover());
-            glyph(ui, lucide::INFO, r, theme::INK_MUTED);
+            glyph(ui, lucide::INFO, r, theme::ink_muted());
         }
     });
     action
@@ -731,12 +731,12 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
 /// steps before it are drawn.
 pub fn chip(ui: &mut Ui, text: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::XS as i8))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+            ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink()));
         });
 }
 
@@ -866,7 +866,7 @@ pub fn outline(ui: &mut Ui, sections: &[OutlineSection], footer: &OutlineFooter)
                     {
                         let after = pointer.y > row.rect.center().y;
                         let y = if after { row.rect.bottom() + 1.0 } else { row.rect.top() - 1.0 };
-                        ui.painter().hline(row.rect.x_range(), y, Stroke::new(2.0, theme::ACCENT));
+                        ui.painter().hline(row.rect.x_range(), y, Stroke::new(2.0, theme::accent()));
                         if let Some(dropped) = row.dnd_release_payload::<DraggedRow>() {
                             let to = crate::ui::steps::drop_index(dropped.from, step.number - 1, after);
                             if to != dropped.from {
@@ -885,7 +885,7 @@ pub fn outline(ui: &mut Ui, sections: &[OutlineSection], footer: &OutlineFooter)
             .max_rect(footer_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    foot.painter().hline(footer_rect.x_range(), footer_rect.top() + 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    foot.painter().hline(footer_rect.x_range(), footer_rect.top() + 0.5, Stroke::new(1.0, theme::hairline_colour()));
     foot.add_space(theme::space::XL);
     foot.spacing_mut().item_spacing.x = theme::space::XS;
     for (label, blocked, tip, asked) in [
@@ -910,21 +910,21 @@ pub fn outline(ui: &mut Ui, sections: &[OutlineSection], footer: &OutlineFooter)
 fn section_row(ui: &mut Ui, section: &OutlineSection) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::ROW), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
     }
-    let ink = theme::INK;
+    let ink = theme::ink();
     let icon = theme::metric::ICON_SM;
     let mut x = rect.left() + theme::space::XS;
     let chevron = Rect::from_min_size(pos2(x, rect.center().y - icon / 2.0), vec2(icon, icon));
-    glyph(ui, if section.open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT }, chevron, theme::INK_MUTED);
+    glyph(ui, if section.open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT }, chevron, theme::ink_muted());
     x = chevron.right() + theme::space::SM;
     let mark = Rect::from_min_size(pos2(x, rect.center().y - icon / 2.0), vec2(icon, icon));
     glyph(ui, if section.submodel { lucide::COMPONENT } else { lucide::LAYERS }, mark, ink);
     x = mark.right() + theme::space::SM;
     let steps = range(section.first, section.last);
-    let right = ui.painter().layout_no_wrap(steps.clone(), FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let right = ui.painter().layout_no_wrap(steps.clone(), FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let right_x = rect.right() - theme::space::SM - right.size().x;
-    ui.painter().galley(pos2(right_x, rect.center().y - right.size().y / 2.0), right, theme::INK_MUTED);
+    ui.painter().galley(pos2(right_x, rect.center().y - right.size().y / 2.0), right, theme::ink_muted());
     let label = if section.submodel { tf("{name} · submodel", &[("name", &section.name)]) } else { section.name.clone() };
     let galley = theme::fitted(ui, &label, (right_x - theme::space::SM - x).max(0.0), ink);
     ui.painter().galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, ink);
@@ -936,9 +936,9 @@ fn section_row(ui: &mut Ui, section: &OutlineSection) -> Response {
 fn step_row(ui: &mut Ui, step: &OutlineStep) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::ROW), Sense::click_and_drag());
     let fill = match (step.current, response.hovered()) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
@@ -946,17 +946,17 @@ fn step_row(ui: &mut Ui, step: &OutlineStep) -> Response {
     }
     let icon = theme::metric::ICON_SM;
     let grip = Rect::from_min_size(pos2(rect.left() + theme::space::XL + theme::space::XS, rect.center().y - icon / 2.0), vec2(icon, icon));
-    glyph(ui, lucide::GRIP_VERTICAL, grip, theme::INK_MUTED);
+    glyph(ui, lucide::GRIP_VERTICAL, grip, theme::ink_muted());
     let x = grip.right() + theme::space::SM;
-    let ink = if step.current || response.hovered() { theme::INK } else { theme::INK_MUTED };
+    let ink = if step.current || response.hovered() { theme::ink() } else { theme::ink_muted() };
 
     let adds = format!("+{}", step.adds);
-    let adds_galley = ui.painter().layout_no_wrap(adds.clone(), FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let adds_galley = ui.painter().layout_no_wrap(adds.clone(), FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let mut right = rect.right() - theme::space::SM - adds_galley.size().x;
-    ui.painter().galley(pos2(right, rect.center().y - adds_galley.size().y / 2.0), adds_galley, theme::INK_MUTED);
+    ui.painter().galley(pos2(right, rect.center().y - adds_galley.size().y / 2.0), adds_galley, theme::ink_muted());
     if step.warn {
         let warn = Rect::from_min_size(pos2(right - theme::space::XS - icon, rect.center().y - icon / 2.0), vec2(icon, icon));
-        glyph(ui, lucide::TRIANGLE_ALERT, warn, theme::WARN);
+        glyph(ui, lucide::TRIANGLE_ALERT, warn, theme::warn());
         right = warn.left();
     }
     let label = match crate::ui::steps::own_name(step.number, &step.name) {
@@ -1252,7 +1252,7 @@ fn labelled<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
             Align2::LEFT_CENTER,
             label,
             FontId::proportional(theme::text::LABEL),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         add(ui)
     })
@@ -1271,7 +1271,7 @@ fn part_tiles(ui: &mut Ui, parts: &[PartTile]) {
             for part in row {
                 let (rect, response) = ui.allocate_exact_size(vec2(tile, tile + 16.0), Sense::hover());
                 let square = Rect::from_min_size(rect.min, vec2(tile, tile));
-                ui.painter().rect_filled(square, theme::radius::ITEM, theme::RAISED);
+                ui.painter().rect_filled(square, theme::radius::ITEM, theme::raised());
                 if let Some(texture) = part.picture {
                     paint_fitted(ui.painter(), texture, vec2(1.0, 1.0), square.shrink(2.0));
                 }
@@ -1280,7 +1280,7 @@ fn part_tiles(ui: &mut Ui, parts: &[PartTile]) {
                     Align2::CENTER_TOP,
                     format!("{}x", part.count),
                     FontId::proportional(theme::text::LABEL),
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                 );
                 name(&response, egui::Role::Image, &format!("{} × {}", part.count, part.name), false);
                 let _ = response.tip(format!("{} × {}", part.count, part.name));
@@ -1890,18 +1890,18 @@ fn tool_button(ui: &mut Ui, glyph_char: char, label: &str, tip: &str, on: bool, 
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, label));
     let hot = enabled && response.hovered();
     let fill = match (on, hot) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, theme::radius::ITEM, fill);
     }
     let ink = match (enabled, on || hot) {
-        (false, _) => theme::INK_MUTED.gamma_multiply(0.5),
-        (true, true) => theme::INK,
-        (true, false) => theme::INK_MUTED,
+        (false, _) => theme::ink_muted().gamma_multiply(0.5),
+        (true, true) => theme::ink(),
+        (true, false) => theme::ink_muted(),
     };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph_char, ultima_egui::icon_font(theme::metric::ICON), ink);
     ultima_egui::tooltip(&response, tip);
@@ -1913,8 +1913,8 @@ fn tool_button(ui: &mut Ui, glyph_char: char, label: &str, tip: &str, on: bool, 
 pub fn object_toolbar(ui: &mut Ui, tool: PageTool, blocked: &[(PageTool, &str)]) -> Option<PageTool> {
     let mut picked = None;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::STRIP)
         .inner_margin(egui::Margin::same(theme::space::XS as i8))
         .show(ui, |ui| {
@@ -2005,11 +2005,11 @@ fn distance_to_line(p: Pos2, points: &[Pos2]) -> f32 {
 pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     let CanvasIn { sheet, selected, tool, editing } = input;
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-    ui.painter().rect_filled(area, 0, theme::CANVAS);
+    ui.painter().rect_filled(area, 0, theme::canvas());
     let room = Rect::from_min_max(area.min + vec2(0.0, TOOLBAR_SPACE * 0.6), area.max);
     let rect = sheet_rect(room, sheet.size_mm, CANVAS_MARGIN);
     // The sheet lifts off the canvas by a hairline, not a shadow.
-    ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::HAIRLINE), StrokeKind::Outside);
+    ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::hairline_colour()), StrokeKind::Outside);
     paint_sheet(ui.painter(), rect, sheet, true);
     let scale = rect.width() / sheet.size_mm.0.max(1.0);
     let at = |p: [f32; 2]| pos2(rect.left() + p[0] * scale, rect.top() + p[1] * scale);
@@ -2047,7 +2047,7 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
         let on = selected == Some(block.id);
         name(&hit_block, egui::Role::Button, &block.what.name(index), on);
         if hit_block.hovered() && !on && tool == PageTool::Select && arrow_line(block).is_none() {
-            ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, theme::EDGE), StrokeKind::Outside);
+            ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, theme::edge()), StrokeKind::Outside);
         }
         if hit_block.double_clicked() && block.what.has_words() {
             action = Some(CanvasAction::EditText(block.id));
@@ -2072,11 +2072,11 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     };
     if let Some(b) = chosen {
         if arrow_line(b).is_none() {
-            ui.painter().rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+            ui.painter().rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
         }
         for (_, p) in &handles {
             let handle = Rect::from_center_size(*p, vec2(7.0, 7.0));
-            ui.painter().rect(handle, 1.0, paper::SHEET, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            ui.painter().rect(handle, 1.0, paper::SHEET, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         }
     }
 
@@ -2219,7 +2219,7 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
             _ => (0.0, sheet.styles.text_pt),
         };
         let r = to_screen(block.rect).shrink(pad * scale);
-        ui.painter().rect_stroke(to_screen(block.rect), 0.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Outside);
+        ui.painter().rect_stroke(to_screen(block.rect), 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("litor.manual.edit", id.0)));
         let size = (pt * PT_MM * scale).max(6.0);
         let edit = child.add(
@@ -2328,14 +2328,14 @@ fn page_thumb(ui: &mut Ui, page: &PageThumb, width: f32) -> Response {
     if ui.is_rect_visible(rect) {
         paint_sheet(ui.painter(), sheet, &page.sheet, false);
         let edge = if page.selected {
-            Stroke::new(2.0, theme::ACCENT)
+            Stroke::new(2.0, theme::accent())
         } else if response.hovered() {
-            Stroke::new(1.0, theme::EDGE)
+            Stroke::new(1.0, theme::edge())
         } else {
-            Stroke::new(1.0, theme::HAIRLINE)
+            Stroke::new(1.0, theme::hairline_colour())
         };
         ui.painter().rect_stroke(sheet, 2.0, edge, StrokeKind::Outside);
-        let ink = if page.selected { theme::INK } else { theme::INK_MUTED };
+        let ink = if page.selected { theme::ink() } else { theme::ink_muted() };
         let galley = theme::fitted(ui, &page.caption, width, ink);
         ui.painter().galley(pos2(sheet.left(), sheet.bottom() + theme::space::XS), galley, ink);
     }
@@ -2835,7 +2835,7 @@ pub fn review(ctx: &egui::Context, view: &ReviewView<'_>) -> Option<ReviewAction
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::MD;
                         let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, 18.0), Sense::hover());
-                        glyph(ui, lucide::INFO, Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), theme::INK_MUTED);
+                        glyph(ui, lucide::INFO, Rect::from_center_size(rect.center(), vec2(14.0, 14.0)), theme::ink_muted());
                         ui.add(egui::Label::new(muted(line)).wrap());
                     });
                 }
@@ -2881,9 +2881,9 @@ impl Check {
 /// grey for a note — always with its words.
 pub fn severity_mark(severity: Severity) -> (char, Color32) {
     match severity {
-        Severity::Blocking => (lucide::CIRCLE_X, theme::BAD),
-        Severity::LookAt => (lucide::TRIANGLE_ALERT, theme::WARN),
-        Severity::Note => (lucide::INFO, theme::INK_MUTED),
+        Severity::Blocking => (lucide::CIRCLE_X, theme::bad()),
+        Severity::LookAt => (lucide::TRIANGLE_ALERT, theme::warn()),
+        Severity::Note => (lucide::INFO, theme::ink_muted()),
     }
 }
 
@@ -2902,7 +2902,7 @@ pub fn checks(ui: &mut Ui, found: &[Check]) -> Option<usize> {
                 let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::ICON_SM, theme::metric::ICON_SM), Sense::hover());
                 let (icon, ink) = severity_mark(check.severity);
                 glyph(ui, icon, rect, ink);
-                ui.label(RichText::new(&check.title).size(theme::text::LABEL).color(theme::INK));
+                ui.label(RichText::new(&check.title).size(theme::text::LABEL).color(theme::ink()));
                 ui.label(muted(&check.detail));
                 if let Some(link) = check.link
                     && ui.add(ultima_egui::Button::new(link).ghost().size(sm())).clicked()

@@ -365,7 +365,7 @@ pub fn why(
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!("{} · {} · {}{depth}", name_of(other), link_kind_label(link.kind), t(link.verdict.label())))
-                        .color(crate::theme::INK_MUTED)
+                        .color(crate::theme::ink_muted())
                         .size(crate::theme::text::LABEL),
                 );
                 match link.verdict {
@@ -556,12 +556,12 @@ pub fn link_color(verdict: litor_build::rig::LinkVerdict) -> egui::Color32 {
     use crate::theme::viewport;
     use litor_build::rig::LinkVerdict;
     match verdict {
-        LinkVerdict::Rigid => viewport::LINK_RIGID,
-        LinkVerdict::Joint => viewport::LINK_JOINT,
-        LinkVerdict::Locked => viewport::LINK_LOCKED,
-        LinkVerdict::Shallow => viewport::LINK_SHALLOW,
-        LinkVerdict::Inferred => viewport::LINK_INFERRED,
-        LinkVerdict::Touching => viewport::LINK_TOUCHING,
+        LinkVerdict::Rigid => viewport::link_rigid(),
+        LinkVerdict::Joint => viewport::link_joint(),
+        LinkVerdict::Locked => viewport::link_locked(),
+        LinkVerdict::Shallow => viewport::link_shallow(),
+        LinkVerdict::Inferred => viewport::link_inferred(),
+        LinkVerdict::Touching => viewport::link_touching(),
     }
 }
 

@@ -40,14 +40,8 @@ pub mod steps;
 pub mod generate_steps;
 pub mod recolour;
 
-// The palette is `theme.rs`, read off the exported design. These are the
-// names the panels already used.
 use crate::theme;
-pub const ACCENT: Color32 = theme::ACCENT;
-pub const MUTED: Color32 = theme::INK_MUTED;
-pub const WARN: Color32 = theme::WARN;
-pub const BAD: Color32 = theme::BAD;
-pub const GOOD: Color32 = theme::GOOD;
+
 
 /// How far along a control is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,9 +63,9 @@ pub enum Tier {
 impl Tier {
     fn color(self) -> Color32 {
         match self {
-            Self::P0 => BAD,
-            Self::P1 => WARN,
-            Self::P2 => MUTED,
+            Self::P0 => theme::bad(),
+            Self::P1 => theme::warn(),
+            Self::P2 => theme::ink_muted(),
         }
     }
 
@@ -113,7 +107,7 @@ impl Chrome {
         }
         if self.show_state {
             let color = match state {
-                State::Live => GOOD,
+                State::Live => theme::good(),
                 State::Planned(tier) => tier.color(),
             };
             let rect = result.response.rect;
@@ -147,10 +141,10 @@ impl Chrome {
         if !self.show_state {
             return;
         }
-        ui.label(RichText::new("live").size(crate::theme::text::LABEL).color(GOOD));
-        ui.label(RichText::new("P0").size(crate::theme::text::LABEL).color(BAD));
-        ui.label(RichText::new("P1").size(crate::theme::text::LABEL).color(WARN));
-        ui.label(RichText::new("P2").size(crate::theme::text::LABEL).color(MUTED));
+        ui.label(RichText::new("live").size(crate::theme::text::LABEL).color(theme::good()));
+        ui.label(RichText::new("P0").size(crate::theme::text::LABEL).color(theme::bad()));
+        ui.label(RichText::new("P1").size(crate::theme::text::LABEL).color(theme::warn()));
+        ui.label(RichText::new("P2").size(crate::theme::text::LABEL).color(theme::ink_muted()));
     }
 }
 
@@ -201,7 +195,7 @@ pub fn tab(response: &egui::Response, label: &str, on: bool) {
 
 /// A note in the margin: what a panel would say if it could speak.
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(MUTED).size(theme::text::LABEL));
+    ui.label(RichText::new(text).color(theme::ink_muted()).size(theme::text::LABEL));
 }
 
 /// A value that is not computed yet.

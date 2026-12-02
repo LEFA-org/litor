@@ -80,13 +80,8 @@ mod guides;
 pub use headless::Layout as HeadlessLayout;
 mod instructions;
 
-// The palette lives in `theme.rs`, which is read off the exported design.
-// These are the names the rest of this file already used, kept so that
-// moving the source of truth did not turn into a thousand-line rename.
 use crate::icon::Icon;
 use crate::theme;
-const ACCENT: Color32 = theme::ACCENT;
-const MUTED: Color32 = theme::INK_MUTED;
 
 /// Which workspace tab is open. BUILD and PHOTO are implemented; the rest are
 /// the later roadmap stages of v0.2 §25.2.
@@ -2548,8 +2543,9 @@ impl LitorApp {
                 let (mode, edges) = self.settings.viewport.display.render();
                 self.renderer.set_display_mode(mode);
                 self.renderer.set_show_edges(edges || self.settings.viewport.show_edges);
-                let [r, g, b] = theme::viewport::BACKGROUND;
+                let [r, g, b] = theme::viewport::ground();
                 self.renderer.set_clear_color(wgpu::Color { r, g, b, a: 1.0 });
+                self.renderer.set_grid_colors(theme::viewport::grid());
                 self.renderer.set_photo(litor_render::PhotoParams {
                     // No sweep for a shadow to land on, so it would only
                     // darken the model for nothing.
@@ -2671,7 +2667,7 @@ impl LitorApp {
         // Off unless View › Mouse hints asks for it: the tools say what a
         // click does, and a sentence always under the model is clutter.
         if self.settings.viewport.show_hints {
-            ui::help::paint_strip(ui.painter(), rect, self.viewport_mode());
+            ui::help::paint_strip(ui.painter(), rect, self.viewport_mode(), &self.settings.general.mouse.scheme());
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
         self.connector_overlay(ui.painter(), frame, view_proj);
@@ -2690,11 +2686,11 @@ impl LitorApp {
         {
             let painter = ui.painter();
             let box_rect = egui::Rect::from_two_pos(from, to);
-            painter.rect_filled(box_rect, 0.0, theme::ACCENT.gamma_multiply(0.12));
+            painter.rect_filled(box_rect, 0.0, theme::accent().gamma_multiply(0.12));
             painter.rect_stroke(
                 box_rect,
                 0.0,
-                egui::Stroke::new(1.0, theme::ACCENT),
+                egui::Stroke::new(1.0, theme::accent()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -2736,13 +2732,14 @@ impl LitorApp {
             self.help_open = false;
             return;
         }
+        let mouse = self.settings.general.mouse.scheme();
         let mut open = true;
         egui::Window::new(t("Keyboard and mouse"))
             .open(&mut open)
             .default_width(560.0)
             .collapsible(false)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().max_height(520.0).show(ui, ui::help::reference);
+                egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| ui::help::reference(ui, &mouse));
             });
         self.help_open = open;
     }
@@ -2950,8 +2947,19 @@ impl LitorApp {
         rect: egui::Rect,
         aspect: f32,
     ) {
-        let (shift, alt, scroll) =
-            ui.input(|i| (i.modifiers.shift, i.modifiers.alt, i.smooth_scroll_delta.y));
+        let (shift, alt, scroll, pinch, held) = ui.input(|i| {
+            (
+                i.modifiers.shift,
+                i.modifiers.alt,
+                i.smooth_scroll_delta,
+                i.zoom_delta(),
+                crate::mouse::Held::from_egui(i.modifiers),
+            )
+        });
+        // What the mouse does to the camera is a preference: the scheme
+        // reads the buttons, the keys and the wheel, and says which move.
+        let scheme = self.settings.general.mouse.scheme();
+        let scrolled = scheme.scroll(scroll.x, scroll.y, pinch);
         let mode = if shift { SelectMode::Toggle } else { SelectMode::Replace };
         self.fine_drag = shift;
         self.alt_held = alt;
@@ -3037,7 +3045,10 @@ impl LitorApp {
         // stays on the camera and the habit is unbroken where it can be.
         let marquee_here = self.tab == Tab::Build
             && matches!(self.tool, Tool::Select | Tool::Move | Tool::Rotate)
-            && self.gizmo_hover.is_none();
+            && self.gizmo_hover.is_none()
+            // A left drag the scheme gives to the camera by name (Cmd + drag in
+            // the trackpad's) is the camera's, not a box.
+            && scheme.drag(crate::mouse::Button::Primary, held, false).is_none();
 
         if marquee_here && response.drag_started_by(egui::PointerButton::Primary) {
             self.marquee = response.interact_pointer_pos().map(|p| (p, mode));
@@ -3055,25 +3066,38 @@ impl LitorApp {
         }
 
         // A locked camera is the composition variants are compared in.
-        if self.camera_locked() && (response.dragged() || (response.hovered() && scroll.abs() > 0.0)) {
+        if self.camera_locked()
+            && (response.dragged() || (response.hovered() && scrolled != crate::mouse::Scroll::Nothing))
+        {
             self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             self.handle_keys(ui);
             return;
         }
-        if response.dragged_by(egui::PointerButton::Middle)
-            || (shift && response.dragged_by(egui::PointerButton::Secondary))
-        {
-            let d = response.drag_delta();
-            self.camera.pan(d.x, d.y, rect.height());
-        } else if response.dragged_by(egui::PointerButton::Secondary)
-            || (!marquee_here && response.dragged_by(egui::PointerButton::Primary))
-        {
-            let d = response.drag_delta();
-            self.camera.orbit(d.x, d.y);
+        // One button is dragging at a time as far as egui tells us; the
+        // scheme says what that drag does to the camera. (`marquee_here` is
+        // the "drag budget" above: where it holds, the left drag is the box.)
+        let camera_move = [
+            crate::mouse::Button::Middle,
+            crate::mouse::Button::Secondary,
+            crate::mouse::Button::Primary,
+        ]
+        .into_iter()
+        .filter(|b| response.dragged_by(b.egui()))
+        .find_map(|b| scheme.drag(b, held, !marquee_here));
+        let d = response.drag_delta();
+        match camera_move {
+            Some(crate::mouse::Move::Pan) => self.camera.pan(d.x, d.y, rect.height()),
+            Some(crate::mouse::Move::Orbit) => self.camera.orbit(d.x, d.y),
+            Some(crate::mouse::Move::Zoom) => self.camera.zoom(crate::mouse::MouseScheme::zoom_drag(d.y)),
+            None => {}
         }
 
-        if response.hovered() && scroll.abs() > 0.0 {
-            self.camera.zoom(scroll);
+        if response.hovered() {
+            match scrolled {
+                crate::mouse::Scroll::Nothing => {}
+                crate::mouse::Scroll::Zoom(points) => self.camera.zoom(points),
+                crate::mouse::Scroll::Pan(x, y) => self.camera.pan(x, y, rect.height()),
+            }
         }
 
         // POSE clicks too: picking a brick there picks its joint, and the
@@ -4098,7 +4122,7 @@ impl LitorApp {
         // a part that failed to render — which is what it was taken for. A
         // marker says *nothing is here, and something should be*.
         for missing in &self.missing_parts {
-            let c = theme::line(theme::BAD, 0.95);
+            let c = theme::line(theme::bad(), 0.95);
             let r = 10.0;
             // A cube of edges, not a cross: a cross is already what a joint
             // pivot looks like.
@@ -4147,9 +4171,9 @@ impl LitorApp {
                 // colours because "there is a stud here" and "there is a hole
                 // here" are different facts.
                 let c = if socket.kind.is_male() {
-                    theme::line(theme::viewport::STUD, 0.75)
+                    theme::line(theme::viewport::stud(), 0.75)
                 } else {
-                    theme::line(theme::viewport::HOLE, 0.6)
+                    theme::line(theme::viewport::hole(), 0.6)
                 };
                 lines.push(LineVertex::new(socket.pos, c));
                 lines.push(LineVertex::new(socket.pos + socket.axis * 5.0, c));
@@ -4162,7 +4186,7 @@ impl LitorApp {
                 }
                 // Red for near misses: close enough to be a candidate and
                 // refused, which is the interesting kind of nothing.
-                let c = theme::line(theme::BAD, 0.55);
+                let c = theme::line(theme::bad(), 0.55);
                 lines.push(LineVertex::new(mate.male_pos, c));
                 lines.push(LineVertex::new(mate.pos, c));
             }
@@ -4173,7 +4197,7 @@ impl LitorApp {
         // still reads as the selected one.
         if self.tab == Tab::Pose && self.pose_draft.show_joints {
             for joint in &self.rig.joints {
-                let c = theme::line(theme::viewport::JOINT, 0.55);
+                let c = theme::line(theme::viewport::joint(), 0.55);
                 for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                     lines.push(LineVertex::new(joint.pivot - axis * 4.0, c));
                     lines.push(LineVertex::new(joint.pivot + axis * 4.0, c));
@@ -4194,7 +4218,7 @@ impl LitorApp {
             && let Some(joint) = self.pose_draft.selected.and_then(|id| self.rig.joint(id))
         {
             let pivot = joint.pivot;
-            let c = theme::line(theme::ACCENT, 0.95);
+            let c = theme::line(theme::accent(), 0.95);
             // A small cross at the pivot, so it reads as a point rather than
             // a line that happens to pass through one.
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
@@ -4209,9 +4233,9 @@ impl LitorApp {
                 let (across, up) = joint.swing_axes();
                 let twist = joint.axis.normalize_or(Vec3::Y);
                 for (axis, colour) in [
-                    (across, theme::line(theme::viewport::AXIS_X, 0.9)),
-                    (up, theme::line(theme::viewport::AXIS_Y, 0.9)),
-                    (twist, theme::line(theme::viewport::AXIS_Z, 0.9)),
+                    (across, theme::line(theme::viewport::axis_x(), 0.9)),
+                    (up, theme::line(theme::viewport::axis_y(), 0.9)),
+                    (twist, theme::line(theme::viewport::axis_z(), 0.9)),
                 ] {
                     lines.push(LineVertex::new(pivot, colour));
                     lines.push(LineVertex::new(pivot + axis * 26.0, colour));
@@ -4235,7 +4259,7 @@ impl LitorApp {
             let (x0, z0) = ((p.pos.x + lo.x) as f32, (p.pos.z + lo.z) as f32);
             let (x1, z1) = ((p.pos.x + hi.x) as f32, (p.pos.z + hi.z) as f32);
             // Neutral where it fits; red only where it does not.
-            let c = theme::line(if p.valid { theme::INK } else { theme::BAD }, 0.95);
+            let c = theme::line(if p.valid { theme::ink() } else { theme::bad() }, 0.95);
             let corners = [
                 Vec3::new(x0, y, z0),
                 Vec3::new(x1, y, z0),
@@ -4410,9 +4434,9 @@ impl LitorApp {
         let shows = self.gizmo_handles();
         let mut lines = Vec::new();
         let axes = [
-            (frame[0], theme::line(theme::viewport::AXIS_X, 0.9)),
-            (frame[1], theme::line(theme::viewport::AXIS_Y, 0.9)),
-            (frame[2], theme::line(theme::viewport::AXIS_Z, 0.9)),
+            (frame[0], theme::line(theme::viewport::axis_x(), 0.9)),
+            (frame[1], theme::line(theme::viewport::axis_y(), 0.9)),
+            (frame[2], theme::line(theme::viewport::axis_z(), 0.9)),
         ];
         for (index, (axis, color)) in axes.into_iter().enumerate() {
             if !shows.axes[index] {
@@ -4436,7 +4460,7 @@ impl LitorApp {
         if !shows.ring {
             return lines;
         }
-        let ring = bright(lit == Some(Handle::Ring), theme::line(theme::viewport::RING, 0.55));
+        let ring = bright(lit == Some(Handle::Ring), theme::line(theme::viewport::ring(), 0.55));
         let (u, v) = viewport_chrome::ring_basis(ring_axis);
         const SEGMENTS: usize = 48;
         for i in 0..SEGMENTS {
@@ -4792,6 +4816,12 @@ impl LitorApp {
 }
 
 impl eframe::App for LitorApp {
+    /// Before the frame begins, so the style it is drawn in is the chosen
+    /// one and not last frame's: Appearance is a preference like the others.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, _raw_input: &mut egui::RawInput) {
+        theme::set_appearance(ctx, self.settings.general.appearance.preference());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // What was picked in the Mac's menu bar since the last frame, run
         // before anything else reads the keyboard, as a click in the top
@@ -4830,6 +4860,11 @@ impl LitorApp {
         // Preferences shows on the next one. An atomic store; System asked
         // the machine once.
         crate::i18n::set(self.settings.general.language.resolve());
+        // Normally set before the frame begins (`raw_input_hook`); here too, for
+        // a host that does not call it, and it costs nothing when unchanged.
+        theme::set_appearance(ui.ctx(), self.settings.general.appearance.preference());
+        // The colour roles answer in the theme this frame is drawn in.
+        theme::sync_ui(ui);
         // What LEFA finished in the background, and what was asked of it.
         self.lefa_frame(ui.ctx());
         // A key being recorded in Preferences goes there before anything
@@ -4960,9 +4995,9 @@ impl LitorApp {
         // edges so the caption buttons sit in its corner; it draws its own
         // hairline along the bottom.
         let bar_frame = if self.window_chrome.draws_its_own_frame() {
-            theme::bare_frame(theme::PANEL)
+            theme::bare_frame(theme::panel())
         } else {
-            theme::bare_frame(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+            theme::bare_frame(theme::panel()).stroke(egui::Stroke::new(1.0, theme::hairline_colour()))
         };
         egui::Panel::top("litor.top")
             .exact_size(theme::metric::TOP_BAR)
@@ -5004,7 +5039,7 @@ impl LitorApp {
 
         egui::Panel::bottom("litor.status")
             .exact_size(shell::STATUS_BAR)
-            .frame(theme::bare_frame(theme::PANEL))
+            .frame(theme::bare_frame(theme::panel()))
             .show(ui, |ui| self.status_bar(ui));
 
         // The rail is outside every mode, so it is declared before the docks
@@ -5013,7 +5048,7 @@ impl LitorApp {
         egui::Panel::left("litor.rail")
             .exact_size(theme::metric::RAIL)
             .resizable(false)
-            .frame(theme::bare_frame(theme::PANEL))
+            .frame(theme::bare_frame(theme::panel()))
             .show(ui, |ui| self.mode_rail(ui));
 
         // BUILD needs somewhere to take parts from; POSE needs somewhere to
@@ -5039,7 +5074,7 @@ impl LitorApp {
         let left_room = dock_widths(ui.available_width(), left_wants, right_wants);
         if feedback {
             let shown = dock(true, "litor.feedback", left_room, 320.0..=480.0, FEEDBACK_DOCK)
-                .frame(theme::bare_frame(theme::PANEL))
+                .frame(theme::bare_frame(theme::panel()))
                 .show(ui, |ui| ui::dock_body(ui, |ui| self.feedback_drawer(ui)));
             self.onboarding.anchors.left_dock = Some(shown.response.rect);
         } else if left {
@@ -5048,7 +5083,7 @@ impl LitorApp {
             // sentence in it dragged the dock out to twice the design's 200
             // — silently, and only on the tab that had the sentence.
             let shown = dock(true, "litor.left", left_room, theme::metric::DOCK..=360.0, theme::metric::DOCK)
-                .frame(theme::bare_frame(theme::PANEL))
+                .frame(theme::bare_frame(theme::panel()))
                 .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                     Tab::Pose => self.pose_dock(ui, ui::pose::Side::Left),
                     Tab::Photo => self.photo_context(ui),
@@ -5067,7 +5102,7 @@ impl LitorApp {
                 theme::metric::RIGHT_DOCK..=360.0,
                 theme::metric::RIGHT_DOCK,
             )
-            .frame(theme::bare_frame(theme::PANEL))
+            .frame(theme::bare_frame(theme::panel()))
             .show(ui, |ui| ui::dock_body(ui, |ui| match self.tab {
                 Tab::Build => self.right_dock(ui),
                 Tab::Pose => self.pose_dock(ui, ui::pose::Side::Right),
@@ -5192,15 +5227,15 @@ fn swatch(
         if alpha < 255 {
             let inner = rect.shrink(2.0);
             let (left, right) = inner.split_left_right_at_fraction(0.5);
-            painter.rect_filled(left, 0.0, theme::CANVAS);
-            painter.rect_filled(right, 0.0, theme::INK);
+            painter.rect_filled(left, 0.0, theme::canvas());
+            painter.rect_filled(right, 0.0, theme::ink());
         }
         painter.rect_filled(rect.shrink(1.0), 4.0, Color32::from_rgba_unmultiplied(r, g, b, alpha));
         if selected {
             painter.rect_stroke(
                 rect,
                 4.0,
-                egui::Stroke::new(2.0, ACCENT),
+                egui::Stroke::new(2.0, theme::accent()),
                 egui::StrokeKind::Inside,
             );
         }
@@ -5302,12 +5337,12 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
     // Key and value on one line when both fit, the value under the key when
     // they do not: right-aligned into a line already holding the key, a long
     // value was drawn over it.
-    let width = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, MUTED).size().x;
+    let width = |text: &str, font: egui::FontId| ui.painter().layout_no_wrap(text.to_owned(), font, theme::ink_muted()).size().x;
     let needed = width(key, egui::FontId::proportional(crate::theme::text::BODY))
         + width(value, egui::FontId::monospace(crate::theme::text::BODY))
         + ui.spacing().item_spacing.x * 2.0;
     if needed > ui.available_width() {
-        ui.label(RichText::new(key).color(MUTED).size(crate::theme::text::BODY));
+        ui.label(RichText::new(key).color(theme::ink_muted()).size(crate::theme::text::BODY));
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(RichText::new(value).monospace().size(crate::theme::text::BODY));
@@ -5316,7 +5351,7 @@ fn kv(ui: &mut egui::Ui, key: &str, value: &str) {
         return;
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new(key).color(MUTED).size(crate::theme::text::BODY));
+        ui.label(RichText::new(key).color(theme::ink_muted()).size(crate::theme::text::BODY));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.label(RichText::new(value).monospace().size(crate::theme::text::BODY));
         });
@@ -5362,7 +5397,7 @@ fn heat_color(t: f32) -> [f32; 4] {
 /// so the picture reads as *groups*, not as a model repainted.
 fn piece_color(segment: Option<litor_build::rig::SegmentId>) -> [f32; 4] {
     let Some(id) = segment else {
-        let [r, g, b, a] = theme::line(theme::viewport::NO_PIECE, 1.0);
+        let [r, g, b, a] = theme::line(theme::viewport::no_piece(), 1.0);
         return [r.powf(2.2), g.powf(2.2), b.powf(2.2), a];
     };
     let hue = (id.0 as f32 * 0.618_034) % 1.0;

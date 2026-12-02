@@ -120,7 +120,7 @@ impl LitorApp {
         let mut sync = false;
         let window = egui::Window::new(t("Session")).id(egui::Id::unique("litor.session"));
         window.open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(egui::RichText::new(t("SESSION")).size(crate::theme::text::LABEL).color(crate::theme::INK_MUTED));
+            ui.label(egui::RichText::new(t("SESSION")).size(crate::theme::text::LABEL).color(crate::theme::ink_muted()));
             super::kv(ui, t("Added"), &tf("+{n} parts", &[("n", &stats.added)]));
             super::kv(ui, t("Removed"), &tf("-{n} parts", &[("n", &stats.removed)]));
             super::kv(ui, t("Moved / painted"), &format!("{} / {}", stats.moved, stats.painted));
@@ -145,7 +145,7 @@ impl LitorApp {
                     "Local save is not a public build log: this is kept on this machine. There is no LEFA service to send it to yet.",
                 ))
                 .size(crate::theme::text::LABEL)
-                .color(crate::theme::INK_MUTED),
+                .color(crate::theme::ink_muted()),
             );
         });
         self.session.open = open;

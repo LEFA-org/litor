@@ -11,6 +11,7 @@ use egui::{RichText, Ui};
 
 use crate::app::command::Command;
 use crate::i18n::t;
+use crate::mouse::MouseScheme;
 use crate::theme;
 
 /// What the viewport is doing, as far as the mouse is concerned.
@@ -64,71 +65,79 @@ impl Viewport {
         }
     }
 
-    /// Each gesture and what it does, most used first.
-    pub fn mouse(self) -> &'static [(&'static str, &'static str)] {
-        const PAN: (&str, &str) = ("Middle-drag", "pan");
-        const ZOOM: (&str, &str) = ("Wheel", "zoom");
+    /// Whether the left drag is the camera's in this mode: nothing here wants
+    /// it for a box or a pull. The rule `handle_input` follows ("the drag
+    /// budget"): in BUILD's selecting tools the plain drag draws a box; in
+    /// every other mode a plain drag can turn the camera.
+    pub fn primary_is_free(self) -> bool {
+        matches!(
+            self,
+            Self::BuildPaint | Self::BuildDelete | Self::BuildMeasure | Self::Pose | Self::Analyze | Self::Photo
+        )
+    }
+
+    /// Each gesture that is not the camera's and what it does, most used
+    /// first. [`CAMERA`] marks where the camera's gestures go: they depend
+    /// on the mouse scheme, so [`Self::mouse`] fills them in.
+    fn others(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::BuildSelect => &[
                 ("Click", "select"),
                 ("Drag", "box select"),
                 ("Shift", "add to selection"),
                 ("Opt-drag", "drag a copy"),
-                ("Right-drag", "orbit"),
-                PAN,
-                ZOOM,
+                CAMERA,
                 ("Right-click", "part menu"),
             ],
-            Self::BuildPlace => &[
-                ("Click", "place"),
-                ("R", "rotate"),
-                ("Esc", "stop placing"),
-                ("Right-drag", "orbit"),
-                PAN,
-                ZOOM,
-            ],
-            Self::BuildPaint => &[
-                ("Click", "paint"),
-                ("Alt-click", "pick up the colour"),
-                ("Drag", "orbit"),
-                PAN,
-                ZOOM,
-                ("Esc", "back to Select"),
-            ],
-            Self::BuildDelete => &[("Click", "delete"), ("Drag", "orbit"), PAN, ZOOM, ("Esc", "back to Select")],
+            Self::BuildPlace => &[("Click", "place"), ("R", "rotate"), ("Esc", "stop placing"), CAMERA],
+            Self::BuildPaint => &[("Click", "paint"), ("Alt-click", "pick up the colour"), CAMERA, ("Esc", "back to Select")],
+            Self::BuildDelete => &[("Click", "delete"), CAMERA, ("Esc", "back to Select")],
             Self::BuildMeasure => &[
                 ("Click", "measure from a point"),
                 ("Shift-click", "go on from the last point"),
                 ("Alt-click", "the surface point, no snapping"),
-                ("Drag", "orbit"),
-                PAN,
-                ZOOM,
+                CAMERA,
                 ("Esc", "clear"),
             ],
-            Self::Pose => &[("Click", "pick a part"), ("Drag", "orbit"), PAN, ZOOM, ("Right-click", "part menu")],
-            Self::PoseReach => &[
-                ("Drag", "pull the hand or foot"),
-                ("Shift-click", "reach for a point"),
-                ("Right-drag", "orbit"),
-                PAN,
-                ZOOM,
-            ],
-            Self::Analyze => &[("Drag", "orbit"), PAN, ZOOM],
-            Self::Photo => &[("Drag", "orbit"), PAN, ZOOM, ("Click", "focus, with depth of field on")],
+            Self::Pose => &[("Click", "pick a part"), CAMERA, ("Right-click", "part menu")],
+            Self::PoseReach => &[("Drag", "pull the hand or foot"), ("Shift-click", "reach for a point"), CAMERA],
+            Self::Analyze => &[CAMERA],
+            Self::Photo => &[CAMERA, ("Click", "focus, with depth of field on")],
             Self::PhotoLocked => &[("Camera lock", "on — untick it in Camera to move")],
         }
     }
 
-    /// One line for the bottom of the viewport, in the interface's
-    /// language: the table above is English, and each half is looked up.
-    pub fn strip(self) -> String {
-        self.mouse()
+    /// Each gesture and what it does, most used first, in the interface's
+    /// language: the table is English, and each half is looked up. The
+    /// camera's gestures are what `scheme` says they are.
+    pub fn mouse(self, scheme: &MouseScheme) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for &(gesture, action) in self.others() {
+            if (gesture, action) == CAMERA {
+                out.extend(
+                    crate::mouse::camera_hints(scheme, self.primary_is_free())
+                        .into_iter()
+                        .map(|(gesture, action)| (gesture, action.to_owned())),
+                );
+            } else {
+                out.push((t(gesture).to_owned(), t(action).to_owned()));
+            }
+        }
+        out
+    }
+
+    /// One line for the bottom of the viewport.
+    pub fn strip(self, scheme: &MouseScheme) -> String {
+        self.mouse(scheme)
             .iter()
-            .map(|(gesture, action)| format!("{} {}", t(*gesture), t(*action)))
+            .map(|(gesture, action)| format!("{gesture} {action}"))
             .collect::<Vec<_>>()
             .join("  ·  ")
     }
 }
+
+/// Where a mode's camera gestures go among its others.
+const CAMERA: (&str, &str) = ("@camera", "");
 
 /// Keys the viewport reads itself, outside the command table.
 pub const KEYS: &[(&str, &str)] = &[
@@ -152,36 +161,35 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),
     ("Lock or delete a point", "Pick it, then L locks it and Delete removes it"),
     ("Stop placing / deselect / close", "Esc"),
-    ("Pan", "Middle-drag, or Shift + right-drag"),
 ];
 
 /// The strip along the bottom of the viewport. Off by default; View, Mouse
 /// hints turns it on.
-pub fn paint_strip(painter: &egui::Painter, viewport: egui::Rect, mode: Viewport) {
-    let text = mode.strip();
+pub fn paint_strip(painter: &egui::Painter, viewport: egui::Rect, mode: Viewport, scheme: &MouseScheme) {
+    let text = mode.strip(scheme);
     let font = egui::FontId::proportional(theme::text::LABEL);
-    let galley = painter.layout_no_wrap(text, font, theme::INK);
+    let galley = painter.layout_no_wrap(text, font, theme::ink());
     let pad = egui::vec2(theme::space::MD, theme::space::XS);
     let at = viewport.left_bottom() + egui::vec2(theme::space::MD, -theme::space::MD - galley.size().y - 2.0 * pad.y);
     let back = egui::Rect::from_min_size(at, galley.size() + 2.0 * pad);
     if back.width() > viewport.width() - 2.0 * theme::space::MD {
         return;
     }
-    painter.rect_filled(back, theme::radius::CARD, theme::PANEL.gamma_multiply(0.85));
-    painter.galley(at + pad, galley, theme::INK);
+    painter.rect_filled(back, theme::radius::CARD, theme::panel().gamma_multiply(0.85));
+    painter.galley(at + pad, galley, theme::ink());
 }
 
 /// The body of the Keyboard and mouse window.
-pub fn reference(ui: &mut Ui) {
+pub fn reference(ui: &mut Ui, scheme: &MouseScheme) {
     let heading = |ui: &mut Ui, text: &str| {
         ui.add_space(theme::space::MD);
-        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
     };
     heading(ui, t("MOUSE"));
     egui::Grid::new("litor.help.mouse").num_columns(2).spacing([theme::space::XL, theme::space::XS]).show(ui, |ui| {
         for mode in Viewport::ALL {
-            ui.label(RichText::new(mode.title()).color(theme::INK));
-            ui.label(mode.strip());
+            ui.label(RichText::new(mode.title()).color(theme::ink()));
+            ui.label(mode.strip(scheme));
             ui.end_row();
         }
     });
@@ -212,30 +220,64 @@ pub fn commands(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mouse::Preset;
+
+    fn has(list: &[(String, String)], gesture: &'static str, action: &'static str) -> bool {
+        list.iter().any(|(g, a)| g == t(gesture) && a == t(action))
+    }
 
     #[test]
-    fn every_viewport_says_how_to_move_or_why_not() {
-        for mode in Viewport::ALL {
-            let strip = mode.strip();
-            assert!(
-                strip.contains("orbit") || strip.contains("Camera lock"),
-                "{} gives no way to turn the camera",
-                mode.title()
-            );
+    fn every_viewport_says_how_to_move_or_why_not_under_every_scheme() {
+        for preset in Preset::ALL {
+            let scheme = preset.scheme();
+            for mode in Viewport::ALL {
+                let strip = mode.strip(&scheme);
+                assert!(
+                    strip.contains(t("orbit")) || strip.contains(t("Camera lock")),
+                    "{preset:?}, {}: gives no way to turn the camera",
+                    mode.title()
+                );
+                if mode != Viewport::PhotoLocked {
+                    assert!(strip.contains(t("zoom")) && strip.contains(t("pan")), "{preset:?}, {}", mode.title());
+                }
+            }
         }
     }
 
     #[test]
-    fn build_puts_the_camera_on_the_right_button() {
+    fn build_puts_the_camera_on_the_right_button_in_litors_own_scheme() {
         // The rule `handle_input` follows: in Build the plain drag selects,
         // everywhere else it orbits.
-        assert!(Viewport::BuildSelect.mouse().contains(&("Drag", "box select")));
-        assert!(Viewport::BuildSelect.mouse().contains(&("Right-drag", "orbit")));
+        let litor = Preset::Litor.scheme();
+        let select = Viewport::BuildSelect.mouse(&litor);
+        assert!(has(&select, "Drag", "box select"));
+        assert!(has(&select, "Right-drag", "orbit"));
+        assert!(has(&select, "Middle-drag", "pan"));
+        assert!(has(&select, "Wheel", "zoom"));
         // Alt (Option) drags a copy, as in Studio; Shift is the fine drag.
-        assert!(Viewport::BuildSelect.mouse().contains(&("Opt-drag", "drag a copy")));
+        assert!(has(&select, "Opt-drag", "drag a copy"));
         assert!(KEYS.contains(&("Fine drag", "Hold Shift while dragging")));
         for mode in [Viewport::Pose, Viewport::Analyze, Viewport::Photo] {
-            assert!(mode.mouse().contains(&("Drag", "orbit")), "{}", mode.title());
+            assert!(has(&mode.mouse(&litor), "Drag", "orbit"), "{}", mode.title());
         }
+    }
+
+    #[test]
+    fn the_strip_follows_the_scheme() {
+        let blender = Preset::Blender.scheme();
+        let select = Viewport::BuildSelect.mouse(&blender);
+        assert!(has(&select, "Middle-drag", "orbit"));
+        assert!(!has(&select, "Right-drag", "orbit"), "right is free in Blender's");
+        assert!(has(&select, "Drag", "box select"), "and the box is still the left drag");
+        assert!(!has(&Viewport::Pose.mouse(&blender), "Drag", "orbit"), "no left-drag orbit in Blender's, even in Pose");
+
+        let studio = Preset::Studio.scheme();
+        assert!(!has(&Viewport::Analyze.mouse(&studio), "Drag", "orbit"));
+        assert!(has(&Viewport::Analyze.mouse(&studio), "Right-drag", "orbit"));
+
+        let pad = Preset::Trackpad.scheme();
+        let analyze = Viewport::Analyze.mouse(&pad);
+        assert!(has(&analyze, "Two-finger scroll", "pan") && has(&analyze, "Pinch", "zoom"), "{analyze:?}");
+        assert!(has(&analyze, "Drag", "orbit"), "a one-finger drag still turns it where nothing else wants it");
     }
 }

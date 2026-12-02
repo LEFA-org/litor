@@ -200,7 +200,7 @@ fn choice(ui: &mut Ui, on: bool, text: &str, full_width: bool) -> Response {
     if ui.layout().main_dir().is_horizontal() && !full_width {
         return ui.add(ultima_egui::Chip::new(text, on));
     }
-    let response = theme::row(ui, text, on.then_some(theme::SELECTED), None, None);
+    let response = theme::row(ui, text, on.then_some(theme::selected()), None, None);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, text)
     });
@@ -281,10 +281,10 @@ pub fn typed_field(ui: &mut Ui, id: egui::Id, name: &str, unit: &str, hint: &str
     let mut applied = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
-        let label = ui.label(egui::RichText::new(name).size(theme::text::BODY).color(theme::INK_MUTED));
+        let label = ui.label(egui::RichText::new(name).size(theme::text::BODY).color(theme::ink_muted()));
         let field = ui.add(TextEdit::singleline(&mut text).id(id).hint_text(hint).desired_width(64.0));
         let field = field.labelled_by(label.id);
-        ui.label(egui::RichText::new(unit).size(theme::text::BODY).color(theme::INK));
+        ui.label(egui::RichText::new(unit).size(theme::text::BODY).color(theme::ink()));
         let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
         if field.has_focus() {
             ui.data_mut(|d| d.insert_temp(id, text.clone()));
@@ -559,10 +559,10 @@ impl<N: egui::emath::Numeric> Widget for Slider<'_, N> {
                     let galley = ui.painter().layout_no_wrap(
                         self.text.clone(),
                         egui::FontId::proportional(theme::text::LABEL),
-                        theme::INK_MUTED,
+                        theme::ink_muted(),
                     );
                     let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                    ui.painter().galley(rect.min, galley, theme::INK_MUTED);
+                    ui.painter().galley(rect.min, galley, theme::ink_muted());
                 }
                 ui.add(
                     ultima_egui::Slider::new(&mut value, lo as f32..=hi as f32)

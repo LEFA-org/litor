@@ -578,17 +578,17 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
 
     let painter = ui.painter();
     if selected {
-        let fill = if response.hovered() { theme::PRESSED } else { theme::SELECTED };
+        let fill = if response.hovered() { theme::pressed() } else { theme::selected() };
         painter.rect_filled(rect, theme::radius::CARD, fill);
     } else if response.hovered() {
-        painter.rect_filled(rect, theme::radius::CARD, theme::HOVER);
+        painter.rect_filled(rect, theme::radius::CARD, theme::hover());
     }
     let ink = if hidden {
-        theme::INK_MUTED.gamma_multiply(0.7)
+        theme::ink_muted().gamma_multiply(0.7)
     } else if selected || response.hovered() {
-        theme::INK
+        theme::ink()
     } else {
-        theme::INK_MUTED
+        theme::ink_muted()
     };
     let icon_size = theme::metric::ICON_SM;
     let mut x = rect.left() + theme::space::MD + depth as f32 * INDENT;
@@ -604,7 +604,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
                 painter,
                 chevron.shrink(1.0),
                 if *open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT },
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
             let hit = ui.interact(chevron.expand(3.0), ui.scope_id().with(("litor.structure.fold", id.0)), egui::Sense::click());
             if hit.clicked() {
@@ -622,7 +622,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             painter,
             chevron.shrink(1.0),
             if *open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT },
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         let hit = ui.interact(chevron.expand(3.0), ui.scope_id().with(("litor.structure.fold_group", id.0)), egui::Sense::click());
         if hit.clicked() {
@@ -662,7 +662,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
     if hovered {
         let eye = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
         let eye_hit = ui.interact(eye.expand(3.0), ui.scope_id().with(("litor.structure.eye", line_key(line))), egui::Sense::click());
-        glyph(ui.painter(), eye, if hidden { lucide::EYE_OFF } else { lucide::EYE }, if eye_hit.hovered() { theme::INK } else { theme::INK_MUTED });
+        glyph(ui.painter(), eye, if hidden { lucide::EYE_OFF } else { lucide::EYE }, if eye_hit.hovered() { theme::ink() } else { theme::ink_muted() });
         let eye_hit = eye_hit.tip(if hidden { t("Show") } else { t("Hide") });
         if eye_hit.clicked() {
             action = Some(StructureAction::SetHidden(ids_of(line), !hidden));
@@ -670,7 +670,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
         right = eye.left() - theme::space::SM;
         let isolate = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
         let isolate_hit = ui.interact(isolate.expand(3.0), ui.scope_id().with(("litor.structure.isolate", line_key(line))), egui::Sense::click());
-        glyph(ui.painter(), isolate, lucide::SCAN, if isolate_hit.hovered() { theme::INK } else { theme::INK_MUTED });
+        glyph(ui.painter(), isolate, lucide::SCAN, if isolate_hit.hovered() { theme::ink() } else { theme::ink_muted() });
         let isolate_hit = isolate_hit.tip(t("Isolate"));
         if isolate_hit.clicked() {
             action = Some(match line {
@@ -687,7 +687,7 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             let inherited = locked && !own_lock;
             let sense = if inherited { egui::Sense::hover() } else { egui::Sense::click() };
             let lock_hit = ui.interact(lock.expand(3.0), ui.scope_id().with(("litor.structure.lock", line_key(line))), sense);
-            let ink = if lock_hit.hovered() && !inherited { theme::INK } else { theme::INK_MUTED };
+            let ink = if lock_hit.hovered() && !inherited { theme::ink() } else { theme::ink_muted() };
             glyph(ui.painter(), lock, if locked { lucide::LOCK } else { lucide::LOCK_OPEN }, ink);
             let lock_hit = lock_hit.tip(if inherited {
                 t("Locked with the submodel it is in: unlock that one")
@@ -707,14 +707,14 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
     } else {
         if hidden {
             let eye = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
-            glyph(ui.painter(), eye, lucide::EYE_OFF, theme::INK_MUTED);
+            glyph(ui.painter(), eye, lucide::EYE_OFF, theme::ink_muted());
             right = eye.left() - theme::space::SM;
         }
         // Only where the lock was put: every row under a locked submodel
         // wearing one would say the same thing forty times.
         if own_lock {
             let lock = Rect::from_min_size(pos2(right - icon_size, centre - icon_size / 2.0), Vec2::splat(icon_size));
-            glyph(ui.painter(), lock, lucide::LOCK, theme::INK_MUTED);
+            glyph(ui.painter(), lock, lucide::LOCK, theme::ink_muted());
             right = lock.left() - theme::space::SM;
         }
         if let Line::Submodel { parts, .. } | Line::Group { parts, .. } = line {
@@ -722,10 +722,10 @@ fn tree_row(ui: &mut Ui, state: &mut TreeState, input: &TreeInput<'_>, line: &Li
             let galley = ui.painter().layout_no_wrap(
                 count,
                 egui::FontId::proportional(theme::text::LABEL),
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
             let w = galley.size().x;
-            ui.painter().galley(pos2(right - w, centre - galley.size().y / 2.0), galley, theme::INK_MUTED);
+            ui.painter().galley(pos2(right - w, centre - galley.size().y / 2.0), galley, theme::ink_muted());
             right -= w + theme::space::SM;
         }
     }
@@ -909,7 +909,7 @@ pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
                 let mut job = egui::text::LayoutJob::simple_singleline(
                     text.clone(),
                     egui::FontId::proportional(theme::text::LABEL),
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                 );
                 job.wrap = egui::text::TextWrapping {
                     max_width: room,
@@ -920,7 +920,7 @@ pub fn footer(ui: &mut Ui, model: &Model) -> Option<StructureAction> {
                 let galley = ui.painter().layout_job(job);
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                    ui.painter().galley(rect.min, galley, theme::INK_MUTED);
+                    ui.painter().galley(rect.min, galley, theme::ink_muted());
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
                 });
             }

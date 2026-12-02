@@ -179,7 +179,7 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
                 ui.label(
                     RichText::new(t("History"))
                         .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                        .color(theme::INK),
+                        .color(theme::ink()),
                 );
                 ui.label(muted(&tf("{project} · revisions on this Mac", &[("project", &view.project)])));
             });
@@ -217,11 +217,11 @@ pub fn drawer(ui: &mut Ui, view: &HistoryView<'_>, note: &mut String) -> Option<
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width() - 150.0);
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
-                ui.label(RichText::new(t("Working copy")).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(t("Working copy")).size(theme::text::BODY).color(theme::ink()));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
                     if view.working.dirty {
-                        dot(ui, theme::WARN);
+                        dot(ui, theme::warn());
                     }
                     ui.label(muted(&view.working.line()));
                 });
@@ -330,7 +330,7 @@ fn revision_row(
     offer_sync: bool,
 ) -> Option<HistoryAction> {
     let mut action = None;
-    let fill = if open { theme::GROUP } else { Color32::TRANSPARENT };
+    let fill = if open { theme::group() } else { Color32::TRANSPARENT };
     // Behind the row, for the pointer: known only once the row is drawn.
     let hover_bg = ui.painter().add(egui::Shape::Noop);
     let mut header_bottom = 0.0;
@@ -348,9 +348,9 @@ fn revision_row(
             let row_height = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 0.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                dot(ui, if open { theme::ACCENT } else { theme::INK_MUTED });
+                dot(ui, if open { theme::accent() } else { theme::ink_muted() });
                 ui.label(muted(&tf("Rev {rev}", &[("rev", &row.revision)])));
-                ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(&row.name).size(theme::text::BODY).color(theme::ink()));
                 if badge.is_some() || offer_sync {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if offer_sync {
@@ -407,7 +407,7 @@ fn revision_row(
         )
     });
     if response.hovered() && !open {
-        ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::HOVER));
+        ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::hover()));
     }
     if response.clicked() && action.is_none() {
         action = Some(HistoryAction::Select(row.revision));
@@ -421,7 +421,7 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
         Ok(diff) => *diff,
         Err(why) => {
             ui.horizontal_top(|ui| {
-                lead(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                lead(ui, lucide::TRIANGLE_ALERT, theme::warn());
                 let text = tf("Cannot rebuild rev {rev} — {why}", &[("rev", &detail.revision), ("why", &why)]);
                 ui.add(egui::Label::new(muted(&text)).wrap());
             });
@@ -436,7 +436,7 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
     });
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
-        lead(ui, lucide::CIRCLE_CHECK, theme::INK_MUTED);
+        lead(ui, lucide::CIRCLE_CHECK, theme::ink_muted());
         ui.add(egui::Label::new(muted(&diff.carry_line(detail.revision))).wrap());
     });
     ui.horizontal(|ui| {
@@ -463,7 +463,7 @@ fn detail_body(ui: &mut Ui, detail: &Detail, comparing: Option<u64>) -> Option<H
     });
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
-        lead(ui, lucide::INFO, theme::INK_MUTED);
+        lead(ui, lucide::INFO, theme::ink_muted());
         ui.add(
             egui::Label::new(muted(&tf(
                 "Restoring adds a new revision. Rev {rev} and every revision after it stay exactly as they are.",
@@ -502,8 +502,8 @@ impl CompareView {
 pub fn compare_bar(ui: &mut Ui, view: CompareView) -> bool {
     let mut exit = false;
     egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(egui::Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(Margin { left: 12, right: 4, top: 4, bottom: 4 })
         .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S300))
@@ -511,14 +511,14 @@ pub fn compare_bar(ui: &mut Ui, view: CompareView) -> bool {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::LG;
                 let [what, added, removed, moved] = view.words();
-                ui.label(RichText::new(what).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(what).size(theme::text::BODY).color(theme::ink()));
                 for (words, colour) in
-                    [(added, theme::WARN), (removed, theme::INK_MUTED), (moved, theme::INK)]
+                    [(added, theme::warn()), (removed, theme::ink_muted()), (moved, theme::ink())]
                 {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
                         dot(ui, colour);
-                        ui.label(RichText::new(words).size(theme::text::LABEL).color(theme::INK_MUTED));
+                        ui.label(RichText::new(words).size(theme::text::LABEL).color(theme::ink_muted()));
                     });
                 }
                 if ui.add(ultima_egui::Button::new(t("Exit compare")).ghost().size(ultima_egui::Size::Sm)).clicked() {
@@ -568,7 +568,7 @@ fn inset<R>(ui: &mut Ui, x: f32, y: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn dot(ui: &mut Ui, colour: Color32) {
@@ -583,11 +583,11 @@ fn lead(ui: &mut Ui, icon: char, ink: Color32) {
 
 fn chip_label(ui: &mut Ui, text: &str) {
     egui::Frame::NONE
-        .fill(theme::SLOT)
+        .fill(theme::slot())
         .corner_radius(theme::radius::ITEM)
         .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+            ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink()));
         });
 }
 

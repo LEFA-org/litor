@@ -68,19 +68,19 @@ impl AccountShown {
 // ---------------------------------------------------------------------------
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text).size(theme::text::BODY).color(theme::ink())
 }
 
 fn strong(text: &str) -> RichText {
-    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500))).color(theme::INK)
+    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500))).color(theme::ink())
 }
 
 fn title(text: &str) -> RichText {
-    RichText::new(text).font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK)
+    RichText::new(text).font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::ink())
 }
 
 /// A glyph in a box of `size`, centred on the line.
@@ -100,7 +100,7 @@ fn dot(ui: &mut Ui, ink: Color32) {
 pub fn error_line(ui: &mut Ui, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
-        dot(ui, theme::BAD);
+        dot(ui, theme::bad());
         ui.add(egui::Label::new(body(text)).wrap());
     });
 }
@@ -109,7 +109,7 @@ pub fn error_line(ui: &mut Ui, text: &str) {
 fn link(ui: &mut Ui, lead: Option<char>, text: &str, trail: Option<char>) -> egui::Response {
     // Painted rather than laid out as a label, so the link is one control
     // with one name, not a label with a button over it.
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::BODY), theme::INK);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::BODY), theme::ink());
     let icon = theme::metric::ICON_SM;
     let gap = theme::space::SM;
     let lead_w = if lead.is_some() { icon + gap } else { 0.0 };
@@ -118,15 +118,15 @@ fn link(ui: &mut Ui, lead: Option<char>, text: &str, trail: Option<char>) -> egu
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter();
     if let Some(glyph) = lead {
-        painter.text(egui::pos2(rect.left() + icon / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(icon), theme::INK_MUTED);
+        painter.text(egui::pos2(rect.left() + icon / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(icon), theme::ink_muted());
     }
     let text_pos = egui::pos2(rect.left() + lead_w, rect.center().y - galley.size().y / 2.0);
     let underline = egui::Rect::from_min_size(text_pos, galley.size());
-    let ink = if response.hovered() { theme::INK } else { theme::INK_BRIGHT };
+    let ink = if response.hovered() { theme::ink() } else { theme::ink_bright() };
     painter.galley(text_pos, galley, ink);
     painter.hline(underline.x_range(), underline.bottom(), Stroke::new(1.0, ink));
     if let Some(glyph) = trail {
-        painter.text(egui::pos2(rect.right() - icon / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(icon), theme::INK);
+        painter.text(egui::pos2(rect.right() - icon / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(icon), theme::ink());
     }
     let name = text.to_owned();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &name));
@@ -136,9 +136,9 @@ fn link(ui: &mut Ui, lead: Option<char>, text: &str, trail: Option<char>) -> egu
 /// The avatar: the handle's first letter on a grey disc.
 fn avatar(ui: &mut Ui, handle: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
-    ui.painter().circle(rect.center(), size / 2.0, theme::CANVAS, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().circle(rect.center(), size / 2.0, theme::canvas(), Stroke::new(1.0, theme::hairline_colour()));
     let letter: String = handle.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
 }
 
 fn primary(ui: &mut Ui, label: &str) -> egui::Response {
@@ -219,7 +219,7 @@ fn connect_choose(ctx: &egui::Context, view: &ConnectView<'_>) -> Option<Connect
         |ui| {
             dialogs::section(ui, false, None, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::SLOT)
+                    .fill(theme::slot())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(egui::Margin::same(theme::space::XL as i8))
                     .show(ui, |ui| {
@@ -240,7 +240,7 @@ fn connect_choose(ctx: &egui::Context, view: &ConnectView<'_>) -> Option<Connect
                         ] {
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = theme::space::LG;
-                                glyph(ui, icon, theme::metric::ICON, theme::INK);
+                                glyph(ui, icon, theme::metric::ICON, theme::ink());
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
                                     ui.label(body(what));
@@ -328,7 +328,7 @@ fn connect_token(ctx: &egui::Context, view: &ConnectView<'_>, token: &mut String
                 }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
-                    glyph(ui, lucide::LOCK, theme::metric::ICON_SM, theme::INK_MUTED);
+                    glyph(ui, lucide::LOCK, theme::metric::ICON_SM, theme::ink_muted());
                     ui.label(muted(&tf("Kept in {where}, never in a project file.", &[("where", &view.keychain)])));
                 });
             });
@@ -368,7 +368,7 @@ fn connect_waiting(ctx: &egui::Context, view: &ConnectView<'_>) -> Option<Connec
                     ui.spacing_mut().item_spacing.y = theme::space::MD;
                     ui.add_space(theme::space::XL);
                     if view.expired {
-                        glyph(ui, lucide::CLOUD_OFF, theme::metric::ICON_LG, theme::INK_MUTED);
+                        glyph(ui, lucide::CLOUD_OFF, theme::metric::ICON_LG, theme::ink_muted());
                         ui.label(title(t("The link expired")));
                         ui.label(muted(t("LEFA's sign-in link lasts five minutes. Start again for a new one.")));
                     } else {
@@ -440,7 +440,7 @@ pub fn account_card(ui: &mut Ui, card: &AccountCard<'_>, fill: Color32) -> Optio
     let mut action = None;
     egui::Frame::NONE
         .fill(fill)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::TRACK)
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::LG as i8))
         .show(ui, |ui| {
@@ -453,9 +453,9 @@ pub fn account_card(ui: &mut Ui, card: &AccountCard<'_>, fill: Color32) -> Optio
                     ui.label(strong(&format!("@{}", card.handle)));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
-                        let ink = if card.shown == AccountShown::Reconnect { theme::WARN } else { theme::INK_MUTED };
+                        let ink = if card.shown == AccountShown::Reconnect { theme::warn() } else { theme::ink_muted() };
                         dot(ui, ink);
-                        ui.label(RichText::new(card.shown.label()).size(theme::text::LABEL).color(theme::INK));
+                        ui.label(RichText::new(card.shown.label()).size(theme::text::LABEL).color(theme::ink()));
                         if !card.detail.is_empty() {
                             ui.label(muted(&format!("· {}", card.detail)));
                         }
@@ -495,7 +495,7 @@ pub fn signed_out_card(ui: &mut Ui, fill: Color32) -> Option<SignedOutAction> {
     let mut action = None;
     egui::Frame::NONE
         .fill(fill)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::TRACK)
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::LG as i8))
         .show(ui, |ui| {
@@ -503,8 +503,8 @@ pub fn signed_out_card(ui: &mut Ui, fill: Color32) -> Option<SignedOutAction> {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::LG;
                 let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), Sense::hover());
-                ui.painter().circle_filled(rect.center(), 16.0, theme::SLOT);
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::UNLINK, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+                ui.painter().circle_filled(rect.center(), 16.0, theme::slot());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::UNLINK, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
                 let right = 280.0;
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - right).max(160.0));
@@ -623,8 +623,8 @@ pub fn share_menu(ui: &mut Ui, view: &ShareView<'_>, picked: &mut Option<LefaAct
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD;
             let (rect, _) = ui.allocate_exact_size(vec2(40.0, 30.0), Sense::hover());
-            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::SLOT);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::BOX, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::slot());
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::BOX, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(body(view.name));
@@ -633,10 +633,10 @@ pub fn share_menu(ui: &mut Ui, view: &ShareView<'_>, picked: &mut Option<LefaAct
                     if view.state == LinkState::NotLinked {
                         ui.label(muted(link_words(view.state)));
                     } else if view.state == LinkState::OtherAccount {
-                        dot(ui, theme::WARN);
+                        dot(ui, theme::warn());
                         ui.label(muted(&crate::app::lefa::other_account_words(view.owner)));
                     } else {
-                        let ink = if view.state == LinkState::Conflict { theme::WARN } else { theme::INK_MUTED };
+                        let ink = if view.state == LinkState::Conflict { theme::warn() } else { theme::ink_muted() };
                         dot(ui, ink);
                         ui.label(muted(&format!("LEFA · {}", link_words(view.state))));
                     }
@@ -701,15 +701,15 @@ pub fn indicator_words(indicator: Indicator) -> String {
 /// The indicator's icon and its ink; `None` for a dot.
 fn indicator_mark(indicator: Indicator) -> (Option<char>, Color32) {
     match indicator {
-        Indicator::SyncFailed => (Some(lucide::CIRCLE_X), theme::BAD),
-        Indicator::Conflict => (Some(lucide::TRIANGLE_ALERT), theme::WARN),
-        Indicator::Syncing(_) => (Some(lucide::LOADER_CIRCLE), theme::INK_MUTED),
-        Indicator::UpdateAvailable => (Some(lucide::CLOUD_DOWNLOAD), theme::INK_MUTED),
-        Indicator::LocalChanges => (None, theme::INK_MUTED),
-        Indicator::Offline => (Some(lucide::CLOUD_OFF), theme::INK_MUTED),
-        Indicator::Reconnect | Indicator::OtherAccount => (None, theme::WARN),
-        Indicator::Synced => (Some(lucide::CLOUD_CHECK), theme::INK_MUTED),
-        Indicator::NotLinked => (Some(lucide::UNLINK), theme::INK_MUTED),
+        Indicator::SyncFailed => (Some(lucide::CIRCLE_X), theme::bad()),
+        Indicator::Conflict => (Some(lucide::TRIANGLE_ALERT), theme::warn()),
+        Indicator::Syncing(_) => (Some(lucide::LOADER_CIRCLE), theme::ink_muted()),
+        Indicator::UpdateAvailable => (Some(lucide::CLOUD_DOWNLOAD), theme::ink_muted()),
+        Indicator::LocalChanges => (None, theme::ink_muted()),
+        Indicator::Offline => (Some(lucide::CLOUD_OFF), theme::ink_muted()),
+        Indicator::Reconnect | Indicator::OtherAccount => (None, theme::warn()),
+        Indicator::Synced => (Some(lucide::CLOUD_CHECK), theme::ink_muted()),
+        Indicator::NotLinked => (Some(lucide::UNLINK), theme::ink_muted()),
     }
 }
 
@@ -754,13 +754,13 @@ pub fn indicator(ui: &mut Ui, shown: Shown, activity: Option<&Activity>) -> (Opt
     };
     let text = indicator_words(which);
     let (icon, ink) = indicator_mark(which);
-    let galley = words.then(|| ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED));
+    let galley = words.then(|| ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(theme::text::LABEL), theme::ink_muted()));
     let mark = theme::metric::ICON_SM;
     let gap = if words { theme::space::SM } else { 0.0 };
     let width = mark + gap + galley.as_ref().map_or(0.0, |g| g.size().x) + theme::space::MD * 2.0;
     let (rect, response) = ui.allocate_exact_size(vec2(width, theme::metric::ROW), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
     }
     let lead = Rect::from_center_size(egui::pos2(rect.left() + theme::space::MD + mark / 2.0, rect.center().y), egui::Vec2::splat(mark));
     match icon {
@@ -772,7 +772,7 @@ pub fn indicator(ui: &mut Ui, shown: Shown, activity: Option<&Activity>) -> (Opt
         }
     }
     if let Some(galley) = galley {
-        let text_ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let text_ink = if response.hovered() { theme::ink() } else { theme::ink_muted() };
         ui.painter().galley(egui::pos2(lead.right() + gap, rect.center().y - galley.size().y / 2.0), galley, text_ink);
     }
     let name = format!("LEFA · {text}");
@@ -822,7 +822,7 @@ fn activity_popover(ui: &mut Ui, activity: &Activity, picked: &mut Option<Indica
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
         if failed {
-            glyph(ui, lucide::CIRCLE_X, theme::metric::ICON, theme::BAD);
+            glyph(ui, lucide::CIRCLE_X, theme::metric::ICON, theme::bad());
         }
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
@@ -888,10 +888,10 @@ pub fn sync_steps(ui: &mut Ui, steps: &[Step]) {
                 ui.set_min_height(24.0);
                 ui.spacing_mut().item_spacing.x = theme::space::LG;
                 let (icon, ink, text) = match step.state {
-                    StepState::Done => (lucide::CIRCLE_CHECK, theme::INK_MUTED, theme::INK_MUTED),
-                    StepState::Current => (lucide::LOADER_CIRCLE, theme::ACCENT, theme::INK),
-                    StepState::Waiting => (lucide::CIRCLE_DASHED, theme::INK_MUTED, theme::INK_MUTED),
-                    StepState::Failed => (lucide::CIRCLE_X, theme::BAD, theme::INK),
+                    StepState::Done => (lucide::CIRCLE_CHECK, theme::ink_muted(), theme::ink_muted()),
+                    StepState::Current => (lucide::LOADER_CIRCLE, theme::accent(), theme::ink()),
+                    StepState::Waiting => (lucide::CIRCLE_DASHED, theme::ink_muted(), theme::ink_muted()),
+                    StepState::Failed => (lucide::CIRCLE_X, theme::bad(), theme::ink()),
                 };
                 glyph(ui, icon, theme::metric::ICON, ink);
                 ui.label(RichText::new(&step.label).size(theme::text::BODY).color(text));
@@ -957,8 +957,8 @@ pub fn lefa_page(ui: &mut Ui, view: &LefaHome, filter: &mut Filter, search: &mut
     } else {
         t("Your projects on LEFA, on this Mac")
     };
-    ui.label(RichText::new("LEFA").font(ultima_egui::font(ultima_egui::tokens::typography::H5)).color(theme::INK));
-    ui.label(RichText::new(under).size(theme::text::BODY).color(theme::INK_MUTED));
+    ui.label(RichText::new("LEFA").font(ultima_egui::font(ultima_egui::tokens::typography::H5)).color(theme::ink()));
+    ui.label(RichText::new(under).size(theme::text::BODY).color(theme::ink_muted()));
     ui.add_space(theme::space::XXL + theme::space::MD);
 
     if !view.account.has_account() {
@@ -995,9 +995,9 @@ pub fn lefa_page(ui: &mut Ui, view: &LefaHome, filter: &mut Filter, search: &mut
 /// A Home card: raised, hairline, Ultima's large radius.
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(theme::radius::TRACK)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .inner_margin(egui::Margin::same(20))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1014,8 +1014,8 @@ fn signed_out_page(ui: &mut Ui, account: AccountShown, action: &mut Option<Actio
         ui.vertical_centered(|ui| {
             ui.add_space(160.0);
             let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(48.0), Sense::hover());
-            ui.painter().rect_filled(rect, theme::radius::CARD, theme::SLOT);
-            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::CLOUD, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+            ui.painter().rect_filled(rect, theme::radius::CARD, theme::slot());
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, lucide::CLOUD, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
             ui.add_space(theme::space::XL);
             let (heading, reconnect) = match account {
                 AccountShown::Reconnect => (t("LEFA refused the saved token"), true),
@@ -1050,7 +1050,7 @@ fn signed_out_page(ui: &mut Ui, account: AccountShown, action: &mut Option<Actio
 fn right_column(ui: &mut Ui, view: &LefaHome, action: &mut Option<Action>) {
     let detail = plural(view.rows.len(), "{n} project", "{n} projects");
     let card_view = AccountCard { shown: view.account, handle: &view.handle, detail: &detail, button: CardButton::Manage };
-    match account_card(ui, &card_view, theme::RAISED) {
+    match account_card(ui, &card_view, theme::raised()) {
         Some(CardAction::Manage | CardAction::ViewProfile) => *action = Some(Action::Lefa(LefaAction::OpenPreferences)),
         Some(CardAction::Reconnect) => *action = Some(Action::Lefa(LefaAction::Connect)),
         Some(CardAction::Retry) => *action = Some(Action::Lefa(LefaAction::Retry)),
@@ -1069,15 +1069,15 @@ fn right_column(ui: &mut Ui, view: &LefaHome, action: &mut Option<Action>) {
             let label = t(label);
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::click());
             if response.hovered() {
-                ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+                ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
             }
-            ui.painter().text(egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(theme::text::BODY), theme::INK);
+            ui.painter().text(egui::pos2(rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(theme::text::BODY), theme::ink());
             ui.painter().text(
                 egui::pos2(rect.right() - theme::space::SM, rect.center().y),
                 egui::Align2::RIGHT_CENTER,
                 lucide::EXTERNAL_LINK,
                 ultima_egui::icon_font(theme::metric::ICON_SM),
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
             let name = label.to_owned();
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &name));
@@ -1088,14 +1088,14 @@ fn right_column(ui: &mut Ui, view: &LefaHome, action: &mut Option<Action>) {
         }
     });
     egui::Frame::NONE
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::TRACK)
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::LG as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                glyph(ui, lucide::INFO, theme::metric::ICON_SM, theme::INK_MUTED);
+                glyph(ui, lucide::INFO, theme::metric::ICON_SM, theme::ink_muted());
                 ui.add(egui::Label::new(muted(t("Opening a project downloads it to this Mac. Saving keeps it here; Sync and Publish are separate steps."))).wrap());
             });
         });
@@ -1174,13 +1174,13 @@ fn projects_card(ui: &mut Ui, view: &LefaHome, filter: &mut Filter, search: &mut
 /// A status's mark: an icon, or a dot for Local changes.
 fn status_mark(status: RemoteStatus) -> (Option<char>, Color32) {
     match status {
-        RemoteStatus::Synced => (Some(lucide::CLOUD_CHECK), theme::INK_MUTED),
-        RemoteStatus::OnlineOnly => (Some(lucide::CLOUD), theme::INK_MUTED),
-        RemoteStatus::LocalChanges => (None, theme::INK_MUTED),
-        RemoteStatus::UpdateAvailable => (Some(lucide::CLOUD_DOWNLOAD), theme::INK_MUTED),
-        RemoteStatus::Conflict => (Some(lucide::TRIANGLE_ALERT), theme::WARN),
-        RemoteStatus::PhotoProject => (Some(lucide::IMAGE), theme::INK_MUTED),
-        RemoteStatus::Unavailable => (Some(lucide::BAN), theme::INK_MUTED),
+        RemoteStatus::Synced => (Some(lucide::CLOUD_CHECK), theme::ink_muted()),
+        RemoteStatus::OnlineOnly => (Some(lucide::CLOUD), theme::ink_muted()),
+        RemoteStatus::LocalChanges => (None, theme::ink_muted()),
+        RemoteStatus::UpdateAvailable => (Some(lucide::CLOUD_DOWNLOAD), theme::ink_muted()),
+        RemoteStatus::Conflict => (Some(lucide::TRIANGLE_ALERT), theme::warn()),
+        RemoteStatus::PhotoProject => (Some(lucide::IMAGE), theme::ink_muted()),
+        RemoteStatus::Unavailable => (Some(lucide::BAN), theme::ink_muted()),
     }
 }
 
@@ -1216,15 +1216,15 @@ fn remote_row(ui: &mut Ui, row: &RemoteRow, action: &mut Option<Action>) {
 
     // The picture: a tile marked by kind until covers are fetched.
     let thumb = Rect::from_min_size(egui::pos2(rect.left() + pad, rect.center().y - 21.0), vec2(56.0, 42.0));
-    ui.painter().rect_filled(thumb, theme::radius::CARD, theme::SLOT);
+    ui.painter().rect_filled(thumb, theme::radius::CARD, theme::slot());
     let kind = if row.status == RemoteStatus::PhotoProject { lucide::IMAGE } else { lucide::BOX };
-    ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, kind, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED.gamma_multiply(fade));
+    ui.painter().text(thumb.center(), egui::Align2::CENTER_CENTER, kind, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted().gamma_multiply(fade));
 
     let x = thumb.right() + theme::space::XL;
     let avail = (text_right - x).max(40.0);
-    let name = single_line(ui, &row.project.title, theme::text::BODY, 500, theme::INK.gamma_multiply(fade), avail);
+    let name = single_line(ui, &row.project.title, theme::text::BODY, 500, theme::ink().gamma_multiply(fade), avail);
     let top_y = rect.center().y - name.size().y - 1.0;
-    ui.painter().galley(egui::pos2(x, top_y), name, theme::INK);
+    ui.painter().galley(egui::pos2(x, top_y), name, theme::ink());
 
     let meta_y = rect.center().y + 3.0;
     let mut cx = x;
@@ -1239,17 +1239,17 @@ fn remote_row(ui: &mut Ui, row: &RemoteRow, action: &mut Option<Action>) {
         }
     }
     cx += size + theme::space::SM;
-    let label = single_line(ui, row.status.label(), theme::text::LABEL, 400, theme::INK, (text_right - cx).max(1.0));
+    let label = single_line(ui, row.status.label(), theme::text::LABEL, 400, theme::ink(), (text_right - cx).max(1.0));
     let label_w = label.size().x;
-    ui.painter().galley(egui::pos2(cx, meta_y), label, theme::INK);
+    ui.painter().galley(egui::pos2(cx, meta_y), label, theme::ink());
     let state_rect = Rect::from_min_size(egui::pos2(x, meta_y), vec2(cx + label_w - x, 16.0));
     let state_name = row.status.label().to_owned();
     ui.interact(state_rect, ui.make_persistent_id("state"), Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &state_name));
     cx += label_w;
     if !row.detail.is_empty() && text_right - cx > 24.0 {
-        let detail = single_line(ui, &format!(" · {}", row.detail), theme::text::LABEL, 400, theme::INK_MUTED, text_right - cx);
-        ui.painter().galley(egui::pos2(cx, meta_y), detail, theme::INK_MUTED);
+        let detail = single_line(ui, &format!(" · {}", row.detail), theme::text::LABEL, 400, theme::ink_muted(), text_right - cx);
+        ui.painter().galley(egui::pos2(cx, meta_y), detail, theme::ink_muted());
     }
 }
 
@@ -1317,19 +1317,19 @@ pub fn open_remote_dialog(ctx: &egui::Context, view: &OpenRemoteView<'_>) -> Opt
                         action.set(Some(OpenRemoteAction::Change));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::hover());
-                    ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
+                    ui.painter().rect(rect, theme::radius::FIELD, theme::canvas(), Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
                     ui.painter().text(
                         egui::pos2(rect.left() + theme::space::LG, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         lucide::FOLDER,
                         ultima_egui::icon_font(theme::metric::ICON_SM),
-                        theme::INK_MUTED,
+                        theme::ink_muted(),
                     );
-                    let path = single_line(ui, view.target, theme::text::BODY, 400, theme::INK, rect.width() - 48.0);
-                    ui.painter().galley(egui::pos2(rect.left() + 36.0, rect.center().y - path.size().y / 2.0), path, theme::INK);
+                    let path = single_line(ui, view.target, theme::text::BODY, 400, theme::ink(), rect.width() - 48.0);
+                    ui.painter().galley(egui::pos2(rect.left() + 36.0, rect.center().y - path.size().y / 2.0), path, theme::ink());
                 });
                 egui::Frame::NONE
-                    .fill(theme::SLOT)
+                    .fill(theme::slot())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(egui::Margin::same(theme::space::LG as i8))
                     .show(ui, |ui| {
@@ -1338,7 +1338,7 @@ pub fn open_remote_dialog(ctx: &egui::Context, view: &OpenRemoteView<'_>) -> Opt
                     });
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::MD;
-                    glyph(ui, lucide::INFO, theme::metric::ICON_SM, theme::INK_MUTED);
+                    glyph(ui, lucide::INFO, theme::metric::ICON_SM, theme::ink_muted());
                     ui.add(egui::Label::new(muted(t("The copy here is yours to edit. Nothing on LEFA changes until you sync."))).wrap());
                 });
             });

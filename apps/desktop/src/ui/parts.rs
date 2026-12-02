@@ -69,7 +69,7 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, keys: &str) -> e
         // The keycap sits inside the field's right edge. The field's own
         // response is the text inside it, which ends 11 short of the edge.
         let font = egui::FontId::proportional(theme::text::LABEL);
-        let galley = ui.painter().layout_no_wrap(keys.to_owned(), font, theme::INK_MUTED);
+        let galley = ui.painter().layout_no_wrap(keys.to_owned(), font, theme::ink_muted());
         let size = galley.size() + vec2(theme::space::MD, theme::space::XXS * 2.0);
         let right = response.rect.right() + 11.0 - theme::space::SM;
         let cap = Rect::from_min_size(
@@ -79,11 +79,11 @@ pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, keys: &str) -> e
         ui.painter().rect(
             cap,
             theme::radius::SWATCH,
-            theme::RAISED,
-            egui::Stroke::new(1.0, theme::HAIRLINE),
+            theme::raised(),
+            egui::Stroke::new(1.0, theme::hairline_colour()),
             egui::StrokeKind::Inside,
         );
-        ui.painter().galley(cap.center() - galley.size() / 2.0, galley, theme::INK_MUTED);
+        ui.painter().galley(cap.center() - galley.size() / 2.0, galley, theme::ink_muted());
     }
     response
 }
@@ -140,15 +140,15 @@ pub fn source_select_with<T: Clone>(
     let name = current.to_owned();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let fill = if response.hovered() { theme::HOVER } else { theme::CANVAS };
-    let edge = if open || response.hovered() { theme::EDGE } else { theme::HAIRLINE };
+    let fill = if response.hovered() { theme::hover() } else { theme::canvas() };
+    let edge = if open || response.hovered() { theme::edge() } else { theme::hairline_colour() };
     let painter = ui.painter();
     painter.rect(rect, theme::radius::FIELD, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(
         pos2(rect.left() + theme::space::LG + theme::metric::ICON_SM / 2.0, rect.center().y),
         Vec2::splat(theme::metric::ICON_SM),
     );
-    glyph(painter, icon, lucide::LAYOUT_GRID, theme::INK_MUTED);
+    glyph(painter, icon, lucide::LAYOUT_GRID, theme::ink_muted());
     let chevron = Rect::from_center_size(
         pos2(rect.right() - theme::space::LG - theme::metric::ICON_SM / 2.0, rect.center().y),
         Vec2::splat(theme::metric::ICON_SM),
@@ -157,11 +157,11 @@ pub fn source_select_with<T: Clone>(
         painter,
         chevron,
         if open { lucide::CHEVRON_UP } else { lucide::CHEVRON_DOWN },
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let left = icon.right() + theme::space::MD;
-    let galley = theme::fitted(ui, current, (chevron.left() - theme::space::SM - left).max(0.0), theme::INK);
-    ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, current, (chevron.left() - theme::space::SM - left).max(0.0), theme::ink());
+    ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
 
     let mut picked = None;
     let mut tree = tree;
@@ -467,7 +467,7 @@ pub fn tile_grid_with(
 fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lines, hovered: bool) {
     let painter = ui.painter();
     let picture = Rect::from_min_size(rect.min, vec2(rect.width(), metrics.picture));
-    let fill = if hovered { theme::HOVER } else { theme::RAISED };
+    let fill = if hovered { theme::hover() } else { theme::raised() };
     painter.rect_filled(picture, theme::radius::CARD, fill);
     match data.texture {
         Some(texture) => {
@@ -486,7 +486,7 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lin
             painter.rect_filled(
                 Rect::from_center_size(picture.center(), Vec2::splat(side)),
                 theme::radius::FIELD,
-                theme::SLOT,
+                theme::slot(),
             );
         }
     }
@@ -494,7 +494,7 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lin
         painter.rect_stroke(
             picture,
             theme::radius::CARD,
-            egui::Stroke::new(1.5, theme::ACCENT),
+            egui::Stroke::new(1.5, theme::accent()),
             egui::StrokeKind::Inside,
         );
     }
@@ -503,32 +503,32 @@ fn paint_tile(ui: &Ui, rect: Rect, metrics: GridMetrics, data: &Tile, lines: Lin
             pos2(picture.left() + theme::space::SM, picture.top() + theme::space::SM),
             Vec2::splat(theme::metric::ICON_SM),
         );
-        glyph(painter, mark, lucide::CIRCLE_HELP, theme::INK_MUTED.gamma_multiply(0.7));
+        glyph(painter, mark, lucide::CIRCLE_HELP, theme::ink_muted().gamma_multiply(0.7));
     }
     if data.favourite {
         let star = Rect::from_min_size(
             pos2(picture.right() - theme::space::SM - theme::metric::ICON_SM, picture.top() + theme::space::SM),
             Vec2::splat(theme::metric::ICON_SM),
         );
-        glyph(painter, star, lucide::STAR, theme::INK_MUTED);
+        glyph(painter, star, lucide::STAR, theme::ink_muted());
     }
     let mut y = picture.bottom() + theme::space::XS;
     if lines.name {
-        let galley = theme_text(ui, &data.name, rect.width(), theme::text::LABEL, theme::INK);
-        painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::INK);
+        let galley = theme_text(ui, &data.name, rect.width(), theme::text::LABEL, theme::ink());
+        painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::ink());
         y += GridMetrics::LINE;
     }
     if lines.reason {
         let reason = data.reason.as_deref().unwrap_or("");
-        let galley = theme_text(ui, reason, rect.width(), theme::text::LABEL, theme::ACCENT);
-        painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::ACCENT);
+        let galley = theme_text(ui, reason, rect.width(), theme::text::LABEL, theme::accent());
+        painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, theme::accent());
         y += GridMetrics::LINE;
     }
     if lines.number {
         let (number, colour) = if data.unofficial {
-            (tf("{number} · unofficial", &[("number", &data.number)]), theme::WARN)
+            (tf("{number} · unofficial", &[("number", &data.number)]), theme::warn())
         } else {
-            (data.number.clone(), theme::INK_MUTED)
+            (data.number.clone(), theme::ink_muted())
         };
         let galley = theme_text(ui, &number, rect.width(), theme::text::LABEL, colour);
         painter.galley(pos2(rect.left(), y + (GridMetrics::LINE - galley.size().y) / 2.0), galley, colour);
@@ -558,11 +558,11 @@ pub fn read_as(ui: &mut Ui, chips: &[ReadAs]) {
         ui.spacing_mut().item_spacing = vec2(theme::space::XS, theme::space::XS);
         theme::label(ui, t("Read as"));
         for chip in chips {
-            let colour = if chip.warn { theme::WARN } else { theme::INK };
+            let colour = if chip.warn { theme::warn() } else { theme::ink() };
             // The label inside is what a screen reader reads.
             egui::Frame::NONE
-                .fill(theme::RAISED)
-                .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+                .fill(theme::raised())
+                .stroke(egui::Stroke::new(1.0, theme::hairline_colour()))
                 .corner_radius(theme::radius::FIELD)
                 .inner_margin(egui::Margin::symmetric(theme::space::SM as i8, theme::space::XXS as i8))
                 .show(ui, |ui| ui.label(egui::RichText::new(&chip.text).size(theme::text::LABEL).color(colour)));
@@ -572,7 +572,7 @@ pub fn read_as(ui: &mut Ui, chips: &[ReadAs]) {
 
 /// A short line over the grid: why it shows what it shows.
 pub fn notice(ui: &mut Ui, text: &str, warn: bool) {
-    let colour = if warn { theme::WARN } else { theme::INK_MUTED };
+    let colour = if warn { theme::warn() } else { theme::ink_muted() };
     ui.add(egui::Label::new(egui::RichText::new(text).size(theme::text::LABEL).color(colour)).wrap());
 }
 
@@ -600,9 +600,9 @@ pub fn similar_heading(ui: &mut Ui, title: &str) -> bool {
         if icon_button(ui, lucide::ARROW_LEFT, t("Back to the search"), true).clicked() {
             back = true;
         }
-        let galley = theme_text(ui, title, ui.available_width(), theme::text::LABEL, theme::INK);
+        let galley = theme_text(ui, title, ui.available_width(), theme::text::LABEL, theme::ink());
         let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-        ui.painter().galley(rect.min, galley, theme::INK);
+        ui.painter().galley(rect.min, galley, theme::ink());
         let title = title.to_owned();
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &title));
     });
@@ -664,7 +664,7 @@ pub fn colour_heading(ui: &mut Ui, active: &Swatch) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), egui::Sense::hover());
             paint_swatch(ui.painter(), rect, active, true);
-            ui.label(egui::RichText::new(&active.name).size(theme::text::LABEL).color(theme::INK));
+            ui.label(egui::RichText::new(&active.name).size(theme::text::LABEL).color(theme::ink()));
         });
     });
 }
@@ -691,7 +691,7 @@ pub fn swatch_row(
                     ui.painter().rect_stroke(
                         rect,
                         theme::radius::FIELD,
-                        egui::Stroke::new(2.0, theme::INK),
+                        egui::Stroke::new(2.0, theme::ink()),
                         egui::StrokeKind::Inside,
                     );
                     paint_swatch(ui.painter(), rect.shrink(4.0), swatch, false);
@@ -714,12 +714,12 @@ fn paint_swatch(painter: &egui::Painter, rect: Rect, swatch: &Swatch, edge: bool
     let [r, g, b] = swatch.rgb;
     if swatch.alpha < 255 {
         let (left, right) = rect.split_left_right_at_fraction(0.5);
-        painter.rect_filled(left, theme::radius::SWATCH, theme::CANVAS);
-        painter.rect_filled(right, theme::radius::SWATCH, theme::INK);
+        painter.rect_filled(left, theme::radius::SWATCH, theme::canvas());
+        painter.rect_filled(right, theme::radius::SWATCH, theme::ink());
     }
     painter.rect_filled(rect, theme::radius::SWATCH, Color32::from_rgba_unmultiplied(r, g, b, swatch.alpha));
     if edge {
-        painter.rect_stroke(rect, theme::radius::SWATCH, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, theme::radius::SWATCH, egui::Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     }
 }
 
@@ -741,7 +741,7 @@ pub fn drag_ghost(ctx: &egui::Context, at: egui::Pos2, texture: Option<egui::Tex
     const SIDE: f32 = 56.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("litor.parts.drag_ghost")));
     let rect = Rect::from_min_size(at + vec2(theme::space::MD, theme::space::MD), Vec2::splat(SIDE));
-    painter.rect(rect, theme::radius::CARD, theme::RAISED, egui::Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.rect(rect, theme::radius::CARD, theme::raised(), egui::Stroke::new(1.5, theme::accent()), egui::StrokeKind::Inside);
     match texture {
         Some(texture) => {
             painter.image(
@@ -752,7 +752,7 @@ pub fn drag_ghost(ctx: &egui::Context, at: egui::Pos2, texture: Option<egui::Tex
             );
         }
         None => {
-            painter.rect_filled(rect.shrink(SIDE / 4.0), theme::radius::FIELD, theme::SLOT);
+            painter.rect_filled(rect.shrink(SIDE / 4.0), theme::radius::FIELD, theme::slot());
         }
     }
 }

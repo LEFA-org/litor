@@ -206,7 +206,7 @@ fn draw(
     let (mode, forced) = request.display.render();
     renderer.set_display_mode(mode);
     renderer.set_show_edges(forced || request.edges);
-    let [r, g, b] = theme::viewport::BACKGROUND;
+    let [r, g, b] = theme::viewport::ground();
     let a = if image.transparent { 0.0 } else { 1.0 };
     renderer.set_clear_color(litor_render::wgpu::Color { r, g, b, a });
     // The viewport's look: no sweep, so no shadow to land on it.
@@ -438,7 +438,7 @@ fn image_panel(
     let mut action = None;
     ui.spacing_mut().item_spacing.y = theme::space::SM;
     let heading = |ui: &mut egui::Ui, text: &str| {
-        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
     };
 
     heading(ui, t("Size"));
@@ -449,10 +449,10 @@ fn image_panel(
     });
     if image.size == ImageSize::Custom {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("Width")).size(theme::text::BODY).color(theme::INK_MUTED));
+            ui.label(RichText::new(t("Width")).size(theme::text::BODY).color(theme::ink_muted()));
             ui.add(kit::DragValue::new(&mut image.width).range(MIN_SIDE..=MAX_SIDE).speed(8).suffix(" px"));
-            ui.label(RichText::new("×").size(theme::text::BODY).color(theme::INK_MUTED));
-            ui.label(RichText::new(t("Height")).size(theme::text::BODY).color(theme::INK_MUTED));
+            ui.label(RichText::new("×").size(theme::text::BODY).color(theme::ink_muted()));
+            ui.label(RichText::new(t("Height")).size(theme::text::BODY).color(theme::ink_muted()));
             ui.add(kit::DragValue::new(&mut image.height).range(MIN_SIDE..=MAX_SIDE).speed(8).suffix(" px"));
         });
     }
@@ -460,8 +460,8 @@ fn image_panel(
         ui.add(egui::Label::new(RichText::new(text).size(theme::text::BODY).color(colour)).wrap());
     };
     match fits {
-        Ok(()) => line(ui, tf("The picture is {w} × {h} pixels.", &[("w", &size.0), ("h", &size.1)]), theme::INK),
-        Err(refused) => line(ui, refused.clone(), theme::WARN),
+        Ok(()) => line(ui, tf("The picture is {w} × {h} pixels.", &[("w", &size.0), ("h", &size.1)]), theme::ink()),
+        Err(refused) => line(ui, refused.clone(), theme::warn()),
     }
     line(
         ui,
@@ -469,7 +469,7 @@ fn image_panel(
             "The view is the one on screen, at the size you choose · a different shape shows more or less at the sides. Sides run from {min} to {max} pixels.",
             &[("min", &MIN_SIDE), ("max", &MAX_SIDE)],
         ),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
 
     heading(ui, t("In the picture"));
@@ -491,7 +491,7 @@ fn image_panel(
             ui.label(
                 RichText::new(format!("{} · {}", tf("Saving {w} × {h}…", &[("w", &busy.0), ("h", &busy.1)]), t(stage)))
                     .size(theme::text::BODY)
-                    .color(theme::INK_MUTED),
+                    .color(theme::ink_muted()),
             );
         }
         None => {

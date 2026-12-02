@@ -200,7 +200,7 @@ pub fn strip(ui: &mut Ui, cards: &[StepCard], reveal: bool) -> Option<StripActio
                         } else {
                             response.rect.left() - theme::space::MD / 2.0
                         };
-                        ui.painter().vline(x, response.rect.y_range(), Stroke::new(2.0, theme::ACCENT));
+                        ui.painter().vline(x, response.rect.y_range(), Stroke::new(2.0, theme::accent()));
                         if let Some(dropped) = response.dnd_release_payload::<DraggedStep>() {
                             let to = drop_index(dropped.from, index, after);
                             if to != dropped.from {
@@ -267,26 +267,26 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
     }
     let painter = ui.painter();
     let fill = if card.current {
-        theme::SELECTED
+        theme::selected()
     } else if response.hovered() {
-        theme::HOVER
+        theme::hover()
     } else {
-        theme::RAISED
+        theme::raised()
     };
-    let edge = if card.current { Stroke::new(1.0, theme::ACCENT) } else { Stroke::NONE };
+    let edge = if card.current { Stroke::new(1.0, theme::accent()) } else { Stroke::NONE };
     painter.rect(rect, theme::radius::CARD, fill, edge, StrokeKind::Inside);
     let inner = rect.shrink(theme::space::XL);
 
     // The number, then the name. A step still called "Step 4" reads as
     // "Step 4", not "4 Step 4".
     let label = egui::FontId::proportional(theme::text::LABEL);
-    let number_ink = if card.current { theme::ACCENT } else { theme::INK_MUTED };
+    let number_ink = if card.current { theme::accent() } else { theme::ink_muted() };
     let mut job = egui::text::LayoutJob::default();
     let text_format = |colour| egui::TextFormat { font_id: label.clone(), color: colour, ..Default::default() };
     match own_name(number, &card.name) {
         Some(name) => {
             job.append(&number.to_string(), 0.0, text_format(number_ink));
-            job.append(name, theme::space::SM, text_format(theme::INK));
+            job.append(name, theme::space::SM, text_format(theme::ink()));
         }
         None => {
             // "Step 4" in English, "4단계" in Korean: the words around the
@@ -295,20 +295,20 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
             let (before, after) = template.split_once("{n}").unwrap_or((template, ""));
             let (before, after) = (before.trim_end(), after.trim_start());
             if !before.is_empty() {
-                job.append(before, 0.0, text_format(theme::INK));
+                job.append(before, 0.0, text_format(theme::ink()));
             }
             let gap = if before.is_empty() { 0.0 } else { theme::space::XS };
             job.append(&number.to_string(), gap, text_format(number_ink));
             if !after.is_empty() {
                 let gap = if template.contains("} ") { theme::space::XS } else { 0.0 };
-                job.append(after, gap, text_format(theme::INK));
+                job.append(after, gap, text_format(theme::ink()));
             }
         }
     }
     job.wrap = egui::text::TextWrapping { max_width: inner.width(), max_rows: 1, break_anywhere: true, ..Default::default() };
     let galley = painter.layout_job(job);
     let name_h = galley.size().y;
-    painter.galley(inner.min, galley, theme::INK);
+    painter.galley(inner.min, galley, theme::ink());
 
     // What it adds: a few pictures, then the count.
     let mut x = inner.left();
@@ -317,19 +317,19 @@ fn step_card(ui: &mut Ui, number: usize, card: &StepCard, height: f32) -> Respon
         let at = Rect::from_min_size(pos2(x, top), egui::Vec2::splat(THUMB));
         match thumb {
             Some(texture) => {
-                painter.rect_filled(at, theme::radius::SWATCH, theme::CANVAS);
+                painter.rect_filled(at, theme::radius::SWATCH, theme::canvas());
                 painter.image(*texture, at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
             }
             None => {
-                painter.rect_filled(at, theme::radius::SWATCH, theme::SLOT);
+                painter.rect_filled(at, theme::radius::SWATCH, theme::slot());
             }
         }
         x += THUMB + theme::space::XS;
     }
     let count = if card.adds == 0 { t("nothing yet").to_owned() } else { tf("+{parts}", &[("parts", &parts(card.adds))]) };
-    let count = painter.layout_no_wrap(count, label.clone(), theme::INK_MUTED);
+    let count = painter.layout_no_wrap(count, label.clone(), theme::ink_muted());
     let count_top = if card.thumbs.is_empty() { top } else { top + THUMB + theme::space::MD };
-    painter.galley(pos2(inner.left(), count_top.min(inner.bottom() - count.size().y)), count, theme::INK_MUTED);
+    painter.galley(pos2(inner.left(), count_top.min(inner.bottom() - count.size().y)), count, theme::ink_muted());
 
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -343,10 +343,10 @@ fn add_card(ui: &mut Ui, height: f32) -> Response {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Add")));
     if ui.is_rect_visible(rect) {
         if response.hovered() {
-            ui.painter().rect_filled(rect, theme::radius::CARD, theme::HOVER);
+            ui.painter().rect_filled(rect, theme::radius::CARD, theme::hover());
         }
-        dashed_rect(ui, rect, theme::EDGE);
-        let ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
+        dashed_rect(ui, rect, theme::edge());
+        let ink = if response.hovered() { theme::ink() } else { theme::ink_muted() };
         let galley =
             ui.painter().layout_no_wrap(t("Add").to_owned(), egui::FontId::proportional(theme::text::BODY), ink);
         let icon = theme::metric::ICON_SM;
@@ -379,13 +379,13 @@ fn drag_label(ui: &Ui, text: &str) {
     let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
     let painter =
         ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("litor.steps.drag")));
-    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK);
+    let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::ink());
     let rect = Rect::from_min_size(
         pointer + vec2(theme::space::XL, theme::space::XS),
         galley.size() + vec2(theme::space::MD * 2.0, theme::space::XS * 2.0),
     );
-    painter.rect(rect, theme::radius::CARD, theme::RAISED, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
-    painter.galley(rect.min + vec2(theme::space::MD, theme::space::XS), galley, theme::INK);
+    painter.rect(rect, theme::radius::CARD, theme::raised(), Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
+    painter.galley(rect.min + vec2(theme::space::MD, theme::space::XS), galley, theme::ink());
 }
 
 /// The panel when the whole build is one step: what that means, and the way
@@ -394,7 +394,7 @@ fn drag_label(ui: &Ui, text: &str) {
 pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> Option<StripAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::same(theme::space::XL as i8))
         .show(ui, |ui| {
@@ -405,14 +405,14 @@ pub fn one_step(ui: &mut Ui, parts_in_it: usize) -> Option<StripAction> {
             } else {
                 tf("All {parts} are in one step", &[("parts", &parts(parts_in_it))])
             };
-            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
+            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::ink()));
             ui.add(
                 egui::Label::new(
                     RichText::new(t(
                         "Split the build into steps to check it in order, play it back, and make instructions later.",
                     ))
                     .size(theme::text::LABEL)
-                    .color(theme::INK_MUTED),
+                    .color(theme::ink_muted()),
                 )
                 .wrap(),
             );
@@ -503,7 +503,7 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
     ui.label(
         RichText::new(step_title(sheet.number, sheet.name))
             .size(theme::text::TITLE)
-            .color(theme::INK),
+            .color(theme::ink()),
     );
     ui.label(
         RichText::new(tf(
@@ -511,7 +511,7 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
             &[("parts", &parts(sheet.adds)), ("total", &crate::ui::thousands(sheet.so_far as u64))],
         ))
             .size(theme::text::LABEL)
-            .color(theme::INK_MUTED),
+            .color(theme::ink_muted()),
     );
 
     group_label(ui, t("Name"));
@@ -532,16 +532,16 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
                 egui::Image::new((texture, picture)).corner_radius(theme::radius::SWATCH).paint_at(ui, rect);
             }
             Some(None) => {
-                ui.painter().rect_filled(rect, theme::radius::SWATCH, theme::SLOT);
+                ui.painter().rect_filled(rect, theme::radius::SWATCH, theme::slot());
             }
             None => {
-                dashed_rect(ui, rect, theme::EDGE);
+                dashed_rect(ui, rect, theme::edge());
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     lucide::CAMERA,
                     ultima_egui::icon_font(theme::metric::ICON),
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                 );
             }
         }
@@ -622,8 +622,8 @@ pub fn sheet(ui: &mut Ui, sheet: Sheet<'_>) -> Option<SheetAction> {
 /// The frame of a quiet chip over the model.
 fn chip_frame() -> egui::Frame {
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
 }
 
@@ -636,7 +636,7 @@ pub fn step_chip(ui: &mut Ui, text: &str) -> bool {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink()));
                 close = ui
                     .add(ultima_egui::IconButton::new(lucide::X, t("Show the whole model")).size(ultima_egui::Size::Sm))
                     .clicked();
@@ -650,7 +650,7 @@ pub fn playing_chip(ui: &mut Ui, paused: bool) {
     chip_frame()
         .inner_margin(egui::Margin::symmetric(theme::space::XL as i8, theme::space::SM as i8))
         .show(ui, |ui| {
-            ui.label(RichText::new(t(if paused { PAUSED } else { PLAYING })).size(theme::text::LABEL).color(theme::INK));
+            ui.label(RichText::new(t(if paused { PAUSED } else { PLAYING })).size(theme::text::LABEL).color(theme::ink()));
         });
 }
 
@@ -691,8 +691,8 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
     let sm = ultima_egui::Size::Sm;
     let left = if view.finished.is_some() { theme::space::XL } else { theme::space::XS };
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin {
             left: left as i8,
@@ -711,7 +711,7 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                         Align2::CENTER_CENTER,
                         lucide::CIRCLE_CHECK,
                         ultima_egui::icon_font(theme::metric::ICON),
-                        theme::INK_MUTED,
+                        theme::ink_muted(),
                     );
                     ui.label(
                         RichText::new(tf(
@@ -719,7 +719,7 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                             &[("steps", &view.total), ("parts", &parts(parts_built))],
                         ))
                         .size(theme::text::BODY)
-                        .color(theme::INK),
+                        .color(theme::ink()),
                     );
                     if ui
                         .add(ultima_egui::Button::new(t("Play again")).secondary().leading_icon(lucide::PLAY).size(sm))
@@ -768,13 +768,13 @@ pub fn playback_bar(ui: &mut Ui, view: &PlaybackView<'_>, seconds: &mut f32, loo
                         ui.label(
                             RichText::new(tf("Step {n} of {total}", &[("n", &view.number), ("total", &view.total)]))
                                 .size(theme::text::BODY)
-                                .color(theme::INK),
+                                .color(theme::ink()),
                         );
                         let under = match own_name(view.number, view.name) {
                             Some(name) => tf("{name} · +{parts}", &[("name", &name), ("parts", &parts(view.adds))]),
                             None => tf("+{parts}", &[("parts", &parts(view.adds))]),
                         };
-                        ui.label(RichText::new(under).size(theme::text::LABEL).color(theme::INK_MUTED));
+                        ui.label(RichText::new(under).size(theme::text::LABEL).color(theme::ink_muted()));
                     });
                     if let Some(index) = ticks(ui, view.number, view.total) {
                         action = Some(PlayAction::Jump(index));
@@ -808,9 +808,9 @@ fn ticks(ui: &mut Ui, number: usize, total: usize) -> Option<usize> {
         let x = rect.left() + index as f32 * (width + gap);
         let tick = Rect::from_min_size(pos2(x, rect.center().y - TICK_HEIGHT / 2.0), vec2(width, TICK_HEIGHT));
         let colour = match (index + 1).cmp(&number) {
-            std::cmp::Ordering::Less => theme::INK_MUTED,
-            std::cmp::Ordering::Equal => theme::ACCENT,
-            std::cmp::Ordering::Greater => theme::EDGE,
+            std::cmp::Ordering::Less => theme::ink_muted(),
+            std::cmp::Ordering::Equal => theme::accent(),
+            std::cmp::Ordering::Greater => theme::edge(),
         };
         ui.painter().rect_filled(tick, theme::radius::SWATCH, colour);
     }
@@ -826,12 +826,12 @@ fn speed_track(ui: &mut Ui, seconds: &mut f32) {
     let font = egui::FontId::proportional(theme::text::LABEL);
     let galleys: Vec<_> = SPEEDS
         .iter()
-        .map(|(_, label)| ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), theme::INK))
+        .map(|(_, label)| ui.painter().layout_no_wrap((*label).to_owned(), font.clone(), theme::ink()))
         .collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * theme::space::MD).collect();
     let size = vec2(widths.iter().sum::<f32>() + 2.0 * PAD, theme::metric::SEGMENT + 2.0 * PAD);
     let (track, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(track, theme::radius::FIELD, theme::CANVAS);
+    ui.painter().rect_filled(track, theme::radius::FIELD, theme::canvas());
     let mut x = track.left() + PAD;
     for (index, ((value, label), galley)) in SPEEDS.iter().zip(galleys).enumerate() {
         let rect = Rect::from_min_size(pos2(x, track.top() + PAD), vec2(widths[index], theme::metric::SEGMENT));
@@ -841,11 +841,11 @@ fn speed_track(ui: &mut Ui, seconds: &mut f32) {
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
         let hot = response.hovered();
         if on {
-            ui.painter().rect_filled(rect, theme::radius::ITEM, if hot { theme::PRESSED } else { theme::SELECTED });
+            ui.painter().rect_filled(rect, theme::radius::ITEM, if hot { theme::pressed() } else { theme::selected() });
         } else if hot {
-            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
         }
-        let ink = if on || hot { theme::INK } else { theme::INK_MUTED };
+        let ink = if on || hot { theme::ink() } else { theme::ink_muted() };
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::ITEM);

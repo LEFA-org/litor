@@ -379,6 +379,22 @@ impl LitorApp {
         self.status = text.to_owned();
     }
 
+    /// Choose the theme, as Preferences, General, Appearance does.
+    pub fn headless_appearance(&mut self, appearance: crate::settings::Appearance) {
+        self.settings.general.appearance = appearance;
+    }
+
+    /// Choose the mouse scheme, as Preferences, Controls does.
+    pub fn headless_mouse(&mut self, preset: crate::mouse::Preset) {
+        self.settings.general.mouse = preset;
+    }
+
+    /// Where the camera stands: yaw, pitch, the point it looks at, and how
+    /// far back it is.
+    pub fn headless_camera(&self) -> (f32, f32, glam::Vec3, f32) {
+        (self.camera.yaw, self.camera.pitch, self.camera.target, self.camera.distance)
+    }
+
     /// The workspace showing.
     pub fn headless_tab(&self) -> super::Tab {
         self.tab

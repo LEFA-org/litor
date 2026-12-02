@@ -432,7 +432,7 @@ fn blocked_reason(kind: Kind, form: &ExportForm, view: &ExportView<'_>) -> &'sta
 /// The left column: the kinds, grouped.
 fn kind_list(ui: &mut Ui, form: &mut ExportForm) {
     let (rect, _) = ui.allocate_exact_size(vec2(LIST_W, BODY_H), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::PANEL);
+    ui.painter().rect_filled(rect, 0.0, theme::panel());
     let mut column = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect.shrink2(vec2(theme::space::MD, theme::space::XL)))
@@ -441,7 +441,7 @@ fn kind_list(ui: &mut Ui, form: &mut ExportForm) {
     column.spacing_mut().item_spacing.y = theme::space::XS;
     for (group, kinds) in Kind::GROUPS {
         column.add_space(theme::space::XS);
-        column.label(RichText::new(t(group)).size(theme::text::LABEL).color(theme::INK_MUTED));
+        column.label(RichText::new(t(group)).size(theme::text::LABEL).color(theme::ink_muted()));
         for kind in kinds {
             let on = form.kind == *kind;
             let later = kind.later();
@@ -473,7 +473,7 @@ fn details(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>, asked: &mu
     ui.label(
         RichText::new(form.kind.title())
             .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-            .color(theme::INK),
+            .color(theme::ink()),
     );
     ui.add(egui::Label::new(muted(form.kind.about())).wrap());
     ui.add_space(theme::space::XS);
@@ -620,7 +620,7 @@ fn list_notes(ui: &mut Ui, kind: Kind, list: &ListSummary) {
             let detail = t(
                 "Custom parts the model file carries, and parts no library here has, are listed by their LDraw number and marked, so they are counted and easy to find.",
             );
-            note_block(ui, lucide::INFO, theme::INK_MUTED, &title, detail);
+            note_block(ui, lucide::INFO, theme::ink_muted(), &title, detail);
         }
         return;
     }
@@ -628,7 +628,7 @@ fn list_notes(ui: &mut Ui, kind: Kind, list: &ListSummary) {
         note_block(
             ui,
             lucide::CIRCLE_CHECK,
-            theme::GOOD,
+            theme::good(),
             t("Every line has a BrickLink part number and colour"),
             t("Upload it on BrickLink under Wanted List · Upload · BrickLink XML."),
         );
@@ -647,7 +647,7 @@ fn list_notes(ui: &mut Ui, kind: Kind, list: &ListSummary) {
             "No BrickLink colour table on this Mac (Studio installs one), so colours are left for you to set: a remark on each line names the LDraw colour. Part numbers Litor cannot confirm stay as LDraw's.",
         )
     };
-    note_block(ui, lucide::TRIANGLE_ALERT, theme::WARN, &title, detail);
+    note_block(ui, lucide::TRIANGLE_ALERT, theme::warn(), &title, detail);
 }
 
 /// An icon, a line in body text and a muted line under it.
@@ -664,7 +664,7 @@ fn note_block(ui: &mut Ui, icon: char, ink: egui::Color32, title: &str, detail: 
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
-            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
+            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::ink()));
             ui.add(egui::Label::new(muted(detail)).wrap());
         });
     });
@@ -676,7 +676,7 @@ fn shots(ui: &mut Ui, view: &ExportView<'_>) {
         0 => t("No saved shots yet. Frame a picture in PHOTO and capture it first.").to_owned(),
         n => plural(n, "{n} saved shot goes to the render queue.", "{n} saved shots go to the render queue."),
     };
-    ui.add(egui::Label::new(RichText::new(what).size(theme::text::BODY).color(theme::INK)).wrap());
+    ui.add(egui::Label::new(RichText::new(what).size(theme::text::BODY).color(theme::ink())).wrap());
     ui.add(
         egui::Label::new(muted(t(
             "Shots ticked in PHOTO are rendered; with none ticked, every shot is. The queue shows each render, and the files go where PHOTO's Output says.",
@@ -691,32 +691,32 @@ fn field_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
         ui.set_min_height(theme::metric::FIELD);
         ui.add_sized(
             [LABEL_W, theme::metric::FIELD],
-            egui::Label::new(RichText::new(label).size(theme::text::BODY).color(theme::INK_MUTED)),
+            egui::Label::new(RichText::new(label).size(theme::text::BODY).color(theme::ink_muted())),
         );
         add(ui);
     });
 }
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 /// The path, in a sunk field with a folder mark.
 fn path_field(ui: &mut Ui, width: f32, path: &str) {
     let (rect, response) = ui.allocate_exact_size(vec2(width.max(80.0), theme::metric::FIELD), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, path));
-    ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::FIELD, theme::canvas(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let icon_at = egui::pos2(rect.left() + theme::space::XL + theme::metric::ICON_SM / 2.0, rect.center().y);
     ui.painter().text(
         icon_at,
         egui::Align2::CENTER_CENTER,
         lucide::FOLDER,
         ultima_egui::icon_font(theme::metric::ICON_SM),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let left = icon_at.x + theme::metric::ICON_SM / 2.0 + theme::space::MD;
-    let galley = theme::fitted(ui, path, (rect.right() - theme::space::XL - left).max(0.0), theme::INK);
-    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, path, (rect.right() - theme::space::XL - left).max(0.0), theme::ink());
+    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
 }
 
 /// The analysis results: which format, which results, and the state they
@@ -756,7 +756,7 @@ fn analysis_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
     note_block(
         ui,
         lucide::INFO,
-        theme::INK_MUTED,
+        theme::ink_muted(),
         t("Nothing is sent to LEFA"),
         t(
             "The file is written on this Mac and goes nowhere else. What LEFA would take from an analysis, and in what shape, is not decided yet.",
@@ -848,7 +848,7 @@ fn model_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
         note_block(
             ui,
             lucide::INFO,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             t("Library parts are not always watertight; a slicer may need to repair them."),
             if m.per_colour {
                 t("Each colour is a file in a folder named after the model, a print's faces in the print's colour.")
@@ -863,9 +863,9 @@ fn model_options(ui: &mut Ui, form: &mut ExportForm, view: &ExportView<'_>) {
 fn static_field(ui: &mut Ui, text: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
-    let galley = theme::fitted(ui, text, rect.width() - 2.0 * theme::space::XL, theme::INK);
-    ui.painter().galley(egui::pos2(rect.left() + theme::space::XL, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    ui.painter().rect(rect, theme::radius::FIELD, theme::canvas(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
+    let galley = theme::fitted(ui, text, rect.width() - 2.0 * theme::space::XL, theme::ink());
+    ui.painter().galley(egui::pos2(rect.left() + theme::space::XL, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
     response
 }
 
@@ -879,14 +879,14 @@ fn placeholder_note(ui: &mut Ui, form: &mut ExportForm, count: usize) {
             egui::Align2::CENTER_CENTER,
             lucide::TRIANGLE_ALERT,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::WARN,
+            theme::warn(),
         );
         let toggle_w = 110.0;
         ui.vertical(|ui| {
             ui.set_width(ui.available_width() - toggle_w);
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
             let title = plural(count, "{n} placeholder part", "{n} placeholder parts");
-            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
+            ui.label(RichText::new(title).size(theme::text::BODY).color(theme::ink()));
             let detail = if form.leave_out_placeholders {
                 t("Left out of this file. The project keeps them.")
             } else {
@@ -901,14 +901,14 @@ fn placeholder_note(ui: &mut Ui, form: &mut ExportForm, count: usize) {
 /// The file that will come out.
 fn result_line(ui: &mut Ui, name: &str, detail: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
+        .fill(theme::panel())
         .corner_radius(theme::radius::CARD)
         .inner_margin(Margin::symmetric(theme::space::XL as i8, theme::space::LG as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(lucide::FILE.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
-                ui.label(RichText::new(name).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(lucide::FILE.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::ink_muted()));
+                ui.label(RichText::new(name).size(theme::text::BODY).color(theme::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(muted(detail));
                 });
@@ -918,20 +918,20 @@ fn result_line(ui: &mut Ui, name: &str, detail: &str) {
 
 fn progress(ui: &mut Ui, progress: &Progress, asked: &mut Option<ExportAction>) {
     let (fraction, words, ink) = match progress {
-        Progress::NotStarted => (0.0, t("Not started").to_owned(), theme::INK_MUTED),
+        Progress::NotStarted => (0.0, t("Not started").to_owned(), theme::ink_muted()),
         Progress::Running { stage, fraction } => {
             let words = match fraction {
                 Some(f) => tf("{stage} · {n}%", &[("stage", &t(stage)), ("n", &((f * 100.0).floor() as u32))]),
                 None => t(stage).to_owned(),
             };
-            (fraction.unwrap_or(0.0), words, theme::INK_MUTED)
+            (fraction.unwrap_or(0.0), words, theme::ink_muted())
         }
         Progress::Done { file, bytes } => (
             1.0,
             tf("Written · {file} · {size}", &[("file", &file), ("size", &size_words(*bytes))]),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         ),
-        Progress::Failed(why) => (0.0, tf("Not written — {why}", &[("why", &why)]), theme::BAD),
+        Progress::Failed(why) => (0.0, tf("Not written — {why}", &[("why", &why)]), theme::bad()),
     };
     kit::progress(ui, fraction);
     ui.horizontal(|ui| {

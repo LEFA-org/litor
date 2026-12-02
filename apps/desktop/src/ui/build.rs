@@ -184,7 +184,7 @@ pub fn transform(
         // wider than the dock, and the dock grew to take them, moving the
         // viewport every time something was selected.
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(t("Pos")).color(super::MUTED).size(crate::theme::text::LABEL));
+            ui.label(RichText::new(t("Pos")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
             let mut committed = false;
             for (index, label) in ["X", "Y", "Z"].into_iter().enumerate() {
                 let unit = if label == "Y" { " pl" } else { " st" };
@@ -212,7 +212,7 @@ pub fn transform(
     let mut degrees = rotation.unwrap_or(0.0);
     chrome.live(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(t("Rot")).color(super::MUTED).size(crate::theme::text::LABEL));
+            ui.label(RichText::new(t("Rot")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
             let response = ui.add_enabled(
                 rotation.is_some(),
                 kit::DragValue::new(&mut degrees).suffix("°").speed(90.0),
@@ -226,7 +226,7 @@ pub fn transform(
     });
 
     ui.add_space(4.0);
-    ui.label(RichText::new("Step").color(super::MUTED).size(crate::theme::text::LABEL));
+    ui.label(RichText::new("Step").color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
     // 45, 5 and 1 degrees are not on the build lattice: a part turned by one
     // of them becomes a free placement, which takes it out of the connection
     // engine's reach. That has to be a decision, not the side effect of
@@ -352,18 +352,18 @@ pub fn reference(
     chrome.live(ui, |ui| {
         ui.add_enabled_ui(editable, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("Centre")).color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Centre")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
                 for value in &mut img.centre {
                     ui.add(kit::DragValue::new(value).speed(1.0).suffix(" LDU"));
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("Width")).color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Width")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
                 let mut studs = img.width / litor_model::LDU_PER_STUD;
                 if ui.add(kit::DragValue::new(&mut studs).range(1.0..=2000.0).speed(0.25).suffix(" stud")).changed() {
                     img.width = studs * litor_model::LDU_PER_STUD;
                 }
-                ui.label(RichText::new(t("Rotate")).color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Rotate")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
                 ui.add(kit::DragValue::new(&mut img.rotation).range(-180.0..=180.0).speed(1.0).suffix("°"));
             });
             if plane == Plane::Custom {
@@ -386,7 +386,7 @@ pub fn reference(
                 action = Some(ReferenceAction::Measure(plane));
             }
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t("Real length")).color(super::MUTED).size(crate::theme::text::LABEL));
+                ui.label(RichText::new(t("Real length")).color(crate::theme::ink_muted()).size(crate::theme::text::LABEL));
                 ui.add(kit::DragValue::new(&mut draft.reference_known).range(0.25..=1000.0).speed(0.25).suffix(" stud"));
             });
             if let Some(m) = measured {

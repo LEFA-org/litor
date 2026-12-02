@@ -135,13 +135,13 @@ pub fn rows() -> Vec<ShortcutRow> {
 
 /// A key drawn as a key: its label in a small outlined box.
 pub fn keycap(ui: &mut Ui, text: &str) -> egui::Response {
-    keycap_tinted(ui, text, theme::INK_MUTED)
+    keycap_tinted(ui, text, theme::ink_muted())
 }
 
 /// How much room [`keycap`] takes for `text`.
 pub fn keycap_size(ui: &Ui, text: &str) -> egui::Vec2 {
     let text = &*crate::i18n::native(text);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
     vec2((galley.size().x + 2.0 * theme::space::SM).max(20.0), 20.0)
 }
 
@@ -151,7 +151,7 @@ pub fn keycap_tinted(ui: &mut Ui, text: &str, ink: Color32) -> egui::Response {
     let font = egui::FontId::proportional(theme::text::LABEL);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect(rect, theme::radius::ITEM, theme::CANVAS, egui::Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::ITEM, theme::canvas(), egui::Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     response

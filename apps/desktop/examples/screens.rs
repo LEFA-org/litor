@@ -21,7 +21,7 @@
 //! When `LITOR_LDRAW_PATH` is not set, `~/ldraw` is used if it is there.
 //! `LITOR_SCREENS=<part of a file name>` captures only the matching screens.
 //! The screens are in English whatever the machine is set to;
-//! `LITOR_LANG=ko` draws them in Korean. The window's furniture is this
+//! `LITOR_LANG=ko` draws them in Korean, and `LITOR_THEME=light` in the light theme. The window's furniture is this
 //! machine's; `LITOR_CHROME=windows` (or `mac`) draws the other's.
 
 use std::path::{Path, PathBuf};
@@ -934,6 +934,10 @@ impl Screen {
         app.headless_without_keychain();
         if let Some(chrome) = std::env::var("LITOR_CHROME").ok().as_deref().and_then(WindowChrome::from_name) {
             app.headless_window_chrome(chrome);
+        }
+        // `LITOR_THEME=light` draws every screen in the light theme.
+        if std::env::var("LITOR_THEME").is_ok_and(|v| v.eq_ignore_ascii_case("light")) {
+            app.headless_appearance(litor_desktop::settings::Appearance::Light);
         }
         let (w, h) = physical(scale);
         let target = gpu.state.device.create_texture(&wgpu::TextureDescriptor {

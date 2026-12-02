@@ -200,7 +200,7 @@ pub fn icon_action(ui: &mut Ui, glyph: char, label: &str, enabled: bool) -> Resp
 pub fn quiet(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(
-            egui::RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED),
+            egui::RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()),
         )
         .wrap(),
     );
@@ -212,12 +212,12 @@ pub fn swatch_rect(ui: &Ui, rect: egui::Rect, rgb: [u8; 3], alpha: u8) {
     let painter = ui.painter();
     if alpha < 255 {
         let (left, right) = rect.split_left_right_at_fraction(0.5);
-        painter.rect_filled(left, theme::radius::SWATCH, theme::CANVAS);
-        painter.rect_filled(right, theme::radius::SWATCH, theme::INK);
+        painter.rect_filled(left, theme::radius::SWATCH, theme::canvas());
+        painter.rect_filled(right, theme::radius::SWATCH, theme::ink());
     }
     let [r, g, b] = rgb;
     painter.rect_filled(rect, theme::radius::SWATCH, Color32::from_rgba_unmultiplied(r, g, b, alpha));
-    painter.rect_stroke(rect, theme::radius::SWATCH, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    painter.rect_stroke(rect, theme::radius::SWATCH, Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
 }
 
 // ---------------------------------------------------------------------------
@@ -234,13 +234,13 @@ pub fn header(ui: &mut Ui, title: &str, meta: &str, actions: impl FnOnce(&mut Ui
                 ui.spacing_mut().item_spacing.y = theme::space::XXS;
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(title).size(theme::text::TITLE).color(theme::INK),
+                        egui::RichText::new(title).size(theme::text::TITLE).color(theme::ink()),
                     )
                     .truncate(),
                 );
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(meta).size(theme::text::LABEL).color(theme::INK_MUTED),
+                        egui::RichText::new(meta).size(theme::text::LABEL).color(theme::ink_muted()),
                     )
                     .truncate(),
                 );
@@ -266,12 +266,12 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
     let (allocated, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let bleed = PAD / 2.0;
     let row = allocated.expand2(vec2(bleed, 0.0));
-    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
 
     let badge_text = badge.map(|n| if n > 99 { "99+".to_owned() } else { n.to_string() });
     let measure = |text: &str, size: f32| {
         ui.painter()
-            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), theme::INK)
+            .layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), theme::ink())
             .size()
             .x
     };
@@ -302,9 +302,9 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
         let on = *current == *tab;
         crate::ui::tab(&response, tab.label(), on);
         if response.hovered() && !on {
-            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::HOVER);
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::hover());
         }
-        let colour = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let colour = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), egui::FontId::proportional(size), colour);
         let text_pos = egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
         let text_right = text_pos.x + galley.size().x;
@@ -316,13 +316,13 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
                 egui::pos2(text_right + badge_gap, rect.center().y - 9.0),
                 vec2(w, 18.0),
             );
-            ui.painter().rect_filled(chip, theme::radius::SWATCH, theme::SLOT);
+            ui.painter().rect_filled(chip, theme::radius::SWATCH, theme::slot());
             ui.painter().text(
                 chip.center(),
                 Align2::CENTER_CENTER,
                 text,
                 egui::FontId::proportional(theme::text::LABEL),
-                theme::INK,
+                theme::ink(),
             );
         }
         if on {
@@ -330,7 +330,7 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
                 egui::pos2(rect.left(), rect.bottom() - 2.0),
                 rect.right_bottom(),
             );
-            ui.painter().rect_filled(line, 0.0, theme::INK);
+            ui.painter().rect_filled(line, 0.0, theme::ink());
         }
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -350,12 +350,12 @@ pub fn tabs(ui: &mut Ui, current: &mut Tab, badge: Option<usize>) -> bool {
 pub fn warning_line(ui: &mut Ui, text: &str, link: &str) -> Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
-        glyph(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+        glyph(ui, lucide::TRIANGLE_ALERT, theme::warn());
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
-            ui.label(egui::RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(egui::RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
             ui.add(
-                egui::Label::new(egui::RichText::new(link).size(theme::text::LABEL).color(theme::INK))
+                egui::Label::new(egui::RichText::new(link).size(theme::text::LABEL).color(theme::ink()))
                     .sense(Sense::click()),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -479,7 +479,7 @@ pub fn step_list(ui: &mut Ui, groups: &[StepGroup], reveal: Option<PartInstanceI
                         egui::Label::new(
                             egui::RichText::new(tf("{n} more in this step", &[("n", &hidden)]))
                                 .size(theme::text::LABEL)
-                                .color(theme::INK_MUTED),
+                                .color(theme::ink_muted()),
                         )
                         .sense(Sense::click()),
                     )
@@ -526,7 +526,7 @@ fn step_header(ui: &mut Ui, group: &StepGroup) -> Response {
         return response;
     }
     if response.hovered() {
-        ui.painter().rect_filled(rect, theme::radius::CARD, theme::HOVER);
+        ui.painter().rect_filled(rect, theme::radius::CARD, theme::hover());
     }
     let inner = rect.shrink2(vec2(theme::space::XS, 0.0));
     let chevron = if group.open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_RIGHT };
@@ -535,9 +535,9 @@ fn step_header(ui: &mut Ui, group: &StepGroup) -> Response {
         Align2::CENTER_CENTER,
         chevron,
         ultima_egui::icon_font(theme::metric::ICON_SM),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
-    let number_colour = if group.current { theme::ACCENT } else { theme::INK_MUTED };
+    let number_colour = if group.current { theme::accent() } else { theme::ink_muted() };
     let number_x = inner.left() + INDENT + theme::space::XS;
     ui.painter().text(
         egui::pos2(number_x, inner.center().y),
@@ -550,9 +550,9 @@ fn step_header(ui: &mut Ui, group: &StepGroup) -> Response {
     // "19  Step 19" says it twice: a step still on the name it was made with
     // shows what it holds instead, quietly.
     let (text, ink) = match crate::ui::steps::own_name(group.number, &group.name) {
-        Some(name) => (name.to_owned(), theme::INK),
-        None if group.total == 0 => (t("Empty").to_owned(), theme::INK_MUTED),
-        None => (crate::ui::steps::parts(group.total), theme::INK_MUTED),
+        Some(name) => (name.to_owned(), theme::ink()),
+        None if group.total == 0 => (t("Empty").to_owned(), theme::ink_muted()),
+        None => (crate::ui::steps::parts(group.total), theme::ink_muted()),
     };
     let galley = theme::fitted(ui, &text, (inner.right() - name_x).max(0.0), ink);
     ui.painter().galley(egui::pos2(name_x, inner.center().y - galley.size().y / 2.0), galley, ink);
@@ -577,12 +577,12 @@ fn part_row(ui: &mut Ui, row: &PartRow, indent: f32, step: Option<StepId>) -> Re
         painter.rect(
             rect,
             theme::radius::CARD,
-            if response.hovered() { theme::PRESSED } else { theme::SELECTED },
-            Stroke::new(1.0, theme::ACCENT),
+            if response.hovered() { theme::pressed() } else { theme::selected() },
+            Stroke::new(1.0, theme::accent()),
             egui::StrokeKind::Inside,
         );
     } else if response.hovered() {
-        painter.rect_filled(rect, theme::radius::CARD, theme::HOVER);
+        painter.rect_filled(rect, theme::radius::CARD, theme::hover());
     }
     let inner = rect.shrink2(vec2(theme::space::MD, 0.0));
     let thumb = egui::Rect::from_min_size(
@@ -599,15 +599,15 @@ fn part_row(ui: &mut Ui, row: &PartRow, indent: f32, step: Option<StepId>) -> Re
             );
         }
         None => {
-            painter.rect_filled(thumb, theme::radius::SWATCH, theme::SLOT);
+            painter.rect_filled(thumb, theme::radius::SWATCH, theme::slot());
         }
     }
-    let colour = if row.hidden { theme::INK_MUTED } else { theme::INK };
+    let colour = if row.hidden { theme::ink_muted() } else { theme::ink() };
     let left = thumb.right() + theme::space::MD;
     let mut right = inner.right();
     if row.hidden {
         let icon = egui::pos2(right - theme::metric::ICON_SM / 2.0, inner.center().y);
-        painter.text(icon, Align2::CENTER_CENTER, lucide::EYE_OFF, ultima_egui::icon_font(theme::metric::ICON_SM), theme::INK_MUTED);
+        painter.text(icon, Align2::CENTER_CENTER, lucide::EYE_OFF, ultima_egui::icon_font(theme::metric::ICON_SM), theme::ink_muted());
         right -= theme::metric::ICON_SM + theme::space::XS;
     }
     let galley = theme::fitted(ui, &row.name, (right - left).max(0.0), colour);
@@ -631,7 +631,7 @@ fn drop_target(
     ui.painter().rect_stroke(
         response.rect,
         theme::radius::CARD,
-        Stroke::new(1.0, theme::ACCENT),
+        Stroke::new(1.0, theme::accent()),
         egui::StrokeKind::Inside,
     );
     if let Some(payload) = response.dnd_release_payload::<Dragged>() {
@@ -643,13 +643,13 @@ fn drop_target(
 fn drag_ghost(ui: &Ui, name: &str) {
     let Some(pointer) = ui.ctx().pointer_interact_pos() else { return };
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("litor.inspector.drag")));
-    let galley = painter.layout_no_wrap(name.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK);
+    let galley = painter.layout_no_wrap(name.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::ink());
     let rect = egui::Rect::from_min_size(
         pointer + vec2(theme::space::XL, theme::space::XS),
         galley.size() + vec2(theme::space::MD * 2.0, theme::space::XS * 2.0),
     );
-    painter.rect(rect, theme::radius::CARD, theme::RAISED, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
-    painter.galley(rect.min + vec2(theme::space::MD, theme::space::XS), galley, theme::INK);
+    painter.rect(rect, theme::radius::CARD, theme::raised(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
+    painter.galley(rect.min + vec2(theme::space::MD, theme::space::XS), galley, theme::ink());
 }
 
 // ---------------------------------------------------------------------------
@@ -664,8 +664,8 @@ pub fn colour_field(ui: &mut Ui, colour: Option<([u8; 3], u8)>, text: &str) -> R
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-    ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+    let fill = if response.hovered() { theme::hover() } else { theme::raised() };
+    ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let inner = rect.shrink2(vec2(theme::space::LG, 0.0));
     let mut left = inner.left();
     let chip = egui::Rect::from_min_size(egui::pos2(left, inner.center().y - 7.0), vec2(14.0, 14.0));
@@ -674,8 +674,8 @@ pub fn colour_field(ui: &mut Ui, colour: Option<([u8; 3], u8)>, text: &str) -> R
         None => {
             // Mixed: a chip split between nothing and everything.
             let (a, b) = chip.split_left_right_at_fraction(0.5);
-            ui.painter().rect_filled(a, theme::radius::SWATCH, theme::INK_MUTED);
-            ui.painter().rect_filled(b, theme::radius::SWATCH, theme::SLOT);
+            ui.painter().rect_filled(a, theme::radius::SWATCH, theme::ink_muted());
+            ui.painter().rect_filled(b, theme::radius::SWATCH, theme::slot());
         }
     }
     left = chip.right() + theme::space::MD;
@@ -685,11 +685,11 @@ pub fn colour_field(ui: &mut Ui, colour: Option<([u8; 3], u8)>, text: &str) -> R
         Align2::CENTER_CENTER,
         lucide::CHEVRON_DOWN,
         ultima_egui::icon_font(theme::metric::ICON_SM),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let width = (chevron_x - theme::metric::ICON_SM - left).max(0.0);
-    let galley = theme::fitted(ui, text, width, theme::INK);
-    ui.painter().galley(egui::pos2(left, inner.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, text, width, theme::ink());
+    ui.painter().galley(egui::pos2(left, inner.center().y - galley.size().y / 2.0), galley, theme::ink());
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -782,12 +782,12 @@ fn trim(value: f32, decimals: usize) -> String {
 fn still_field(ui: &mut Ui, size: egui::Vec2, text: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, false, text));
-    ui.painter().rect(rect, theme::radius::FIELD, theme::PANEL, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
-    let galley = theme::fitted(ui, text, rect.width() - theme::space::MD * 2.0, theme::INK_MUTED);
+    ui.painter().rect(rect, theme::radius::FIELD, theme::panel(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
+    let galley = theme::fitted(ui, text, rect.width() - theme::space::MD * 2.0, theme::ink_muted());
     ui.painter().galley(
         egui::pos2(rect.left() + theme::space::MD, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     response
 }
@@ -814,7 +814,7 @@ pub fn turn_about(ui: &mut Ui, about: &mut TurnAbout) -> bool {
             Align2::LEFT_CENTER,
             t("Turn about"),
             egui::FontId::proportional(theme::text::LABEL),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         let rest = ui.available_width();
         // Each in an id of its own: two segmented controls in one row named
@@ -893,7 +893,7 @@ pub fn labelled<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> 
             Align2::LEFT_CENTER,
             label,
             egui::FontId::proportional(theme::text::LABEL),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         add(ui)
     })
@@ -1043,14 +1043,14 @@ pub fn weight_row(ui: &mut Ui, draft: &mut WeightDraft, part: PartId, row: &Weig
         let value = format!("{} · {source}", weight_text(row.grams, row.unit));
         let mut begin = false;
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(t("Weight")).color(theme::INK_MUTED).size(theme::text::BODY));
+            ui.label(egui::RichText::new(t("Weight")).color(theme::ink_muted()).size(theme::text::BODY));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 begin |= ui
                     .add(ultima_egui::IconButton::new(lucide::PENCIL, t("Edit weight")).size(ultima_egui::Size::Sm))
                     .tip(t("Type what this part weighs; every one in the model takes it"))
                     .clicked();
                 let shown = ui.add(
-                    egui::Label::new(egui::RichText::new(&value).size(theme::text::BODY).color(theme::INK))
+                    egui::Label::new(egui::RichText::new(&value).size(theme::text::BODY).color(theme::ink()))
                         .sense(Sense::click()),
                 );
                 crate::ui::name(&shown, &value);
@@ -1068,7 +1068,7 @@ pub fn weight_row(ui: &mut Ui, draft: &mut WeightDraft, part: PartId, row: &Weig
             } else {
                 t("Catalog has no weight").to_owned()
             };
-            ui.label(egui::RichText::new(catalog).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(egui::RichText::new(catalog).size(theme::text::LABEL).color(theme::ink_muted()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(ultima_egui::Button::new(t("Reset to catalog")).ghost().size(ultima_egui::Size::Sm))
@@ -1093,9 +1093,9 @@ fn weight_field(ui: &mut Ui, draft: &mut WeightDraft, unit: Weight) -> Option<We
     let Some((_, text)) = draft.editing.as_mut() else { return None };
     let mut field = None;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(t("Weight")).color(theme::INK_MUTED).size(theme::text::BODY));
+        ui.label(egui::RichText::new(t("Weight")).color(theme::ink_muted()).size(theme::text::BODY));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(unit_suffix(unit)).monospace().size(theme::text::BODY).color(theme::INK_MUTED));
+            ui.label(egui::RichText::new(unit_suffix(unit)).monospace().size(theme::text::BODY).color(theme::ink_muted()));
             let edit = ui.add(
                 ultima_egui::TextInput::new(text)
                     .size(ultima_egui::Size::Sm)
@@ -1138,7 +1138,7 @@ fn weight_field(ui: &mut Ui, draft: &mut WeightDraft, unit: Weight) -> Option<We
     }
     if let Some(problem) = draft.problem {
         ui.add(
-            egui::Label::new(egui::RichText::new(problem.note()).size(theme::text::LABEL).color(theme::WARN)).wrap(),
+            egui::Label::new(egui::RichText::new(problem.note()).size(theme::text::LABEL).color(theme::warn())).wrap(),
         );
     }
     action
@@ -1245,9 +1245,9 @@ impl Relation {
     /// icon and the group's words beside them.
     fn colour(self) -> Color32 {
         match self {
-            Self::ToReview => theme::WARN,
-            Self::Collision => theme::BAD,
-            _ => theme::INK_MUTED,
+            Self::ToReview => theme::warn(),
+            Self::Collision => theme::bad(),
+            _ => theme::ink_muted(),
         }
     }
 }
@@ -1360,7 +1360,7 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
             glyph(ui, row.relation.glyph(), row.relation.colour());
             if row.locked {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    glyph(ui, lucide::LOCK, theme::INK_MUTED).tip(t("Locked"));
+                    glyph(ui, lucide::LOCK, theme::ink_muted()).tip(t("Locked"));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         title_label(ui, &row.title);
                     });
@@ -1399,7 +1399,7 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
         let name = tf("Select {what}", &[("what", &row.title)]);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if response.hovered() {
-            ui.painter().rect_stroke(shown.response.rect, theme::radius::CARD, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(shown.response.rect, theme::radius::CARD, Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
         }
         if response.tip(t("Select it")).clicked() && action.is_none() {
             action = Some(ConnectionAction::Select(other));
@@ -1409,7 +1409,7 @@ fn connection_row(ui: &mut Ui, row: &ConnectionRow) -> Option<ConnectionAction> 
 }
 
 fn title_label(ui: &mut Ui, title: &str) {
-    ui.add(egui::Label::new(egui::RichText::new(title).size(theme::text::BODY).color(theme::INK)).truncate());
+    ui.add(egui::Label::new(egui::RichText::new(title).size(theme::text::BODY).color(theme::ink())).truncate());
 }
 
 /// "You rejected this on 28 Nov 2026", from Unix seconds, in UTC.
@@ -1477,7 +1477,7 @@ mod tests {
     fn only_what_needs_doing_is_coloured() {
         // Grey chrome; amber and red only where there is something to do.
         for relation in Relation::ALL {
-            let coloured = relation.colour() != theme::INK_MUTED;
+            let coloured = relation.colour() != theme::ink_muted();
             assert_eq!(coloured, matches!(relation, Relation::ToReview | Relation::Collision), "{relation:?}");
         }
     }

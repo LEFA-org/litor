@@ -379,7 +379,7 @@ impl LitorApp {
         let at = litor_build::ik::effector_position(&self.rig, &self.pose, drag.segment, drag.point);
         // Neutral while the limb is still short of the target; the accent
         // once it holds it — the effector is the thing being worked on.
-        let color = crate::theme::line(if drag.reached { crate::theme::ACCENT } else { crate::theme::INK }, 1.0);
+        let color = crate::theme::line(if drag.reached { crate::theme::accent() } else { crate::theme::ink() }, 1.0);
         let mut out = vec![litor_render::LineVertex::new(at, color), litor_render::LineVertex::new(drag.goal, color)];
         let r = 6.0;
         for axis in [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z] {

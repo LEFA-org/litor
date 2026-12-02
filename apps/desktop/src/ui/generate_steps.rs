@@ -98,7 +98,7 @@ pub enum Action {
 }
 
 fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+    ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
 }
 
 fn line(ui: &mut Ui, text: &str, colour: egui::Color32) {
@@ -146,35 +146,35 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
 
     if own_steps > 1 {
         ui.add_space(theme::space::XS);
-        line(ui, &tf("This build has {n} steps of its own.", &[("n", &own_steps)]), theme::WARN);
+        line(ui, &tf("This build has {n} steps of its own.", &[("n", &own_steps)]), theme::warn());
         kit::radio_value(ui, &mut choices.keep, Keep::LastStep, tf("Keep them · step only the {parts} in the last step", &[("parts", &crate::ui::steps::parts(in_last_step))]));
         kit::radio_value(ui, &mut choices.keep, Keep::Replace, t("Replace them"));
     }
 
     ui.add_space(theme::space::XS);
     match outcome {
-        None => line(ui, t("Working out the steps…"), theme::INK_MUTED),
-        Some(o) if o.parts == 0 => line(ui, t("Nothing to step: no parts in scope."), theme::INK_MUTED),
+        None => line(ui, t("Working out the steps…"), theme::ink_muted()),
+        Some(o) if o.parts == 0 => line(ui, t("Nothing to step: no parts in scope."), theme::ink_muted()),
         Some(o) => {
             line(
                 ui,
                 &tf("{steps} for {parts}", &[("steps", &plural(o.steps, "{n} new step", "{n} new steps")), ("parts", &crate::ui::steps::parts(o.parts))]),
-                theme::INK,
+                theme::ink(),
             );
             if o.assemblies > 0 {
-                line(ui, &plural(o.assemblies, "{n} submodel built in hand, in steps of its own", "{n} submodels built in hand, in steps of their own"), theme::INK_MUTED);
+                line(ui, &plural(o.assemblies, "{n} submodel built in hand, in steps of its own", "{n} submodels built in hand, in steps of their own"), theme::ink_muted());
             }
             if o.removed > 0 {
-                line(ui, &plural(o.removed, "{n} step of the build's own goes", "{n} steps of the build's own go"), theme::INK_MUTED);
+                line(ui, &plural(o.removed, "{n} step of the build's own goes", "{n} steps of the build's own go"), theme::ink_muted());
             }
             if o.loose > 0 {
                 line(
                     ui,
                     &plural(o.loose, "{n} part is held by nothing built before it and starts a piece of its own", "{n} parts are held by nothing built before them and each starts a piece of its own"),
-                    theme::WARN,
+                    theme::warn(),
                 );
             }
-            line(ui, &tf("Worked out in {ms} ms", &[("ms", &o.millis)]), theme::INK_MUTED);
+            line(ui, &tf("Worked out in {ms} ms", &[("ms", &o.millis)]), theme::ink_muted());
         }
     }
 
@@ -198,7 +198,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
                     &[("n", &p.number), ("total", &p.total), ("parts", &crate::ui::steps::parts(p.adds)), ("kept", &kept)],
                 ))
                 .size(theme::text::BODY)
-                .color(theme::INK),
+                .color(theme::ink()),
             );
             if ui
                 .add_enabled(p.number < p.total, ultima_egui::Button::new(t("Next")).ghost().leading_icon(lucide::CHEVRON_RIGHT).size(sm))
@@ -214,7 +214,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
         line(
             ui,
             &plural(documents, "The instruction document keeps its pages until you review the change in Instructions.", "The {n} instruction documents keep their pages until you review the change in Instructions."),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
     }
 

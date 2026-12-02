@@ -1344,7 +1344,7 @@ impl LitorApp {
     /// The centre: the documents page, or the document bar over Steps' model,
     /// Pages' sheet or Preview's spread.
     pub(super) fn manual_centre(&mut self, ui: &mut egui::Ui) {
-        ui.painter().rect_filled(ui.max_rect(), 0, theme::CANVAS);
+        ui.painter().rect_filled(ui.max_rect(), 0, theme::canvas());
         if self.manual.open.is_some() && !self.manual_is_open() {
             // Its document was deleted or undone away.
             self.manual.open = None;

@@ -763,7 +763,7 @@ impl LitorApp {
         let Some(ends) = self.bend_ends() else { return Vec::new() };
         let mut lines = Vec::new();
         let drag = bend.drag.as_ref();
-        let line = theme::line(theme::ACCENT, 0.55);
+        let line = theme::line(theme::accent(), 0.55);
         for w in self.bend_path().windows(2) {
             lines.push(LineVertex::new(w[0], line));
             lines.push(LineVertex::new(w[1], line));
@@ -776,15 +776,15 @@ impl LitorApp {
         for (end, pose) in [End::Start, End::Finish].into_iter().zip(ends) {
             let in_hand = drag.is_some_and(|d| d.grip == Grip::End(end));
             let colour = if in_hand && drag.and_then(|d| d.bent.as_ref()).is_some_and(|b| b.clamped) {
-                theme::line(theme::WARN, 1.0)
+                theme::line(theme::warn(), 1.0)
             } else if in_hand && drag.is_some_and(|d| d.snapped.is_some()) {
-                theme::line(theme::GOOD, 1.0)
+                theme::line(theme::good(), 1.0)
             } else if in_hand || bend.hover == Some(BendHit::End(end)) {
-                theme::line(theme::ACCENT, 1.0)
+                theme::line(theme::accent(), 1.0)
             } else if bend.active == end {
-                theme::line(theme::ACCENT, 0.85)
+                theme::line(theme::accent(), 0.85)
             } else {
-                theme::line(theme::ACCENT, 0.6)
+                theme::line(theme::accent(), 0.6)
             };
             let r = 7.0 * ldu_per_px;
             const SIDES: usize = 20;
@@ -810,7 +810,7 @@ impl LitorApp {
                     _ => None,
                 },
             };
-            let colours = [theme::viewport::AXIS_X, theme::viewport::AXIS_Y, theme::viewport::AXIS_Z];
+            let colours = [theme::viewport::axis_x(), theme::viewport::axis_y(), theme::viewport::axis_z()];
             for (k, axis) in AXES.into_iter().enumerate() {
                 let colour = theme::line(colours[k], if lit == Some(PointMove::Axis(k)) { 1.0 } else { 0.8 });
                 let tip = at + axis * reach;
@@ -860,26 +860,26 @@ impl LitorApp {
             let hot = bend.hover == Some(BendHit::Point(i)) || in_hand.is_some_and(|(j, _)| j == i);
             let r = if hot { POINT_PX + 1.5 } else { POINT_PX };
             let (lit, shade) = if p.locked {
-                (theme::viewport::FLEX_POINT_LOCKED, theme::viewport::FLEX_POINT_LOCKED)
+                (theme::viewport::flex_point_locked(), theme::viewport::flex_point_locked())
             } else {
-                (theme::viewport::FLEX_POINT, theme::viewport::FLEX_POINT_SHADE)
+                (theme::viewport::flex_point(), theme::viewport::flex_point_shade())
             };
             // A ball: its shaded side, its lit side up and to the left, and
             // a glint.
             painter.circle_filled(at, r, shade);
             painter.circle_filled(at + egui::vec2(-0.25, -0.25) * r, r * 0.72, lit);
             painter.circle_filled(at + egui::vec2(-0.35, -0.35) * r, r * 0.22, theme::SPOTLIGHT.gamma_multiply(0.85));
-            painter.circle_stroke(at, r, Stroke::new(1.0, theme::CANVAS.gamma_multiply(0.8)));
+            painter.circle_stroke(at, r, Stroke::new(1.0, theme::canvas().gamma_multiply(0.8)));
             if picked == Some(i) {
                 let ring = match in_hand {
-                    Some((j, true)) if j == i => theme::WARN,
-                    _ => theme::ACCENT,
+                    Some((j, true)) if j == i => theme::warn(),
+                    _ => theme::accent(),
                 };
                 painter.circle_stroke(at, r + 3.0, Stroke::new(2.0, ring));
             }
             let lock_hot = bend.hover == Some(BendHit::Lock(i));
             let glyph = if p.locked { lucide::LOCK } else { lucide::LOCK_OPEN };
-            let ink = if lock_hot || p.locked { theme::INK } else { theme::INK_MUTED };
+            let ink = if lock_hot || p.locked { theme::ink() } else { theme::ink_muted() };
             painter.text(at + LOCK_OFFSET, egui::Align2::CENTER_CENTER, glyph, ultima_egui::icon_font(theme::metric::ICON_SM - 2.0), ink);
         }
     }

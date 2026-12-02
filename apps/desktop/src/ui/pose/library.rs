@@ -153,12 +153,12 @@ pub fn cards(ui: &mut Ui, cards: &[PoseCard], hovered: &mut Option<usize>, renam
 fn card_ui(ui: &mut Ui, card: &PoseCard) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(CARD, Sense::click());
     let fill = match (card.current, response.hovered()) {
-        (true, true) => theme::PRESSED,
-        (true, false) => theme::SELECTED,
-        (false, true) => theme::HOVER,
-        (false, false) => theme::RAISED,
+        (true, true) => theme::pressed(),
+        (true, false) => theme::selected(),
+        (false, true) => theme::hover(),
+        (false, false) => theme::raised(),
     };
-    let edge = if card.current { theme::ACCENT } else { theme::HAIRLINE };
+    let edge = if card.current { theme::accent() } else { theme::hairline_colour() };
     ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let inner = rect.shrink(theme::space::MD);
     let picture = Rect::from_min_size(inner.min, vec2(inner.height() * 16.0 / 9.0, inner.height()));
@@ -167,28 +167,28 @@ fn card_ui(ui: &mut Ui, card: &PoseCard) -> egui::Response {
             egui::Image::new((texture, picture.size())).corner_radius(theme::radius::SWATCH).paint_at(ui, picture);
         }
         None => {
-            ui.painter().rect_filled(picture, theme::radius::SWATCH, theme::SLOT);
+            ui.painter().rect_filled(picture, theme::radius::SWATCH, theme::slot());
             ui.painter().text(
                 picture.center(),
                 Align2::CENTER_CENTER,
                 lucide::PERSON_STANDING,
                 ultima_egui::icon_font(theme::metric::ICON_LG),
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
         }
     }
     let left = picture.right() + theme::space::MD;
     let width = (inner.right() - left).max(0.0);
     let dot = if card.dirty { theme::space::MD + theme::space::XS } else { 0.0 };
-    let title = theme::fitted(ui, &card.name, (width - dot).max(0.0), theme::INK);
-    let under = theme::fitted(ui, &card.meta, width, theme::INK_MUTED);
+    let title = theme::fitted(ui, &card.name, (width - dot).max(0.0), theme::ink());
+    let under = theme::fitted(ui, &card.meta, width, theme::ink_muted());
     let top = inner.center().y - (title.size().y + under.size().y + theme::space::XXS) / 2.0;
     let title_size = title.size();
-    ui.painter().galley(egui::pos2(left, top), title, theme::INK);
+    ui.painter().galley(egui::pos2(left, top), title, theme::ink());
     if card.dirty {
-        ui.painter().circle_filled(egui::pos2(left + title_size.x + theme::space::SM + 3.0, top + title_size.y / 2.0), 3.0, theme::WARN);
+        ui.painter().circle_filled(egui::pos2(left + title_size.x + theme::space::SM + 3.0, top + title_size.y / 2.0), 3.0, theme::warn());
     }
-    ui.painter().galley(egui::pos2(left, top + title_size.y + theme::space::XXS), under, theme::INK_MUTED);
+    ui.painter().galley(egui::pos2(left, top + title_size.y + theme::space::XXS), under, theme::ink_muted());
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
     }
@@ -276,7 +276,7 @@ pub fn bar(ui: &mut Ui, rect: Rect, bar: &Bar, save_as: &mut String) -> Option<L
         for row in &bar.compare {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                ui.label(egui::RichText::new(&row.name).size(theme::text::BODY).color(theme::INK));
+                ui.label(egui::RichText::new(&row.name).size(theme::text::BODY).color(theme::ink()));
                 crate::ui::hint(ui, &row.line);
             });
         }
@@ -285,9 +285,9 @@ pub fn bar(ui: &mut Ui, rect: Rect, bar: &Bar, save_as: &mut String) -> Option<L
     if !bar.status.is_empty() {
         let room = ui.available_width() - theme::space::MD;
         if room > 48.0 {
-            let galley = theme::fitted(ui, &bar.status, room, theme::INK_MUTED);
+            let galley = theme::fitted(ui, &bar.status, room, theme::ink_muted());
             let (spot, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
-            ui.painter().galley(spot.min, galley, theme::INK_MUTED);
+            ui.painter().galley(spot.min, galley, theme::ink_muted());
             let status = bar.status.clone();
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &status));
         }

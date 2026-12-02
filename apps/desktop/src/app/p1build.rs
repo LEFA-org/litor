@@ -200,7 +200,7 @@ impl LitorApp {
     pub(super) fn collision_lines(&mut self) -> Vec<litor_render::LineVertex> {
         let Some((_, collisions)) = self.collisions_shown() else { return Vec::new() };
         let mut lines = Vec::new();
-        let color = crate::theme::line(crate::theme::BAD, 1.0);
+        let color = crate::theme::line(crate::theme::bad(), 1.0);
         for c in &collisions {
             for id in [c.parts.0, c.parts.1] {
                 let Some((lo, hi)) = self.shown_box(id) else { continue };
@@ -487,15 +487,15 @@ impl LitorApp {
             .order(egui::Order::Foreground)
             .fixed_pos(viewport.center_top() + egui::vec2(-210.0, 12.0))
             .show(ctx, |ui| {
-                crate::theme::bare_frame(crate::theme::RAISED)
-                    .stroke(egui::Stroke::new(1.0, crate::theme::HAIRLINE))
+                crate::theme::bare_frame(crate::theme::raised())
+                    .stroke(egui::Stroke::new(1.0, crate::theme::hairline_colour()))
                     .corner_radius(6.0)
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.set_width(420.0);
                         ui.label(egui::RichText::new(&preview.title).size(crate::theme::text::BODY));
                         for (note, warn) in &preview.notes {
-                            let color = if *warn { crate::theme::WARN } else { crate::theme::INK_MUTED };
+                            let color = if *warn { crate::theme::warn() } else { crate::theme::ink_muted() };
                             ui.label(egui::RichText::new(note).size(crate::theme::text::LABEL).color(color));
                         }
                         ui.horizontal(|ui| {
@@ -743,7 +743,7 @@ impl LitorApp {
                 ui.label(
                     egui::RichText::new(tf("{n} part(s) will change", &[("n", &targets)]))
                         .size(crate::theme::text::LABEL)
-                        .color(crate::theme::INK_MUTED),
+                        .color(crate::theme::ink_muted()),
                 );
                 ui.add(
                     kit::TextEdit::singleline(&mut self.replace.query)
@@ -775,7 +775,7 @@ impl LitorApp {
                                 ],
                             ),
                         );
-                        let color = if c.lost() == 0 { crate::theme::INK } else { crate::theme::INK_MUTED };
+                        let color = if c.lost() == 0 { crate::theme::ink() } else { crate::theme::ink_muted() };
                         if ui
                             .add(
                                 kit::Button::new(egui::RichText::new(text).size(crate::theme::text::BODY).color(color))
@@ -792,7 +792,7 @@ impl LitorApp {
                         } else {
                             t("Nothing matches")
                         };
-                        ui.label(egui::RichText::new(words).color(crate::theme::INK_MUTED));
+                        ui.label(egui::RichText::new(words).color(crate::theme::ink_muted()));
                     }
                 });
             });

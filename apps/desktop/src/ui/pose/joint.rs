@@ -226,7 +226,7 @@ fn still(ui: &mut Ui, text: &str, tip: &str) -> Response {
     let size = vec2(ui.available_width(), theme::metric::ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter().rect(rect, theme::radius::FIELD, theme::PANEL, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::FIELD, theme::panel(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     let icon = theme::metric::ICON_SM;
     let x = rect.left() + theme::space::LG;
     ui.painter().text(
@@ -234,11 +234,11 @@ fn still(ui: &mut Ui, text: &str, tip: &str) -> Response {
         Align2::CENTER_CENTER,
         lucide::BOX,
         ultima_egui::icon_font(icon),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let left = x + icon + theme::space::SM;
-    let galley = theme::fitted(ui, text, rect.right() - theme::space::MD - left, theme::INK);
-    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, text, rect.right() - theme::space::MD - left, theme::ink());
+    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
     response.tip(tip)
 }
 
@@ -268,10 +268,10 @@ pub fn angle(ui: &mut Ui, control: &Control) -> Option<f32> {
     let at_limit = control.at_limit();
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::ROW);
-        ui.label(egui::RichText::new(t(control.label)).size(theme::text::BODY).color(theme::INK));
+        ui.label(egui::RichText::new(t(control.label)).size(theme::text::BODY).color(theme::ink()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::space::SM;
-            let ink = if at_limit { theme::WARN } else { theme::INK };
+            let ink = if at_limit { theme::warn() } else { theme::ink() };
             ui.label(egui::RichText::new(degrees(control.degrees)).size(theme::text::BODY).color(ink));
             if at_limit {
                 let _ = ultima_egui::Tag::new(t("Limit reached")).color(ultima_egui::TagColor::Warning).dot(false).show(ui);
@@ -317,13 +317,13 @@ pub fn angle(ui: &mut Ui, control: &Control) -> Option<f32> {
     }
 
     let painter = ui.painter();
-    painter.rect_filled(rail, theme::radius::PILL, theme::SLOT);
+    painter.rect_filled(rail, theme::radius::PILL, theme::slot());
     let zero = x_of(0.0_f32.clamp(control.min, control.max));
     let at = x_of(value);
     let fill = Rect::from_min_max(egui::pos2(zero.min(at), rail.top()), egui::pos2(zero.max(at), rail.bottom()));
-    painter.rect_filled(fill, theme::radius::PILL, theme::INK_MUTED);
-    let ink = if control.held { theme::INK_MUTED } else { theme::INK };
-    painter.circle(egui::pos2(at, rail.center().y), knob * 0.75, ink, Stroke::new(1.0, theme::PANEL));
+    painter.rect_filled(fill, theme::radius::PILL, theme::ink_muted());
+    let ink = if control.held { theme::ink_muted() } else { theme::ink() };
+    painter.circle(egui::pos2(at, rail.center().y), knob * 0.75, ink, Stroke::new(1.0, theme::panel()));
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, span, theme::radius::FIELD);
     }
@@ -337,9 +337,9 @@ pub fn angle(ui: &mut Ui, control: &Control) -> Option<f32> {
     let _ = response;
 
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(degrees(control.min)).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(egui::RichText::new(degrees(control.min)).size(theme::text::LABEL).color(theme::ink_muted()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(degrees(control.max)).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(egui::RichText::new(degrees(control.max)).size(theme::text::LABEL).color(theme::ink_muted()));
         });
     });
     (moved && value != control.degrees).then_some(value)
@@ -355,15 +355,15 @@ pub fn tabs(ui: &mut Ui, current: &mut JointTab, review: usize) -> bool {
     let (allocated, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let bleed = dock::PAD / 2.0;
     let row = allocated.expand2(vec2(bleed, 0.0));
-    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
     let font = egui::FontId::proportional(theme::text::BODY);
     let mut x = allocated.left() - bleed;
     let mut changed = false;
     for tab in JointTab::ALL {
-        let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), font.clone(), theme::INK);
+        let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), font.clone(), theme::ink());
         let badge = (tab == JointTab::Review && review > 0).then(|| review.min(99).to_string());
         let badge_w = badge.as_ref().map_or(0.0, |b| {
-            ui.painter().layout_no_wrap(b.clone(), egui::FontId::proportional(theme::text::LABEL), theme::INK).size().x + theme::space::MD
+            ui.painter().layout_no_wrap(b.clone(), egui::FontId::proportional(theme::text::LABEL), theme::ink()).size().x + theme::space::MD
         });
         let badge_w = if badge.is_some() { badge_w.max(18.0) + theme::space::XS } else { 0.0 };
         let width = bleed * 2.0 + galley.size().x + badge_w;
@@ -377,20 +377,20 @@ pub fn tabs(ui: &mut Ui, current: &mut JointTab, review: usize) -> bool {
         };
         crate::ui::tab(&response, &label, on);
         if response.hovered() && !on {
-            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::HOVER);
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::hover());
         }
-        let colour = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let colour = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         let text_pos = egui::pos2(rect.left() + bleed, rect.center().y - galley.size().y / 2.0);
         let text_right = text_pos.x + galley.size().x;
         ui.painter().galley(text_pos, galley, colour);
         if let Some(text) = badge {
             let chip = Rect::from_min_size(egui::pos2(text_right + theme::space::XS, rect.center().y - 9.0), vec2(badge_w - theme::space::XS, 18.0));
-            ui.painter().rect_filled(chip, theme::radius::SWATCH, theme::SLOT);
-            ui.painter().text(chip.center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(theme::text::LABEL), theme::INK);
+            ui.painter().rect_filled(chip, theme::radius::SWATCH, theme::slot());
+            ui.painter().text(chip.center(), Align2::CENTER_CENTER, text, egui::FontId::proportional(theme::text::LABEL), theme::ink());
         }
         if on {
             let line = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
-            ui.painter().rect_filled(line, 0.0, theme::INK);
+            ui.painter().rect_filled(line, 0.0, theme::ink());
         }
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -599,7 +599,7 @@ fn joint_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &mu
         Standing::Locked => lucide::LOCK,
         Standing::AtLimit | Standing::Unsure => lucide::CIRCLE_ALERT,
     };
-    iconed(ui, glyph, theme::INK_MUTED, &joint.check);
+    iconed(ui, glyph, theme::ink_muted(), &joint.check);
 
     reach_fold(ui, draft, workings, &mut action);
     action
@@ -687,7 +687,7 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
         iconed(
             ui,
             lucide::CIRCLE_CHECK,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             t("Every joint is confident. You can pose right away; run auto rig again after big BUILD changes."),
         );
     } else {
@@ -750,7 +750,7 @@ fn review_tab(ui: &mut Ui, draft: &mut Draft, data: &JointDock<'_>, workings: &m
     if !data.check.is_empty() {
         dock::group_label(ui, t("Rig check"));
         for line in data.check {
-            let (glyph, colour) = if line.warn { (lucide::TRIANGLE_ALERT, theme::WARN) } else { (lucide::INFO, theme::INK_MUTED) };
+            let (glyph, colour) = if line.warn { (lucide::TRIANGLE_ALERT, theme::warn()) } else { (lucide::INFO, theme::ink_muted()) };
             iconed(ui, glyph, colour, &line.text);
             if let Some((label, tip, done)) = line.action
                 && ui.add(ultima_egui::Button::new(label).secondary().size(ultima_egui::Size::Sm)).tip(tip).clicked()
@@ -803,17 +803,17 @@ fn load_review(ui: &mut Ui, load: &LoadReview) -> Option<PoseAction> {
 fn review_card(ui: &mut Ui, draft: &mut Draft, item: &ReviewItem) -> Option<PoseAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::same(theme::space::XL as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                dock::glyph(ui, lucide::TRIANGLE_ALERT, theme::WARN);
-                ui.add(egui::Label::new(egui::RichText::new(&item.name).size(theme::text::BODY).color(theme::INK)).truncate());
+                dock::glyph(ui, lucide::TRIANGLE_ALERT, theme::warn());
+                ui.add(egui::Label::new(egui::RichText::new(&item.name).size(theme::text::BODY).color(theme::ink())).truncate());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(&item.kind).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(egui::RichText::new(&item.kind).size(theme::text::LABEL).color(theme::ink_muted()));
                 });
             });
             ui.add_space(theme::space::XS);
@@ -822,8 +822,8 @@ fn review_card(ui: &mut Ui, draft: &mut Draft, item: &ReviewItem) -> Option<Pose
                 ui.add_space(theme::space::XS);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
-                    dock::glyph(ui, lucide::LIGHTBULB, theme::INK_MUTED);
-                    let text = egui::RichText::new(&suggestion.text).size(theme::text::LABEL).color(theme::INK);
+                    dock::glyph(ui, lucide::LIGHTBULB, theme::ink_muted());
+                    let text = egui::RichText::new(&suggestion.text).size(theme::text::LABEL).color(theme::ink());
                     match suggestion.action {
                         Some(done) => {
                             let link = ui
@@ -867,20 +867,20 @@ fn review_card(ui: &mut Ui, draft: &mut Draft, item: &ReviewItem) -> Option<Pose
 fn confident_row(ui: &mut Ui, name: &str, kind: &str, on: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::ROW), Sense::click());
     let fill = match (on, response.hovered()) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, theme::radius::CARD, fill);
     }
     let inner = rect.shrink2(vec2(theme::space::MD, 0.0));
-    let trail = ui.painter().layout_no_wrap(kind.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let trail = ui.painter().layout_no_wrap(kind.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let trail_w = trail.size().x;
-    ui.painter().galley(egui::pos2(inner.right() - trail_w, inner.center().y - trail.size().y / 2.0), trail, theme::INK_MUTED);
-    let galley = theme::fitted(ui, name, (inner.width() - trail_w - theme::space::SM).max(0.0), theme::INK);
-    ui.painter().galley(egui::pos2(inner.left(), inner.center().y - galley.size().y / 2.0), galley, theme::INK);
+    ui.painter().galley(egui::pos2(inner.right() - trail_w, inner.center().y - trail.size().y / 2.0), trail, theme::ink_muted());
+    let galley = theme::fitted(ui, name, (inner.width() - trail_w - theme::space::SM).max(0.0), theme::ink());
+    ui.painter().galley(egui::pos2(inner.left(), inner.center().y - galley.size().y / 2.0), galley, theme::ink());
     let label = format!("{name} · {kind}");
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, on, &label));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)

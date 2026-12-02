@@ -139,8 +139,8 @@ impl Tone {
     pub fn colour(self, neutral: Color32) -> Color32 {
         match self {
             Self::Neutral => neutral,
-            Self::Warn => theme::WARN,
-            Self::Bad => theme::BAD,
+            Self::Warn => theme::warn(),
+            Self::Bad => theme::bad(),
         }
     }
 }
@@ -180,7 +180,7 @@ fn glyph(ui: &mut Ui, glyph: char, colour: Color32) -> Response {
 
 /// Quiet words, wrapped.
 pub fn quiet(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())).wrap());
 }
 
 /// A heading over a group of rows.
@@ -194,14 +194,14 @@ fn group_label(ui: &mut Ui, text: &str) {
 /// state that wants a look.
 pub fn tag(ui: &mut Ui, text: &str, tone: Tone, dot: bool) -> Response {
     let font = egui::FontId::proportional(theme::text::LABEL);
-    let ink = tone.colour(theme::INK_MUTED);
+    let ink = tone.colour(theme::ink_muted());
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
     let lead = if dot { theme::space::MD } else { 0.0 };
     let size = vec2(galley.size().x + lead + theme::space::MD * 2.0, galley.size().y + theme::space::XS * 2.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let fill = match tone {
-        Tone::Neutral => theme::SLOT,
-        _ => tone.colour(theme::SLOT).gamma_multiply(0.18),
+        Tone::Neutral => theme::slot(),
+        _ => tone.colour(theme::slot()).gamma_multiply(0.18),
     };
     ui.painter().rect_filled(rect, theme::radius::SWATCH, fill);
     let mut x = rect.left() + theme::space::MD;
@@ -272,22 +272,22 @@ fn field_select(ui: &mut Ui, name: &str, glyph: char, current: &str, entries: &[
         info
     });
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-    let fill = if response.hovered() { theme::HOVER } else { theme::CANVAS };
-    let edge = if open || response.hovered() { theme::EDGE } else { theme::HAIRLINE };
+    let fill = if response.hovered() { theme::hover() } else { theme::canvas() };
+    let edge = if open || response.hovered() { theme::edge() } else { theme::hairline_colour() };
     ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(
         pos2(rect.left() + theme::space::MD + theme::metric::ICON_SM / 2.0, rect.center().y),
         Vec2::splat(theme::metric::ICON_SM),
     );
-    paint_glyph(ui, icon, glyph, theme::INK_MUTED);
+    paint_glyph(ui, icon, glyph, theme::ink_muted());
     let chevron = Rect::from_center_size(
         pos2(rect.right() - theme::space::MD - theme::metric::ICON_SM / 2.0, rect.center().y),
         Vec2::splat(theme::metric::ICON_SM),
     );
-    paint_glyph(ui, chevron, if open { lucide::CHEVRON_UP } else { lucide::CHEVRON_DOWN }, theme::INK_MUTED);
+    paint_glyph(ui, chevron, if open { lucide::CHEVRON_UP } else { lucide::CHEVRON_DOWN }, theme::ink_muted());
     let left = icon.right() + theme::space::SM;
-    let galley = theme::fitted(ui, current, (chevron.left() - theme::space::XS - left).max(0.0), theme::INK);
-    ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, current, (chevron.left() - theme::space::XS - left).max(0.0), theme::ink());
+    ui.painter().galley(pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::FIELD);
     }
@@ -315,7 +315,7 @@ fn field_select(ui: &mut Ui, name: &str, glyph: char, current: &str, entries: &[
 pub fn context_box(ui: &mut Ui, context: &Context) -> Option<ContextPick> {
     let mut picked = None;
     egui::Frame::NONE
-        .fill(theme::GROUP)
+        .fill(theme::group())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::same(theme::space::LG as i8))
         .show(ui, |ui| {
@@ -330,7 +330,7 @@ pub fn context_box(ui: &mut Ui, context: &Context) -> Option<ContextPick> {
                         Align2::LEFT_CENTER,
                         label,
                         egui::FontId::proportional(theme::text::LABEL),
-                        theme::INK_MUTED,
+                        theme::ink_muted(),
                     );
                     add(ui)
                 })
@@ -365,8 +365,8 @@ pub fn navigator(ui: &mut Ui, rows: &[NavRow], selected: Kind) -> Option<Kind> {
         let value = row.value.clone();
         response.ctx.accesskit_node_builder(response.id, |node| node.set_description(value));
         let fill = match (on, response.hovered()) {
-            (true, true) => Some(theme::PRESSED),
-            (true, false) => Some(theme::SELECTED),
+            (true, true) => Some(theme::pressed()),
+            (true, false) => Some(theme::selected()),
             (false, true) => Some(ultima_egui::hover_fill(ui)),
             (false, false) => None,
         };
@@ -378,17 +378,17 @@ pub fn navigator(ui: &mut Ui, rows: &[NavRow], selected: Kind) -> Option<Kind> {
             pos2(inner.left(), inner.center().y - theme::metric::ICON / 2.0),
             Vec2::splat(theme::metric::ICON),
         );
-        paint_glyph(ui, icon, row.kind.glyph(), if on { theme::INK } else { theme::INK_MUTED });
+        paint_glyph(ui, icon, row.kind.glyph(), if on { theme::ink() } else { theme::ink_muted() });
         let left = icon.right() + theme::space::LG;
         let dot = theme::space::MD;
         let right = inner.right() - if row.tone == Tone::Neutral { 0.0 } else { dot + theme::space::SM };
         let width = (right - left).max(0.0);
-        let title = theme::fitted(ui, name, width, theme::INK);
+        let title = theme::fitted(ui, name, width, theme::ink());
         let value = {
             let mut job = egui::text::LayoutJob::simple_singleline(
                 row.value.clone(),
                 egui::FontId::proportional(theme::text::LABEL),
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
             job.wrap = egui::text::TextWrapping {
                 max_width: width,
@@ -400,10 +400,10 @@ pub fn navigator(ui: &mut Ui, rows: &[NavRow], selected: Kind) -> Option<Kind> {
         };
         let top = inner.center().y - (title.size().y + value.size().y + theme::space::XXS) / 2.0;
         let title_h = title.size().y;
-        ui.painter().galley(pos2(left, top), title, theme::INK);
-        ui.painter().galley(pos2(left, top + title_h + theme::space::XXS), value, theme::INK_MUTED);
+        ui.painter().galley(pos2(left, top), title, theme::ink());
+        ui.painter().galley(pos2(left, top + title_h + theme::space::XXS), value, theme::ink_muted());
         if row.tone != Tone::Neutral {
-            ui.painter().circle_filled(pos2(inner.right() - 3.0, rect.center().y), 3.0, row.tone.colour(theme::INK));
+            ui.painter().circle_filled(pos2(inner.right() - 3.0, rect.center().y), 3.0, row.tone.colour(theme::ink()));
         }
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -481,10 +481,10 @@ pub enum BasisKind {
 impl BasisKind {
     fn glyph(self) -> (char, Color32) {
         match self {
-            Self::Measured => (lucide::CIRCLE_CHECK, theme::INK_MUTED),
-            Self::Estimated => (lucide::TRIANGLE_ALERT, theme::WARN),
-            Self::Missing => (lucide::CIRCLE_X, theme::WARN),
-            Self::Assumption => (lucide::INFO, theme::INK_MUTED),
+            Self::Measured => (lucide::CIRCLE_CHECK, theme::ink_muted()),
+            Self::Estimated => (lucide::TRIANGLE_ALERT, theme::warn()),
+            Self::Missing => (lucide::CIRCLE_X, theme::warn()),
+            Self::Assumption => (lucide::INFO, theme::ink_muted()),
         }
     }
 }
@@ -587,7 +587,7 @@ impl Meter {
 
     /// The bar's colour: green while it is low, amber when high, red over.
     pub fn colour(self) -> Color32 {
-        self.tone().colour(theme::GOOD)
+        self.tone().colour(theme::good())
     }
 }
 
@@ -603,7 +603,7 @@ pub fn meter(ui: &mut Ui, m: Meter) -> Response {
         pos2(rect.left(), rect.center().y - 2.0),
         pos2((rect.right() - label_w).max(rect.left()), rect.center().y + 2.0),
     );
-    ui.painter().rect_filled(track, theme::radius::PILL, theme::SLOT);
+    ui.painter().rect_filled(track, theme::radius::PILL, theme::slot());
     let filled = Rect::from_min_max(track.min, pos2(track.left() + track.width() * m.ratio.clamp(0.0, 1.0), track.bottom()));
     ui.painter().rect_filled(filled, theme::radius::PILL, m.colour());
     ui.painter().galley(pos2(rect.right() - galley.size().x, rect.top()), galley, m.colour());
@@ -696,7 +696,7 @@ fn title_row(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate::setti
         ui,
         |ui| {
             ui.add(
-                egui::Label::new(RichText::new(&header.title).size(theme::text::TITLE).color(theme::INK)).truncate(),
+                egui::Label::new(RichText::new(&header.title).size(theme::text::TITLE).color(theme::ink())).truncate(),
             );
         },
         |ui| {
@@ -717,7 +717,7 @@ fn verdict(ui: &mut Ui, ready: &Ready, unit: Length) {
             RichText::new(ready.verdict.text(unit))
                 .size(ultima_egui::tokens::typography::H5.size)
                 .strong()
-                .color(ready.tone.colour(theme::INK)),
+                .color(ready.tone.colour(theme::ink())),
         );
         if let Some(confidence) = &ready.confidence {
             ui.add_space(theme::space::XXS);
@@ -762,7 +762,7 @@ fn basis_line(ui: &mut Ui, row: &Basis) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         glyph(ui, mark, colour);
-        ui.add(egui::Label::new(RichText::new(&row.text).size(theme::text::LABEL).color(theme::INK)).wrap());
+        ui.add(egui::Label::new(RichText::new(&row.text).size(theme::text::LABEL).color(theme::ink())).wrap());
     });
 }
 
@@ -786,14 +786,14 @@ pub fn list_rows(ui: &mut Ui, list: &PartList) -> Option<usize> {
                 |ui| {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::LABEL).color(theme::INK)).truncate());
+                        ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::LABEL).color(theme::ink())).truncate());
                         if let Some(m) = row.meter {
                             ui.add_space(theme::space::XXS);
                             meter(ui, m);
                         }
                         if !row.detail.is_empty() {
                             ui.add(
-                                egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::INK_MUTED))
+                                egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::ink_muted()))
                                     .truncate(),
                             );
                         }
@@ -823,7 +823,7 @@ fn note(ui: &mut Ui, text: &str, tone: Tone) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         if tone != Tone::Neutral {
-            glyph(ui, lucide::TRIANGLE_ALERT, tone.colour(theme::INK_MUTED));
+            glyph(ui, lucide::TRIANGLE_ALERT, tone.colour(theme::ink_muted()));
         }
         quiet(ui, text);
     });
@@ -946,7 +946,7 @@ pub fn result_dock(ui: &mut Ui, header: &Header, body: &Body, units: &mut crate:
                 ui.add_space(theme::space::XS);
                 verdict(ui, ready, units.length);
             }
-            ui.add(egui::Label::new(RichText::new(&header.meta).size(theme::text::LABEL).color(theme::INK_MUTED)).truncate());
+            ui.add(egui::Label::new(RichText::new(&header.meta).size(theme::text::LABEL).color(theme::ink_muted())).truncate());
             ui.add_space(theme::space::MD);
         });
     theme::hairline(ui);
@@ -1049,7 +1049,7 @@ pub fn findings(ui: &mut Ui, rows: &[FindingRow]) -> Option<usize> {
                             Tone::Warn => lucide::TRIANGLE_ALERT,
                             Tone::Neutral => lucide::INFO,
                         };
-                        glyph(ui, mark, row.tone.colour(theme::INK_MUTED));
+                        glyph(ui, mark, row.tone.colour(theme::ink_muted()));
                         let title_w = (width * 0.32).clamp(160.0, 280.0);
                         ui.allocate_ui_with_layout(
                             vec2(title_w, theme::metric::ROW),
@@ -1057,7 +1057,7 @@ pub fn findings(ui: &mut Ui, rows: &[FindingRow]) -> Option<usize> {
                             |ui| {
                                 ui.set_width(title_w);
                                 ui.add(
-                                    egui::Label::new(RichText::new(&row.title).size(theme::text::BODY).strong().color(theme::INK))
+                                    egui::Label::new(RichText::new(&row.title).size(theme::text::BODY).strong().color(theme::ink()))
                                         .truncate(),
                                 );
                             },
@@ -1073,7 +1073,7 @@ pub fn findings(ui: &mut Ui, rows: &[FindingRow]) -> Option<usize> {
                                 picked = Some(index);
                             }
                             ui.add(
-                                egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::INK_MUTED))
+                                egui::Label::new(RichText::new(&row.detail).size(theme::text::LABEL).color(theme::ink_muted()))
                                     .truncate(),
                             );
                         });
@@ -1111,15 +1111,15 @@ pub fn pose_table(ui: &mut Ui, lines: &[PoseLine]) {
                 ui.end_row();
                 for line in lines {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&line.name).size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(&line.name).size(theme::text::BODY).color(theme::ink()));
                         if line.current {
                             tag(ui, t("Current"), Tone::Neutral, false);
                         }
                     });
-                    ui.label(RichText::new(&line.margin).size(theme::text::LABEL).color(line.tone.colour(theme::INK)));
-                    ui.label(RichText::new(&line.centre).size(theme::text::LABEL).color(theme::INK));
-                    ui.label(RichText::new(&line.moved).size(theme::text::LABEL).color(theme::INK));
-                    ui.label(RichText::new(&line.note).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(&line.margin).size(theme::text::LABEL).color(line.tone.colour(theme::ink())));
+                    ui.label(RichText::new(&line.centre).size(theme::text::LABEL).color(theme::ink()));
+                    ui.label(RichText::new(&line.moved).size(theme::text::LABEL).color(theme::ink()));
+                    ui.label(RichText::new(&line.note).size(theme::text::LABEL).color(theme::ink_muted()));
                     ui.end_row();
                 }
             });
@@ -1133,27 +1133,27 @@ pub fn pose_table(ui: &mut Ui, lines: &[PoseLine]) {
 /// The chip beside the centre of mass: its name, and how high and heavy.
 /// Amber only while the result is a warning.
 pub fn paint_com_label(painter: &egui::Painter, at: egui::Pos2, title: &str, under: &str, tone: Tone) {
-    let ink = tone.colour(theme::INK);
+    let ink = tone.colour(theme::ink());
     let title_g = painter.layout_no_wrap(title.to_owned(), egui::FontId::proportional(theme::text::LABEL), ink);
-    let under_g = painter.layout_no_wrap(under.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let under_g = painter.layout_no_wrap(under.to_owned(), egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let w = title_g.size().x.max(under_g.size().x) + theme::space::MD * 2.0;
     let h = title_g.size().y + under_g.size().y + theme::space::SM * 2.0;
     let rect = Rect::from_min_size(at + vec2(theme::space::XL, -h / 2.0), vec2(w, h));
-    painter.rect(rect, theme::radius::FIELD, theme::RAISED, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    painter.rect(rect, theme::radius::FIELD, theme::raised(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     let title_h = title_g.size().y;
     painter.galley(rect.min + vec2(theme::space::MD, theme::space::SM), title_g, ink);
-    painter.galley(rect.min + vec2(theme::space::MD, theme::space::SM + title_h), under_g, theme::INK_MUTED);
+    painter.galley(rect.min + vec2(theme::space::MD, theme::space::SM + title_h), under_g, theme::ink_muted());
 }
 
 /// The small legend at the bottom right of the viewport.
 pub fn paint_legend(painter: &egui::Painter, corner: egui::Pos2, com: Tone) {
     let font = egui::FontId::proportional(theme::text::LABEL);
     let items = [
-        (lucide::CROSSHAIR, t("Centre of mass"), com.colour(theme::INK)),
-        (lucide::SQUARE_DASHED, t("Support area"), theme::INK),
+        (lucide::CROSSHAIR, t("Centre of mass"), com.colour(theme::ink())),
+        (lucide::SQUARE_DASHED, t("Support area"), theme::ink()),
     ];
     let galleys: Vec<_> =
-        items.iter().map(|(_, text, _)| painter.layout_no_wrap((*text).to_owned(), font.clone(), theme::INK_MUTED)).collect();
+        items.iter().map(|(_, text, _)| painter.layout_no_wrap((*text).to_owned(), font.clone(), theme::ink_muted())).collect();
     let icon = theme::metric::ICON_SM;
     let gap = theme::space::SM;
     let width: f32 = galleys.iter().map(|g| icon + gap + g.size().x).sum::<f32>()
@@ -1161,14 +1161,14 @@ pub fn paint_legend(painter: &egui::Painter, corner: egui::Pos2, com: Tone) {
         + theme::space::XL * 2.0;
     let height = theme::metric::ROW + theme::space::XS * 2.0;
     let rect = Rect::from_min_size(corner - vec2(width, height), vec2(width, height));
-    painter.rect(rect, theme::radius::BAR, theme::PANEL, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    painter.rect(rect, theme::radius::BAR, theme::panel(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     let mut x = rect.left() + theme::space::XL;
     for ((mark, _, colour), galley) in items.iter().zip(galleys) {
         let r = Rect::from_min_size(pos2(x, rect.center().y - icon / 2.0), Vec2::splat(icon));
         painter.text(r.center(), Align2::CENTER_CENTER, *mark, ultima_egui::icon_font(icon), *colour);
         x = r.right() + gap;
         let w = galley.size().x;
-        painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme::INK_MUTED);
+        painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme::ink_muted());
         x += w + theme::space::XL;
     }
 }
@@ -1176,12 +1176,12 @@ pub fn paint_legend(painter: &egui::Painter, corner: egui::Pos2, com: Tone) {
 /// The chip at the support edge while the balance is a warning: how far the
 /// centre of mass is from it.
 pub fn paint_edge_chip(painter: &egui::Painter, at: egui::Pos2, text: &str, tone: Tone) {
-    let ink = tone.colour(theme::INK);
+    let ink = tone.colour(theme::ink());
     let galley = painter.layout_no_wrap(text.to_owned(), egui::FontId::proportional(theme::text::LABEL), ink);
     let icon = theme::metric::ICON_SM;
     let size = vec2(icon + theme::space::SM + galley.size().x + theme::space::MD * 2.0, galley.size().y + theme::space::SM * 2.0);
     let rect = Rect::from_min_size(at + vec2(theme::space::MD, theme::space::MD), size);
-    painter.rect(rect, theme::radius::FIELD, theme::RAISED, Stroke::new(1.0, ink.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+    painter.rect(rect, theme::radius::FIELD, theme::raised(), Stroke::new(1.0, ink.gamma_multiply(0.6)), egui::StrokeKind::Inside);
     let r = Rect::from_min_size(pos2(rect.left() + theme::space::MD, rect.center().y - icon / 2.0), Vec2::splat(icon));
     painter.text(r.center(), Align2::CENTER_CENTER, lucide::TRIANGLE_ALERT, ultima_egui::icon_font(icon), ink);
     painter.galley(pos2(r.right() + theme::space::SM, rect.center().y - galley.size().y / 2.0), galley, ink);

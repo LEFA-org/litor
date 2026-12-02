@@ -35,6 +35,7 @@ struct Outcome {
 }
 
 struct Pending {
+    scope: Scope,
     job: Job<Outcome>,
     started: Instant,
     revision: u64,
@@ -44,6 +45,7 @@ struct Pending {
 
 /// The answer on screen.
 struct Held {
+    scope: Scope,
     text: String,
     revision: u64,
     selected: usize,
@@ -69,7 +71,7 @@ pub struct Assistant {
     applied: Vec<String>,
     toast: Option<Toast>,
     /// A request to run again once the model has changed under it.
-    again: Option<String>,
+    again: Option<(String, Scope)>,
     unknown: bool,
 }
 
@@ -89,6 +91,11 @@ impl LitorApp {
 
     /// Read `text` and look into it, on a worker. The model is not touched.
     pub(super) fn assistant_ask(&mut self, text: &str) {
+        let scope = self.assistant_scope();
+        self.assistant_ask_in(text, scope);
+    }
+
+    fn assistant_ask_in(&mut self, text: &str, scope: Scope) {
         let text = text.trim().to_owned();
         if text.is_empty() {
             return;
@@ -96,7 +103,6 @@ impl LitorApp {
         if let Some(mut p) = self.assistant.pending.take() {
             p.job.cancel();
         }
-        let scope = self.assistant_scope();
         let selected = if let Scope::Selection(ids) = &scope { ids.len() } else { 0 };
         let summary = Summary { selected: selected > 0, ..Default::default() };
         let intent = RuleIntents.read(&text, &summary);
@@ -108,6 +114,7 @@ impl LitorApp {
         }
         let (model, catalog, rig) = (self.workspace.model().clone(), self.catalog.clone(), self.rig.clone());
         let revision = self.workspace.revision();
+        let for_worker = scope.clone();
         let job = jobs::spawn("assistant", move |ticket| {
             ticket.stage("Indexing the parts");
             let mut workspace = Workspace::new();
@@ -116,13 +123,13 @@ impl LitorApp {
             let cancelled = || ticket.cancelled();
             let stage = |what: &'static str| ticket.stage(what);
             let ctx = Context { rig: Some(&rig), cancelled: Some(&cancelled), stage: Some(&stage), ..Default::default() };
-            let report = assistant::assist(&workspace, &catalog, intent, &scope, &ctx);
+            let report = assistant::assist(&workspace, &catalog, intent, &for_worker, &ctx);
             ticket.check().ok()?;
             ticket.stage("Checking every change");
             let verified = report.proposals.iter().map(|p| p.validate(&workspace, &catalog)).collect();
             Some(Outcome { report, verified })
         });
-        self.assistant.pending = Some(Pending { job, started: Instant::now(), revision, text, selected });
+        self.assistant.pending = Some(Pending { scope, job, started: Instant::now(), revision, text, selected });
     }
 
     /// Take what a worker has brought, every frame.
@@ -136,16 +143,16 @@ impl LitorApp {
                     self.assistant.ticks = vec![Vec::new(); outcome.report.proposals.len()];
                     self.assistant.previewed = (!outcome.report.proposals.is_empty()).then_some(0);
                     self.assistant.applied.clear();
-                    self.assistant.held = Some(Held { text: p.text, revision: p.revision, selected: p.selected, outcome });
+                    self.assistant.held = Some(Held { scope: p.scope, text: p.text, revision: p.revision, selected: p.selected, outcome });
                 }
             }
         }
         // A request made again after an apply, once the model is as it is.
         if self.assistant.pending.is_none()
-            && let Some(text) = self.assistant.again.take()
+            && let Some((text, scope)) = self.assistant.again.take()
         {
             let applied = self.assistant.applied.clone();
-            self.assistant_ask(&text);
+            self.assistant_ask_in(&text, scope);
             self.assistant.applied = applied;
         }
         if self.assistant.toast.as_ref().is_some_and(|t| t.revision != self.workspace.revision() || Instant::now() > t.until) {
@@ -254,7 +261,7 @@ impl LitorApp {
         let Some(held) = &self.assistant.held else { return };
         let Some(proposal) = held.outcome.report.proposals.get(card).cloned() else { return };
         let ticks = self.assistant.ticks.get(card).cloned().unwrap_or_default();
-        let text = held.text.clone();
+        let (text, scope) = (held.text.clone(), held.scope.clone());
         match proposal.apply(&mut self.workspace, &self.catalog, &ticks) {
             Ok(done) => {
                 self.selection.clear();
@@ -268,7 +275,7 @@ impl LitorApp {
                     until: Instant::now() + TOAST,
                 });
                 // The list was worked out for the model before; look again.
-                self.assistant.again = Some(text);
+                self.assistant.again = Some((text, scope));
             }
             Err(Refused::Nothing) => self.status = t("Nothing is ticked.").into(),
             Err(Refused::NotVerified { note, .. }) => {
@@ -317,8 +324,7 @@ impl LitorApp {
             // What was applied is as it was: the list reads as it did.
             self.assistant.applied.clear();
             if let Some(h) = &self.assistant.held {
-                let text = h.text.clone();
-                self.assistant.again = Some(text);
+                self.assistant.again = Some((h.text.clone(), h.scope.clone()));
             }
         } else if close {
             self.assistant.toast = None;
@@ -332,7 +338,7 @@ impl LitorApp {
     /// marked. Nothing is in the model.
     pub(super) fn assistant_ghosts(&self) -> Vec<(PartId, Instance)> {
         let mut out = Vec::new();
-        if !self.assistant.open {
+        if !self.assistant.open || self.tab != Tab::Build {
             return out;
         }
         let (Some(held), Some(card)) = (&self.assistant.held, self.assistant.previewed) else { return out };

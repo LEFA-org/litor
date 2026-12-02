@@ -376,12 +376,7 @@ fn an_empty_selection_falls_back_to_the_model_and_says_so() {
 #[test]
 fn a_selection_limits_the_spots_to_the_ones_about_it() {
     let Some(catalog) = library() else { return };
-    let mut ws = Workspace::new();
-    let (a, b, j) = {
-        let (w, ids) = two_blocks(catalog);
-        ws = w;
-        (ids[0], ids[1], ids[2])
-    };
+    let (mut ws, [a, b, j]) = two_blocks(catalog);
     // A second pair, far off, with its own weak join.
     let c = put(&mut ws, catalog, "3001", 4, Pos::new(0, 0, 400));
     let d = put(&mut ws, catalog, "3001", 1, Pos::new(80, 0, 400));

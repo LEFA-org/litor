@@ -20,7 +20,7 @@ files; add keys only to your catalog.
 |---|---|---|
 | shell (done) | `shell.toml` | `app.rs`, `app/shell.rs`, `app/command.rs`, `app/undo.rs`, `status.rs`, `ui/mod.rs`, `ui/kit.rs`, `i18n.rs` |
 | home | `home.toml` | `ui/home.rs`, `app/home.rs`, `storage.rs` (recent-file labels) |
-| build | `build.toml` | `app/left_dock.rs`, `app/inspector.rs`, `app/viewport_chrome.rs`, `app/viewport_image.rs`, `app/steps_panel.rs`, `app/p1steps.rs`, `app/p1build.rs`, `app/p1palette.rs`, `app/p1reference.rs`, `ui/build.rs`, `ui/parts.rs`, `ui/structure.rs`, `ui/inspector.rs`, `ui/steps.rs`, `palettes.rs`, `reference.rs` |
+| build | `build.toml` | `app/left_dock.rs`, `app/inspector.rs`, `app/viewport_chrome.rs`, `app/viewport_image.rs`, `app/steps_panel.rs`, `app/p1steps.rs`, `app/p1build.rs`, `app/p1palette.rs`, `app/assistant.rs`, `ui/assistant.rs`, `app/p1reference.rs`, `ui/build.rs`, `ui/parts.rs`, `ui/structure.rs`, `ui/inspector.rs`, `ui/steps.rs`, `palettes.rs`, `reference.rs` |
 | pose | `pose.toml` | `app/p1pose.rs`, `app/pose_docks.rs`, `ui/pose.rs`, `ui/pose/rig.rs`, `ui/pose/joint.rs`, `ui/pose/library.rs` |
 | analyze | `analyze.toml` | `app/p1analyze.rs`, `ui/analyze.rs` |
 | photo | `photo.toml` | `app/p1photo.rs`, `ui/photo.rs` |

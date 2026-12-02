@@ -41,6 +41,10 @@ fn main() {
     };
     println!("model: {} parts", ws.model().len());
     let started = Instant::now();
+    let mut copy = Workspace::new();
+    copy.load_model(catalog, ws.model().clone());
+    println!("a worker indexes a copy in {:?}", started.elapsed());
+    let started = Instant::now();
     let rig = ws.rig(catalog);
     println!("rig built in {:?} ({} joints)", started.elapsed(), rig.joints.len());
     let ctx = Context { rig: Some(&rig), max_proposals: 8, ..Default::default() };

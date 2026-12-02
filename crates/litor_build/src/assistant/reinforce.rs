@@ -180,7 +180,12 @@ fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &m
             let both = |s: &Seat| s.joined.iter().any(|j| anchor.contains(j)) && s.joined.iter().any(|j| hanging.contains(j));
             // Studs and tubes that face up or down: the plate keeps its way up.
             let allow = if s.axis.y.abs() > 0.99 { Allowed::Upright } else { Allowed::Any };
-            for seat in seat::seats_near(workspace, catalog, part, mid, 24.0, allow, 3, floor, 1, &both) {
+            // Where the engine looks is near a connector: the middle of a
+            // pair a long way apart has none, so each end is asked.
+            let cursors: Vec<Vec3> = if s.pos.distance(t.pos) > 40.0 { vec![s.pos, t.pos] } else { vec![mid] };
+            let seats: Vec<Seat> =
+                cursors.into_iter().flat_map(|at| seat::seats_near(workspace, catalog, part, at, 24.0, allow, 3, floor, 1, &both)).collect();
+            for seat in seats {
                 if seen.contains(&seat.placement) {
                     continue;
                 }

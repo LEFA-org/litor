@@ -334,13 +334,15 @@ pub fn derive(pieces: &[Piece]) -> Vec<Connector> {
         };
         out.push(Connector { kind, position: s.at((s.lo + s.hi) * 0.5), axis: s.axis, depth: 0.0, middle: 0.0 });
     }
-    for (centre, _, inside, wrapped) in spheres {
+    for (centre, radius, inside, wrapped) in spheres {
         let kind = match inside {
             false if wrapped >= BALL_WRAP => ConnectorKind::Ball,
             true if wrapped >= SOCKET_WRAP => ConnectorKind::Socket,
             _ => continue,
         };
-        out.push(Connector { kind, position: centre, axis: Vec3::Y, depth: 0.0, middle: 0.0 });
+        // A ball's size is its radius, carried in `depth`: only a ball of
+        // the socket's size goes in it.
+        out.push(Connector { kind, position: centre, axis: Vec3::Y, depth: crate::sockets::ball_size(radius), middle: 0.0 });
     }
     out.extend(hinges(&hinge_points));
     out

@@ -167,6 +167,7 @@ pub struct Connector {
     pub axis: Vec3,
     /// How far it runs along its axis, in LDU: a hole's depth, measured
     /// between the mouths the library draws it with (see [`merge_holes`]).
+    /// For a ball or a socket, the ball's radius, which is its size.
     /// 0 where nothing measures it — a stud, a pin, a hole drawn from one
     /// end only — and a reader takes a beam's thickness then.
     pub depth: f32,
@@ -396,7 +397,9 @@ pub fn place(kind: ConnectorKind, transform: Mat4) -> Connector {
             .transform_vector3(kind.local_axis())
             .try_normalize()
             .unwrap_or(Vec3::Y),
-        depth: 0.0,
+        // The one socket a primitive draws is the Joint-8's, for a ball of
+        // its radius; see [`crate::sockets::BALL_SIZES`].
+        depth: if kind == ConnectorKind::Socket { crate::sockets::JOINT8_RADIUS } else { 0.0 },
         middle: 0.0,
     }
 }

@@ -236,6 +236,9 @@ pub(crate) fn point_mate(socket: &Socket, other: &Socket) -> Option<Mate> {
                 return None;
             }
             let rule = litor_snap::mating::mating(socket.kind, other.kind)?;
+            if !litor_snap::mating::sizes_fit(socket.kind, socket.depth, other.kind, other.depth) {
+                return None;
+            }
             let alignment = match socket.kind {
                 ConnectorKind::Ball => 1.0,
                 ConnectorKind::TurntableTop => -socket.axis.dot(other.axis),

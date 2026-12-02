@@ -922,6 +922,8 @@ mod place {
         Orientation,
         /// Turned a quarter about its joint, it comes off or is refused.
         TurnBreaks,
+        /// A ball put in a socket of another size, or the socket on it.
+        WrongSize,
     }
 
     impl Failure {
@@ -937,6 +939,7 @@ mod place {
                 Self::NotFlush => "not flush / wrong depth",
                 Self::Orientation => "orientation",
                 Self::TurnBreaks => "turn about the joint breaks it",
+                Self::WrongSize => "a ball in a socket of another size",
             }
         }
     }
@@ -1057,7 +1060,22 @@ mod place {
         let at = aim_point(target, eye);
         let ray = Ray { origin: eye, dir: (at - eye).normalize() };
         let held = Orientation::IDENTITY;
-        let snap = w0.resolve_snap_turning(catalog, &ray, part, held, true, 0).ok_or((Failure::NoSnap, String::new()))?;
+        let snap = w0.resolve_snap_turning(catalog, &ray, part, held, true, 0);
+        // A ball of one size aimed at a socket of another: it must not go
+        // in, whatever else it does.
+        if matches!(family.mine, ConnectorKind::Ball | ConnectorKind::Socket) {
+            let sizes: Vec<f32> = catalog.connectors(part).iter().filter(|c| c.kind == family.mine && c.depth > 0.0).map(|c| c.depth).collect();
+            let none_fits = !sizes.is_empty() && target.depth > 0.0 && sizes.iter().all(|s| !litor_snap::mating::sizes_fit(family.mine, *s, family.theirs, target.depth));
+            if none_fits {
+                return match snap {
+                    Some(s) if s.joint.is_some_and(|j| j.onto == partner && j.mine == family.mine && j.theirs == family.theirs) => {
+                        Err((Failure::WrongSize, format!("{s:?} sizes {sizes:?} into {}", target.depth)))
+                    }
+                    _ => Ok(()),
+                };
+            }
+        }
+        let snap = snap.ok_or((Failure::NoSnap, String::new()))?;
         let detail = format!("{snap:?}");
         if !snap.joint.is_some_and(|j| j.onto == partner) {
             return Err((Failure::WrongJoint, detail));

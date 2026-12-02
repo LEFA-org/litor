@@ -514,6 +514,33 @@ fn a_towball_aimed_at_a_plates_socket_goes_into_it_not_onto_its_studs() {
     }
 }
 
+/// A ball goes in a socket of its size and no other: a towball is not a
+/// Technic ball joint's, and a Technic ball does not go in a towball's
+/// socket. The size is the sphere's radius, carried on both connectors.
+#[test]
+fn a_ball_does_not_go_into_a_socket_of_another_size() {
+    let Some(catalog) = library() else { return };
+    let size = |d: &str, kind| kinds(catalog, d, kind)[0].depth;
+    assert!((size("14417", ConnectorKind::Ball) - 8.0).abs() < 0.01);
+    assert!((size("3731", ConnectorKind::Ball) - 8.0).abs() < 0.01);
+    assert!((size("32474", ConnectorKind::Ball) - 12.81).abs() < 0.01);
+    assert!((size("14418", ConnectorKind::Socket) - 8.0).abs() < 0.01, "the Joint-8 socket primitive");
+    assert!((size("3730", ConnectorKind::Socket) - 8.0).abs() < 0.01);
+    assert!((size("32174", ConnectorKind::Socket) - 12.81).abs() < 0.01);
+    // (ball, plate with the socket, goes in)
+    for (ball, plate, fits) in [("14417", "14418", true), ("3731", "3730", true), ("32474", "32174", true), ("32474", "3730", false), ("3731", "32174", false), ("14417", "32174", false)] {
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, plate, Pos::new(0, 0, 0));
+        let socket = kinds(catalog, plate, ConnectorKind::Socket)[0];
+        let at = socket.position;
+        let eye = at + Vec3::new(120.0, 200.0, 90.0);
+        let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+        let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, ball), Orientation::IDENTITY, true, 0);
+        let in_it = snap.and_then(|s| s.joint).is_some_and(|j| (j.mine, j.theirs) == (ConnectorKind::Ball, ConnectorKind::Socket) && j.onto == base);
+        assert_eq!(in_it, fits, "{ball} aimed at the socket of {plate}: {snap:?}");
+    }
+}
+
 /// A wheel with pin holes round its hub, aimed at an axle standing in a
 /// beam, goes on: it was turned onto the axle by one of those holes, into
 /// the beam, and refused, where it fits by its hub.

@@ -30,9 +30,18 @@ use crate::connectors::{Connector, ConnectorKind, Face};
 /// Technic and Bionicle ball joint, and the two large Technic balls.
 pub const BALL_SIZES: [f32; 4] = [8.0, 12.81, 22.5, 24.0];
 
+/// The Joint-8 ball's radius, LDU.
+pub const JOINT8_RADIUS: f32 = 8.0;
+
 /// Whether a sphere is one of [`BALL_SIZES`], within drawing error.
 pub fn is_ball_size(radius: f32) -> bool {
     BALL_SIZES.iter().any(|s| (radius - s).abs() <= 0.015 * s + 0.08)
+}
+
+/// The size a sphere is, as one of [`BALL_SIZES`]: its radius drawn to
+/// within drawing error is the size's.
+pub fn ball_size(radius: f32) -> f32 {
+    BALL_SIZES.iter().copied().min_by(|a, b| (radius - a).abs().total_cmp(&(radius - b).abs())).unwrap_or(radius)
 }
 
 /// How far a ball may go into a socket's walls: its lips are narrower than
@@ -313,7 +322,7 @@ pub fn balls(faces: &[Face]) -> Vec<Connector> {
                 continue;
             }
             if out.iter().all(|o| o.position.distance(centre) > radius) {
-                out.push(Connector { kind: ConnectorKind::Ball, position: centre, axis: Vec3::Y, depth: 0.0, middle: 0.0 });
+                out.push(Connector { kind: ConnectorKind::Ball, position: centre, axis: Vec3::Y, depth: radius, middle: 0.0 });
             }
         }
     }
@@ -326,7 +335,7 @@ pub fn sockets(faces: &[Face], count: usize) -> Vec<Connector> {
     fit_balls(faces)
         .into_iter()
         .take(count)
-        .map(|f| Connector { kind: ConnectorKind::Socket, position: f.centre, axis: f.opening, depth: 0.0, middle: 0.0 })
+        .map(|f| Connector { kind: ConnectorKind::Socket, position: f.centre, axis: f.opening, depth: f.radius, middle: 0.0 })
         .collect()
 }
 

@@ -575,6 +575,7 @@ impl LitorApp {
             Remark::Collisions(n) => (tf("{n} pairs of parts overlap. That needs your judgement; nothing here can untangle it.", &[("n", n)]), true),
             Remark::NoRemedy { spots } => (tf("{n} weak spots have no reinforcement that fits.", &[("n", spots)]), false),
             Remark::Stopped => (t("Stopped early: this is what was found so far.").into(), true),
+            Remark::TimedOut => (t("I stopped looking after a moment, so there may be more. Ask again, or select fewer parts.").into(), false),
             Remark::OffBalance { margin_mm } => (
                 tf("The centre of mass is {mm} mm outside the support. Adding parts will not fix that: widen the base or move weight.", &[("mm", &format!("{:.0}", -margin_mm))]),
                 true,

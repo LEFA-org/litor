@@ -257,6 +257,19 @@ impl LitorApp {
         match self.inspector.state.tab {
             Tab::InModel => dock::quiet(ui, t("Drag a part onto another step to move it")),
             Tab::Selection => {
+                // The Assistant, where the selection is: it looks at these
+                // parts first.
+                let why = self.blocked(Command::Assistant);
+                let ask = ui
+                    .add_enabled(
+                        why.is_none() && !self.selection.is_empty(),
+                        crate::ui::kit::Button::new(t("Ask the Assistant about this")).full_width(),
+                    )
+                    .tip(Command::Assistant.with_key(t("Say what should be better; it suggests, you approve")))
+                    .disabled_tip(why.unwrap_or(t("Select one or more parts first")));
+                if ask.clicked() {
+                    self.run(Command::Assistant);
+                }
                 let action = dock::footer(ui, self.blocked(Command::Duplicate), self.blocked(Command::Delete));
                 match action {
                     Some(dock::FooterAction::Duplicate) => self.run(Command::Duplicate),

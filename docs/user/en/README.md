@@ -220,6 +220,34 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   clears, **Keep** pins a measurement for the session, **Copy** puts the
   reading on the clipboard. With nothing picked the bar reads the
   selection's size.
+  **Assistant** (`Cmd+J`, Edit › **Assistant**, the palette, or right-click
+  a selection): type what should be better — "make this sturdier", "find
+  the weak spots", "use fewer part types", "use more common parts", "fix
+  problems", "explain this", in English or Korean — or press an example
+  chip. It needs no key and no network: the request is read by word lists,
+  the model is searched on this computer, and nothing is sent anywhere.
+  What comes back is a list of **proposals**, each with the reason, the
+  numbers behind it (connectors across the weak join before and after, what
+  that join is *estimated* to hold, the load on it), and its changes, each
+  with a tick. Every change was checked against the model as it is: the
+  part and its colour exist, it seats on the connectors the proposal names,
+  nothing is in the way (the face-level check), every connector the old
+  part used is kept, and the build order still holds it. **A change that
+  fails a check is greyed with the reason and cannot be ticked.** The
+  viewport previews what the ticked changes would do (new parts as ghosts,
+  parts that go in red). Nothing changes until **Apply selected**, which
+  applies the ticked changes as one edit — one **Undo** takes all of it
+  back, and a toast offers it. Weak spots it looks for: parts that only
+  rest on others, parts hung by one stud or one pin, cantilevers, joints
+  loaded past 60% of what that kind of joint is estimated to hold, two
+  parts on a single pin, two groups joined by a stud or two, and a centre
+  of mass outside the support. Reinforcements are found with the connection
+  engine: a plate or tile over free studs on both sides, a second pin in a
+  free hole, a friction pin for a plain one, a longer part. The numbers are
+  estimates from a rough table — not a strength test. "No weak spots found
+  with these checks" means the checks found none, not that the model is
+  strong. *Common parts* is a stand-in for cost (no prices are used).
+  Design note: `docs/ai-assistant.md`.
   **Bending hoses:** double-click a hose (or **Shape › Bend** in the
   inspector, or "Edit flexible shape" in the palette) and a handle sits on
   each end. Drag one: over a connector its end fits — a pin hole, an axle

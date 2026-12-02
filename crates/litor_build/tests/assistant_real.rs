@@ -392,3 +392,99 @@ fn a_selection_limits_the_spots_to_the_ones_about_it() {
     assert!(near.spots.iter().all(|s| s.join.is_some_and(|(x, y)| [a, b, j].contains(&x) || [a, b, j].contains(&y))));
     let _ = (c, d, k);
 }
+
+/// Every string and every key in a JSON value.
+fn words(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(a) => a.iter().for_each(|v| words(v, out)),
+        serde_json::Value::Object(o) => {
+            for (k, v) in o {
+                out.push(k.clone());
+                words(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn the_summary_a_model_would_be_shown_holds_numbers_codes_ids_and_kinds_and_nothing_that_names_a_file() {
+    let Some(catalog) = library() else { return };
+    let (ws, [a, _, j]) = two_blocks(catalog);
+    for scope in [Scope::Whole, Scope::Selection(vec![j]), Scope::Selection(vec![a])] {
+        let summary = assistant::Summary::of(&ws, catalog, &scope);
+        assert!(!summary.parts.is_empty() && !summary.links.is_empty());
+        let json = summary.to_json();
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let mut seen = Vec::new();
+        words(&value, &mut seen);
+        // The only keys there are.
+        for w in &seen {
+            let shape = !w.is_empty() && w.len() <= 16 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ' || c == '_');
+            assert!(shape, "{w:?} does not look like a part number, a key or a connector kind:\n{json}");
+            assert!(!w.contains('/') && !w.contains('\\') && !w.contains('.') && !w.contains(':'), "{w:?} looks like a path or a file name");
+        }
+        // Part numbers are library numbers; kinds are connector kinds.
+        for p in &summary.parts {
+            assert!(catalog.find(&p.part).is_some() || p.part == "custom", "{}", p.part);
+        }
+        for l in &summary.links {
+            for (kind, n) in &l.kinds {
+                assert!(litor_ldraw::ConnectorKind::ALL.iter().any(|k| k.label().to_lowercase() == *kind) && *n > 0, "{kind}");
+            }
+        }
+    }
+    // And only the region: a selection brings its neighbours, not the model.
+    let near = assistant::Summary::of(&ws, catalog, &Scope::Selection(vec![a]));
+    assert_eq!(near.parts.len(), 2, "the brick and the plate on it");
+    assert!(near.selected);
+}
+
+/// Parts of two kinds the library says are the same shape and connectors:
+/// four of one, two of another.
+fn two_kinds(catalog: &Catalog) -> (Workspace, Vec<PartInstanceId>, Vec<PartInstanceId>) {
+    let mut ws = Workspace::new();
+    let plenty: Vec<PartInstanceId> = (0..4).map(|i| put(&mut ws, catalog, "3039", 4, Pos::new(i * 60, 0, 0))).collect();
+    let few: Vec<PartInstanceId> = (0..2).map(|i| put(&mut ws, catalog, "13548", 4, Pos::new(i * 60, 0, 200))).collect();
+    (ws, plenty, few)
+}
+
+#[test]
+fn fewer_part_types_swaps_the_part_there_are_few_of_for_one_the_model_has_more_of_in_one_undo() {
+    let Some(catalog) = library() else { return };
+    let (mut ws, _, few) = two_kinds(catalog);
+    let kinds = |ws: &Workspace| ws.model().iter().map(|i| i.part).collect::<std::collections::HashSet<_>>().len();
+    assert_eq!(kinds(&ws), 2);
+    let r = report(&ws, catalog, Intent::FewerPartTypes, &Scope::Whole);
+    show(catalog, &ws, &r);
+    let p = r
+        .proposals
+        .iter()
+        .find(|p| matches!(&p.topic, Some(Topic::Simplify { from, to, parts: 2 }) if from == "13548" && to == "3039"))
+        .expect("the two 13548 for the 3039 the model has four of");
+    assert!(all_verify(p, &ws, catalog));
+    let v = p.validate(&ws, catalog);
+    assert_eq!(v.impact.replaced, 2);
+    assert_eq!(v.impact.kinds, (2, 1), "one kind fewer");
+    let before = saved(&ws, catalog);
+    p.apply(&mut ws, catalog, &[true, true]).expect("applies");
+    assert_eq!(kinds(&ws), 1);
+    assert!(few.iter().all(|id| ws.model().get(*id).is_some_and(|i| catalog.designation(i.part) == "3039")), "same ids, other part");
+    assert!(ws.undo(catalog));
+    assert_eq!(saved(&ws, catalog), before);
+}
+
+#[test]
+fn common_parts_prefer_the_part_the_library_has_more_variants_and_colours_of_and_say_no_prices_are_used() {
+    let Some(catalog) = library() else { return };
+    let (ws, _, _) = two_kinds(catalog);
+    let r = report(&ws, catalog, Intent::UseCommonParts, &Scope::Whole);
+    show(catalog, &ws, &r);
+    assert!(!r.proposals.is_empty(), "something in the model has a commoner stand-in");
+    for p in &r.proposals {
+        assert!(matches!(p.topic, Some(Topic::Common { .. })));
+        assert!(all_verify(p, &ws, catalog));
+        assert!(p.reason.contains("no prices"), "{}", p.reason);
+    }
+}

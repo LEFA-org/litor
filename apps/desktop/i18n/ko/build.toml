@@ -1113,3 +1113,6 @@
 "Checking colours, loose parts and duplicates" = "색상, 떠 있는 부품, 중복을 확인하는 중"
 "Reading the joins" = "연결을 읽는 중"
 "Checking every change" = "변경을 하나하나 확인하는 중"
+"Ask the Assistant about this" = "이 부분을 어시스턴트에게 물어보기"
+"Say what should be better; it suggests, you approve" = "무엇을 더 낫게 할지 말하면 어시스턴트가 제안하고, 승인은 직접 해요"
+"I stopped looking after a moment, so there may be more. Ask again, or select fewer parts." = "잠시 찾다가 멈췄어요. 더 있을 수 있어요. 다시 물어보거나 부품을 더 적게 선택해 보세요."

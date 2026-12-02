@@ -89,6 +89,9 @@ pub enum Remark {
     NoRemedy { spots: usize },
     /// The search was stopped; this is what it had.
     Stopped,
+    /// The search ran out of its time and gave what it had: there may be
+    /// more.
+    TimedOut,
     /// The balance is poor: the centre of mass is outside the support.
     OffBalance { margin_mm: f32 },
 }
@@ -187,7 +190,11 @@ fn sturdier(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Conte
     // Judging stand-ins loads parts the model does not use: twice at most.
     let mut longer_left = 2;
     for spot in &found.spots {
-        if ctx.stopped() || tried >= 40 || Instant::now() >= until || proposals.len() >= 3 * limit {
+        if ctx.stopped() || tried >= 40 || proposals.len() >= 3 * limit {
+            break;
+        }
+        if Instant::now() >= until {
+            report.remarks.push(Remark::TimedOut);
             break;
         }
         if !spot.kind.has_remedy() {
@@ -424,8 +431,13 @@ fn fewer_types(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Co
     let here = kinds_in(workspace, scope);
     let mut rare: Vec<(PartId, Vec<PartInstanceId>)> = here.into_iter().filter(|(_, ids)| ids.len() <= 4).collect();
     rare.sort_by(|a, b| a.1.len().cmp(&b.1.len()).then(a.0.cmp(&b.0)));
+    let until = Instant::now() + ctx.budget.unwrap_or(Duration::from_millis(600));
     for (part, ids) in rare.into_iter().take(40) {
         if ctx.stopped() || report.proposals.len() >= limit {
+            break;
+        }
+        if Instant::now() >= until {
+            report.remarks.push(Remark::TimedOut);
             break;
         }
         // The stand-in the model already uses most.
@@ -486,8 +498,13 @@ fn common_parts(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &C
     let mut kinds: Vec<(PartId, Vec<PartInstanceId>)> = kinds_in(workspace, scope).into_iter().collect();
     // The rarest first.
     kinds.sort_by(|a, b| commonness(catalog, &variants, a.0).total_cmp(&commonness(catalog, &variants, b.0)).then(a.0.cmp(&b.0)));
+    let until = Instant::now() + ctx.budget.unwrap_or(Duration::from_millis(600));
     for (part, ids) in kinds.into_iter().take(40) {
         if ctx.stopped() || report.proposals.len() >= limit {
+            break;
+        }
+        if Instant::now() >= until {
+            report.remarks.push(Remark::TimedOut);
             break;
         }
         let was = commonness(catalog, &variants, part);

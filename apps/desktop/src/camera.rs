@@ -274,14 +274,24 @@ impl OrbitCamera {
     /// Radians of turn per point dragged, the turntable's own rate.
     const TURN_PER_POINT: f32 = 0.008;
 
-    /// Free tumble: a drag turns the model about the screen's own vertical
-    /// and horizontal axes, so there is no pole to stop at, and the view can
-    /// go over the top, underneath and on round. The same rate as
-    /// [`Self::orbit`], and the same sense: dragging right brings the model's
-    /// right side toward you, down brings its top.
+    /// Free tumble: a drag turns the view about the world's vertical for a
+    /// sideways drag and about the screen's horizontal axis for an up and down
+    /// one, with no pole to stop at, so the view can go over the top,
+    /// underneath and on round. The same rate as [`Self::orbit`], and the
+    /// same sense: dragging right brings the model's right side toward you,
+    /// down brings its top.
+    ///
+    /// The sideways turn is about the *world's* vertical, not the screen's,
+    /// so a ground that was level stays level however the drags are mixed:
+    /// only [`Self::roll_by`] tilts the horizon. Turned over the pole the
+    /// picture is upside down, and a sideways drag is turned the other way
+    /// with it so the model still follows the pointer.
     pub fn tumble(&mut self, dx: f32, dy: f32) {
-        let turn = Quat::from_rotation_y(-dx * Self::TURN_PER_POINT) * Quat::from_rotation_x(-dy * Self::TURN_PER_POINT);
-        self.set_orientation(self.orientation() * turn);
+        let q = self.orientation();
+        let upside_down = (q * Vec3::Y).y < 0.0;
+        let side = if upside_down { dx } else { -dx };
+        let turn = Quat::from_rotation_y(side * Self::TURN_PER_POINT);
+        self.set_orientation(turn * q * Quat::from_rotation_x(-dy * Self::TURN_PER_POINT));
     }
 
     /// Roll about the line of sight by a drag of `dx` points, wherever the
@@ -556,6 +566,39 @@ mod tests {
         assert_eq!((c.yaw, c.pitch), (yaw0, pitch0));
         c.tumble(0.0, 0.0);
         assert!((c.yaw - yaw0).abs() < 1e-5 && (c.pitch - pitch0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn mixed_drags_never_tilt_the_horizon() {
+        // Up, across, down, across, over the top and back: the ground stays
+        // level, so the camera's right never leaves the horizontal and only a
+        // roll could tilt it.
+        let mut c = OrbitCamera::default();
+        let drags = [(0.0, 60.0), (90.0, 0.0), (0.0, -140.0), (-70.0, 25.0), (40.0, 300.0), (130.0, 0.0), (-20.0, -330.0)];
+        for (dx, dy) in drags.into_iter().cycle().take(60) {
+            c.tumble(dx, dy);
+            let (right, _, _) = c.axes();
+            assert!(right.y.abs() < 1e-3, "the horizon tilted: right.y = {}", right.y);
+        }
+    }
+
+    #[test]
+    fn a_sideways_drag_follows_the_pointer_upside_down_too() {
+        // A point in front of the model, toward the viewer, shows to the right
+        // of centre after a drag to the right, whichever way up the view is.
+        let mut right_way_up = OrbitCamera { pitch: 0.2, ..OrbitCamera::default() };
+        let mut over = OrbitCamera { pitch: 0.2, ..OrbitCamera::default() };
+        // Carry `over` across the pole.
+        for _ in 0..40 {
+            over.tumble(0.0, 10.0);
+        }
+        assert!(over.axes().1.y < -0.5, "turned over");
+        for c in [&mut right_way_up, &mut over] {
+            let front = c.axes().2 * 30.0;
+            c.tumble(20.0, 0.0);
+            let shown_at = front.dot(c.axes().0);
+            assert!(shown_at > 0.0, "the front moved to {shown_at}, not toward the pointer");
+        }
     }
 
     #[test]

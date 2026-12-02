@@ -41,6 +41,65 @@ impl LitorApp {
         self.ai = super::ai::AiState::with_gate(gate);
     }
 
+    /// Change Online AI's preferences, as its page does.
+    pub fn headless_ai_settings(&mut self, change: impl FnOnce(&mut litor_ai::Settings)) {
+        change(&mut self.settings.ai);
+    }
+
+    /// A photograph was chosen (or dropped): prepare it and show the step
+    /// that waits for Send.
+    pub fn headless_ai_open_photo(&mut self, path: &Path) {
+        self.ai_open_photo(path.to_path_buf());
+    }
+
+    /// Where the photo step is: `none`, `preparing`, `preview`, `sending`
+    /// or `failed`.
+    pub fn headless_ai_stage(&self) -> &'static str {
+        use super::ai::PhotoFlow;
+        match &self.ai.photo {
+            None => "none",
+            Some(PhotoFlow::Preparing { .. }) => "preparing",
+            Some(PhotoFlow::Preview(_)) => "preview",
+            Some(PhotoFlow::Sending { .. }) => "sending",
+            Some(PhotoFlow::Failed { .. }) => "failed",
+        }
+    }
+
+    /// The part numbers a photograph's matches show, in order.
+    pub fn headless_ai_matches(&self) -> Vec<String> {
+        self.ai
+            .matches
+            .as_ref()
+            .map(|m| m.possible.iter().map(|p| self.catalog.designation(p.part).to_owned()).collect())
+            .unwrap_or_default()
+    }
+
+    /// What the search is running: the rewrite when one stands beside the
+    /// typed words, else those.
+    pub fn headless_effective_query(&self) -> String {
+        self.effective_query()
+    }
+
+    /// Whether anything is selected in the model.
+    pub fn headless_selection_len(&self) -> usize {
+        self.selection.len()
+    }
+
+    /// Open Preferences on the AI page.
+    pub fn headless_preferences_ai(&mut self) {
+        self.open_ai_preferences();
+    }
+
+    /// What was typed in the AI page's key field, as if typed.
+    pub fn headless_ai_type_key(&mut self, text: &str) {
+        self.settings_window.ai_key.0 = text.to_owned();
+    }
+
+    /// Whether a library was read (the parts are the real ones).
+    pub fn headless_has_ldraw(&self) -> bool {
+        self.catalog.has_ldraw()
+    }
+
     /// Mark the welcome tour and every concept card as seen, so they do not
     /// cover the workspace being captured.
     pub fn headless_skip_tips(&mut self) {

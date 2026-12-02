@@ -240,8 +240,8 @@ impl LitorApp {
             };
         }
         // The sentence.
-        if let Rephrase::Waiting { original, mut job } = std::mem::replace(&mut self.ai.rephrase, Rephrase::Idle) {
-            self.ai.rephrase = match job.poll() {
+        self.ai.rephrase = match std::mem::replace(&mut self.ai.rephrase, Rephrase::Idle) {
+            Rephrase::Waiting { original, mut job } => match job.poll() {
                 Poll::Running => {
                     busy = true;
                     Rephrase::Waiting { original, job }
@@ -258,8 +258,9 @@ impl LitorApp {
                     Rephrase::Failed { original, error }
                 }
                 Poll::Gone => Rephrase::Failed { original, error: AiError::Offline },
-            };
-        }
+            },
+            other => other,
+        };
         // The connection check.
         if let Some(mut job) = self.ai.page.check.take() {
             match job.poll() {

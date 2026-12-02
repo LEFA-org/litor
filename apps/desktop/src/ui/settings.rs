@@ -1327,15 +1327,6 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
         }
     });
 
-    group(ui, t("Model and limit"));
-    setting(ui, t("Model"), t("The Gemini model id. The default is a small, low-cost one that reads pictures."), |ui| {
-        ui.add(kit::TextEdit::singleline(&mut a.model).hint_text(litor_ai::DEFAULT_MODEL).desired_width(240.0));
-    });
-    setting(ui, t("Daily limit"), &tf("{used} of {cap} requests used today", &[("used", &view.used), ("cap", &a.daily_cap)]), |ui| {
-        let mut cap = a.daily_cap as f32;
-        slider(ui, &mut cap, 1.0..=200.0, "");
-        a.daily_cap = (cap.round() as u32).clamp(1, 200);
-    });
     setting(
         ui,
         t("Check connection"),
@@ -1352,6 +1343,15 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
         note(ui, text);
     }
 
+    group(ui, t("Model and limit"));
+    setting(ui, t("Model"), t("The Gemini model id. The default is a small, low-cost one that reads pictures."), |ui| {
+        ui.add(kit::TextEdit::singleline(&mut a.model).hint_text(litor_ai::DEFAULT_MODEL).desired_width(240.0));
+    });
+    setting(ui, t("Daily limit"), &tf("{used} of {cap} requests used today", &[("used", &view.used), ("cap", &a.daily_cap)]), |ui| {
+        let mut cap = a.daily_cap as f32;
+        slider(ui, &mut cap, 1.0..=200.0, "");
+        a.daily_cap = (cap.round() as u32).clamp(1, 200);
+    });
     group(ui, t("What is sent"));
     for line in [
         t("Sent: a photo you choose and send, shrunk to 1024 px with its camera, place and time removed."),

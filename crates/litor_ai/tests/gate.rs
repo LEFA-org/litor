@@ -383,6 +383,24 @@ fn a_photograph_goes_as_one_prepared_jpeg_and_comes_back_as_descriptions() {
     assert!(data.len() < 4 * prepared.jpeg.len() / 3 + 8, "exactly the prepared bytes, base64");
 }
 
+#[test]
+fn the_connection_check_sends_one_fixed_word_and_counts() {
+    let mock = Mock::start(vec![Reply::answer(&json!({"ok": true}))]);
+    let g = gate(&mock, None);
+    // Only the switch is needed: the check has no consent of its own.
+    g.set_policy(&Settings { online: true, ..Settings::default() });
+    g.run(Feature::Check, &Payload::new("ping", 4), |gemini| parts::check(gemini)).unwrap();
+    assert_eq!(mock.count(), 1);
+    let body = mock.requests()[0].json();
+    assert_eq!(body["contents"][0]["parts"][0]["text"], "ping");
+    assert_eq!(body["contents"][0]["parts"].as_array().unwrap().len(), 1);
+    assert_eq!(g.usage().count, 1, "it counts like any other call");
+    // Off, it does not go.
+    g.set_policy(&Settings::default());
+    assert_eq!(g.run(Feature::Check, &Payload::new("ping", 4), |gemini| parts::check(gemini)).unwrap_err(), AiError::OnlineAiOff);
+    assert_eq!(mock.count(), 1);
+}
+
 fn image_bytes(w: u32, h: u32) -> Vec<u8> {
     let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x % 255) as u8, (y % 255) as u8, 7]));
     let mut out = Vec::new();

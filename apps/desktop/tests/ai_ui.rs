@@ -1,0 +1,324 @@
+//! Online AI in the app (LITOR-09-04, 09-03 extension, 09-17): the photo
+//! step, "Ask the AI to rephrase", Preferences > AI, and what happens when
+//! Google cannot be reached.
+//!
+//! Every test talks to a Gemini stand-in on this computer (`litor_ai::mock`)
+//! with a made-up key: no network, no real key. They skip themselves where
+//! there is no GPU adapter, and the ones that map photographs onto parts
+//! skip without an LDraw library.
+
+mod support;
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use litor_ai::mock::{Mock, Reply};
+use litor_ai::{AiGate, Feature, KeyProvider, Settings};
+use litor_desktop::app::LitorApp;
+use litor_desktop::app::command::Command;
+use litor_desktop::app::Tab;
+use litor_lefa::TokenStore;
+use serde_json::json;
+
+const CANARY: &str = "AIzaSyCANARY-ui-test-not-a-key";
+const SIZE: egui::Vec2 = egui::vec2(1280.0, 800.0);
+
+fn gate(mock: &Mock, store: TokenStore, dir: Option<&std::path::Path>) -> (AiGate, KeyProvider) {
+    let keys = KeyProvider::new(store, dir).with_surroundings(vec![("GEMINI_API_KEY".into(), CANARY.into())], None);
+    let gate = AiGate::new(dir.map(PathBuf::from), keys.clone()).with_endpoint(&mock.url(), Duration::from_secs(5), vec![Duration::from_millis(5), Duration::from_millis(5)]);
+    (gate, keys)
+}
+
+fn app_with(gate: AiGate) -> Option<Harness<'static, LitorApp>> {
+    let mut harness = support::app_prepared(SIZE, 0.25, move |app| app.headless_ai_gate(gate))?;
+    harness.state_mut().headless_load_sample();
+    harness.state_mut().headless_command(Command::Mode(Tab::Build));
+    Some(harness)
+}
+
+fn allow_everything(harness: &mut Harness<'_, LitorApp>) {
+    harness.state_mut().headless_ai_settings(|s: &mut Settings| {
+        s.online = true;
+        for f in Feature::CONSENTED {
+            s.consent(f, true);
+        }
+    });
+}
+
+/// Frames until `done`, with a little time for worker threads between them.
+#[track_caller]
+fn wait(harness: &mut Harness<'_, LitorApp>, what: &str, done: impl Fn(&Harness<'_, LitorApp>) -> bool) {
+    let start = Instant::now();
+    while !done(harness) {
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}: {:?}", labels(harness));
+        harness.run_steps(2);
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    harness.run_steps(3);
+}
+
+fn picture(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("litor-ai-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 80])).save(&path).unwrap();
+    path
+}
+
+/// Every name there is, for a failure to print.
+fn labels(harness: &Harness<'_, LitorApp>) -> Vec<String> {
+    let mut all: Vec<String> = support::widgets(harness).into_iter().map(|w| w.label).collect();
+    all.extend(harness.root().children_recursive().filter_map(|n| n.accesskit_node().value().map(|v| v.to_owned())));
+    all.retain(|l| l.contains("AI") || l.contains("photo") || l.contains("Google") || l.contains("Send") || l.contains("key") || l.contains("Found"));
+    all
+}
+
+/// Whether some label, or some text shown, holds `text`.
+fn has_label(harness: &Harness<'_, LitorApp>, text: &str) -> bool {
+    harness.query_all_by_label_contains(text).next().is_some()
+}
+
+#[test]
+fn a_photo_is_previewed_sent_only_on_send_and_comes_back_as_possible_matches() {
+    let reply = json!({
+        "candidates": [
+            { "part_type": "Brick", "size": "2 x 4", "features": [], "colour": "Red", "search": "brick 2 x 4", "confidence": 0.9, "evidence": "eight studs on top" },
+            { "part_type": "Plate", "size": "2 x 4", "features": [], "search": "plate 2 x 4", "confidence": 0.35, "evidence": "it could be thin" }
+        ],
+        "caveats": ["blurry"], "unsure": false
+    });
+    let mock = Mock::start(vec![Reply::answer(&reply)]);
+    let (gate, _) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+    if !harness.state().headless_has_ldraw() {
+        eprintln!("no LDraw library here — skipping");
+        return;
+    }
+    allow_everything(&mut harness);
+    let parts_before = harness.state().headless_part_ids().len();
+
+    harness.state_mut().headless_ai_open_photo(&picture("part.png"));
+    wait(&mut harness, "the preview", |h| h.state().headless_ai_stage() == "preview");
+    assert_eq!(mock.count(), 0, "choosing a photo sends nothing");
+    assert!(has_label(&harness, "Find a part by photo"));
+    assert!(has_label(&harness, "To: Google Gemini"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "Shrunk from 1600 × 1200 px."), "says it was shrunk: {:?}", labels(&harness));
+    assert!(has_label(&harness, "See Google's terms"), "points to Google's terms rather than claiming anything");
+    assert!(has_label(&harness, "30 of 30 AI requests left today"));
+    harness.run_steps(6);
+    assert_eq!(mock.count(), 0, "a preview left alone sends nothing");
+
+    harness.get_by_label("Send").click();
+    wait(&mut harness, "the matches", |h| h.state().headless_ai_stage() == "none" && !h.state().headless_ai_matches().is_empty());
+    assert_eq!(mock.count(), 1);
+    let sent = mock.requests()[0].json();
+    let image = &sent["contents"][0]["parts"][0]["inline_data"];
+    assert_eq!(image["mime_type"], "image/jpeg");
+    assert!(image["data"].as_str().unwrap().len() < 400_000, "a shrunk picture");
+
+    // Possible matches, ordered, from the library, with the honest line.
+    let found = harness.state().headless_ai_matches();
+    assert!(found.len() >= 2, "{found:?}");
+    assert!(has_label(&harness, "Possible matches from your photo"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "Not sure — check the studs, holes and size yourself."), "the second guess is under 70%");
+    assert!(has_label(&harness, "The AI says: the photo is blurry."));
+    assert!(has_label(&harness, "90% · Brick"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "35% · not sure · Plate"), "{:?}", labels(&harness));
+
+    // Nothing was placed, selected or put in hand.
+    assert_eq!(harness.state().headless_part_ids().len(), parts_before);
+    assert_eq!(harness.state().headless_selection_len(), 0);
+    assert!(!harness.state().headless_placing());
+
+    // None of these is one click, and the library is back.
+    harness.get_by_label("None of these").click();
+    harness.run_steps(4);
+    assert!(harness.state().headless_ai_matches().is_empty());
+    assert!(!has_label(&harness, "Possible matches from your photo"));
+}
+
+#[test]
+fn with_online_ai_off_the_feature_explains_itself_and_sends_nothing() {
+    let mock = Mock::start(vec![Reply::answer(&json!({}))]);
+    let (gate, keys) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+
+    harness.state_mut().headless_command(Command::FindByPhoto);
+    harness.run_steps(4);
+    assert!(has_label(&harness, "This needs Online AI"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "Google Gemini"));
+    assert!(has_label(&harness, "Searching by words, similar parts and every check keep working without it."));
+
+    // Turn on… leads to the page.
+    harness.get_by_label("Turn on…").click();
+    harness.run_steps(4);
+    assert!(has_label(&harness, "Off until you turn it on. While it is off, Litor sends nothing anywhere."), "{:?}", labels(&harness));
+    assert_eq!(mock.count(), 0);
+    assert!(keys.lookups() >= 1, "the page looked for the key (the environment and .env, not the keychain)");
+}
+
+#[test]
+fn a_photo_dropped_while_online_ai_is_off_previews_and_offers_to_turn_it_on() {
+    let mock = Mock::start(vec![Reply::answer(&json!({}))]);
+    let (gate, _) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+    harness.state_mut().headless_ai_open_photo(&picture("off.png"));
+    wait(&mut harness, "the preview", |h| h.state().headless_ai_stage() == "preview");
+    assert!(has_label(&harness, "Online AI is off. Turn it on, and allow finding a part by photo, to send this."));
+    assert!(harness.query_by_label("Send").is_none(), "there is no Send to press");
+    assert!(harness.query_by_label("Turn on…").is_some());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().headless_ai_stage(), "none");
+    assert_eq!(mock.count(), 0);
+}
+
+#[test]
+fn a_sentence_the_search_does_not_understand_can_be_rephrased_beside_what_was_typed() {
+    let reply = json!({ "part_type": "plate", "keywords": [], "size": "2 x 4", "colour": null, "category": null, "printed": false });
+    let mock = Mock::start(vec![Reply::answer(&reply)]);
+    let (gate, _) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+    allow_everything(&mut harness);
+
+    harness.state_mut().headless_search_parts("zorgle plate");
+    support::settle(&mut harness);
+    assert!(harness.query_by_label("Ask the AI to rephrase").is_some(), "{:?}", labels(&harness));
+    assert_eq!(mock.count(), 0, "nothing is asked until the button is pressed");
+
+    harness.get_by_label("Ask the AI to rephrase").click();
+    wait(&mut harness, "the rewrite", |h| h.state().headless_effective_query() != "zorgle plate");
+    assert_eq!(mock.count(), 1);
+    // Only the words, and the fixed instruction.
+    let body = mock.requests()[0].json();
+    let user = body["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(user.len(), 1);
+    assert_eq!(user[0]["text"], "Search: zorgle plate");
+
+    assert_eq!(harness.state().headless_effective_query(), "2 x 4 plate");
+    assert!(has_label(&harness, "The AI read it as: 2 x 4 plate"), "{:?}", labels(&harness));
+    assert!(harness.query_by_label("Use my words").is_some());
+
+    // The typed words were never replaced; going back is one click.
+    harness.get_by_label("Use my words").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().headless_effective_query(), "zorgle plate");
+    assert!(!has_label(&harness, "The AI read it as"));
+    assert_eq!(mock.count(), 1, "and nothing more was asked");
+}
+
+#[test]
+fn an_unreachable_or_refusing_ai_says_so_calmly_and_search_keeps_working() {
+    let mock = Mock::start(vec![Reply::status(503, "{}")]);
+    let (gate, _) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+    allow_everything(&mut harness);
+    harness.state_mut().headless_search_parts("zorgle plate");
+    support::settle(&mut harness);
+    harness.get_by_label("Ask the AI to rephrase").click();
+    wait(&mut harness, "the failure", |h| has_label(h, "Google Gemini had a problem"));
+    assert!(has_label(&harness, "Google Gemini had a problem (status 503). Try again later."));
+    assert_eq!(mock.count(), 3, "one try and the two retries, no more");
+    harness.run_steps(30);
+    std::thread::sleep(Duration::from_millis(100));
+    harness.run_steps(10);
+    assert_eq!(mock.count(), 3, "nothing retries by itself");
+    // The local search is still there, and still answers.
+    assert!(harness.query_by_label("Ask the AI to rephrase").is_some(), "the button is back to be pressed again if wanted");
+    harness.state_mut().headless_search_parts("brick 2x4");
+    support::settle(&mut harness);
+    assert!(!has_label(&harness, "Google Gemini had a problem"), "a new search is a new question");
+
+    // The same for a photograph: the message, no loop, and the way back.
+    let (mock2, photo) = (Mock::start(vec![Reply::status(401, "{}")]), picture("fail.png"));
+    let (gate2, _) = self::gate(&mock2, TokenStore::memory(), None);
+    let Some(mut again) = app_with(gate2) else { return };
+    allow_everything(&mut again);
+    again.state_mut().headless_ai_open_photo(&photo);
+    wait(&mut again, "the preview", |h| h.state().headless_ai_stage() == "preview");
+    again.get_by_label("Send").click();
+    wait(&mut again, "the failure", |h| h.state().headless_ai_stage() == "failed");
+    assert!(has_label(&again, "Google did not accept the key. Check it in Preferences > AI."));
+    assert!(has_label(&again, "Searching by words still works."));
+    again.run_steps(20);
+    assert_eq!(mock2.count(), 1, "a refused key is not retried");
+    again.get_all_by_label("Close").last().expect("a Close").click();
+    again.run_steps(3);
+    assert_eq!(again.state().headless_ai_stage(), "none");
+}
+
+#[test]
+fn preferences_ai_shows_the_key_status_never_the_key_and_the_log_without_content() {
+    let mock = Mock::start(vec![Reply::answer(&json!({ "ok": true }))]);
+    let (store, seen) = TokenStore::watched();
+    let dir = std::env::temp_dir().join(format!("litor-ai-ui-prefs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (gate, _) = gate(&mock, store, Some(&dir));
+    let Some(mut harness) = app_with(gate) else { return };
+    allow_everything(&mut harness);
+
+    harness.state_mut().headless_preferences_ai();
+    support::settle(&mut harness);
+    assert!(has_label(&harness, "Found in the environment"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "0 of 30 requests used today"));
+    assert!(has_label(&harness, "Nothing sent yet"));
+    assert!(has_label(&harness, "Never sent: your models, project names, file names or paths, your screen, or anything from LEFA."));
+    assert!(has_label(&harness, "Sent to: Google Gemini"));
+    assert_eq!(seen.calls(), 0, "the page does not touch the keychain");
+
+    // Check connection: one tiny request, counted, logged without content.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Check connection").click();
+    harness.run_steps(10);
+    std::thread::sleep(Duration::from_millis(300));
+    harness.run_steps(10);
+    assert_eq!(mock.count(), 1, "the check did not go: {:?}", labels(&harness));
+    wait(&mut harness, "the check", |h| has_label(h, "Connected: Google Gemini answered."));
+    assert_eq!(mock.count(), 1);
+    assert!(has_label(&harness, "1 of 30 requests used today"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "Connection check"));
+    assert_eq!(seen.calls(), 0);
+    let body = mock.requests()[0].body.clone();
+    assert!(body.contains("ping") && !body.contains(CANARY));
+
+    // A typed key goes to the keychain, once, on Save; the page shows a status.
+    harness.state_mut().headless_ai_type_key("AIza-typed-by-the-person");
+    harness.run_steps(2);
+    harness.get_by_label("Save to keychain").click();
+    harness.run_steps(6);
+    assert_eq!(seen.saves(), 1);
+    assert_eq!(seen.loads(), 0, "saving reads nothing back");
+    assert!(has_label(&harness, "Saved in the keychain."), "{:?}", labels(&harness));
+
+    // No label anywhere has any part of either key.
+    for l in labels(&harness) {
+        assert!(!l.contains("AIza") && !l.contains("CANARY") && !l.contains("typed-by"), "{l}");
+    }
+    // The log files have metadata only.
+    let log = std::fs::read_to_string(dir.join("ai-log.json")).unwrap();
+    assert!(log.contains("\"check\"") && !log.contains("ping") && !log.contains("AIza"), "{log}");
+
+    // Clear log is at the foot of a long page: scroll to it.
+    harness.get_by_label("Clear log").scroll_to_me();
+    harness.run_steps(6);
+    harness.get_by_label("Clear log").click();
+    harness.run_steps(4);
+    assert!(has_label(&harness, "Nothing sent yet"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_daily_cap_is_said_calmly_and_nothing_goes() {
+    let mock = Mock::start(vec![Reply::answer(&json!({}))]);
+    let (gate, _) = gate(&mock, TokenStore::memory(), None);
+    let Some(mut harness) = app_with(gate) else { return };
+    allow_everything(&mut harness);
+    harness.state_mut().headless_ai_settings(|s| s.daily_cap = 0);
+    harness.state_mut().headless_search_parts("zorgle plate");
+    support::settle(&mut harness);
+    harness.get_by_label("Ask the AI to rephrase").click();
+    harness.run_steps(6);
+    assert!(has_label(&harness, "The daily limit of 0 AI requests is used."), "{:?}", labels(&harness));
+    assert_eq!(mock.count(), 0);
+}

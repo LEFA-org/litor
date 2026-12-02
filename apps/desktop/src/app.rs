@@ -628,6 +628,10 @@ pub struct LitorApp {
     /// which is not always the one the builder chose: a pin has to turn to
     /// enter a sideways hole.
     preview_orient: Option<Orientation>,
+    /// Where the snap puts the part exactly, when that is turned by something
+    /// other than one of the 24: a part whose axle is off its own axes,
+    /// turned to run along the one it is aimed at. The ghost is drawn there.
+    preview_exact: Option<litor_model::Placement>,
     /// Cached search results, and the query they were computed for. Ranking
     /// 20,000 parts is cheap but not free, and the browser redraws every frame.
     /// **Ids only.** This is cloned out of `self` once a frame so the list can
@@ -943,6 +947,7 @@ impl LitorApp {
             color_filter_model: false,
 
             preview_orient: None,
+            preview_exact: None,
             current_step: litor_model::StepId::FIRST,
             rig: litor_build::rig::Rig::default(),
             pose: litor_build::rig::Pose::default(),
@@ -2799,12 +2804,14 @@ impl LitorApp {
 
         if self.tab != Tab::Build || self.tool != Tool::Place {
             self.preview_orient = None;
+            self.preview_exact = None;
             self.snap_joints = 0;
             self.keep_slide(None);
             return None;
         }
         let found = self.placement_for(&ray);
         self.preview_orient = found.as_ref().and_then(|(_, orient, ..)| *orient);
+        self.preview_exact = found.as_ref().and_then(|(.., exact)| *exact).filter(|e| e.is_off_lattice());
         self.snap_joints = found.as_ref().map_or(0, |(_, _, joints, ..)| *joints);
         self.keep_slide(found.as_ref().and_then(|(_, _, _, joint, _)| *joint));
         found.map(|(p, ..)| p)
@@ -4154,7 +4161,7 @@ impl LitorApp {
 
         // Ghost preview.
         let ghost = placement.map(|p| {
-            let probe = litor_model::PartInstance::on_grid(
+            let mut probe = litor_model::PartInstance::on_grid(
                 PartInstanceId(u64::MAX),
                 self.active_part,
                 self.active_color,
@@ -4162,6 +4169,9 @@ impl LitorApp {
                 self.preview_orient.unwrap_or(self.active_orient),
                 litor_model::StepId::FIRST,
             );
+            if let Some(exact) = self.preview_exact {
+                probe.placement = exact;
+            }
             let mut color = self.catalog.color(self.active_color).linear();
             color[3] = self.settings.viewport.ghost_opacity;
             (

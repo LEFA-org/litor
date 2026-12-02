@@ -619,6 +619,17 @@ impl Placement {
     pub fn is_free(&self) -> bool {
         matches!(self, Self::Free(_))
     }
+
+    /// Whether the part is turned by something that is not one of the
+    /// lattice's 24 rotations: a free placement whose axes are not whole.
+    /// (A free placement may be a lattice rotation off the grid by a
+    /// fraction of an LDU.)
+    pub fn is_off_lattice(&self) -> bool {
+        match self {
+            Self::Grid { .. } => false,
+            Self::Free(t) => !t.cols[..3].iter().flatten().all(|v| (v - v.round()).abs() < 1e-3),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1765,6 +1776,32 @@ mod tests {
             })
             .collect();
         (m, ids)
+    }
+
+    #[test]
+    fn a_part_turned_off_the_lattice_is_kept_as_it_is_and_saved_and_read_back() {
+        // A pneumatic valve's axle at 30 degrees turned onto a cross: a
+        // rotation about X by 30 degrees is not among the 24.
+        let (s, c) = (0.5_f32, 0.866_025_4_f32);
+        let turned = Transform { cols: [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c], [12.5, -3.25, 40.0]] };
+        let placement = Placement::from_transform(turned);
+        assert!(placement.is_free() && placement.is_off_lattice());
+        assert_eq!(placement.transform(), turned);
+        // A lattice rotation off the grid by a fraction is free, and is not
+        // turned off the lattice.
+        let shifted = Placement::from_transform(Transform::from_grid(Pos::new(0, 0, 0), Orientation::ALL[5]).translated(glam::Vec3::new(0.375, 0.0, 0.0)));
+        assert!(shifted.is_free() && !shifted.is_off_lattice());
+        assert!(!Placement::Grid { pos: Pos::new(1, 2, 3), orient: Orientation::ALL[7] }.is_off_lattice());
+        // In a model, through the file.
+        let mut m = Model::new();
+        let id = m.allocate_id();
+        let mut inst = PartInstance::on_grid(id, PartId(3), 4, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST);
+        inst.placement = placement;
+        m.insert(inst);
+        let text = serde_json::to_string(&m).expect("saved");
+        let back: Model = serde_json::from_str(&text).expect("read back");
+        assert_eq!(back.get(id).map(|i| i.placement), Some(placement));
+        assert!(back.get(id).is_some_and(|i| i.placement.is_off_lattice()));
     }
 
     #[test]

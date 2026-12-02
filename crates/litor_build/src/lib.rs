@@ -408,6 +408,34 @@ impl Workspace {
         body(&mut meets);
     }
 
+    /// How far along `ray`, in the ray's own units, the builder sees into the
+    /// part `id`: where it first meets a face of its body — the box the pick
+    /// goes by says nothing of a part that is hollow — or, when it meets
+    /// none and goes through the part's box all the same, where it leaves
+    /// the box. `None` when the ray misses the part's box. By the part's
+    /// faces in [`BodyCache`], through their tree: a few boxes and faces
+    /// whatever the part's size.
+    pub fn sight_depth(&self, catalog: &Catalog, ray: &pick::Ray, id: PartInstanceId) -> Option<f32> {
+        let inst = self.model.get(id)?;
+        let body = {
+            let mut guard = self.bodies.lock().unwrap_or_else(|poisoned| {
+                let mut guard = poisoned.into_inner();
+                *guard = Default::default();
+                guard
+            });
+            let key = catalog as *const Catalog as usize;
+            if guard.catalog != key {
+                *guard = BodyCache { catalog: key, ..Default::default() };
+            }
+            inspect::shape(&mut guard.shapes, catalog, inst.part)
+        };
+        let inverse = glam::Mat4::from_cols_array(&inst.transform().to_mat4()).inverse();
+        if !inverse.is_finite() {
+            return None;
+        }
+        body.sees_to(inverse.transform_point3(ray.origin), inverse.transform_vector3(ray.dir))
+    }
+
     /// The floor and contact cache, emptied for a different catalog, and
     /// started again if a thread panicked holding it.
     fn floor(&self, catalog: &Catalog) -> std::sync::MutexGuard<'_, FloorCache> {
@@ -756,9 +784,20 @@ impl Workspace {
         reach: Option<f32>,
     ) -> Option<(SnapPlacement, f32)> {
         let extent_of = |p| catalog.size(p).extent();
-        let cursor = match self.pick_box(catalog, ray) {
+        let under = self.pick_box(catalog, ray);
+        let cursor = match under {
             Some(hit) => ray.origin + ray.dir * hit.t,
             None => pick::ground_hit(ray)?,
+        };
+        // What the faces of the part the cursor is on say, when the engine
+        // asks: how far in the line first meets one. In the line's own length
+        // along the ray, as the engine measures. Only that part is asked:
+        // what lies behind it is hidden by it.
+        let surface = |owner: PartInstanceId| {
+            if under.map(|h| h.id) != Some(owner) {
+                return None;
+            }
+            self.sight_depth(catalog, ray, owner).map(|t| t * ray.dir.length())
         };
 
         let local = connect::PartConnectors::connectors(catalog, part);
@@ -772,7 +811,7 @@ impl Workspace {
             ..Default::default()
         };
         let params = litor_snap::Params { radius: reach.unwrap_or(params.radius), ..params };
-        let found = litor_snap::candidates(&local, &self.sockets, cursor, params);
+        let found = litor_snap::candidates_through(&local, &self.sockets, cursor, params, &surface);
         let best = found.first()?;
 
         // With how far into what is already there it runs: the volume its box
@@ -790,9 +829,13 @@ impl Workspace {
                 snap.translation.y.round() as i32,
                 snap.translation.z.round() as i32,
             );
-            let exact = litor_model::Placement::from_transform(
-                litor_model::Transform::from_grid(Pos::new(0, 0, 0), snap.orientation).translated(snap.translation),
-            );
+            let turned = match snap.rotation {
+                // Off the lattice: the rotation as it is, exact for the joint
+                // it was worked out for.
+                Some(m) => litor_model::Transform { cols: [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array(), [0.0; 3]] },
+                None => litor_model::Transform::from_grid(Pos::new(0, 0, 0), snap.orientation),
+            };
+            let exact = litor_model::Placement::from_transform(turned.translated(snap.translation));
             let mut probe = PartInstance::on_grid(
                 PartInstanceId(u64::MAX),
                 part,

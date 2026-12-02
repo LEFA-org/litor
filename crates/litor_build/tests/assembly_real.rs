@@ -828,3 +828,86 @@ fn the_pins_of_a_wheel_rim_are_read_at_their_collar() {
         }
     }
 }
+
+// --- Hollow parts, and axles off a part's axes --------------------------------
+
+/// The cone 3942c is hollow and open at its foot, its cross in the roof 36
+/// LDU in. Aimed at from below through the opening, the pointer's line goes
+/// in with nothing in the way until it meets the roof; the cursor, where it
+/// meets the cone's *box*, is at the foot, and the line cut 20 LDU on from
+/// it never reached the cross: the bar hole of the hollow stud, nearer where
+/// the line was cut, took the part by a bar. The line runs to the part's
+/// first face and the cross is what is pointed at.
+#[test]
+fn an_axle_aimed_up_into_the_open_cone_goes_into_the_cross() {
+    let Some(catalog) = library() else { return };
+    let cross = kinds(catalog, "3942c", ConnectorKind::AxleHole)[0];
+    // The audit's second eye, and two more through the opening.
+    let eyes = [Vec3::new(-60.0, -160.0, 40.0), Vec3::new(20.0, -200.0, -30.0), Vec3::new(-8.0, -120.0, 10.0)];
+    // Parts with an axle that also have a bar or tubes: the ones that took
+    // the hollow stud's bar hole.
+    let parts = ["3705", "22961", "5713", "127c01-f1", "3443ac01", "15107", "32559", "54824", "7222", "48085", "55706"];
+    for part in parts {
+        for eye in eyes {
+            let mut w = Workspace::new();
+            let base = put(&mut w, catalog, "3942c", Pos::new(0, 0, 0));
+            let (snap, joint) = joint_aimed(&w, catalog, part, eye, mouth_of(&cross, eye));
+            assert_eq!(joint, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{part} up into the cone from {eye}: {snap:?}");
+            let id = click(&mut w, catalog, part, snap);
+            assert!(joined(&w, id, base), "{part} in the cone from {eye}");
+        }
+    }
+    // The faces' say: a ray that goes through the opening meets the roof 30
+    // LDU or more further than the foot's box, and one that misses the cone
+    // meets nothing.
+    let mut w = Workspace::new();
+    let id = put(&mut w, catalog, "3942c", Pos::new(0, 0, 0));
+    let at = Vec3::new(0.0, 36.0, 0.0);
+    let eye = eyes[0];
+    let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+    let (foot, roof) = (w.pick_box(catalog, &ray).expect("the box").t, w.sight_depth(catalog, &ray, id).expect("a face"));
+    assert!(roof > foot + 30.0, "box {foot}, first face {roof}");
+    let wide = Ray { origin: Vec3::new(300.0, -160.0, 0.0), dir: Vec3::Y };
+    assert!(w.sight_depth(catalog, &wide, id).is_none());
+}
+
+/// A part whose axle is not on its own axes — the pneumatic valves' at 30
+/// degrees, the palm tree's base at 15, a shield holder's — is turned by no
+/// lattice rotation onto the cross of a gear. The turn that does is worked
+/// out from the two lines: its axle runs along the cross exactly, the part
+/// is placed off the grid and joined, and a part whose axles are on its axes
+/// stays on the grid as it was.
+#[test]
+fn a_part_with_an_axle_off_its_axes_is_turned_onto_the_cross_exactly() {
+    let Some(catalog) = library() else { return };
+    let eyes = [Vec3::new(110.0, 102.0, -200.0), Vec3::new(-90.0, 82.0, 200.0), Vec3::new(30.0, 40.0, -220.0)];
+    let hole = kinds(catalog, "3648b", ConnectorKind::AxleHole)[0];
+    let middle = hole.position + hole.axis * hole.middle;
+    for part in ["4694c01-f2", "19474-f2", "47223a-f2", "30338", "47474"] {
+        for eye in eyes {
+            let mut w = Workspace::new();
+            let base = put(&mut w, catalog, "3648b", Pos::new(0, 0, 0));
+            let (snap, joint) = joint_aimed(&w, catalog, part, eye, mouth_of(&hole, eye));
+            assert_eq!(joint, (ConnectorKind::Axle, ConnectorKind::AxleHole), "{part} at the cross from {eye}: {snap:?}");
+            let turned = snap.exact.transform().cols;
+            assert!(snap.exact.is_free() && !turned[..3].iter().flatten().all(|v| (v - v.round()).abs() < 1e-3), "{part}: turned off the lattice: {snap:?}");
+            let id = click(&mut w, catalog, part, snap);
+            assert!(joined(&w, id, base), "{part} in the cross from {eye}");
+            let on_it: Vec<Socket> = sockets(&w, id)
+                .into_iter()
+                .filter(|s| s.kind == ConnectorKind::Axle && s.axis.dot(hole.axis).abs() > 0.9999 && (middle - s.pos).reject_from(hole.axis).length() < 0.05)
+                .collect();
+            assert!(!on_it.is_empty(), "{part} from {eye}: no axle of it exactly on the cross's line: {:?}", sockets(&w, id));
+        }
+    }
+    // On its axes already: turned by a lattice rotation, as before (its
+    // place may be off the grid by a fraction, as an axle's shoulder is).
+    for part in ["3705", "3749", "22961"] {
+        let eye = eyes[0];
+        let mut w = Workspace::new();
+        put(&mut w, catalog, "3648b", Pos::new(0, 0, 0));
+        let snap = aim(&w, catalog, part, eye, mouth_of(&hole, eye));
+        let turned = snap.exact.transform().cols;
+        assert!(turned[..3].iter().flatten().all(|v| (v - v.round()).abs() < 1e-3), "{part} stays on the lattice: {snap:?}");
+    }
+}

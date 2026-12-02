@@ -31,6 +31,7 @@ use glam::Vec3;
 use litor_ldraw::{Connector, ConnectorKind};
 use litor_model::Orientation;
 
+use crate::free::Turn;
 use crate::index::{Index, Socket};
 use crate::mating::{Freedom, Grip, mating, sizes_fit};
 use crate::technic;
@@ -128,7 +129,13 @@ impl Default for Params {
 /// A proposed placement of the moving part.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Snap {
+    /// The lattice rotation the part is turned by; when [`Snap::rotation`]
+    /// says another, the nearest of the 24 to it.
     pub orientation: Orientation,
+    /// The rotation itself, when it is not one of the lattice's: a part
+    /// whose own pin, axle or hole is off its axes, turned to run along the
+    /// line aimed at; see [`crate::free`]. Only with [`Allowed::Any`].
+    pub rotation: Option<glam::Mat3>,
     /// Where the part's own origin goes, in world LDU.
     pub translation: Vec3,
     /// The pair that was seated first: a local connector and one in the index.
@@ -246,6 +253,11 @@ const LOOSER: f32 = 40.0;
 /// pointer's line past the hub's face runs into them as it goes in.
 const MOUTH_MARGIN: f32 = 3.0;
 
+/// What a turn of the part's own — not one of the lattice's — is worth off
+/// the score: a seat the lattice makes as well is the one a part on the
+/// grid takes. Less than a joint, more than a rounding.
+const FREE_TURN: f32 = 0.5;
+
 /// Whether a stud or a tube at `pos`, facing `axis`, is seen from behind
 /// from `eye`: past square to the line of sight by a little, so a stud
 /// seen edge on is not.
@@ -309,8 +321,8 @@ impl<Id: Copy> Bar<Id> {
             && t <= self.hi + params.seat_tolerance
     }
 
-    fn turned(&self, orientation: Orientation) -> Self {
-        Self { origin: orientation.apply_f32(self.origin), axis: orientation.apply_f32(self.axis), ..*self }
+    fn turned(&self, turn: &Turn) -> Self {
+        Self { origin: turn.apply(self.origin), axis: turn.apply(self.axis), ..*self }
     }
 
     fn moved(&self, by: Vec3) -> Self {
@@ -395,6 +407,25 @@ pub fn candidates(
     cursor: Vec3,
     params: Params,
 ) -> Vec<Snap> {
+    candidates_through(local, index, cursor, params, &|_| None)
+}
+
+/// [`candidates`], told what the faces of a part say where the pointer's
+/// line meets it. `surface` is asked of a part of the model, at most once
+/// each, and gives how far along the line of sight from the eye the line
+/// first meets one of its faces — or `None` for no say. It is asked only of
+/// the part owning a pin, an axle or a hole that the line passes within
+/// [`AIM_LDU`] of but which begins beyond where the cursor, the line's
+/// meeting with the part's box, would have the line end: a cone open at its
+/// foot, its cross in the roof inside, which the box says nothing of. For
+/// every other part the answer would change nothing.
+pub fn candidates_through(
+    local: &[LocalSocket],
+    index: &Index,
+    cursor: Vec3,
+    params: Params,
+    surface: &dyn Fn(litor_model::PartInstanceId) -> Option<f32>,
+) -> Vec<Snap> {
     let nearby = index.near(cursor, params.radius);
     let model_bars: Vec<Bar<u32>> = if local.iter().any(|s| takes_a_bar(s.kind)) {
         bars_near(index, cursor, params.radius + BAR_REACH)
@@ -420,8 +451,15 @@ pub fn candidates(
         sight: params.sight,
         slide: params.slide,
         axis_tolerance: params.axis_tolerance,
+        surfaces: &[],
     };
     let targets = technic::targets(&model_lines, &pointer, params.radius);
+    let surfaces: Vec<(litor_model::PartInstanceId, f32)> = if technic && params.sight.is_some() {
+        technic::owners_looked_into(&targets, &pointer, AIM_LDU).into_iter().filter_map(|o| surface(o).map(|t| (o, t))).collect()
+    } else {
+        Vec::new()
+    };
+    let pointer = technic::Pointer { surfaces: &surfaces, ..pointer };
     // How far a joint is from what the builder points at: the pointer's line
     // when there is one, the cursor otherwise.
     let aim = |p: Vec3| match params.sight {
@@ -443,13 +481,18 @@ pub fn candidates(
     // For each of `found`: the hole its Technic seat is in, when it is in
     // one; see [`Mouth`].
     let mut mouths: Vec<Option<Mouth>> = Vec::new();
-    for orientation in params.allow.orientations() {
+    let mut turns: Vec<Turn> = params.allow.orientations().into_iter().map(Turn::of).collect();
+    // A part with a pin, an axle or a hole off its own axes, free to turn:
+    // the turns of its own that put it along the lines pointed at.
+    if technic && params.allow == Allowed::Any {
+        turns.extend(crate::free::turns(local, &targets, &pointer));
+    }
+    for turn in turns {
+        let orientation = turn.lattice;
+        let rotation = turn.free;
         // The part's connectors, turned but not yet moved.
-        let turned: Vec<(Vec3, Vec3)> = local
-            .iter()
-            .map(|s| (orientation.apply_f32(s.pos), orientation.apply_f32(s.axis)))
-            .collect();
-        let turned_bars: Vec<Bar<usize>> = own_bars.iter().map(|b| b.turned(orientation)).collect();
+        let turned: Vec<(Vec3, Vec3)> = local.iter().map(|s| (turn.apply(s.pos), turn.apply(s.axis))).collect();
+        let turned_bars: Vec<Bar<usize>> = own_bars.iter().map(|b| b.turned(&turn)).collect();
         let lines = if technic {
             technic::Lines::of(local.iter().zip(&turned).enumerate().filter(|(_, (s, _))| technic::is_technic(s.kind)).map(
                 |(i, (s, (pos, axis)))| technic::Piece { id: i, owner: None, kind: s.kind, pos: *pos, axis: *axis, depth: s.depth, middle: s.middle },
@@ -484,6 +527,7 @@ pub fn candidates(
                 - distance * 0.05;
             found.push(Snap {
                 orientation,
+                rotation,
                 translation,
                 primary,
                 joints,
@@ -499,7 +543,9 @@ pub fn candidates(
             mouths.push(None);
         };
 
-        for (i, socket) in local.iter().enumerate() {
+        // (A turn of the part's own is for its pins, axles and holes along their
+        // lines, below: nothing else of it is seated by one.)
+        for (i, socket) in local.iter().enumerate().filter(|_| rotation.is_none()) {
             let (pos, axis) = turned[i];
             match socket.kind {
                 // Its bars as wholes, and its pins, axles and holes along
@@ -536,7 +582,7 @@ pub fn candidates(
             }
         }
         // The part's own bars: into a hole by an end, into a clip by the middle.
-        for bar in &turned_bars {
+        for bar in turned_bars.iter().filter(|_| rotation.is_none()) {
             for (target_id, target) in &nearby {
                 if !takes_a_bar(target.kind) || bar.axis.dot(target.axis).abs() < params.axis_tolerance {
                     continue;
@@ -568,7 +614,7 @@ pub fn candidates(
             // going onto a pin or an axle, which tells which of its holes;
             // out towards the builder for a pin going into a hole, which
             // tells which face and which side of the pin.
-            let middle = params.centre.map(|c| orientation.apply_f32(c) + o.translation);
+            let middle = params.centre.map(|c| turn.apply(c) + o.translation);
             let placed = match (middle, o.side) {
                 (Some(m), Some((at, out))) => (m - at).dot(out).clamp(-40.0, 40.0) * 0.05,
                 (Some(m), None) => -m.distance(cursor) * 0.02,
@@ -596,6 +642,7 @@ pub fn candidates(
             let score = joints as f32 * 10.0 + 1.0 - o.distance * 0.05 + placed + gripped;
             found.push(Snap {
                 orientation,
+                rotation,
                 translation: o.translation,
                 primary: o.primary,
                 joints,
@@ -604,11 +651,25 @@ pub fn candidates(
                 score,
                 kinds: o.kinds,
                 slide_axis: o.slide,
-                aimed: technic::aim(&o.target, &pointer),
+                aimed: technic::aim(&o.target, o.owner, &pointer),
             });
-            aimed.push((technic::aim(&o.target, &pointer), Source::Technic, false));
+            aimed.push((technic::aim(&o.target, o.owner, &pointer), Source::Technic, false));
             mouths.push(Mouth::of(&o, index, &pointer));
         }
+    }
+    // A turn of the part's own is for a part that the lattice cannot seat
+    // where the pointer is: a pin, an axle or a hole of it that is on the
+    // line pointed at in one of the 24 is what the builder gets. A dragon
+    // with a ring of pins at 22 degrees is put in a hole by its pin, not
+    // by whichever of them is turned to run along it.
+    if found.iter().zip(&aimed).any(|(s, (d, source, _))| s.rotation.is_none() && *source == Source::Technic && *d <= AIM_LDU) {
+        let own: Vec<bool> = found.iter().map(|s| s.rotation.is_some()).collect();
+        let mut at = own.iter();
+        found.retain(|_| !*at.next().unwrap_or(&false));
+        let mut at = own.iter();
+        aimed.retain(|_| !*at.next().unwrap_or(&false));
+        let mut at = own.iter();
+        mouths.retain(|_| !*at.next().unwrap_or(&false));
     }
     // A named joint nearer the cursor than a read one is the one pointed at.
     let nearest = |of: &[Source]| aimed.iter().filter(|(_, s, _)| of.contains(s)).map(|(d, ..)| *d).fold(f32::INFINITY, f32::min);
@@ -641,6 +702,9 @@ pub fn candidates(
         if *behind && facing {
             snap.score -= BEHIND;
         }
+        if snap.rotation.is_some() {
+            snap.score -= FREE_TURN;
+        }
     }
     // The pointer is on one hole of a part: the one whose mouth its line
     // runs through. A pin or an axle that has an axle hole of that part to
@@ -670,6 +734,7 @@ pub fn candidates(
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.rotation.is_some().cmp(&b.rotation.is_some()))
             .then(a.orientation.index().cmp(&b.orientation.index()))
             .then(a.primary.0.cmp(&b.primary.0))
             .then(a.primary.1.cmp(&b.primary.1))
@@ -695,7 +760,7 @@ struct Mouth {
 }
 
 impl Mouth {
-    fn of(offer: &technic::Offer, index: &Index, pointer: &technic::Pointer) -> Option<Self> {
+    fn of(offer: &technic::Offer, index: &Index, pointer: &technic::Pointer<'_>) -> Option<Self> {
         let (mine, theirs) = offer.kinds;
         if !matches!(mine, ConnectorKind::Pin | ConnectorKind::Axle) || !matches!(theirs, ConnectorKind::PinHole | ConnectorKind::AxleHole) {
             return None;

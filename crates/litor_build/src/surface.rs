@@ -191,6 +191,68 @@ impl Surface {
         self.nodes.first().map(|n| (n.lo, n.hi))
     }
 
+    /// How far along the ray from `origin` along `dir` (part space) it first
+    /// meets a face, either side of it: what a pointer looking at the part
+    /// sees first. `None` when it meets none, or only ones behind it.
+    ///
+    /// Through the tree: a few boxes and the few faces in the boxes the ray
+    /// goes through, whatever the part's size.
+    pub fn first_hit(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let inv = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        // The ray's entry into a box, short of `best`.
+        let enters = |lo: Vec3, hi: Vec3, best: f32| -> bool {
+            let (t0, t1) = ((lo - origin) * inv, (hi - origin) * inv);
+            let (near, far) = (t0.min(t1), t0.max(t1));
+            // A ray along an axis has NaN on the axis it is square to when it
+            // starts on a face: `min` and `max` take the number.
+            let enter = near.x.max(near.y).max(near.z).max(0.0);
+            let leave = far.x.min(far.y).min(far.z);
+            enter <= leave && enter <= best
+        };
+        let mut best = f32::INFINITY;
+        let mut stack = [0u32; 48];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let node = self.nodes[stack[top] as usize];
+            if !enters(node.lo, node.hi, best) {
+                continue;
+            }
+            if node.count > 0 {
+                for t in &self.tris[node.first as usize..(node.first + node.count) as usize] {
+                    if let Some(at) = ray_face(origin, dir, &t.v) {
+                        best = best.min(at);
+                    }
+                }
+            } else {
+                stack[top] = node.first;
+                stack[top + 1] = node.first + 1;
+                top += 2;
+            }
+        }
+        best.is_finite().then_some(best)
+    }
+
+    /// How far along the ray the pointer sees into the part: [`Surface::first_hit`],
+    /// or when the ray meets no face and yet goes through the part's box —
+    /// a line that runs through a hollow, out of a hole of its roof — where
+    /// it leaves the box: nothing of the part is in the way of what is
+    /// along it.
+    pub fn sees_to(&self, origin: Vec3, dir: Vec3) -> Option<f32> {
+        if let Some(t) = self.first_hit(origin, dir) {
+            return Some(t);
+        }
+        let node = self.nodes.first()?;
+        let inv = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        let (t0, t1) = ((node.lo - origin) * inv, (node.hi - origin) * inv);
+        let (near, far) = (t0.min(t1), t0.max(t1));
+        let (enter, leave) = (near.x.max(near.y).max(near.z), far.x.min(far.y).min(far.z));
+        (enter <= leave && leave > 0.0).then_some(leave)
+    }
+
     /// Every face whose box meets `lo..hi` grown by `by`.
     fn within(&self, lo: Vec3, hi: Vec3, by: f32, out: &mut Vec<usize>) {
         if self.nodes.is_empty() {
@@ -221,6 +283,29 @@ impl Surface {
             }
         }
     }
+}
+
+/// Where along the ray a face is met, either side of it: Möller–Trumbore.
+fn ray_face(origin: Vec3, dir: Vec3, v: &[Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (v[1] - v[0], v[2] - v[0]);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let from = origin - v[0];
+    let u = from.dot(p) * inv;
+    if !(-1e-6..=1.0 + 1e-6).contains(&u) {
+        return None;
+    }
+    let q = from.cross(e1);
+    let w = dir.dot(q) * inv;
+    if w < -1e-6 || u + w > 1.0 + 1e-6 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    (t > 0.0).then_some(t)
 }
 
 /// The box of `lo..hi` carried through `m`.
@@ -624,6 +709,45 @@ mod tests {
             faces.push([c(lo.0, lo.1), c(hi.0, hi.1), c(lo.0, hi.1)]);
         }
         Surface::new(faces)
+    }
+
+    #[test]
+    fn a_ray_up_into_a_hollow_meets_its_roof_and_not_its_box() {
+        let s = shell(20.0, 24.0, 4.0);
+        // Up the middle from 50 below: the inner roof at 20, 70 along.
+        let t = s.first_hit(Vec3::new(0.0, -50.0, 0.0), Vec3::Y).expect("the roof");
+        assert!((t - 70.0).abs() < 1e-3, "{t}");
+        // Slanted, through the open foot: the inner roof, along the slant.
+        let dir = Vec3::new(0.1, 1.0, 0.05).normalize();
+        let from = Vec3::new(-2.0, 0.0, -1.0) - dir * 50.0;
+        let t = s.first_hit(from, dir).expect("the roof");
+        let at = from + dir * t;
+        assert!((at.y - 20.0).abs() < 1e-2, "{at}");
+        // Up through the rim, a wall's thickness from the side: the rim.
+        let t = s.first_hit(Vec3::new(18.0, -50.0, 0.0), Vec3::Y).expect("the rim");
+        assert!((t - 50.0).abs() < 1e-3, "{t}");
+        // Beside it, or the other way, nothing.
+        assert!(s.first_hit(Vec3::new(30.0, -50.0, 0.0), Vec3::Y).is_none());
+        assert!(s.first_hit(Vec3::new(0.0, -50.0, 0.0), Vec3::NEG_Y).is_none());
+        // The tree's answer is the nearest face of all of them.
+        let many = Surface::new((0..200).flat_map(|k| {
+            let y = k as f32 * 3.0;
+            [[Vec3::new(-5.0, y, -5.0), Vec3::new(5.0, y, -5.0), Vec3::new(0.0, y, 5.0)]]
+        }));
+        let t = many.first_hit(Vec3::new(0.0, -10.0, 0.0), Vec3::Y).expect("the lowest");
+        assert!((t - 10.0).abs() < 1e-3, "{t}");
+        let t = many.first_hit(Vec3::new(0.0, 700.0, 0.0), Vec3::NEG_Y).expect("the highest");
+        assert!((t - (700.0 - 597.0)).abs() < 1e-3, "{t}");
+    }
+
+    #[test]
+    fn a_ray_that_meets_no_face_in_the_box_sees_to_where_it_leaves() {
+        let flat = Surface::new([[Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 10.0)]]);
+        let from = Vec3::new(8.0, -5.0, 8.0);
+        assert!(flat.first_hit(from, Vec3::Y).is_none(), "off the triangle");
+        assert!((flat.sees_to(from, Vec3::Y).expect("through the box") - 5.0).abs() < 1e-3);
+        assert!(flat.sees_to(Vec3::new(30.0, -5.0, 8.0), Vec3::Y).is_none(), "missing the box");
+        assert!((flat.sees_to(Vec3::new(2.0, -5.0, 2.0), Vec3::Y).expect("the face") - 5.0).abs() < 1e-3);
     }
 
     #[test]

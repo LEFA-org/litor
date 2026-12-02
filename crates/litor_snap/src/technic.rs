@@ -365,11 +365,13 @@ pub(crate) struct Offer {
     /// in at the face looked at, and a 3L pin by its short side, its long
     /// one standing out ready for two more beams.
     pub side: Option<(Vec3, Vec3)>,
+    /// Whose that is, for [`aim`].
+    pub owner: Option<PartInstanceId>,
 }
 
 /// What the pointer says, for the lines.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Pointer {
+pub(crate) struct Pointer<'a> {
     pub cursor: Vec3,
     /// Where the builder looks from; the cursor when nothing says.
     pub eye: Vec3,
@@ -377,12 +379,17 @@ pub(crate) struct Pointer {
     /// Half studs to slide along an axle, from where the seat would be.
     pub slide: i32,
     pub axis_tolerance: f32,
+    /// How far along the line of sight, from the eye, the first face of a
+    /// part is, for the parts whose own faces were asked: the cursor is only
+    /// where the line meets a part's box, and in a hollow part the line goes
+    /// on inside before it meets anything. See [`aim`].
+    pub surfaces: &'a [(PartInstanceId, f32)],
 }
 
 /// What in the model a part may be seated on: the holes and the halves of
 /// pins free to take it, and the axles, within `radius` of the cursor. Read
 /// once for every way the part is turned.
-pub(crate) fn targets(model: &Lines<u32>, pointer: &Pointer, radius: f32) -> Lines<u32> {
+pub(crate) fn targets(model: &Lines<u32>, pointer: &Pointer<'_>, radius: f32) -> Lines<u32> {
     let near = |line: &Stretch| segment_distance(pointer.cursor, pointer.cursor, line.start, line.end()) <= radius;
     Lines {
         holes: model.holes.iter().filter(|h| near(&h.stretch()) && !model.hole_taken(h)).copied().collect(),
@@ -397,7 +404,7 @@ pub(crate) fn targets(model: &Lines<u32>, pointer: &Pointer, radius: f32) -> Lin
 }
 
 /// Every Technic seat of a part — turned, not yet moved — on `targets`.
-pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer) -> Vec<Offer> {
+pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer<'_>) -> Vec<Offer> {
     let mut out = Vec::new();
     let tol = pointer.axis_tolerance;
     let step = pointer.slide as f32 * SLIDE_STEP;
@@ -415,10 +422,11 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
                 kinds: (ConnectorKind::Pin, hole.kind),
                 translation: base - half.line.start,
                 rule,
-                distance: aim(&hole.stretch(), &pointer),
+                distance: aim(&hole.stretch(), hole.owner, &pointer),
                 target: hole.stretch(),
                 slide: None,
                 side: Some((hole.centre, toward(hole, &pointer))),
+                owner: hole.owner,
             });
         }
     }
@@ -435,10 +443,11 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
                 kinds: (hole.kind, ConnectorKind::Pin),
                 translation: centre - hole.centre,
                 rule,
-                distance: aim(&half.line, &pointer),
+                distance: aim(&half.line, half.owner, &pointer),
                 target: half.line,
                 slide: None,
                 side: None,
+                owner: half.owner,
             });
         }
     }
@@ -469,10 +478,11 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
                 kinds: (ConnectorKind::Axle, hole.kind),
                 translation: lead - leading,
                 rule,
-                distance: aim(&hole.stretch(), &pointer),
+                distance: aim(&hole.stretch(), hole.owner, &pointer),
                 target: hole.stretch(),
                 slide: rule.freedom.slides().then_some(out_of),
                 side: None,
+                owner: hole.owner,
             });
         }
     }
@@ -517,6 +527,7 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
                     target: line,
                     slide: rule.freedom.slides().then_some(line.axis),
                     side: None,
+                    owner: rod.owner,
                 });
                 if lo == hi {
                     break;
@@ -528,7 +539,7 @@ pub(crate) fn offers(part: &Lines<usize>, targets: &Lines<u32>, pointer: Pointer
 }
 
 /// Along a hole's line, the way out of it towards the builder.
-fn toward<Id>(hole: &Hole<Id>, pointer: &Pointer) -> Vec3 {
+fn toward<Id>(hole: &Hole<Id>, pointer: &Pointer<'_>) -> Vec3 {
     if hole.axis.dot(pointer.eye - hole.centre) < 0.0 { -hole.axis } else { hole.axis }
 }
 
@@ -663,15 +674,85 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
 
 /// The nearest a stretch comes to the pointer: its line from the eye, up to
 /// a little past the cursor, or the cursor itself.
-pub(crate) fn aim(target: &Stretch, pointer: &Pointer) -> f32 {
+///
+/// The cursor is where the line meets the box of the part under it. A part
+/// that is hollow has more of itself further along: a cone with its cross
+/// in its roof, 36 LDU in from its open end, is looked into, and a line
+/// that is cut 20 LDU past the box never reaches the cross it is aimed at.
+/// When the part's own faces were asked, the line runs to a little past the
+/// first of them instead, if that is further.
+pub(crate) fn aim(target: &Stretch, owner: Option<PartInstanceId>, pointer: &Pointer<'_>) -> f32 {
     let (a, b) = (target.start, target.end());
     match pointer.sight {
         Some((eye, dir)) => {
-            let reach = (pointer.cursor - eye).dot(dir.normalize_or(Vec3::NEG_Y)).max(0.0) + BEAM;
-            segment_distance(eye, eye + dir.normalize_or(Vec3::NEG_Y) * reach, a, b)
+            let dir = dir.normalize_or(Vec3::NEG_Y);
+            let mut reach = (pointer.cursor - eye).dot(dir).max(0.0) + BEAM;
+            if let Some(owner) = owner {
+                if let Some((_, t)) = pointer.surfaces.iter().find(|(o, _)| *o == owner) {
+                    reach = reach.max(*t + BEAM);
+                }
+            }
+            segment_distance(eye, eye + dir * reach, a, b)
         }
         None => segment_distance(pointer.cursor, pointer.cursor, a, b),
     }
+}
+
+/// Whether a stretch is looked into past what the cursor says: it begins
+/// further along the line of sight than the line [`aim`] measures runs, and
+/// the line passes within `within` of it all the same. These are the few
+/// targets for which a part's faces are worth asking.
+pub(crate) fn lies_beyond(target: &Stretch, pointer: &Pointer<'_>, within: f32) -> bool {
+    let Some((eye, dir)) = pointer.sight else { return false };
+    let dir = dir.normalize_or(Vec3::NEG_Y);
+    let reach = (pointer.cursor - eye).dot(dir).max(0.0) + BEAM;
+    let (a, b) = (target.start, target.end());
+    (a - eye).dot(dir).min((b - eye).dot(dir)) > reach && segment_distance(eye, eye + dir * 4096.0, a, b) <= within
+}
+
+/// Whose targets are looked into past the cursor: each part that owns a hole,
+/// a pin's half or an axle in `targets` for which [`lies_beyond`] says so,
+/// once.
+pub(crate) fn owners_looked_into(targets: &Lines<u32>, pointer: &Pointer<'_>, within: f32) -> Vec<PartInstanceId> {
+    let mut out: Vec<PartInstanceId> = Vec::new();
+    let mut see = |line: Stretch, owner: Option<PartInstanceId>| {
+        if let Some(owner) = owner {
+            if !out.contains(&owner) && lies_beyond(&line, pointer, within) {
+                out.push(owner);
+            }
+        }
+    };
+    for h in &targets.holes {
+        see(h.stretch(), h.owner);
+    }
+    for h in &targets.halves {
+        see(h.line, h.owner);
+    }
+    for r in &targets.rods {
+        see(r.line, r.owner);
+    }
+    out
+}
+
+/// The directions of the lines of `targets` the pointer is on, within
+/// `within` of it: what a part turned to a line of its own is turned to.
+pub(crate) fn axes_pointed_at(targets: &Lines<u32>, pointer: &Pointer<'_>, within: f32) -> Vec<Vec3> {
+    let mut out = Vec::new();
+    let mut see = |line: Stretch, owner: Option<PartInstanceId>| {
+        if aim(&line, owner, pointer) <= within {
+            out.push(line.axis);
+        }
+    };
+    for h in &targets.holes {
+        see(h.stretch(), h.owner);
+    }
+    for h in &targets.halves {
+        see(h.line, h.owner);
+    }
+    for r in &targets.rods {
+        see(r.line, r.owner);
+    }
+    out
 }
 
 /// The shortest distance between two segments.
@@ -735,6 +816,31 @@ mod tests {
         assert!(!rod.lone);
         assert!((rod.line.len - 80.0).abs() < 1e-4);
         assert!(rod.line.holds(Vec3::new(0.0, 6.0, 0.0), 0.5));
+    }
+
+    #[test]
+    fn the_line_runs_to_the_first_face_of_a_hollow_part_not_to_its_box() {
+        // A cross 36 LDU inside a cone open at its foot, aimed at from below
+        // along a slant: the cursor is where the line meets the foot's box.
+        let cross = Stretch { start: Vec3::new(0.0, 36.0, 0.0), axis: Vec3::Y, len: 8.0 };
+        let eye = Vec3::new(70.0, -160.0, 110.0);
+        let at = Vec3::new(0.0, 38.0, 0.0);
+        let dir = (at - eye).normalize();
+        let cursor = eye + dir * ((0.0 - eye.y) / dir.y);
+        let owner = PartInstanceId(7);
+        let pointer = |surfaces: &'static [(PartInstanceId, f32)]| Pointer { cursor, eye, sight: Some((eye, dir)), slide: 0, axis_tolerance: 0.99, surfaces };
+        let plain = pointer(&[]);
+        assert!(aim(&cross, Some(owner), &plain) > 10.0, "the line is cut 20 LDU past the box: {}", aim(&cross, Some(owner), &plain));
+        assert!(lies_beyond(&cross, &plain, 16.0), "so it is looked into");
+        let seen = [(owner, (at - eye).length() - 2.0)];
+        let into = Pointer { surfaces: &seen, ..plain };
+        assert!(aim(&cross, Some(owner), &into) < 0.01, "to the first face and 20 past it it is on the line");
+        // Another part's, or none, is as it was.
+        assert!(aim(&cross, Some(PartInstanceId(8)), &into) > 10.0);
+        assert!(aim(&cross, None, &into) > 10.0);
+        // What is at the cursor is not looked into.
+        let near = Stretch { start: cursor - Vec3::Y * 4.0, axis: Vec3::Y, len: 8.0 };
+        assert!(!lies_beyond(&near, &plain, 16.0));
     }
 
     #[test]

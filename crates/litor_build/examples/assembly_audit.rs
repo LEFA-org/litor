@@ -1115,8 +1115,29 @@ mod place {
         }
     }
 
-    /// One try's outcome.
+    /// How much nearer than the target a face of the partner must be along
+    /// the line of sight for the target to be behind the partner's wall: a
+    /// stud and a half.
+    const HIDDEN_BY: f32 = 6.0;
+
+    /// One try's outcome; a failure says when the line from the eye to what
+    /// is aimed at meets a face of the partner first, more than a stud in
+    /// front of the target: what is aimed at is behind a wall of the part it
+    /// is on, and the pointer is on the wall. A note on the failure, not a
+    /// reason to skip the try, and asked of holes only: a pin, a bar or a stud
+    /// is aimed at where it is, which is inside the part that holds it.
     fn attempt(catalog: &Catalog, family: &Family, part: PartId, designation: &str, setup: (&str, Fixture), target: &Socket, eye: Vec3) -> Result<(), (Failure, String)> {
+        attempt_unmarked(catalog, family, part, designation, setup, target, eye).map_err(|(failure, why)| {
+            let (w, partner) = fixture(catalog, setup.0, setup.1).expect("the fixture builds again");
+            let at = aim_point(target, eye);
+            let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+            let hidden = matches!(target.kind, ConnectorKind::PinHole | ConnectorKind::AxleHole)
+                && w.sight_depth(catalog, &ray, partner).is_some_and(|t| t < (at - eye).length() - HIDDEN_BY);
+            (failure, if hidden { format!("[the line meets the partner's wall first] {why}") } else { why })
+        })
+    }
+
+    fn attempt_unmarked(catalog: &Catalog, family: &Family, part: PartId, designation: &str, setup: (&str, Fixture), target: &Socket, eye: Vec3) -> Result<(), (Failure, String)> {
         let (mut w, partner) = fixture(catalog, setup.0, setup.1).expect("the fixture builds again");
         let w0 = &w;
         let at = aim_point(target, eye);
@@ -1229,7 +1250,19 @@ mod place {
                 let middle = target.pos + target.axis * target.middle;
                 let depth = if target.depth > 0.5 { target.depth } else { 20.0 };
                 let out = if target.axis.dot(eye - middle) < 0.0 { -target.axis } else { target.axis };
-                let ends: Vec<f32> = mine.iter().filter(|s| s.kind == ConnectorKind::Axle).map(|s| (s.pos - middle).dot(out)).collect();
+                // The tips of the axle that is in the hole: along its line.
+                // A part with several axles (a hub with two at right angles,
+                // a gear box with four stubs) has the tips of the others
+                // too, which are nowhere near this hole and are no measure
+                // of how deep this axle is in it.
+                let ends: Vec<f32> = mine
+                    .iter()
+                    .filter(|s| s.kind == ConnectorKind::Axle && s.axis.dot(target.axis).abs() > 0.99 && {
+                        let d = s.pos - middle;
+                        (d - target.axis * d.dot(target.axis)).length() < 1.5
+                    })
+                    .map(|s| (s.pos - middle).dot(out))
+                    .collect();
                 let (lo, hi) = (ends.iter().copied().fold(f32::MAX, f32::min), ends.iter().copied().fold(f32::MIN, f32::max));
                 let len = hi - lo;
                 let ok = if ends.len() < 2 {
@@ -1309,7 +1342,14 @@ mod place {
         let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
         let allow = if turned { litor_snap::Allowed::Any } else { litor_snap::Allowed::Only(Orientation::IDENTITY) };
         let params = litor_snap::Params { allow, sight: Some((ray.origin, ray.dir)), centre: Some((lo + hi) * 0.5), ..Default::default() };
-        let found = litor_snap::candidates(&local, w.sockets(), cursor, params);
+        let under = w.pick_box(catalog, &ray);
+        let surface = |owner: PartInstanceId| {
+            if under.map(|h| h.id) != Some(owner) {
+                return None;
+            }
+            w.sight_depth(catalog, &ray, owner).map(|t| t * ray.dir.length())
+        };
+        let found = litor_snap::candidates_through(&local, w.sockets(), cursor, params, &surface);
         for s in found.iter().take(std::env::var("TOP").ok().and_then(|v| v.parse().ok()).unwrap_or(14)) {
             let theirs = w.sockets().get(s.primary.1).copied();
             let _ = writeln!(

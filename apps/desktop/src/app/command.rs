@@ -241,6 +241,8 @@ pub enum Command {
     /// Mirror the selection itself, where it stands.
     MirrorInPlace(Axis),
     Replace,
+    /// The Assistant: say what should be better, approve what it suggests.
+    Assistant,
     /// Rotate, with the angle box beside the ring taking the keyboard.
     TurnByAngle,
     /// Every part of one colour, made another.
@@ -324,7 +326,7 @@ impl Command {
         out.extend([Self::SaveViewportImage, Self::CopyViewportImage]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::ReviewSteps, Self::BendFlexible, Self::Measure]);
+        out.extend([Self::Replace, Self::Assistant, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::ReviewSteps, Self::BendFlexible, Self::Measure]);
         out.extend([Self::AddFlexPoint, Self::LockFlexPoint]);
         out.extend([
             Self::NewDocument,
@@ -392,6 +394,7 @@ impl Command {
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
+            Self::Assistant => t("Assistant").into(),
             Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::ReplaceColour => t("Replace colour…").into(),
             Self::GenerateSteps => t("Generate steps…").into(),
@@ -470,6 +473,7 @@ impl Command {
         const HIDE: [Shortcut; 1] = [Shortcut::plain(Key::H)];
         const SHOW_ALL: [Shortcut; 1] = [Shortcut::cmd_shift(Key::H)];
         const REPLACE: [Shortcut; 1] = [Shortcut::cmd_shift(Key::R)];
+        const ASSISTANT: [Shortcut; 1] = [Shortcut::cmd(Key::J)];
         const BUILD: [Shortcut; 1] = [Shortcut::cmd(Key::Num1)];
         const POSE: [Shortcut; 1] = [Shortcut::cmd(Key::Num2)];
         const ANALYZE: [Shortcut; 1] = [Shortcut::cmd(Key::Num3)];
@@ -516,6 +520,7 @@ impl Command {
             Self::Hide => &HIDE,
             Self::ShowAll => &SHOW_ALL,
             Self::Replace => &REPLACE,
+            Self::Assistant => &ASSISTANT,
             Self::Mode(Tab::Build) => &BUILD,
             Self::Mode(Tab::Pose) => &POSE,
             Self::Mode(Tab::Analyze) => &ANALYZE,
@@ -613,6 +618,7 @@ impl Command {
             Self::MirrorInPlace(Axis::Y) => "mirror_in_place.y",
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
+            Self::Assistant => "assistant",
             Self::TurnByAngle => "turn_by_angle",
             Self::ReplaceColour => "replace_colour",
             Self::GenerateSteps => "generate_steps",
@@ -668,6 +674,7 @@ impl Command {
             | Self::MirrorCopy(_)
             | Self::MirrorInPlace(_)
             | Self::Replace
+            | Self::Assistant
             | Self::TurnByAngle
             | Self::ReplaceColour
             | Self::GenerateSteps
@@ -725,6 +732,7 @@ impl LitorApp {
                     | Command::MirrorCopy(_)
                     | Command::MirrorInPlace(_)
                     | Command::Replace
+                    | Command::Assistant
                     | Command::TurnByAngle
                     | Command::ReplaceColour
             )
@@ -768,6 +776,15 @@ impl LitorApp {
             }
             Command::ReviewSteps => (!self.manual_is_open()).then(|| t("Open an instruction document first")),
             Command::FindByPhoto => self.loading.is_some().then(|| t("Still reading the part library")),
+            Command::Assistant => {
+                if self.loading.is_some() {
+                    Some(t("Still reading the part library"))
+                } else if !building {
+                    Some(t("Only in Build"))
+                } else {
+                    ok(!self.workspace.model().is_empty(), "The model has no parts yet")
+                }
+            }
             Command::Measure => (!building).then(|| t("Only in Build")),
             Command::Display(_) => self.tab.is_photo().then(|| t("PHOTO always draws the photograph shaded")),
             Command::SaveViewportImage | Command::CopyViewportImage => self.viewport_image_blocked(),
@@ -840,6 +857,7 @@ impl LitorApp {
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),
+            Command::Assistant => self.open_assistant(),
             Command::TurnByAngle => {
                 if self.tool != Tool::Rotate {
                     self.set_tool(Tool::Rotate);

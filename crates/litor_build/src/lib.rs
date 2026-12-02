@@ -5,6 +5,7 @@
 //! — the renderer is a leaf that receives instance data (v0.2 §15).
 
 pub mod analyze;
+pub mod assistant;
 pub mod autostep;
 pub mod bend;
 pub mod bom;

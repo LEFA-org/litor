@@ -48,6 +48,7 @@ mod p1reference;
 mod p1analyze;
 mod p1steps;
 mod generate_steps;
+mod assistant;
 mod recolour;
 mod steps_panel;
 mod p1diag;
@@ -679,6 +680,7 @@ pub struct LitorApp {
     replace: p1build::ReplaceDialog,
     /// Generate steps…, and the plan it previews in the viewport.
     generate_steps: generate_steps::GenerateSteps,
+    assistant: assistant::Assistant,
     /// Replace colour….
     replace_colour: recolour::ReplaceColour,
     /// Connections and collisions, and the revision they were read at.
@@ -999,6 +1001,7 @@ impl LitorApp {
             preview: None,
             replace: p1build::ReplaceDialog::default(),
             generate_steps: Default::default(),
+            assistant: Default::default(),
             replace_colour: Default::default(),
             inspection: None,
             inspect_cache: Default::default(),
@@ -4188,6 +4191,7 @@ impl LitorApp {
         let mut ghosts = self.future.clone();
         ghosts.extend(ghost);
         ghosts.extend(self.preview_ghosts());
+        ghosts.extend(self.assistant_ghosts());
         ghosts.extend_from_slice(self.compare_ghosts());
         self.renderer
             .set_ghosts(&self.device, &self.queue, &self.catalog, &ghosts);
@@ -5060,6 +5064,7 @@ impl LitorApp {
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());
         self.generate_steps_window(ui.ctx());
+        self.assistant_window(ui.ctx());
         self.replace_colour_window(ui.ctx());
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());

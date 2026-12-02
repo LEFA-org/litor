@@ -293,7 +293,7 @@ fn edit(facts: &Facts<'_>) -> Menu {
         &[Command::Undo, Command::Redo],
         &[Command::Cut, Command::Copy, Command::Paste, Command::PasteHere, Command::Duplicate, Command::Delete],
         &[Command::SelectAll, Command::Deselect, Command::Lock],
-        &[Command::MirrorCopy(Axis::X), Command::MirrorCopy(Axis::Z), Command::Replace, Command::ReplaceColour],
+        &[Command::MirrorCopy(Axis::X), Command::MirrorCopy(Axis::Z), Command::Replace, Command::ReplaceColour, Command::Assistant],
     ];
     let mut entries = Vec::new();
     for (n, group) in groups.into_iter().enumerate() {

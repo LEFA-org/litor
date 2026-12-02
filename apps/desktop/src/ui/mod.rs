@@ -37,6 +37,7 @@ pub mod shortcuts;
 pub mod command_palette;
 pub mod pose;
 pub mod steps;
+pub mod assistant;
 pub mod generate_steps;
 pub mod recolour;
 

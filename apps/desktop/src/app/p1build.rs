@@ -309,6 +309,7 @@ impl LitorApp {
             });
             item(self, ui, Command::Replace);
             item(self, ui, Command::ReplaceColour);
+            item(self, ui, Command::Assistant);
             if hose {
                 item(self, ui, Command::BendFlexible);
             }

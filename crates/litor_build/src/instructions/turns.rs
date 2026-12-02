@@ -13,8 +13,6 @@
 //! step's block, or at its corner if it had not been moved. Laying out again
 //! never puts back one that was deleted.
 
-use std::collections::HashMap;
-
 use litor_model::{Model, StepId};
 
 use super::subbuild::Boxes;
@@ -92,7 +90,7 @@ impl InstructionDocument {
                     && !signed.contains(&step)
                 {
                     let number = numbers.main.get(&step).copied().unwrap_or(1);
-                    let rect = sign_rect(block.rect, &block.style, number, boxes.step_tiles(step).len());
+                    let rect = sign_rect(block.rect, &block.style, number, boxes.block_tiles(step, &block.style).len());
                     wanted.push((page.id, step, clockwise, rect));
                 }
                 before = Some(view);
@@ -136,7 +134,7 @@ impl Carried {
                 let place = match host {
                     Some(host) => {
                         let number = numbers.main.get(&step).copied().unwrap_or(1);
-                        let corner = sign_rect(host.rect, &host.style, number, boxes.step_tiles(step).len());
+                        let corner = sign_rect(host.rect, &host.style, number, boxes.block_tiles(step, &host.style).len());
                         if near(corner, block.rect) {
                             Place::Corner
                         } else {
@@ -156,14 +154,7 @@ impl Carried {
     /// is on no page now, or only in a sub-build's frame, goes.
     pub(super) fn put_back(self, doc: &mut InstructionDocument, model: &Model) {
         let numbers = doc.numbers(model);
-        let tiles: HashMap<StepId, usize> = {
-            let boxes = Boxes::new(doc, model);
-            self.signs
-                .iter()
-                .filter_map(|(b, _)| b.kind.step())
-                .map(|s| (s, boxes.step_tiles(s).len()))
-                .collect()
-        };
+        let boxes = Boxes::new(doc, model);
         let safe = doc.safe_area();
         for (mut sign, place) in self.signs {
             let Some(step) = sign.kind.step() else { continue };
@@ -173,7 +164,7 @@ impl Carried {
             sign.rect = match place {
                 Place::Corner | Place::Loose => {
                     let number = numbers.main.get(&step).copied().unwrap_or(1);
-                    sign_rect(host.rect, &host.style, number, tiles.get(&step).copied().unwrap_or(0))
+                    sign_rect(host.rect, &host.style, number, boxes.block_tiles(step, &host.style).len())
                 }
                 Place::Share(sx, sy) => {
                     let r = host.rect;

@@ -160,7 +160,7 @@ impl InstructionDocument {
                     // -- parts boxes ------------------------------------------
                     BlockKind::Step { step } => {
                         let Some(number) = numbers.main.get(step).copied() else { continue };
-                        let tiles = boxes.step_tiles(*step).len();
+                        let tiles = boxes.block_tiles(*step, &block.style).len();
                         let fit = layout::step_layout(block.rect, &block.style, number, tiles);
                         if fit.shown < tiles && block.style.show_parts {
                             out.push(Finding {

@@ -287,11 +287,18 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   colour** (eight pale tints and white, or one colour for every page),
   **Snap to grid** (2.5, 5, 10 or 20 mm from the margins), **Text box** and
   **Image…** to add, and **Reset page to auto layout**, which puts the
-  page's colour, moved pieces and step blocks back as the template made
-  them and leaves what you added. Select a step block and **Arrange › Move**
-  picks its number, parts box or picture to drag and resize on its own
-  inside the block, snapping to the margins and the grid; **Back to
-  automatic** undoes it. Any other block moves up or down the stack with
+  page's colour, moved or hidden pieces and step blocks back as the
+  template made them and leaves what you added. Select a step block and
+  **Arrange › Move** picks its number, parts box or picture to drag and
+  resize on its own inside the block, snapping to the margins and the grid;
+  or click the piece on the page itself (it outlines as the pointer passes
+  over it), and `Esc` goes back to the block, a second `Esc` lets go of it.
+  **Shown on the page** in the same dock leaves off, for that step only,
+  its **step number**, its **new parts** box or its **step picture**, and
+  under **Parts box** a tick per part takes one part out of that step's box;
+  the model is not touched, and the page, Preview, PDF, PNG, print and the
+  checks all leave it off. **Back to automatic** puts the pieces back and
+  shows everything again. Any other block moves up or down the stack with
   **Order**. All of it is one undo each, is saved with the project, and is
   what Preview, PDF, PNG and the checks read.
 

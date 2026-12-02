@@ -617,7 +617,7 @@ fn twelve() -> f32 {
 
 /// How a block is drawn. Every field has a default, so a block written by a
 /// later build with more to say still loads here.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlockStyle {
     /// A step block shows its number.
     #[serde(default = "yes")]
@@ -663,10 +663,38 @@ pub struct BlockStyle {
     /// them ([`layout::Pieces`]). Written only when something is moved.
     #[serde(default, skip_serializing_if = "Pieces::is_auto")]
     pub pieces: Pieces,
+    /// A step block leaves its picture off the page, when the builder says
+    /// so. The layout stays as it was: only the picture is not drawn, here
+    /// or in any export. Written only when set.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hide_picture: bool,
+    /// Parts the step's parts box leaves out, by a part of the step that
+    /// stands for its line there: the line the part is in is not drawn nor
+    /// counted ([`subbuild::Boxes::block_tiles`]). Written only when something
+    /// is hidden. An id names the same part for as long as the model keeps
+    /// it, which the catalog's own ids do not across a library update.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_parts: Vec<litor_model::PartInstanceId>,
 }
 
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+impl BlockStyle {
+    /// Whether anything of a step block's page is left off by hand: its
+    /// number, its parts box, a line of it, or its picture.
+    pub fn hides_anything(&self) -> bool {
+        !self.show_number || !self.show_parts || self.hide_picture || !self.hidden_parts.is_empty()
+    }
+
+    /// Put back everything left off: number, parts box, parts and picture.
+    pub fn show_all(&mut self) {
+        self.show_number = true;
+        self.show_parts = true;
+        self.hide_picture = false;
+        self.hidden_parts.clear();
+    }
 }
 
 impl Default for BlockStyle {
@@ -684,6 +712,8 @@ impl Default for BlockStyle {
             lift: None,
             ruler: None,
             pieces: Pieces::default(),
+            hide_picture: false,
+            hidden_parts: Vec::new(),
         }
     }
 }
@@ -1423,7 +1453,7 @@ impl InstructionDocument {
             .map(|(cell, rect)| {
                 let (kind, style) = match cell {
                     Cell::Step(step) => {
-                        (BlockKind::Step { step: *step }, styles.and_then(|s| s.get(step).copied()).unwrap_or_default())
+                        (BlockKind::Step { step: *step }, styles.and_then(|s| s.get(step).cloned()).unwrap_or_default())
                     }
                     Cell::Sub { steps, copies, placed, first } => (
                         BlockKind::SubBuild { steps: steps.clone(), copies: copies.clone(), placed: *placed, first: *first },
@@ -1449,7 +1479,7 @@ impl InstructionDocument {
         fit: &grid::Fit<'_>,
     ) -> Vec<InstructionPage> {
         let style_of = |cell: &Cell| match cell {
-            Cell::Step(step) => styles.and_then(|s| s.get(step).copied()).unwrap_or_default(),
+            Cell::Step(step) => styles.and_then(|s| s.get(step).cloned()).unwrap_or_default(),
             Cell::Sub { .. } => BlockStyle::default(),
         };
         let mut pages = Vec::new();
@@ -1622,7 +1652,7 @@ impl InstructionDocument {
             .iter()
             .flat_map(|p| p.blocks.iter())
             .filter_map(|b| match b.kind {
-                BlockKind::Step { step } => Some((step, b.style)),
+                BlockKind::Step { step } => Some((step, b.style.clone())),
                 _ => None,
             })
             .collect();
@@ -2274,7 +2304,7 @@ mod tests {
         let doc = create_from_steps(&m, Template::TwoPerPage);
         let mut value = serde_json::to_value(&doc).unwrap();
         let text = value.to_string();
-        for field in ["background", "snap_grid_mm", "pieces", "\"margins\"", "\"custom\""] {
+        for field in ["background", "snap_grid_mm", "pieces", "\"margins\"", "\"custom\"", "hide_picture", "hidden_parts"] {
             assert!(!text.contains(field), "{field} is written only when it is used");
         }
         value.as_object_mut().unwrap().remove("snap_grid_mm");
@@ -2294,8 +2324,12 @@ mod tests {
         let block = doc.page(page).unwrap().blocks[0].id;
         doc.set_page_background(page, Some([250, 244, 224]));
         doc.set_piece(block, Piece::Parts, Some(RectMm::new(20.0, 20.0, 60.0, 30.0)));
+        doc.set_picture_hidden(block, true);
+        let step = doc.page(page).unwrap().steps().next().unwrap();
+        let leave = m.parts_in_step(step).next().map(|p| (p.part, p.color)).unwrap();
+        assert!(doc.set_tile_hidden(&m, block, leave.0, leave.1, true));
         let json = serde_json::to_string(&doc).unwrap();
-        for field in ["background", "snap_grid_mm", "pieces", "margins", "custom"] {
+        for field in ["background", "snap_grid_mm", "pieces", "margins", "custom", "hide_picture", "hidden_parts"] {
             assert!(json.contains(field), "{field}");
         }
         let back: InstructionDocument = serde_json::from_str(&json).unwrap();

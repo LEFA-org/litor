@@ -314,7 +314,7 @@ fn sheet() -> SheetView {
             BlockView {
                 id: BlockId(1),
                 rect: RectMm::new(12.0, 12.0, 132.0, 178.0),
-                what: BlockWhat::Step { number: 8, style, parts: vec![Tile::new(None, 2), Tile::new(None, 4)], picture: Picture::Pending, arrows: Vec::new() },
+                what: BlockWhat::Step { number: 8, style: style.clone(), parts: vec![Tile::new(None, 2), Tile::new(None, 4)], picture: Picture::Pending, arrows: Vec::new() },
             },
             BlockView {
                 id: BlockId(2),
@@ -530,7 +530,7 @@ fn a_dragged_block_snaps_to_the_margin() {
     sheet.blocks.push(BlockView {
         id: BlockId(5),
         rect: RectMm::new(40.0, 30.0, 132.0, 100.0),
-        what: BlockWhat::Step { number: 4, style, parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
+        what: BlockWhat::Step { number: 4, style: style.clone(), parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
     });
     let mut h = canvas(sheet, Some(BlockId(5)), PageTool::Select);
     let zoom = h.state().zoom;
@@ -1305,7 +1305,7 @@ fn a_piece_dragged_on_the_page_is_asked_for_as_a_piece_not_a_block() {
     sheet.blocks.push(BlockView {
         id: BlockId(5),
         rect: RectMm::new(20.0, 20.0, 160.0, 150.0),
-        what: BlockWhat::Step { number: 4, style, parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
+        what: BlockWhat::Step { number: 4, style: style.clone(), parts: vec![Tile::new(None, 2)], picture: Picture::Pending, arrows: Vec::new() },
     });
     let laid = view::step_layout(RectMm::new(20.0, 20.0, 160.0, 150.0), &style, 4, 1);
     let state = CanvasState { sheet, selected: Some(BlockId(5)), tool: PageTool::Select, last: None, zoom: 0.0 };
@@ -1347,4 +1347,200 @@ fn a_piece_dragged_on_the_page_is_asked_for_as_a_piece_not_a_block() {
     assert!(rect.x < laid.picture.x - 1.0, "it moved left: {rect:?} from {:?}", laid.picture);
     h.drop_at(end);
     h.run();
+}
+
+// -- leaving things off one step's page, and picking its pieces on the page ---------------
+
+#[test]
+fn a_step_block_leaves_off_its_number_box_picture_or_a_single_part() {
+    use litor_desktop::ui::instructions::TileRow;
+    use litor_model::PartId;
+    let tiles = vec![
+        TileRow { part: PartId(3), color: 4, name: "Brick 2 x 4".into(), count: 3, shown: true },
+        TileRow { part: PartId(9), color: 1, name: "Plate 1 x 2".into(), count: 2, shown: false },
+    ];
+    let mut h = arrange_harness(move |steps| BlockProps {
+        step: Some((StepId(3), "Step 4".into())),
+        pieces: Some(view::PiecesProps { current: None, moved: true }),
+        tiles: tiles.clone(),
+        ..BlockProps::plain("Step block", "Page 3 · left".into(), steps)
+    });
+    for label in ["Shown on the page", "Show step number", "Show new parts", "Show step picture", "Brick 2 x 4 · 3x", "Plate 1 x 2 · 2x"] {
+        assert!(has(&h, label), "{label} is missing");
+    }
+    h.get_by_label("Show step picture").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ShowPicture(false)));
+    h.get_by_label("Show step number").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ShowNumber(false)));
+    h.get_by_label("Brick 2 x 4 · 3x").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ShowTile { part: PartId(3), color: 4, shown: false }));
+    h.get_by_label("Plate 1 x 2 · 2x").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ShowTile { part: PartId(9), color: 1, shown: true }));
+    // Something is off: Back to automatic is there to put it back.
+    assert!(!h.get_by_label("Back to automatic").accesskit_node().is_disabled());
+    h.get_by_label("Back to automatic").click();
+    h.run();
+    assert_eq!(*h.state(), Some(BlockAction::ResetPieces));
+
+    // With the parts box off its lines cannot be picked, and the picture is a tick.
+    let h = arrange_harness(|steps| BlockProps {
+        step: Some((StepId(3), "Step 4".into())),
+        show_parts: false,
+        show_picture: false,
+        tiles: vec![TileRow { part: PartId(3), color: 4, name: "Brick 2 x 4".into(), count: 3, shown: true }],
+        pieces: Some(view::PiecesProps::default()),
+        ..BlockProps::plain("Step block", "Page 3 · left".into(), steps)
+    });
+    assert!(h.get_by_label("Brick 2 x 4 · 3x").accesskit_node().is_disabled());
+    assert!(h.get_by_label("Back to automatic").accesskit_node().is_disabled(), "the props say nothing is moved");
+}
+
+struct PieceCanvas {
+    sheet: SheetView,
+    selected: Option<BlockId>,
+    piece: Option<Piece>,
+    last: Option<CanvasAction>,
+    zoom: f32,
+}
+
+/// A canvas whose selection follows what it asks for, as the app's does.
+fn piece_canvas(style: BlockStyle, piece: Option<Piece>) -> Harness<'static, PieceCanvas> {
+    let mut sheet = SheetView::blank((297.0, 210.0), 3);
+    sheet.blocks.push(BlockView {
+        id: BlockId(5),
+        rect: RectMm::new(20.0, 20.0, 160.0, 150.0),
+        what: BlockWhat::Step {
+            number: 4,
+            style,
+            parts: vec![Tile::new(None, 2), Tile::new(None, 5)],
+            picture: Picture::Pending,
+            arrows: Vec::new(),
+        },
+    });
+    litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);
+    let mut h = Harness::<PieceCanvas>::builder()
+        .with_size(egui::vec2(900.0, 700.0))
+        .with_context_setup(litor_desktop::theme::apply)
+        .build_ui_state(
+            |ui, s: &mut PieceCanvas| {
+                let (action, zoom) = view::canvas(
+                    ui,
+                    CanvasIn { sheet: &s.sheet, selected: s.selected, tool: PageTool::Select, editing: None, piece: s.piece },
+                );
+                s.zoom = zoom;
+                if let Some(action) = action {
+                    match action {
+                        CanvasAction::Select(block) => {
+                            s.selected = block;
+                            s.piece = None;
+                        }
+                        CanvasAction::SelectPiece { piece, .. } => s.piece = piece,
+                        _ => {}
+                    }
+                    s.last = Some(action);
+                }
+            },
+            PieceCanvas { sheet, selected: Some(BlockId(5)), piece, last: None, zoom: 0.0 },
+        );
+    h.run();
+    h
+}
+
+#[test]
+fn a_click_on_a_pieces_of_the_selected_step_block_picks_that_piece() {
+    let mut h = piece_canvas(BlockStyle::default(), None);
+    for label in ["Step number", "Parts box", "Step picture"] {
+        assert!(has(&h, label), "{label} can be clicked on the page");
+    }
+    h.get_by_label("Step number").click();
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Number) }));
+    assert_eq!(h.state().piece, Some(Piece::Number));
+    assert_eq!(h.get_by_label("Step number").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True), "the piece in hand says so");
+    h.get_by_label("Parts box").click();
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Parts) }));
+    h.get_by_label("Step picture").click();
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Picture) }));
+}
+
+/// A click at a point on the sheet, in millimetres.
+fn click_mm(h: &mut Harness<'static, PieceCanvas>, mm: [f32; 2]) {
+    let zoom = h.state().zoom;
+    let block = h.get_by_label("Step 4 block").rect();
+    let origin = block.left_top() - egui::vec2(20.0 * zoom, 20.0 * zoom);
+    let at = origin + egui::vec2(mm[0] * zoom, mm[1] * zoom);
+    h.hover_at(at);
+    h.run_steps(2);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(press(true));
+    h.event(press(false));
+    h.run_steps(3);
+}
+
+#[test]
+fn a_click_is_taken_by_the_piece_painted_on_top_where_pieces_overlap() {
+    // The picture stretched over the whole block runs under the number and
+    // the box, which are painted over it: where they overlap, the click is
+    // theirs; elsewhere it is the picture's.
+    let style = BlockStyle {
+        pieces: litor_build::instructions::Pieces { picture: Some([0.0, 0.0, 1.0, 1.0]), ..Default::default() },
+        ..BlockStyle::default()
+    };
+    let rect = RectMm::new(20.0, 20.0, 160.0, 150.0);
+    let laid = view::step_layout(rect, &style, 4, 2);
+    let (number, parts) = (laid.number.expect("a number"), laid.callout.expect("a box"));
+    let mut h = piece_canvas(style, None);
+    click_mm(&mut h, [number.x + number.w / 2.0, number.y + number.h / 2.0]);
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Number) }), "{number:?}");
+    click_mm(&mut h, [parts.x + parts.w / 2.0, parts.y + parts.h / 2.0]);
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Parts) }), "{parts:?}");
+    click_mm(&mut h, [rect.x + rect.w - 10.0, rect.y + rect.h - 10.0]);
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: Some(Piece::Picture) }));
+}
+
+#[test]
+fn a_piece_left_off_the_page_is_not_there_to_be_clicked() {
+    let style = BlockStyle { show_number: false, hide_picture: true, ..BlockStyle::default() };
+    let h = piece_canvas(style, None);
+    assert!(!has(&h, "Step number"), "no number is painted");
+    assert!(!has(&h, "Step picture"), "no picture is painted");
+    assert!(has(&h, "Parts box"));
+    let laid = view::step_layout(RectMm::new(20.0, 20.0, 160.0, 150.0), &BlockStyle { hide_picture: true, ..BlockStyle::default() }, 4, 2);
+    assert!(!laid.picture_shown);
+}
+
+#[test]
+fn esc_goes_from_a_piece_to_its_block_and_then_lets_go() {
+    let mut h = piece_canvas(BlockStyle::default(), Some(Piece::Parts));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: None }));
+    assert_eq!(h.state().piece, None);
+    assert_eq!(h.state().selected, Some(BlockId(5)), "the block is still the selection");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert_eq!(h.state().last, Some(CanvasAction::Select(None)));
+}
+
+#[test]
+fn the_bare_paper_of_the_block_takes_a_piece_back_to_the_block() {
+    // The picture put in the block's top half leaves its bottom bare.
+    let style = BlockStyle {
+        pieces: litor_build::instructions::Pieces { picture: Some([0.0, 0.0, 1.0, 0.5]), ..Default::default() },
+        ..BlockStyle::default()
+    };
+    let mut h = piece_canvas(style, Some(Piece::Number));
+    click_mm(&mut h, [100.0, 20.0 + 150.0 * 0.85]);
+    assert_eq!(h.state().last, Some(CanvasAction::SelectPiece { id: BlockId(5), piece: None }));
+    assert_eq!(h.state().piece, None);
+    // And with no piece in hand it keeps the block selected as it was.
+    click_mm(&mut h, [100.0, 20.0 + 150.0 * 0.85]);
+    assert_eq!(h.state().last, Some(CanvasAction::Select(Some(BlockId(5)))));
+    assert_eq!(h.state().selected, Some(BlockId(5)));
 }

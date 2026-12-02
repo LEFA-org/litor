@@ -546,9 +546,12 @@ fn arrow(seat: Aabb, way: Vec3, distance: f32) -> (Vec3, Vec3) {
 
 impl super::InstructionDocument {
     /// Whether a block draws its step's new parts lifted out: a step block
-    /// that says so, or that says nothing in a document that does.
+    /// that says so, or that says nothing in a document that does — and
+    /// whose picture is on the page.
     pub fn lifts(&self, block: &super::PageBlock) -> bool {
-        matches!(block.kind, super::BlockKind::Step { .. }) && block.style.lift.unwrap_or(self.styles.lift_new)
+        matches!(block.kind, super::BlockKind::Step { .. })
+            && !block.style.hide_picture
+            && block.style.lift.unwrap_or(self.styles.lift_new)
     }
 
     /// The builder's word on a part's lift: the automatic lift if none.

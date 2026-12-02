@@ -928,6 +928,7 @@ impl LitorApp {
             let r = block.rect;
             (block.id, block.kind.step(), [r.x, r.y, r.w, r.h].map(f32::to_bits)).hash(&mut h);
             (block.style.camera.map(|c| c.map(f32::to_bits)), block.style.show_number, block.style.show_parts, block.style.parts_at as u8).hash(&mut h);
+            (&block.style.hidden_parts, block.style.pieces.parts.map(|s| s.map(f32::to_bits))).hash(&mut h);
         }
         let key = h.finish();
         if let Some((at, found)) = &self.manual.lift_checks
@@ -944,7 +945,7 @@ impl LitorApp {
             for block in page.blocks.iter().filter(|b| lifting(b)) {
                 let BlockKind::Step { step } = block.kind else { continue };
                 let Some(number) = numbers.main.get(&step).copied() else { continue };
-                let layout = view::step_layout(block.rect, &block.style, number, boxes.step_tiles(step).len());
+                let layout = view::step_layout(block.rect, &block.style, number, boxes.block_tiles(step, &block.style).len());
                 let camera = block.style.camera.or_else(|| model.step(step).and_then(|s| s.camera));
                 let words = words.get(&step).cloned().unwrap_or_default();
                 let look = Look { lift: ins::lift::lift_key_of(&words), ..Look::of(doc) };
@@ -1102,7 +1103,7 @@ impl LitorApp {
                     BlockKind::Step { step } => match numbers.main.get(step).copied() {
                         None => Want::Ready(BlockWhat::Missing),
                         Some(number) => {
-                            let tiles = doc.step_tiles(model, *step);
+                            let tiles = doc.block_tiles(model, *step, &block.style);
                             let layout = view::step_layout(block.rect, &block.style, number, tiles.len());
                             let camera = block.style.camera.or_else(|| model.step(*step).and_then(|s| s.camera));
                             let assembly = tiles.assembly.map(|a| (a, RectMm::new(0.0, 0.0, ins::layout::PART_MM, ins::layout::PART_MM)));
@@ -1111,7 +1112,7 @@ impl LitorApp {
                             let look = Look { lift, ..Look::of(doc) };
                             Want::Step {
                                 number,
-                                style: block.style,
+                                style: block.style.clone(),
                                 parts: tiles.lines,
                                 assembly,
                                 picture: layout.picture,
@@ -1207,8 +1208,11 @@ impl LitorApp {
                     if look.lift != 0 {
                         self.manual.lift_words.entry(look.lift).or_insert_with(|| Arc::new(words));
                     }
-                    let picture = picture(self, Some(step), camera, area, None, look);
-                    let arrows = if look.lift == 0 { Vec::new() } else { arrows(self, step, camera, area, look) };
+                    // A picture left off the page is not drawn, so it is not
+                    // asked for either.
+                    let hidden = style.hide_picture;
+                    let picture = if hidden { Picture::Pending } else { picture(self, Some(step), camera, area, None, look) };
+                    let arrows = if look.lift == 0 || hidden { Vec::new() } else { arrows(self, step, camera, area, look) };
                     BlockWhat::Step { number, style, parts: tiles, picture, arrows }
                 }
                 Want::Sub { times, copy, steps, look } => BlockWhat::SubBuild {
@@ -1569,6 +1573,12 @@ impl LitorApp {
                 }
                 self.manual.block = block;
                 self.manual.page = Some(page);
+            }
+            CanvasAction::SelectPiece { id, piece } => {
+                self.commit_editing();
+                self.manual.block = Some(id);
+                self.manual.page = Some(page);
+                self.manual.piece = piece.map(|p| (id, p));
             }
             CanvasAction::Add(new) => self.add_block(page, new),
             CanvasAction::Place { id, rect, drag } => {
@@ -2219,6 +2229,26 @@ impl LitorApp {
                 .map_or(place, |n| tf("by step {n}", &[("n", n)])),
             _ => place,
         };
+        // A step block's parts box, every line of it with whether this
+        // block shows it.
+        let tiles: Vec<view::TileRow> = match block.kind {
+            BlockKind::Step { step } if self.workspace.model().step_index(step).is_some() => {
+                let model = self.workspace.model();
+                let all = doc.step_tiles(model, step);
+                let shown = doc.block_tiles(model, step, &block.style);
+                all.lines
+                    .iter()
+                    .map(|l| view::TileRow {
+                        part: l.part,
+                        color: l.color,
+                        name: self.catalog.description(l.part).to_owned(),
+                        count: l.count,
+                        shown: shown.lines.contains(l),
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
         let mut text = std::mem::take(&mut self.manual.text);
         let action = view::block_props(
             ui,
@@ -2231,6 +2261,8 @@ impl LitorApp {
                 own_view,
                 show_parts: block.style.show_parts,
                 show_number: block.style.show_number,
+                show_picture: !block.style.hide_picture,
+                tiles,
                 parts_at: block.style.parts_at,
                 size_mm: (block.rect.w, block.rect.h),
                 text: has_words.then_some(&mut text),
@@ -2243,7 +2275,7 @@ impl LitorApp {
                 ruler: block.ruler_studs(),
                 pieces: is_step.then(|| view::PiecesProps {
                     current: self.manual.piece.filter(|(id, _)| *id == block.id).map(|(_, p)| p),
-                    moved: !block.style.pieces.is_auto(),
+                    moved: !block.style.pieces.is_auto() || block.style.hides_anything(),
                 }),
                 order: (!matches!(block.kind, BlockKind::Step { .. } | BlockKind::SubBuild { .. }))
                     .then(|| ins::Order::ALL.map(|o| doc.can_reorder(block.id, o))),
@@ -2268,6 +2300,16 @@ impl LitorApp {
             }
             Some(BlockAction::ShowParts(on)) => edit(self, "Parts box", &|b| b.style.show_parts = on),
             Some(BlockAction::ShowNumber(on)) => edit(self, "Step number", &|b| b.style.show_number = on),
+            Some(BlockAction::ShowPicture(on)) => {
+                self.manual_edit("Step picture", 0, |doc, _| {
+                    doc.set_picture_hidden(id, !on);
+                });
+            }
+            Some(BlockAction::ShowTile { part, color, shown }) => {
+                self.manual_edit("Parts box", 0, |doc, model| {
+                    doc.set_tile_hidden(model, id, part, color, !shown);
+                });
+            }
             Some(BlockAction::PartsAt(at)) => edit(self, "Parts box", &|b| b.style.parts_at = at),
             Some(BlockAction::Size(w, h)) => {
                 self.manual_edit("Block size", key, |doc, _| {
@@ -2306,10 +2348,10 @@ impl LitorApp {
             Some(BlockAction::Piece(piece)) => self.manual.piece = piece.map(|p| (id, p)),
             Some(BlockAction::ResetPieces) => {
                 self.manual_edit("Reset pieces", key, |doc, _| {
-                    doc.clear_pieces(id);
+                    doc.reset_step_block(id);
                 });
                 self.manual.piece = None;
-                self.status = t("The number, the parts box and the picture are where the layout puts them.").into();
+                self.status = t("The number, the parts box and the picture are where the layout puts them, and all shown.").into();
             }
             Some(BlockAction::Order(order)) => {
                 self.manual_edit("Stack order", 0, |doc, _| {
@@ -3201,6 +3243,12 @@ impl LitorApp {
     /// nothing of its own lifts, or does not.
     pub(super) fn manual_lift_all(&mut self, on: bool) {
         self.manual_edit("Lift new parts out", 0, |doc, _| doc.styles.lift_new = on);
+    }
+
+    /// The block selected on the page and, of a step block, the piece the
+    /// handles are round.
+    pub(super) fn manual_selection(&self) -> (Option<BlockId>, Option<ins::Piece>) {
+        (self.manual.block, self.manual.piece.filter(|(id, _)| Some(*id) == self.manual.block).map(|(_, p)| p))
     }
 
     /// The open document.

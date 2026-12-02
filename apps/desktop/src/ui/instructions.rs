@@ -1747,7 +1747,9 @@ fn paint_step(
     scale: f32,
     detail: bool,
 ) {
-    paint_picture(painter, to_screen(layout.picture), picture);
+    if layout.picture_shown {
+        paint_picture(painter, to_screen(layout.picture), picture);
+    }
     if let Some(n) = layout.number {
         let r = to_screen(n);
         if detail {
@@ -1999,6 +2001,9 @@ pub struct NewBlock {
 pub enum CanvasAction {
     /// A block was clicked, or the paper round the blocks (`None`).
     Select(Option<BlockId>),
+    /// A piece of the selected step block was clicked — or, with `None`,
+    /// Esc went back to the block as a whole.
+    SelectPiece { id: BlockId, piece: Option<Piece> },
     Add(NewBlock),
     /// A block moved or resized, sent each frame of the drag. `drag` tells
     /// one drag from the next, so each is one undo.
@@ -2100,6 +2105,7 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     let mut action = None;
     let editing_id = editing.as_ref().map(|(id, _)| *id);
 
+    let piece_now = piece;
     // The blocks, as things a screen reader can name and a test can click.
     for (index, block) in sheet.blocks.iter().enumerate() {
         let r = match &block.what {
@@ -2114,10 +2120,30 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
         if hit_block.hovered() && !on && tool == PageTool::Select && arrow_line(block).is_none() {
             ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, theme::edge()), StrokeKind::Outside);
         }
+        // A selected step block's pieces, over the block and under whatever
+        // is painted after it: the picture first, the box last, as they are
+        // painted, so the click lands on what is on top.
+        if on && tool == PageTool::Select {
+            for (piece, area) in step_pieces(block) {
+                let r = to_screen(area);
+                let hit_piece = ui.interact(r, ui.scope_id().with(("litor.manual.piece", block.id.0, piece as u8)), Sense::click());
+                name(&hit_piece, egui::Role::Button, t(piece.label()), piece_now == Some(piece));
+                if hit_piece.hovered() && piece_now != Some(piece) && editing_id.is_none() {
+                    ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if hit_piece.clicked() && action.is_none() {
+                    action = Some(CanvasAction::SelectPiece { id: block.id, piece: Some(piece) });
+                }
+            }
+        }
         if hit_block.double_clicked() && block.what.has_words() {
             action = Some(CanvasAction::EditText(block.id));
         } else if hit_block.clicked() {
             action = Some(match (tool, hit_block.interact_pointer_pos()) {
+                // The selected block's own bare paper, with a piece chosen:
+                // back to the block as a whole.
+                (PageTool::Select, _) if on && piece_now.is_some() => CanvasAction::SelectPiece { id: block.id, piece: None },
                 (PageTool::Select, _) => CanvasAction::Select(Some(block.id)),
                 (_, Some(p)) => CanvasAction::Add(click_block(tool, to_mm(p))),
                 (_, None) => CanvasAction::Add(click_block(tool, [block.rect.x, block.rect.y])),
@@ -2376,6 +2402,9 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
             && delete
         {
             action = Some(CanvasAction::Delete(id));
+        } else if escape && let (Some(id), Some(_)) = (selected, piece) {
+            // A piece first goes back to its block; the next Esc lets go.
+            action = Some(CanvasAction::SelectPiece { id, piece: None });
         } else if escape && selected.is_some() {
             action = Some(CanvasAction::Select(None));
         }
@@ -2384,6 +2413,22 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     }
     (action, scale)
+}
+
+/// The pieces of a step block as they are painted, bottom first: the
+/// picture (when it is drawn), the number and the parts box, each where
+/// [`step_layout`] puts it — the one place painting, hovering and clicking
+/// all ask. Nothing for a block that is not a step's.
+pub fn step_pieces(block: &BlockView) -> Vec<(Piece, RectMm)> {
+    let BlockWhat::Step { number, style, parts, .. } = &block.what else { return Vec::new() };
+    let laid = step_layout(block.rect, style, *number, parts.len());
+    let mut out = Vec::new();
+    if laid.picture_shown {
+        out.push((Piece::Picture, laid.picture));
+    }
+    out.extend(laid.number.map(|r| (Piece::Number, r)));
+    out.extend(laid.callout.map(|r| (Piece::Parts, r)));
+    out
 }
 
 /// The block a click with a tool puts down, its corner at the pointer.
@@ -2495,6 +2540,11 @@ pub struct BlockProps<'a> {
     pub own_view: bool,
     pub show_parts: bool,
     pub show_number: bool,
+    /// The step's picture is drawn on the page.
+    pub show_picture: bool,
+    /// Each line of the step's parts box, hidden or not: what to leave
+    /// out of this block's box.
+    pub tiles: Vec<TileRow>,
     pub parts_at: CalloutAt,
     pub size_mm: (f32, f32),
     /// A text block's or a callout's words.
@@ -2520,12 +2570,25 @@ pub struct BlockProps<'a> {
     pub order: Option<[bool; 4]>,
 }
 
+/// One line of a step's parts box, as the properties list it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileRow {
+    pub part: litor_model::PartId,
+    pub color: u16,
+    /// The part's name and how many of it.
+    pub name: String,
+    pub count: usize,
+    /// The box shows it on this block.
+    pub shown: bool,
+}
+
 /// A step block's pieces, as its properties show them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct PiecesProps {
     /// The piece the handles are round; `None` for the block as a whole.
     pub current: Option<Piece>,
-    /// Any piece has been moved or resized.
+    /// Any piece has been moved or resized, or a number, a box, a line of
+    /// it or a picture left off.
     pub moved: bool,
 }
 
@@ -2558,6 +2621,8 @@ impl<'a> BlockProps<'a> {
             own_view: false,
             show_parts: true,
             show_number: true,
+            show_picture: true,
+            tiles: Vec::new(),
             parts_at: CalloutAt::TopLeft,
             size_mm: (40.0, 20.0),
             text: None,
@@ -2584,6 +2649,9 @@ pub enum BlockAction {
     ResetCamera,
     ShowParts(bool),
     ShowNumber(bool),
+    ShowPicture(bool),
+    /// A line of the parts box, by its part and colour, shown or left out.
+    ShowTile { part: litor_model::PartId, color: u16, shown: bool },
     PartsAt(CalloutAt),
     Size(f32, f32),
     /// The text box was left.
@@ -2702,17 +2770,36 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             });
         }
         if props.step.is_some() {
-            group_label(ui, t("Parts box"));
+            group_label(ui, t("Shown on the page"));
             ui.spacing_mut().item_spacing.y = theme::space::MD;
-            let mut parts = props.show_parts;
-            if ui.add(ultima_egui::Switch::new(&mut parts, t("Show new parts"))).changed() {
-                action = Some(BlockAction::ShowParts(parts));
-            }
             let mut number = props.show_number;
-            if ui.add(ultima_egui::Switch::new(&mut number, t("Show step number"))).changed() {
+            if crate::ui::kit::checkbox(ui, &mut number, t("Show step number")).changed() {
                 action = Some(BlockAction::ShowNumber(number));
             }
+            let mut parts = props.show_parts;
+            if crate::ui::kit::checkbox(ui, &mut parts, t("Show new parts")).changed() {
+                action = Some(BlockAction::ShowParts(parts));
+            }
+            let mut picture = props.show_picture;
+            if crate::ui::kit::checkbox(ui, &mut picture, t("Show step picture")).changed() {
+                action = Some(BlockAction::ShowPicture(picture));
+            }
             ui.spacing_mut().item_spacing.y = theme::space::XS;
+            group_label(ui, t("Parts box"));
+            if !props.tiles.is_empty() {
+                ui.add(egui::Label::new(muted(t("Untick a part to leave it out of this step's box"))).wrap());
+                ui.add_enabled_ui(props.show_parts, |ui| {
+                    egui::ScrollArea::vertical().id_salt("litor.manual.tiles").max_height(150.0).auto_shrink([true, true]).show(ui, |ui| {
+                        for row in &props.tiles {
+                            let mut shown = row.shown;
+                            let label = tf("{name} · {n}x", &[("name", &row.name), ("n", &row.count)]);
+                            if crate::ui::kit::checkbox(ui, &mut shown, label).changed() {
+                                action = Some(BlockAction::ShowTile { part: row.part, color: row.color, shown });
+                            }
+                        }
+                    });
+                });
+            }
             labelled(ui, t("Position"), |ui| {
                 let mut at = props.parts_at;
                 ui.set_width(ui.available_width().min(180.0));
@@ -2744,8 +2831,8 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
             );
             if ui
                 .add_enabled(pieces.moved, ultima_egui::Button::new(t("Back to automatic")).ghost().size(sm()))
-                .tip(t("Number, parts box and picture back where the layout puts them"))
-                .disabled_tip(t("Nothing on this block has been moved"))
+                .tip(t("Number, parts box and picture back where the layout puts them, and all shown"))
+                .disabled_tip(t("Nothing on this block has been moved or left off"))
                 .clicked()
             {
                 action = Some(BlockAction::ResetPieces);
@@ -3080,7 +3167,7 @@ pub fn page_props(
         crate::ui::inspector::group_label(ui, t("Layout by hand"));
         if ui
             .add_enabled(arrange.hand_made, ultima_egui::Button::new(t("Reset page to auto layout")).secondary().leading_icon(lucide::UNDO).size(sm()))
-            .tip(t("Colour, moved pieces and the step blocks' places go back to what the layout makes; what you added stays"))
+            .tip(t("Colour, moved pieces, anything left off and the step blocks' places go back to what the layout makes; what you added stays"))
             .disabled_tip(t("This page is as the layout made it"))
             .clicked()
         {

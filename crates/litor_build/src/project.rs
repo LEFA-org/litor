@@ -2186,6 +2186,54 @@ mod tests {
     }
 
     #[test]
+    fn what_a_step_leaves_off_its_page_is_saved_with_no_new_number() {
+        use crate::instructions::{BlockKind, Template, create_from_steps};
+        let m = model();
+        let save = |doc: &crate::instructions::InstructionDocument| {
+            to_json_document(
+                &m,
+                "manual",
+                |_| "3001".into(),
+                &crate::rig::PoseLibrary::default(),
+                &crate::rig::RigEdits::default(),
+                None,
+                &[],
+                std::slice::from_ref(doc),
+            )
+        };
+        // As every manual starts: none of the keys.
+        let plain = create_from_steps(&m, Template::OnePerPage);
+        let json = save(&plain);
+        for key in ["hide_picture", "hidden_parts"] {
+            assert!(!json.contains(key), "{key}: {json}");
+        }
+        // A picture and a part left off one step block.
+        let mut doc = plain.clone();
+        let (block, step) = doc
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .find_map(|b| match b.kind {
+                BlockKind::Step { step } => Some((b.id, step)),
+                _ => None,
+            })
+            .unwrap();
+        let line = doc.step_tiles(&m, step).lines[0];
+        assert!(doc.set_picture_hidden(block, true));
+        assert!(doc.set_tile_hidden(&m, block, line.part, line.color, true));
+        let json = save(&doc);
+        assert!(json.contains(&format!("\"schema_version\": {SCHEMA_VERSION}")), "{json}");
+        for key in ["hide_picture", "hidden_parts"] {
+            assert!(json.contains(key), "{key}: {json}");
+        }
+        let loaded = from_json_full(&json, |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(loaded.instructions, vec![doc]);
+        // A file from before reads the same as ever.
+        let old = from_json_full(&save(&plain), |_| Some(PartId(0)), extent_of).expect("loads");
+        assert_eq!(old.instructions, vec![plain]);
+    }
+
+    #[test]
     fn part_lengths_off_and_a_ruler_are_saved_with_no_new_number() {
         use crate::instructions::{Template, create_from_steps};
         let m = model();

@@ -236,6 +236,9 @@ pub struct StepLayout {
     /// How many of the tiles the box has room for.
     pub shown: usize,
     pub picture: RectMm,
+    /// The picture is drawn. Off, its room stays where it is — the other
+    /// pieces do not move for it — and nothing is painted in it.
+    pub picture_shown: bool,
 }
 
 /// Lay out a step block: the number at the top left, the parts box beside
@@ -310,6 +313,7 @@ pub fn step_layout_sized(rect: RectMm, style: &BlockStyle, number: usize, tiles:
         columns,
         shown,
         picture: RectMm { w: picture.w.max(1.0), h: picture.h.max(1.0), ..picture },
+        picture_shown: !style.hide_picture,
     };
     apply_pieces(auto, rect, style, parts)
 }

@@ -127,11 +127,15 @@ impl<'m> Fit<'m> {
     fn holds(&self, cell: &Cell, rect: RectMm, style: &BlockStyle) -> bool {
         match cell {
             Cell::Step(step) => {
-                let tiles = self.tiles.get(step).copied().unwrap_or(0);
+                let tiles = if style.hidden_parts.is_empty() {
+                    self.tiles.get(step).copied().unwrap_or(0)
+                } else {
+                    self.boxes.block_tiles(*step, style).len()
+                };
                 let number = self.numbers.get(step).copied().unwrap_or(1);
                 let laid = layout::step_layout(rect, style, number, tiles);
                 let need = picture_need_mm(self.parts.get(step).copied().unwrap_or(0));
-                (laid.shown >= tiles || !style.show_parts) && laid.picture.w.min(laid.picture.h) >= need
+                (laid.shown >= tiles || !style.show_parts) && (!laid.picture_shown || laid.picture.w.min(laid.picture.h) >= need)
             }
             Cell::Sub { steps, copies, first, .. } => {
                 let Some(copy) = copies.first().map(|c| SubmodelId(*c)) else { return true };

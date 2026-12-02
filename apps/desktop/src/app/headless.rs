@@ -239,6 +239,12 @@ impl LitorApp {
         self.manual_export_run()
     }
 
+    /// INSTRUCTIONS: put the export's last dialog away, as its close mark
+    /// does.
+    pub fn headless_manual_export_close(&mut self) {
+        self.manual_export_close();
+    }
+
     /// INSTRUCTIONS: Page setup's New parts switch, applied.
     pub fn headless_manual_lift(&mut self, on: bool) {
         self.manual_lift_all(on);
@@ -253,6 +259,12 @@ impl LitorApp {
     /// pictures drawn.
     pub fn headless_manual_sheet(&mut self, index: usize, ctx: &egui::Context) -> Option<crate::ui::instructions::SheetView> {
         self.manual_drawn_sheet(index, ctx)
+    }
+
+    /// INSTRUCTIONS: the block selected on the page, and the piece of it the
+    /// handles are round.
+    pub fn headless_manual_selection(&self) -> (Option<litor_build::instructions::BlockId>, Option<litor_build::instructions::Piece>) {
+        self.manual_selection()
     }
 
     /// INSTRUCTIONS: the open document.

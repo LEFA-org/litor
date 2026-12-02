@@ -22,9 +22,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use litor_model::{Model, PartInstance, StepId, SubmodelId};
+use litor_model::{Model, PartId, PartInstance, PartInstanceId, StepId, SubmodelId};
 
-use super::{BlockKind, InstructionDocument, PartsLine};
+use super::{BlockKind, BlockStyle, InstructionDocument, PartsLine};
 
 /// One sub-build read off the model.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +246,12 @@ impl InstructionDocument {
         Boxes::new(self, model).step_tiles(step)
     }
 
+    /// What a step block's parts box shows: its tiles less any the builder
+    /// left out of this block.
+    pub fn block_tiles(&self, model: &Model, step: StepId, style: &BlockStyle) -> StepTiles {
+        Boxes::new(self, model).block_tiles(step, style)
+    }
+
     /// Every parts box the step pages print, with how many times the
     /// reader builds what it lists: a step block's once, a sub-build's
     /// steps once a copy. Added up, they are the whole build.
@@ -254,7 +260,7 @@ impl InstructionDocument {
         let mut out = Vec::new();
         for block in self.pages.iter().flat_map(|p| &p.blocks) {
             match &block.kind {
-                BlockKind::Step { step } => out.push((boxes.step_tiles(*step).lines, 1)),
+                BlockKind::Step { step } => out.push((boxes.block_tiles(*step, &block.style).lines, 1)),
                 BlockKind::SubBuild { steps, copies, .. } => {
                     let Some(copy) = copies.first() else { continue };
                     for s in steps {
@@ -322,6 +328,31 @@ impl<'m> Boxes<'m> {
             },
             None => StepTiles { lines: super::lines_of(self.model, self.parts(step)), assembly: None },
         }
+    }
+
+    /// What a step block's parts box shows: [`Boxes::step_tiles`] less the
+    /// lines the builder left out of it ([`BlockStyle::hidden_parts`]). The
+    /// finished copy of a sub-build the step places is not a line and stays.
+    /// A line is left out when any part the builder hid is one of its own.
+    pub fn block_tiles(&self, step: StepId, style: &BlockStyle) -> StepTiles {
+        let mut tiles = self.step_tiles(step);
+        if style.hidden_parts.is_empty() {
+            return tiles;
+        }
+        let hidden: HashSet<PartInstanceId> = style.hidden_parts.iter().copied().collect();
+        let keys: HashSet<(PartId, u16)> =
+            self.parts(step).filter(|i| hidden.contains(&i.id)).map(|i| (i.part, i.color)).collect();
+        tiles.lines.retain(|l| !keys.contains(&(l.part, l.color)));
+        tiles
+    }
+
+    /// The parts of a step in one line of its parts box: what hiding the
+    /// line is made of, in id order.
+    pub fn line_members(&self, step: StepId, part: PartId, color: u16) -> Vec<PartInstanceId> {
+        let mut ids: Vec<PartInstanceId> =
+            self.parts(step).filter(|i| i.part == part && i.color == color).map(|i| i.id).collect();
+        ids.sort();
+        ids
     }
 
     /// What one copy adds in a step; see [`copy_lines`].

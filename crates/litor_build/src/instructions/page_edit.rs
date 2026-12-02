@@ -157,15 +157,61 @@ impl InstructionDocument {
         true
     }
 
+    /// Leave a step block's picture off its page, or put it back. The
+    /// layout does not change: the other pieces stay where they are.
+    pub fn set_picture_hidden(&mut self, id: BlockId, hidden: bool) -> bool {
+        let Some(block) = self.block_mut(id) else { return false };
+        if !matches!(block.kind, BlockKind::Step { .. }) || block.style.hide_picture == hidden {
+            return false;
+        }
+        block.style.hide_picture = hidden;
+        true
+    }
+
+    /// Leave one line of a step block's parts box out of the page, or put
+    /// it back: the line of this part in this colour, which is every part
+    /// of the step that is one. Nothing changes in the model. Hiding names
+    /// each of the line's parts, so that a part taken out of the step does
+    /// not bring the line back with the others still in it.
+    pub fn set_tile_hidden(&mut self, model: &Model, id: BlockId, part: litor_model::PartId, color: u16, hidden: bool) -> bool {
+        let Some(BlockKind::Step { step }) = self.pages.iter().find_map(|p| p.block(id)).map(|b| b.kind.clone()) else { return false };
+        let members = Boxes::new(self, model).line_members(step, part, color);
+        let Some(block) = self.block_mut(id) else { return false };
+        let before = block.style.hidden_parts.clone();
+        block.style.hidden_parts.retain(|p| !members.contains(p));
+        if hidden {
+            block.style.hidden_parts.extend(members);
+            block.style.hidden_parts.sort();
+        }
+        block.style.hidden_parts != before
+    }
+
+    /// A step block put back as the layout makes it: every piece where it
+    /// goes, and the number, the parts box, its lines and the picture all
+    /// shown. `false` when it already was.
+    pub fn reset_step_block(&mut self, id: BlockId) -> bool {
+        let Some(block) = self.block_mut(id) else { return false };
+        if !matches!(block.kind, BlockKind::Step { .. }) {
+            return false;
+        }
+        let before = block.style.clone();
+        block.style.pieces = Pieces::default();
+        block.style.show_all();
+        block.style != before
+    }
+
     /// Whether anything on a page was put there by hand: a colour, a piece
-    /// moved, a step block or a frame not where its template puts it. What
+    /// moved or left off, a step block or a frame not where its template puts it. What
     /// "Reset to auto layout" would change.
     ///
     /// Cheap enough to ask every frame: it compares rectangles, and cuts
     /// nothing.
     pub fn page_is_hand_made(&self, page: PageId) -> bool {
         let Some(p) = self.page(page) else { return false };
-        if p.background.is_some() || p.blocks.iter().any(|b| !b.style.pieces.is_auto()) {
+        let by_hand = |b: &super::PageBlock| {
+            !b.style.pieces.is_auto() || (matches!(b.kind, BlockKind::Step { .. }) && b.style.hides_anything())
+        };
+        if p.background.is_some() || p.blocks.iter().any(by_hand) {
             return true;
         }
         let near = |a: RectMm, b: RectMm| {
@@ -222,7 +268,7 @@ impl InstructionDocument {
     }
 
     /// Put a page back as the layout made it: its colour gone, every
-    /// piece of every step block where it goes, the step blocks and frames
+    /// piece of every step block where it goes and shown, the step blocks and frames
     /// in their template's cells and each turn sign at its step's corner,
     /// the cover's and the parts page's blocks in their places. What the
     /// builder added — text, pictures, arrows, boxes — stays as it is. A
@@ -233,6 +279,9 @@ impl InstructionDocument {
         self.pages[index].background = None;
         for block in &mut self.pages[index].blocks {
             block.style.pieces = Pieces::default();
+            if matches!(block.kind, BlockKind::Step { .. }) {
+                block.style.show_all();
+            }
         }
         let layout = self.pages[index].layout;
         match layout {
@@ -273,12 +322,12 @@ impl InstructionDocument {
                 .blocks
                 .iter()
                 .filter_map(|b| match b.kind {
-                    BlockKind::Step { step } => Some((step, b.style)),
+                    BlockKind::Step { step } => Some((step, b.style.clone())),
                     _ => None,
                 })
                 .collect();
             let style_of = |cell: &Cell| match cell {
-                Cell::Step(step) => styles.get(step).copied().unwrap_or_default(),
+                Cell::Step(step) => styles.get(step).cloned().unwrap_or_default(),
                 Cell::Sub { .. } => BlockStyle::default(),
             };
             let (mut picked, _) = grid::next_page(own.unwrap_or(self.template), &self.preset, &only, &fit, &style_of);
@@ -303,7 +352,7 @@ impl InstructionDocument {
             let BlockKind::Turn { step, .. } = block.kind else { continue };
             let Some(host) = self.pages[index].blocks.iter().find(|b| b.kind == BlockKind::Step { step }) else { continue };
             let number = numbers.main.get(&step).copied().unwrap_or(1);
-            corners.push((at, turns::sign_rect(host.rect, &host.style, number, boxes.step_tiles(step).len())));
+            corners.push((at, turns::sign_rect(host.rect, &host.style, number, boxes.block_tiles(step, &host.style).len())));
         }
         for (at, rect) in corners {
             self.pages[index].blocks[at].rect = rect;
@@ -514,5 +563,127 @@ mod tests {
         let rects: Vec<RectMm> = doc.page(parts).unwrap().blocks.iter().map(|b| b.rect).collect();
         assert_eq!(rects, vec![heading, list]);
         assert_eq!(doc.page(parts).unwrap().background, None);
+    }
+
+    /// The tiles a block's parts box shows, as the page asks for them.
+    fn tiles_of(doc: &InstructionDocument, m: &Model, id: BlockId) -> usize {
+        let block = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap();
+        doc.block_tiles(m, block.kind.step().unwrap(), &block.style).len()
+    }
+
+    fn style_of(doc: &InstructionDocument, id: BlockId) -> BlockStyle {
+        doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap().style.clone()
+    }
+
+    #[test]
+    fn a_picture_left_off_leaves_the_rest_of_the_step_where_it_was() {
+        let m = model(2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let (page, id) = first_step_block(&doc);
+        let rect = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap().rect;
+        let shown = layout::step_layout(rect, &style_of(&doc, id), 1, 3);
+        assert!(shown.picture_shown);
+        assert!(doc.set_picture_hidden(id, true));
+        assert!(!doc.set_picture_hidden(id, true), "nothing to change");
+        let hidden = layout::step_layout(rect, &style_of(&doc, id), 1, 3);
+        assert!(!hidden.picture_shown);
+        assert_eq!((hidden.number, hidden.callout, hidden.picture), (shown.number, shown.callout, shown.picture), "only the drawing goes");
+        // A picture that is not drawn is not lifted either.
+        let block = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap().clone();
+        let mut lifting = doc.clone();
+        lifting.styles.lift_new = true;
+        assert!(!lifting.lifts(&block));
+        assert!(doc.set_picture_hidden(id, false));
+        assert_eq!(style_of(&doc, id), BlockStyle::default(), "back to the default, so nothing is written");
+        // Only a step block has one.
+        let note = doc.add_block(page, BlockKind::Shape, RectMm::new(1.0, 1.0, 9.0, 9.0)).unwrap();
+        assert!(!doc.set_picture_hidden(note, true));
+    }
+
+    #[test]
+    fn a_part_left_out_of_a_box_is_out_of_that_step_only_and_the_model_is_untouched() {
+        let m = model(2);
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let (_, id) = first_step_block(&doc);
+        let step = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap().kind.step().unwrap();
+        let before: Vec<_> = m.iter().map(|i| (i.id, i.part, i.color, i.step)).collect();
+        assert_eq!(tiles_of(&doc, &m, id), 3);
+        let first = doc.step_tiles(&m, step).lines[0];
+        assert!(doc.set_tile_hidden(&m, id, first.part, first.color, true));
+        assert!(!doc.set_tile_hidden(&m, id, first.part, first.color, true), "already out");
+        assert_eq!(tiles_of(&doc, &m, id), 2);
+        assert!(!doc.block_tiles(&m, step, &style_of(&doc, id)).lines.contains(&first));
+        assert_eq!(doc.step_tiles(&m, step).lines.len(), 3, "the step still adds it");
+        assert_eq!(m.iter().map(|i| (i.id, i.part, i.color, i.step)).collect::<Vec<_>>(), before, "the model is as it was");
+        // The box lays out for the tiles it shows.
+        let rect = doc.pages.iter().flat_map(|p| &p.blocks).find(|b| b.id == id).unwrap().rect;
+        let laid = layout::step_layout(rect, &style_of(&doc, id), 1, tiles_of(&doc, &m, id));
+        assert_eq!(laid.shown, 2);
+        // The other step has the same three parts and keeps them all.
+        let (other, other_step) = doc
+            .pages
+            .iter()
+            .flat_map(|p| &p.blocks)
+            .find_map(|b| match b.kind {
+                BlockKind::Step { step: s } if s != step => Some((b.id, s)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(tiles_of(&doc, &m, other), 3);
+        assert_eq!(doc.block_tiles(&m, other_step, &style_of(&doc, other)).lines.len(), 3);
+        // What the pages print adds up to what is shown.
+        let printed: usize = doc.printed_lists(&m).iter().map(|(l, _)| l.len()).sum();
+        assert_eq!(printed, 3 + 2, "the second step's three, the first's two");
+        // Put back.
+        assert!(doc.set_tile_hidden(&m, id, first.part, first.color, false));
+        assert_eq!(style_of(&doc, id), BlockStyle::default());
+        assert_eq!(tiles_of(&doc, &m, id), 3);
+    }
+
+    #[test]
+    fn a_line_left_out_stays_out_when_one_of_its_parts_goes() {
+        // Two parts of one kind in a step make one line of "2x"; taking one
+        // out of the model does not bring the line back.
+        let mut m = Model::new();
+        let mut ids = Vec::new();
+        for i in 0..2 {
+            let id = m.allocate_id();
+            ids.push(id);
+            m.insert(PartInstance::on_grid(id, PartId(7), 4, Pos::from_cells(i * 3, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        }
+        let mut doc = create_from_steps(&m, Template::OnePerPage);
+        let (_, id) = first_step_block(&doc);
+        let line = doc.step_tiles(&m, StepId::FIRST).lines[0];
+        assert_eq!(line.count, 2);
+        assert!(doc.set_tile_hidden(&m, id, line.part, line.color, true));
+        assert_eq!(style_of(&doc, id).hidden_parts.len(), 2);
+        m.remove(ids[0]);
+        assert_eq!(doc.step_tiles(&m, StepId::FIRST).lines[0].count, 1);
+        assert_eq!(tiles_of(&doc, &m, id), 0, "the line is still left out");
+    }
+
+    #[test]
+    fn back_to_automatic_shows_what_was_left_off_one_block_and_the_whole_page() {
+        let m = model(4);
+        let mut doc = create_from_steps(&m, Template::TwoPerPage);
+        let (page, id) = first_step_block(&doc);
+        assert!(!doc.page_is_hand_made(page));
+        assert!(!doc.reset_step_block(id), "nothing to reset");
+        let line = doc.step_tiles(&m, doc.page(page).unwrap().steps().next().unwrap()).lines[0];
+        doc.block_mut(id).unwrap().style.show_number = false;
+        doc.set_picture_hidden(id, true);
+        doc.set_tile_hidden(&m, id, line.part, line.color, true);
+        doc.set_piece(id, Piece::Parts, Some(RectMm::new(40.0, 40.0, 40.0, 30.0)));
+        assert!(doc.page_is_hand_made(page), "a page with something left off was arranged by hand");
+        assert!(doc.reset_step_block(id));
+        assert_eq!(style_of(&doc, id), BlockStyle::default());
+        assert!(!doc.page_is_hand_made(page));
+        // And the page's own reset does the same to every step block on it.
+        doc.set_picture_hidden(id, true);
+        doc.block_mut(id).unwrap().style.show_parts = false;
+        assert!(doc.page_is_hand_made(page));
+        assert!(doc.reset_page(&m, page));
+        assert!(doc.pages.iter().flat_map(|p| &p.blocks).all(|b| !b.style.hides_anything()));
+        assert!(!doc.page_is_hand_made(page));
     }
 }

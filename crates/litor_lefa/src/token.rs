@@ -23,7 +23,8 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The keychain service name tokens are stored under.
 pub const SERVICE: &str = "Litor LEFA";
@@ -58,6 +59,57 @@ enum Backend {
     Keychain,
     File(PathBuf),
     Memory(Arc<Mutex<BTreeMap<String, String>>>),
+    /// [`TokenStore::platform`]: which store that is, and whether the OS is
+    /// asked at all, is settled the first time the store is used, never when
+    /// it is made.
+    Deferred(Arc<Deferred>),
+    /// Memory that counts what is asked of it, or refuses: for tests.
+    Watched(Arc<Watched>),
+}
+
+struct Deferred {
+    settings_dir: Option<PathBuf>,
+    resolved: OnceLock<TokenStore>,
+}
+
+/// What a watched store was asked, and whether it is to refuse.
+#[derive(Debug, Default)]
+pub struct Watched {
+    loads: AtomicUsize,
+    saves: AtomicUsize,
+    deletes: AtomicUsize,
+    forbidden: bool,
+    map: Mutex<BTreeMap<String, String>>,
+}
+
+impl Watched {
+    /// How many times a token was read.
+    pub fn loads(&self) -> usize {
+        self.loads.load(Ordering::SeqCst)
+    }
+
+    /// How many times a token was written.
+    pub fn saves(&self) -> usize {
+        self.saves.load(Ordering::SeqCst)
+    }
+
+    /// How many times a token was deleted.
+    pub fn deletes(&self) -> usize {
+        self.deletes.load(Ordering::SeqCst)
+    }
+
+    /// Every call, of any kind.
+    pub fn calls(&self) -> usize {
+        self.loads() + self.saves() + self.deletes()
+    }
+
+    fn touch(&self, counter: &AtomicUsize, what: &str) -> Result<(), TokenError> {
+        counter.fetch_add(1, Ordering::SeqCst);
+        if self.forbidden {
+            panic!("the token store was asked to {what}, and must not be");
+        }
+        Ok(())
+    }
 }
 
 /// Where a [`TokenStore`] keeps tokens, for the app to say.
@@ -83,7 +135,22 @@ impl TokenStore {
     /// Secret Service on a Linux that has one, else a `0600` file in
     /// `settings_dir`. With no `settings_dir` and no secret store, tokens
     /// last until the app quits.
+    ///
+    /// **Nothing is asked of the OS here.** Which store it is, and on Linux
+    /// whether a Secret Service answers, is settled the first time a token
+    /// is read, written or deleted (or [`TokenStore::kind`] is asked): a
+    /// keychain can put a question to the person, and making the store must
+    /// not.
     pub fn platform(settings_dir: Option<&Path>) -> Self {
+        Self {
+            backend: Backend::Deferred(Arc::new(Deferred {
+                settings_dir: settings_dir.map(Path::to_path_buf),
+                resolved: OnceLock::new(),
+            })),
+        }
+    }
+
+    fn platform_now(settings_dir: Option<&Path>) -> Self {
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let _ = settings_dir;
@@ -131,9 +198,32 @@ impl TokenStore {
         Self { backend: Backend::Memory(Arc::default()) }
     }
 
+    /// A memory store that counts what is asked of it, for tests: the store
+    /// and the counters.
+    #[doc(hidden)]
+    pub fn watched() -> (Self, Arc<Watched>) {
+        let watched = Arc::new(Watched::default());
+        (Self { backend: Backend::Watched(watched.clone()) }, watched)
+    }
+
+    /// A memory store that panics at the first call of any kind: proof that
+    /// something never touches the secret store. For tests.
+    #[doc(hidden)]
+    pub fn forbidden() -> (Self, Arc<Watched>) {
+        let watched = Arc::new(Watched { forbidden: true, ..Watched::default() });
+        (Self { backend: Backend::Watched(watched.clone()) }, watched)
+    }
+
+    /// The store behind a [`TokenStore::platform`], found now.
+    fn resolved(deferred: &Deferred) -> &TokenStore {
+        deferred.resolved.get_or_init(|| Self::platform_now(deferred.settings_dir.as_deref()))
+    }
+
     /// Where this store keeps tokens.
     pub fn kind(&self) -> StoreKind {
         match &self.backend {
+            Backend::Deferred(d) => Self::resolved(d).kind(),
+            Backend::Watched(_) => StoreKind::Memory,
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => StoreKind::Keychain,
             Backend::File(path) => StoreKind::File(path.clone()),
@@ -147,6 +237,9 @@ impl TokenStore {
     /// signed in to since). A token that cannot be saved stays in the file.
     /// Returns how many left the file.
     pub fn adopt_file(&self, path: &Path) -> Result<usize, TokenError> {
+        if let Backend::Deferred(d) = &self.backend {
+            return Self::resolved(d).adopt_file(path);
+        }
         if matches!(&self.backend, Backend::File(p) if p == path) {
             return Ok(0);
         }
@@ -176,6 +269,11 @@ impl TokenStore {
     pub fn load(&self, server: &str) -> Result<Option<String>, TokenError> {
         let key = server_key(server);
         match &self.backend {
+            Backend::Deferred(d) => Self::resolved(d).load(server),
+            Backend::Watched(w) => {
+                w.touch(&w.loads, "load a token")?;
+                Ok(w.map.lock().map_err(poisoned)?.get(&key).cloned())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => match entry(&key)?.get_password() {
                 Ok(token) => Ok(Some(token)),
@@ -191,6 +289,12 @@ impl TokenStore {
     pub fn save(&self, server: &str, token: &str) -> Result<(), TokenError> {
         let key = server_key(server);
         match &self.backend {
+            Backend::Deferred(d) => Self::resolved(d).save(server, token),
+            Backend::Watched(w) => {
+                w.touch(&w.saves, "save a token")?;
+                w.map.lock().map_err(poisoned)?.insert(key, token.to_owned());
+                Ok(())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => entry(&key)?.set_password(token).map_err(|e| TokenError(e.to_string())),
             Backend::File(path) => {
@@ -210,6 +314,12 @@ impl TokenStore {
     pub fn delete(&self, server: &str) -> Result<(), TokenError> {
         let key = server_key(server);
         match &self.backend {
+            Backend::Deferred(d) => Self::resolved(d).delete(server),
+            Backend::Watched(w) => {
+                w.touch(&w.deletes, "delete a token")?;
+                w.map.lock().map_err(poisoned)?.remove(&key);
+                Ok(())
+            }
             #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
             Backend::Keychain => match entry(&key)?.delete_credential() {
                 Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
@@ -407,6 +517,31 @@ mod tests {
         store.delete(&server).unwrap();
         assert_eq!(store.load(&server).unwrap(), None);
         store.delete(&server).unwrap();
+    }
+
+    #[test]
+    fn making_the_platform_store_asks_the_os_nothing() {
+        // `kind()` is what settles it; making the store must not, or a
+        // Linux launch would ask the Secret Service before any window.
+        let dir = temp_dir("lazy");
+        let store = TokenStore::platform(Some(&dir));
+        let Backend::Deferred(d) = &store.backend else { panic!("the platform store is deferred") };
+        assert!(d.resolved.get().is_none(), "nothing resolved before first use");
+        let again = store.clone();
+        let _ = store.kind();
+        assert!(matches!(&again.backend, Backend::Deferred(d) if d.resolved.get().is_some()), "clones share the answer");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_watched_store_counts_and_a_forbidden_one_panics() {
+        let (store, seen) = TokenStore::watched();
+        exercise(&store);
+        assert_eq!((seen.loads(), seen.saves(), seen.deletes()), (6, 3, 2));
+        let (store, seen) = TokenStore::forbidden();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.load("https://x")));
+        assert!(caught.is_err());
+        assert_eq!(seen.loads(), 1);
     }
 
     #[test]

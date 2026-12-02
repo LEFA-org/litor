@@ -26,6 +26,12 @@ pub(super) struct Home {
     /// Whether each recent file can be opened, asked of the disk now and
     /// then rather than every frame.
     reach: Vec<Reach>,
+    /// Recent files in a folder macOS guards (Documents, Desktop, Downloads,
+    /// iCloud, drives) that the person has opened or asked after. The rest
+    /// are not looked at — an `open` of one asks "Litor would like to access
+    /// files in your Documents folder" — and are listed as ready, which the
+    /// click that opens one finds out for itself.
+    reached: std::collections::HashSet<String>,
     checked: Option<Instant>,
     /// The model still open behind Home, when File, Home was used with one.
     back_to: Option<String>,
@@ -44,6 +50,7 @@ impl Home {
             recent: RecentFiles::load(),
             draft: page::Draft::default(),
             reach: Vec::new(),
+            reached: std::collections::HashSet::new(),
             checked: None,
             back_to: None,
             queued: None,
@@ -70,6 +77,7 @@ fn span(secs: u64) -> String {
 
 /// When a file was last written, in seconds since the epoch.
 fn modified(path: &Path) -> Option<u64> {
+    storage::note_probe(path);
     let time = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
 }
@@ -204,8 +212,16 @@ impl LitorApp {
         let stale = self.home.checked.is_none_or(|t| t.elapsed() > Duration::from_secs(3))
             || self.home.reach.len() != self.home.recent.files.len();
         if stale {
-            self.home.reach =
-                self.home.recent.files.iter().map(|f| storage::reach(Path::new(&f.path))).collect();
+            self.home.reach = self
+                .home
+                .recent
+                .files
+                .iter()
+                .map(|f| {
+                    let guarded = storage::is_protected(Path::new(&f.path)) && !self.home.reached.contains(&f.path);
+                    if guarded { Reach::Ready } else { storage::reach(Path::new(&f.path)) }
+                })
+                .collect();
             self.home.checked = Some(Instant::now());
         }
         // Keep looking now and then, so a drive plugged in or a file put
@@ -236,7 +252,10 @@ impl LitorApp {
     /// The recovery card, when there is unsaved work newer than the last save.
     fn recovery_card(&self) -> Option<page::Recovery> {
         let found = self.recovery.as_ref()?;
-        let saved = found.document.as_deref().map(Path::new).and_then(modified);
+        // The document's own save time is not looked up while it sits in a
+        // folder macOS guards: this card is drawn at launch, before the person
+        // has touched that folder.
+        let saved = found.document.as_deref().map(Path::new).filter(|d| !storage::is_protected(d)).and_then(modified);
         // A save after the autosave already holds everything in it.
         if saved.is_some_and(|saved| saved >= found.at) {
             return None;
@@ -285,9 +304,20 @@ impl LitorApp {
             Action::Docs => self.open_user_guide(),
             Action::Preferences => self.settings_window.open = true,
             Action::Back => self.leave_home(),
-            Action::OpenRecent(path) => self.guard(Pending::Open(PathBuf::from(path))),
-            Action::Locate(old) => self.locate(&old),
-            Action::Retry => self.home.checked = None,
+            Action::OpenRecent(path) => {
+                // The person chose this file: looking at it is theirs to ask.
+                self.home.reached.insert(path.clone());
+                self.home.checked = None;
+                self.guard(Pending::Open(PathBuf::from(path)));
+            }
+            Action::Locate(old) => {
+                self.home.reached.insert(old.clone());
+                self.locate(&old)
+            }
+            Action::Retry => {
+                self.home.reached.extend(self.home.recent.files.iter().map(|f| f.path.clone()));
+                self.home.checked = None;
+            }
             Action::ShowInFinder(path) => self.show_in_finder(&path),
             Action::CopyPath(path) => {
                 if let Some(ctx) = ctx {
@@ -322,6 +352,11 @@ impl LitorApp {
         let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
         // The list, kept fresh while the page is looked at.
         let on_page = self.home.draft.page == page::Page::Lefa;
+        if on_page {
+            // The person went to the LEFA page: an install with no marker
+            // is looked for in the keychain, once.
+            self.lefa.probe_legacy();
+        }
         if on_page && self.lefa.is_connected() && self.lefa.projects_stale(120) && !self.lefa.remote.listing() {
             self.lefa.refresh_projects();
         }
@@ -338,7 +373,14 @@ impl LitorApp {
                 self.lefa.me().map(|m| m.user.id.as_str()),
                 open,
                 now(),
-                &|path| Path::new(path).exists(),
+                // A copy in a guarded folder is taken to be there until the
+                // person opens it: a frame must not look in Documents.
+                &|path| {
+                    storage::is_protected(Path::new(path)) || {
+                        storage::note_probe(Path::new(path));
+                        Path::new(path).exists()
+                    }
+                },
             ),
             // Off the page only the count is shown.
             Some(projects) => projects

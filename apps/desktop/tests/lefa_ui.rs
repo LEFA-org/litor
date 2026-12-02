@@ -509,6 +509,8 @@ fn a_real_lefa_connects_with_a_kept_token_and_lists_projects() {
     let store = TokenStore::memory();
     store.save(&url, &token).unwrap();
     let mut lefa = Lefa::with_store(&url, store);
+    // Launch reads no keychain; Check connection does.
+    lefa.retry();
     let start = Instant::now();
     while !(lefa.is_connected() && lefa.projects().is_some()) {
         assert!(start.elapsed() < Duration::from_secs(20), "stuck at {:?}", lefa.account());

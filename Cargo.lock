@@ -2073,6 +2073,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "litor_ai"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "litor_lefa",
+ "litor_model",
+ "litor_parts",
+ "png",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "litor_build"
 version = "0.1.0"
 dependencies = [

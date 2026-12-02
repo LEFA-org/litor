@@ -358,6 +358,35 @@ fn a_deep_hole_over_a_pin_goes_on_the_way_round_it_is_joined() {
     }
 }
 
+/// A hole deeper than a beam — two beams, a crane arm's, a pin joiner's, a
+/// gear's — has a pin in it when half of the pin's half is, not only when
+/// the hole's middle is a stud from the collar: flush on a collar, its
+/// middle is at the half's tip. The parts were put on and not joined, or
+/// not offered at all.
+#[test]
+fn a_hole_deeper_than_a_beam_is_joined_to_the_pin_in_it() {
+    let Some(catalog) = library() else { return };
+    for name in ["2350c", "62462", "3590", "4751b", "55981"] {
+        let hole = kinds(catalog, name, ConnectorKind::PinHole).iter().map(|h| h.depth).fold(0.0, f32::max);
+        assert!(hole > 22.0, "{name}: a deep hole, {hole}");
+        // Onto a pin standing in a beam.
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let id = click(&mut w, catalog, name, snap);
+        assert!(joined(&w, id, pin), "{name} onto a pin: {snap:?}");
+        // A pin into it.
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, name, Pos::new(0, 0, 0));
+        let h = kinds(catalog, name, ConnectorKind::PinHole).into_iter().max_by(|a, b| a.depth.total_cmp(&b.depth)).expect("a hole");
+        let at = h.position + h.axis * h.middle;
+        let eye = at + h.axis * 200.0 + Vec3::new(40.0, 60.0, 30.0);
+        let snap = aim(&w, catalog, "3673", eye, at);
+        let id = click(&mut w, catalog, "3673", snap);
+        assert!(joined(&w, id, base), "a pin into {name}: {snap:?}");
+    }
+}
+
 // --- What connectors a part has, phase 2 ----------------------------------------
 
 /// Where a part is drawn, LDraw's origin in the part's own space: what

@@ -304,6 +304,12 @@ pub(crate) struct Rod {
     /// Along `axis` from `origin`.
     pub lo: f32,
     pub hi: f32,
+    /// Where it really runs, along `axis` from `origin`: a pin's halves
+    /// are recorded at their collars and run a stud and a half's length
+    /// out of them, so a pin of two halves is longer than the stretch
+    /// between its two records. The same as `lo`..`hi` for anything else.
+    pub ext_lo: f32,
+    pub ext_hi: f32,
     pub ends: usize,
 }
 
@@ -329,21 +335,40 @@ pub(crate) fn rods<'a>(sockets: impl Iterator<Item = (u32, &'a Socket)>) -> Vec<
                 let t = (socket.pos - rod.origin).dot(rod.axis);
                 rod.lo = rod.lo.min(t);
                 rod.hi = rod.hi.max(t);
+                let (a, b) = half_of(socket, rod.axis, t);
+                rod.ext_lo = rod.ext_lo.min(a);
+                rod.ext_hi = rod.ext_hi.max(b);
                 rod.ends += 1;
             }
-            None => rods.push(Rod {
-                first: id,
-                owner: socket.owner,
-                kind: socket.kind,
-                axis: socket.axis,
-                origin: socket.pos,
-                lo: 0.0,
-                hi: 0.0,
-                ends: 1,
-            }),
+            None => {
+                let (ext_lo, ext_hi) = half_of(socket, socket.axis, 0.0);
+                rods.push(Rod {
+                    first: id,
+                    owner: socket.owner,
+                    kind: socket.kind,
+                    axis: socket.axis,
+                    origin: socket.pos,
+                    lo: 0.0,
+                    hi: 0.0,
+                    ext_lo,
+                    ext_hi,
+                    ends: 1,
+                })
+            }
         }
     }
     rods
+}
+
+/// Where a connector at `t` along its rod's `axis` runs: a pin's half out
+/// of its collar a half's length the way the connector faces, anything
+/// else the point it is at.
+fn half_of(socket: &Socket, axis: glam::Vec3, t: f32) -> (f32, f32) {
+    if socket.kind != ConnectorKind::Pin {
+        return (t, t);
+    }
+    let out = if socket.axis.dot(axis) >= 0.0 { PIN_HALF_LDU } else { -PIN_HALF_LDU };
+    (t.min(t + out), t.max(t + out))
 }
 
 impl Rod {
@@ -368,10 +393,28 @@ impl Rod {
         }
     }
 
+    /// Whether a hole deeper than a beam has this pin in it: half a half
+    /// of the pin at least within the hole's depth, however far the hole's
+    /// middle is from the collar — a hole two beams deep, flush on a collar,
+    /// has its middle at the half's tip, and was out of the reach of
+    /// [`Rod::reach`] by it. Anything not a pin, and a hole as deep as a
+    /// beam or less, is the old rule's alone.
+    fn holds_deep(&self, other: &Socket) -> bool {
+        if self.kind != ConnectorKind::Pin || other.depth <= litor_snap::technic::DEEP_HOLE {
+            return false;
+        }
+        let middle = other.pos + other.axis * other.middle;
+        let t = (middle - self.origin).dot(self.axis);
+        let held = (self.ext_hi).min(t + other.depth * 0.5) - (self.ext_lo).max(t - other.depth * 0.5);
+        held >= litor_snap::technic::DEEP_HELD - 0.01
+    }
+
     /// Where its stretch starts and ends, and how far off the line between
-    /// them a hole may lie and still be on it.
+    /// them a hole may lie and still be on it. For a pin, as far out as a
+    /// deep hole's middle can be and still have the pin in it.
     pub fn span(&self) -> (glam::Vec3, glam::Vec3, f32) {
         let (lo, hi) = self.reach();
+        let (lo, hi) = if self.kind == ConnectorKind::Pin { (lo.min(self.ext_lo - DEEP_REACH), hi.max(self.ext_hi + DEEP_REACH)) } else { (lo, hi) };
         (self.origin + self.axis * lo, self.origin + self.axis * hi, LINE_LDU)
     }
 
@@ -416,7 +459,7 @@ impl Rod {
         let d = other.pos - self.origin;
         let t = d.dot(self.axis);
         let lateral = (d - self.axis * t).length();
-        if lateral > LINE_LDU || t < lo || t > hi {
+        if lateral > LINE_LDU || ((t < lo || t > hi) && !self.holds_deep(other)) {
             return None;
         }
         Some(Mate {
@@ -562,6 +605,12 @@ pub fn relations(mates: &[Mate]) -> Vec<Relation> {
 const LINE_LDU: f32 = 1.0;
 /// Half a Technic pin: one stud.
 const PIN_HALF: f32 = 11.0;
+/// A pin's half, collar to tip: one beam thick.
+const PIN_HALF_LDU: f32 = litor_snap::technic::PIN_HALF;
+/// How far past a pin's ends the middle of a deep hole with the pin in it
+/// can be: a hole of the deepest read, 76 LDU, with a stud of the pin in
+/// it, is 28 LDU out of the pin's end.
+const DEEP_REACH: f32 = 30.0;
 const LATTICE_LDU: f32 = 20.0;
 
 /// Every confirmed join between one part's connectors — `sockets`, where it

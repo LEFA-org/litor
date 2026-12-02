@@ -314,12 +314,17 @@ impl Lines<u32> {
         let through = |owner: Option<PartInstanceId>, line: &Stretch| {
             owner != hole.owner && line.parallel(hole.axis, 0.98) && line.holds(hole.centre, 0.5)
         };
-        self.halves.iter().any(|h| through(h.owner, &h.line)) || self.rods.iter().any(|r| through(r.owner, &r.line))
+        let deep = |h: &Half<u32>| h.owner != hole.owner && h.line.parallel(hole.axis, 0.98) && deep_hole_holds(&h.line, hole.centre, hole.depth);
+        self.halves.iter().any(|h| through(h.owner, &h.line) || deep(h)) || self.rods.iter().any(|r| through(r.owner, &r.line))
     }
 
     /// Whether a hole of another part is on this half of a pin.
     fn half_taken(&self, half: &Half<u32>) -> bool {
-        self.holes.iter().any(|h| h.owner != half.owner && half.line.parallel(h.axis, 0.98) && half.line.holds(h.centre, 0.5))
+        self.holes.iter().any(|h| {
+            h.owner != half.owner
+                && half.line.parallel(h.axis, 0.98)
+                && (half.line.holds(h.centre, 0.5) || deep_hole_holds(&half.line, h.centre, h.depth))
+        })
     }
 
     /// Whether a hole put on this half would sit flush on something: the
@@ -557,6 +562,34 @@ fn pin_joins(line: &Stretch, at: Vec3) -> bool {
     line.along(at).is_some_and(|t| t.abs() <= PIN_JOIN + 0.01)
 }
 
+/// A hole deeper than this is deeper than a beam is thick.
+pub const DEEP_HOLE: f32 = 22.0;
+
+/// How much of a pin's half must be in a deep hole for it to be in it:
+/// half of it, a stud.
+pub const DEEP_HELD: f32 = PIN_HALF * 0.5;
+
+/// Whether a deep hole — measured deeper than a beam, `depth` along its
+/// line about `centre` — has the pin half `line` in it: half of the half
+/// at least, however far its middle is from the half's own. A hole two
+/// beams deep, flush on a collar, has its middle at the half's tip, and
+/// the middle was all that the hole's being on a half was asked of.
+/// `litor_build::connect` joins it the same way.
+pub(crate) fn deep_hole_holds(line: &Stretch, centre: Vec3, depth: f32) -> bool {
+    if depth <= DEEP_HOLE {
+        return false;
+    }
+    line.along(centre).is_some_and(|t| (line.len).min(t + depth * 0.5) - 0f32.max(t - depth * 0.5) >= DEEP_HELD - 0.01)
+}
+
+/// Whether the half `line` is in a hole at `centre` — the connection graph
+/// finds it joined by the hole's own position `at` — and is that hole's
+/// pin: the middle on the half and the hole at the half, or a deep hole
+/// with the half in it.
+fn pin_in(line: &Stretch, centre: Vec3, at: Vec3, depth: f32) -> bool {
+    (line.holds(centre, 0.5) && pin_joins(line, at)) || deep_hole_holds(line, centre, depth)
+}
+
 /// Whether the connection graph joins a hole at `at` to the axle `rod`,
 /// whose line is `line` where it is.
 fn axle_joins<Id>(rod: &Rod<Id>, line: &Stretch, at: Vec3) -> bool {
@@ -590,7 +623,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let line = h.line.moved(by);
             model.holes.iter().any(|o| {
-                seats(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && line.holds(o.centre, 0.5) && pin_joins(&line, o.at)
+                seats(ConnectorKind::Pin, o.kind).is_some() && line.parallel(o.axis, tolerance) && pin_in(&line, o.centre, o.at, o.depth)
             })
         })
         .count();
@@ -617,7 +650,7 @@ pub(crate) fn seated(part: &Lines<usize>, sphere: (Vec3, f32), by: Vec3, model: 
         .filter(|h| {
             let centre = h.centre + by;
             let pins = model.halves.iter().any(|o| {
-                seats(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, 0.5) && pin_joins(&o.line, h.at + by)
+                seats(h.kind, ConnectorKind::Pin).is_some() && o.line.parallel(h.axis, tolerance) && pin_in(&o.line, centre, h.at + by, h.depth)
             });
             let axles = model.rods.iter().any(|o| {
                 mating(h.kind, ConnectorKind::Axle).is_some() && o.line.parallel(h.axis, tolerance) && o.line.holds(centre, -0.5) && axle_joins(o, &o.line, h.at + by)

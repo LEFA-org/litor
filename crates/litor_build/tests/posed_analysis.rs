@@ -242,7 +242,9 @@ fn the_sample_stands_and_nothing_floats() {
     // bars, clips and bar holes were read off the parts' round shapes; the
     // round plates on bar ends and the handles in clips are joined now.
     assert!(a.floating.is_empty(), "{:?}", a.floating);
-    assert_eq!(a.held_by_contact.len(), 16);
+    // (Five fewer than it was since a hole deeper than a beam is joined to
+    // the pin in it: the round bricks' two-beam holes, a pin joiner's.)
+    assert_eq!(a.held_by_contact.len(), 11);
 
     // It lands on its two inverted tiles — the lowest faces, the feet are
     // built at a slight angle — and rocks back about a degree onto the
@@ -342,6 +344,12 @@ fn a_pose_is_checked_where_it_moved_and_agrees_with_checking_it_all() {
 /// turns in a beam and in a Technic plate's holes, and its joint is the
 /// long pin with a stop bush (32054) in a round brick's hand-drawn hole
 /// (17485) rather than the axle in the beam — the same line.
+///
+/// One joint more, 2780 in 17485's two-beam hole (a pin in a hole deeper than
+/// a beam is joined by the part of it that is in the hole, not by the
+/// hole's middle a stud from the collar), and three links: the pins in
+/// those holes and in a pin joiner's (62462), the contact between them
+/// turned into the turning it is, and one piece fewer held to the rest.
 #[test]
 fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
     let Some((_, rig, _)) = rigged() else { return };
@@ -374,5 +382,5 @@ fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
         feed(u64::from(*verdict));
     }
     let found = (rig.segments.len(), rig.joints.len(), rig.links.len(), sum);
-    assert_eq!(found, (75, 74, 3_558, 14_476_037_954_912_960_774), "segments, joints, links, checksum");
+    assert_eq!(found, (76, 75, 3_561, 12_208_699_181_027_949_719), "segments, joints, links, checksum");
 }

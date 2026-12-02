@@ -911,3 +911,41 @@ fn a_part_with_an_axle_off_its_axes_is_turned_onto_the_cross_exactly() {
         assert!(turned[..3].iter().flatten().all(|v| (v - v.round()).abs() < 1e-3), "{part} stays on the lattice: {snap:?}");
     }
 }
+
+/// A part whose seat on a standing pin runs into the beam the way the
+/// engine ranks it first goes on rolled about the pin or by another of its
+/// holes, where one of those fits: sensors and other boxes whose body meets
+/// the beam from one side and not from another. It was shown refused, with
+/// a seat that fits on offer.
+#[test]
+fn a_refused_seat_on_a_standing_pin_is_rolled_to_one_that_fits() {
+    let Some(catalog) = library() else { return };
+    for name in ["ms1034", "95652", "53793c01"] {
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.mine, joint.theirs, joint.onto), (ConnectorKind::PinHole, ConnectorKind::Pin, pin), "{name}: {snap:?}");
+        assert!(snap.valid, "{name}: a seat that fits is offered: {snap:?}");
+        let id = click(&mut w, catalog, name, snap);
+        assert!(joined(&w, id, pin), "{name}");
+    }
+}
+
+/// Looking further for a seat is not letting a part into another: a part
+/// put where the beam is runs into it and is refused, whatever the engine
+/// searches.
+#[test]
+fn a_part_that_really_overlaps_the_beam_is_still_refused() {
+    let Some(catalog) = library() else { return };
+    let mut w = Workspace::new();
+    let (beam, _) = beam_with_a_standing_pin(&mut w, catalog);
+    let beam_at = w.model().get(beam).expect("the beam").placement;
+    for name in ["3001", "3020", "32524"] {
+        assert!(!w.blockers_placed(catalog, part(catalog, name), beam_at).is_empty(), "{name} on the beam's own place is in the way");
+        assert!(w.add_part_placed(catalog, part(catalog, name), 4, beam_at, StepId::FIRST).is_err(), "{name} on the beam's own place is refused");
+    }
+    // A beam sunk half its height into the first.
+    let sunk = litor_model::Placement::Grid { pos: Pos::new(0, 8, 0), orient: Orientation::IDENTITY };
+    assert!(!w.blockers_placed(catalog, part(catalog, "32523"), sunk).is_empty(), "a beam sunk into a beam runs into it");
+}

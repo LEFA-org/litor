@@ -1179,7 +1179,8 @@ mod place {
                     format!("{}{at}", catalog.designation(other.part))
                 })
                 .collect();
-            return Err((Failure::Refused, format!("into [{}] {detail}", into.join(", "))));
+            let class = if std::env::var_os("CLASSIFY").is_some() { classify(w0, catalog, part, &snap, &ray, target, family) } else { String::new() };
+            return Err((Failure::Refused, format!("{class}into [{}] {detail}", into.join(", "))));
         }
         let id = w.add_part_placed(catalog, part, 4, snap.exact, StepId::FIRST).map_err(|e| (Failure::ClickRefused, format!("{e:?} {detail}")))?;
         if !joined(&w, id, partner) {
@@ -1316,6 +1317,139 @@ mod place {
         Ok(())
     }
 
+    /// How much of two parts' bodies is in one place, in LDU^3, by points on
+    /// a 1 LDU grid through the boxes' common part and a ray-parity test of
+    /// each body (three directions, the majority): an estimate of the volume
+    /// the face test's verdict stands for, independent of that test.
+    fn overlap_volume(catalog: &Catalog, a: &litor_model::PartInstance, b: &litor_model::PartInstance) -> f32 {
+        let tris = |i: &litor_model::PartInstance| -> Vec<[Vec3; 3]> {
+            let mesh = catalog.mesh(i.part);
+            let body = (mesh.lod_indices[mesh.lod_indices.len() - 1] as usize).min(mesh.indices.len());
+            let m = Mat4::from_cols_array(&i.transform().to_mat4());
+            mesh.indices[..body - body % 3].chunks_exact(3).map(|t| [0, 1, 2].map(|k| m.transform_point3(Vec3::from(mesh.vertices[t[k] as usize].position)))).collect()
+        };
+        let (ta, tb) = (tris(a), tris(b));
+        let bounds = |t: &[[Vec3; 3]]| t.iter().flatten().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let ((alo, ahi), (blo, bhi)) = (bounds(&ta), bounds(&tb));
+        let (lo, hi) = (alo.max(blo), ahi.min(bhi));
+        if lo.cmpgt(hi).any() {
+            return 0.0;
+        }
+        let dirs = [Vec3::new(0.577, 0.2113, 0.7887).normalize(), Vec3::new(-0.31, 0.83, 0.46).normalize(), Vec3::new(0.12, -0.45, 0.88).normalize()];
+        let inside = |t: &[[Vec3; 3]], p: Vec3| -> bool {
+            let votes = dirs.iter().filter(|d| {
+                let mut hits = 0;
+                for [v0, v1, v2] in t {
+                    let (e1, e2) = (*v1 - *v0, *v2 - *v0);
+                    let h = d.cross(e2);
+                    let det = e1.dot(h);
+                    if det.abs() < 1e-9 {
+                        continue;
+                    }
+                    let f = 1.0 / det;
+                    let sv = p - *v0;
+                    let u = f * sv.dot(h);
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let q = sv.cross(e1);
+                    let v = f * d.dot(q);
+                    if v < 0.0 || u + v > 1.0 {
+                        continue;
+                    }
+                    if f * e2.dot(q) > 1e-6 {
+                        hits += 1;
+                    }
+                }
+                hits % 2 == 1
+            });
+            votes.count() >= 2
+        };
+        let mut n = 0;
+        let mut x = lo.x + 0.5;
+        while x < hi.x {
+            let mut y = lo.y + 0.5;
+            while y < hi.y {
+                let mut z = lo.z + 0.5;
+                while z < hi.z {
+                    let p = Vec3::new(x, y, z);
+                    if inside(&ta, p) && inside(&tb, p) {
+                        n += 1;
+                    }
+                    z += 1.0;
+                }
+                y += 1.0;
+            }
+            x += 1.0;
+        }
+        n as f32
+    }
+
+    /// A refused seat, classified (`CLASSIFY=1`): where its body meets what
+    /// stands there, and whether the same joint made another way fits.
+    /// `class=B...` another seat of the same joint fits: a roll, another hole
+    /// of the part, a slide, or a lift along the pin of `k` LDU; `class=A`
+    /// none does.
+    fn classify(w: &Workspace, catalog: &Catalog, part: PartId, snap: &litor_build::SnapPlacement, ray: &Ray, target: &Socket, family: &Family) -> String {
+        use litor_model::{Placement, Transform};
+        let probe = |placement: Placement| litor_model::PartInstance { placement, ..litor_model::PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST) };
+        let middle = target.pos + target.axis * target.middle;
+        let mut why = Vec::new();
+        for b in w.blockers_placed(catalog, part, snap.exact) {
+            let Some(other) = w.model().get(b) else { continue };
+            let met = litor_build::inspect::meetings(catalog, &probe(snap.exact), other, litor_build::surface::Tolerance::PARTS, 64);
+            let deepest = met.iter().map(|m| m.depth).fold(0.0f32, f32::max);
+            let rad = met.iter().map(|m| { let d = m.at - middle; (d - target.axis * d.dot(target.axis)).length() }).fold(f32::MAX, f32::min);
+            let along = met.iter().map(|m| (m.at - middle).dot(target.axis)).fold(f32::MAX, f32::min);
+            let flush = met.iter().filter(|m| m.flush).count();
+            let vol = if std::env::var_os("VOLUME").is_some() { overlap_volume(catalog, &probe(snap.exact), other) } else { -1.0 };
+            why.push(format!("{} n{} deepest {deepest:.1} flush {flush} nearest-axis r{rad:.1} lowest-along {along:.1} vol {vol:.0}", catalog.designation(other.part), met.len()));
+        }
+        // Another seat of the joint.
+        let local: Vec<litor_snap::engine::LocalSocket> = catalog.connectors(part).iter().copied().map(litor_snap::engine::LocalSocket::from).collect();
+        let (lo, hi) = catalog.mesh(part).bounds();
+        let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+        let cursor = match w.pick_box(catalog, ray) {
+            Some(hit) => ray.origin + ray.dir * hit.t,
+            None => litor_build::pick::ground_hit(ray).unwrap_or(target.pos),
+        };
+        let params = litor_snap::Params { allow: litor_snap::Allowed::Any, sight: Some((ray.origin, ray.dir)), centre: Some((lo + hi) * 0.5), ..Default::default() };
+        let found = litor_snap::candidates(&local, w.sockets(), cursor, params);
+        let exact = |s: &litor_snap::Snap, lift: Vec3| Placement::from_transform(Transform::from_grid(Pos::new(0, 0, 0), s.orientation).translated(s.translation + lift));
+        let mut kinds = String::new();
+        'search: {
+            let best = found.first().map(|f| f.score).unwrap_or(0.0);
+            let on_target = |s: &litor_snap::Snap| s.kinds == (family.mine, family.theirs) && w.sockets().get(s.primary.1).is_some_and(|t| t.owner == target.owner && t.pos.distance(target.pos) < 2.0);
+            let mut rank = 0;
+            let mut boxes_clear = 0;
+            for s in found.iter().filter(|s| on_target(s)) {
+                rank += 1;
+                let probe_inst = litor_model::PartInstance { placement: exact(s, Vec3::ZERO), ..litor_model::PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST) };
+                let _ = &probe_inst;
+                if w.blockers_placed(catalog, part, exact(s, Vec3::ZERO)).is_empty() {
+                    let same = s.orientation == snap.orient;
+                    kinds = format!("{}-rank{}-o{}t{:.1},{:.1},{:.1}-gap{:.0}-joints{}of{}-{}", if s.slide_axis.is_some() { "B-slide" } else { "B-roll-or-hole" }, rank, s.orientation.index(), s.translation.x, s.translation.y, s.translation.z, best - s.score, s.joints, found[0].joints, if same { "sameorient" } else { "otherorient" });
+                    let _ = boxes_clear;
+                    break 'search;
+                }
+                boxes_clear += 1;
+            }
+            for k in 1..=14 {
+                for s in found.iter().filter(|s| s.kinds == (family.mine, family.theirs) && s.slide_axis.is_none() && w.sockets().get(s.primary.1).is_some_and(|t| t.owner == target.owner && t.pos.distance(target.pos) < 2.0)) {
+                    let at = exact(s, target.axis * k as f32);
+                    let mut inst = probe(at);
+                    inst.placement = at;
+                    if w.blockers_placed(catalog, part, at).is_empty() && w.joined_at(catalog, &inst).contains(&target.owner) {
+                        kinds = format!("B-lift{k}");
+                        break 'search;
+                    }
+                }
+            }
+            kinds = "A".into();
+        }
+        format!("class={kinds} [{}] ", why.join("; "))
+    }
+
     /// One try, explained: `--only family --parts designation --partner
     /// designation --eye x,y,z --target n`: the candidates the engine ranks, best first.
     pub fn explain(catalog: &Catalog, family: &str, designation: &str, partner: &str, eye: Vec3, nth: usize, turned: bool) -> String {
@@ -1446,6 +1580,28 @@ mod place {
                 by.iter().map(|(f, n)| format!("{}: {n}", f.label())).collect::<Vec<_>>().join(", "),
             ]);
             let _ = writeln!(detail, "### {} — {failed_parts} of {} parts fail ({:?})\n", family.name, results.len(), started.elapsed());
+            if std::env::var_os("CLASSIFY").is_some() {
+                // Refused seats by class: tries, and parts by their first refused try.
+                let class_of = |why: &str| why.split_once("class=").and_then(|(_, w)| w.split_whitespace().next()).map(|c| c.split("-rank").next().unwrap_or(c).trim_end_matches(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']).to_string()).unwrap_or_default();
+                let (mut tries_by, mut parts_by): (BTreeMap<String, usize>, BTreeMap<String, usize>) = Default::default();
+                for r in &results {
+                    let mut first = true;
+                    for (f, _, why) in &r.3 {
+                        if *f != Failure::Refused { continue }
+                        let c = class_of(why);
+                        *tries_by.entry(c.clone()).or_default() += 1;
+                        if first { *parts_by.entry(c).or_default() += 1; first = false; }
+                    }
+                }
+                let _ = writeln!(detail, "refused seats by class — tries: {tries_by:?}; parts (first refused try): {parts_by:?}\n");
+                for r in &results {
+                    for (f, p, why) in r.3.iter().filter(|f| f.0 == Failure::Refused).take(1) {
+                        let _ = f;
+                        let why: String = why.chars().take(400).collect();
+                        let _ = writeln!(detail, "- {} {} [{p}] `{why}`", family.name, r.0);
+                    }
+                }
+            }
             let mut worst: Vec<_> = results.iter().filter(|r| !r.3.is_empty()).collect();
             worst.sort_by(|a, b| b.3.len().cmp(&a.3.len()).then(a.0.cmp(&b.0)));
             table(

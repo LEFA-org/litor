@@ -330,9 +330,9 @@ fn name(response: &egui::Response, role: egui::Role, label: &str, on: bool) {
 /// product mark does; hover lifts the tile a shade so it reads as a button.
 pub fn logo_tile(ui: &mut egui::Ui) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(LOGO_TILE), Sense::click());
-    let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-    ui.painter().rect(rect, theme::radius::ITEM, fill, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
-    Icon::Logo.paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(LOGO_MARK)), theme::INK, 1.0);
+    let fill = if response.hovered() { theme::hover() } else { theme::raised() };
+    ui.painter().rect(rect, theme::radius::ITEM, fill, Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
+    Icon::Logo.paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(LOGO_MARK)), theme::ink(), 1.0);
     response
 }
 
@@ -351,14 +351,14 @@ pub fn document_tab(ui: &mut egui::Ui, label: &str, tip: &str) -> DocumentTab {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
         egui::FontId::proportional(theme::text::BODY),
-        theme::INK,
+        theme::ink(),
     );
     let width = (pad + galley.size().x + theme::space::XL + close_box + theme::space::SM).clamp(120.0, 240.0);
     // Senses a click, though a click on it does nothing: the tab is a
     // control in the title bar, and a press on it must not move the window
     // (`window_frame::press_lands_on_control`).
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    ui.painter().rect(rect, theme::radius::CARD, theme::RAISED, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::CARD, theme::raised(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     name(&response, egui::Role::Tab, label, true);
     let response = response.tip(tip);
 
@@ -368,17 +368,17 @@ pub fn document_tab(ui: &mut egui::Ui, label: &str, tip: &str) -> DocumentTab {
     );
     // The name gives way to the close mark rather than running under it.
     let text_width = close.left() - theme::space::SM - (rect.left() + pad);
-    let galley = theme::fitted(ui, label, text_width, theme::INK);
+    let galley = theme::fitted(ui, label, text_width, theme::ink());
     ui.painter().galley(
         egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0),
         galley,
-        theme::INK,
+        theme::ink(),
     );
     let hit = ui.interact(close, response.id.with("close"), Sense::click());
     if hit.hovered() {
-        ui.painter().rect_filled(close, theme::radius::SWATCH, theme::HOVER);
+        ui.painter().rect_filled(close, theme::radius::SWATCH, theme::hover());
     }
-    let colour = if hit.hovered() { theme::INK } else { theme::INK_MUTED };
+    let colour = if hit.hovered() { theme::ink() } else { theme::ink_muted() };
     paint_glyph(ui, lucide::X, close.shrink(3.0), colour);
     name(&hit, egui::Role::Button, t("Close this model"), false);
     let hit = hit.tip(t("Close this model"));
@@ -396,12 +396,12 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
         Nothing,
     }
     let (lead, ink) = match state {
-        SaveState::Synced | SaveState::Local => (Lead::Glyph(lucide::CHECK), theme::INK_MUTED),
-        SaveState::Offline => (Lead::Glyph(lucide::CLOUD_OFF), theme::INK_MUTED),
-        SaveState::Unsaved => (Lead::Dot, theme::INK_MUTED),
-        SaveState::Saving => (Lead::Glyph(lucide::LOADER_CIRCLE), theme::INK_MUTED),
-        SaveState::Failed => (Lead::Glyph(lucide::CIRCLE_X), theme::BAD),
-        SaveState::NotSaved => (Lead::Nothing, theme::INK_MUTED),
+        SaveState::Synced | SaveState::Local => (Lead::Glyph(lucide::CHECK), theme::ink_muted()),
+        SaveState::Offline => (Lead::Glyph(lucide::CLOUD_OFF), theme::ink_muted()),
+        SaveState::Unsaved => (Lead::Dot, theme::ink_muted()),
+        SaveState::Saving => (Lead::Glyph(lucide::LOADER_CIRCLE), theme::ink_muted()),
+        SaveState::Failed => (Lead::Glyph(lucide::CIRCLE_X), theme::bad()),
+        SaveState::NotSaved => (Lead::Nothing, theme::ink_muted()),
     };
     let label = state.label();
     let galley = ui.painter().layout_no_wrap(
@@ -416,10 +416,10 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
     let lead_rect = Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - icon / 2.0), Vec2::splat(icon));
     match lead {
         Lead::Glyph(glyph) => paint_glyph(ui, glyph, lead_rect, ink),
-        Lead::Dot => paint_dot(ui, lead_rect.center(), theme::WARN),
+        Lead::Dot => paint_dot(ui, lead_rect.center(), theme::warn()),
         Lead::Nothing => {}
     }
-    let text_ink = if state.actionable() && response.hovered() { theme::INK } else { ink };
+    let text_ink = if state.actionable() && response.hovered() { theme::ink() } else { ink };
     ui.painter().galley(
         egui::pos2(rect.left() + lead_width, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -447,7 +447,7 @@ pub fn save_status(ui: &mut egui::Ui, state: SaveState) -> egui::Response {
 /// A hairline standing up between two groups in a bar.
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(1.0, theme::metric::ICON_LG), Sense::hover());
-    ui.painter().rect_filled(rect, 0, theme::HAIRLINE);
+    ui.painter().rect_filled(rect, 0, theme::hairline_colour());
 }
 
 /// One workspace in the rail: its mark over its name. The chosen one sits on
@@ -455,9 +455,9 @@ fn divider(ui: &mut egui::Ui) {
 pub fn rail_item(ui: &mut egui::Ui, glyph: char, label: &str, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(RAIL_ITEM, Sense::click());
     let fill = match (on, response.hovered()) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
@@ -468,9 +468,9 @@ pub fn rail_item(ui: &mut egui::Ui, glyph: char, label: &str, on: bool) -> egui:
             egui::pos2(rect.left() + 1.0, rect.center().y),
             vec2(2.0, rect.height() - 2.0 * theme::space::LG),
         );
-        ui.painter().rect_filled(bar, 1, theme::ACCENT);
+        ui.painter().rect_filled(bar, 1, theme::accent());
     }
-    let ink = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+    let ink = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
     let icon = theme::metric::ICON_LG;
     let icon_rect = Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + theme::space::MD + icon / 2.0), Vec2::splat(icon));
     paint_glyph(ui, glyph, icon_rect, ink);
@@ -522,12 +522,12 @@ pub fn tab_row_labelled(
     let mut x = row.left() + theme::space::XS;
     for (index, tab) in tabs.iter().enumerate() {
         let words = label(*tab);
-        let galley = ui.painter().layout_no_wrap(words.clone(), font.clone(), theme::INK);
+        let galley = ui.painter().layout_no_wrap(words.clone(), font.clone(), theme::ink());
         let rect = Rect::from_min_size(egui::pos2(x, row.top()), vec2(pad * 2.0 + galley.size().x, row.height()));
         x = rect.right();
         let response = ui.interact(rect, ui.scope_id().with(("litor.bottom.tab", index)), Sense::click());
         let on = *tab == chosen;
-        let ink = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let ink = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         ui.painter().galley(
             egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -538,7 +538,7 @@ pub fn tab_row_labelled(
                 egui::pos2(rect.left() + theme::space::XS, rect.bottom() - 2.0),
                 egui::pos2(rect.right() - theme::space::XS, rect.bottom()),
             );
-            ui.painter().rect_filled(underline, 0, theme::ACCENT);
+            ui.painter().rect_filled(underline, 0, theme::accent());
         }
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect.shrink(2.0), theme::radius::FIELD);
@@ -558,9 +558,9 @@ pub fn tab_row_labelled(
     let label = if open { t("Close the panel") } else { t("Open the panel") };
     let response = ui.interact(chevron, ui.scope_id().with("litor.bottom.chevron"), Sense::click());
     if response.hovered() {
-        ui.painter().rect_filled(chevron, theme::radius::FIELD, theme::HOVER);
+        ui.painter().rect_filled(chevron, theme::radius::FIELD, theme::hover());
     }
-    let ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
+    let ink = if response.hovered() { theme::ink() } else { theme::ink_muted() };
     paint_glyph(
         ui,
         if open { lucide::CHEVRON_DOWN } else { lucide::CHEVRON_UP },
@@ -575,11 +575,11 @@ pub fn tab_row_labelled(
     if !summary.is_empty() {
         let space = (chevron.left() - theme::space::MD) - (x + theme::space::XL);
         if space > 0.0 {
-            let galley = theme::fitted(ui, summary, space, theme::INK_MUTED);
+            let galley = theme::fitted(ui, summary, space, theme::ink_muted());
             ui.painter().galley(
                 egui::pos2(chevron.left() - theme::space::MD - galley.size().x, row.center().y - galley.size().y / 2.0),
                 galley,
-                theme::INK_MUTED,
+                theme::ink_muted(),
             );
         }
     }
@@ -592,11 +592,11 @@ pub fn tab_row_labelled(
 /// Returns the one picked from the list.
 pub fn health_line(ui: &mut egui::Ui, findings: &[Finding]) -> Option<Finding> {
     let text = health_text(findings)?;
-    let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(theme::text::LABEL), theme::INK);
+    let galley = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(theme::text::LABEL), theme::ink());
     let dot = theme::space::MD + theme::space::XS;
     let (rect, response) = ui.allocate_exact_size(vec2(dot + galley.size().x, theme::metric::ROW), Sense::click());
-    paint_dot(ui, egui::pos2(rect.left() + 3.0, rect.center().y), theme::WARN);
-    let ink = if response.hovered() { theme::INK } else { theme::INK_MUTED };
+    paint_dot(ui, egui::pos2(rect.left() + 3.0, rect.center().y), theme::warn());
+    let ink = if response.hovered() { theme::ink() } else { theme::ink_muted() };
     ui.painter().galley(egui::pos2(rect.left() + dot, rect.center().y - galley.size().y / 2.0), galley, ink);
     name(&response, egui::Role::Button, &text, false);
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(t("What wants a look · click to go to it"));
@@ -604,7 +604,7 @@ pub fn health_line(ui: &mut egui::Ui, findings: &[Finding]) -> Option<Finding> {
     ultima_egui::dropdown_menu(&response, 320.0, |ui| {
         for finding in findings {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(finding.long()).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(finding.long()).size(theme::text::BODY).color(theme::ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(ultima_egui::Button::new(finding.action()).ghost().size(ultima_egui::Size::Sm)).clicked() {
                         picked = Some(*finding);
@@ -683,7 +683,7 @@ impl LitorApp {
         // along the bottom, drawn last so it runs under the caption buttons'
         // fill too (`LitorApp::ui` leaves the frame's own stroke off).
         if chrome.draws_its_own_frame() {
-            ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+            ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
         }
     }
 
@@ -836,7 +836,7 @@ impl LitorApp {
                     .tip(t(FEEDBACK_TIP));
                 if unread {
                     let c = feedback.rect.right_top() + vec2(-6.0, 6.0);
-                    ui.painter().circle(c, 3.5, theme::INK, Stroke::new(1.5, theme::PANEL));
+                    ui.painter().circle(c, 3.5, theme::ink(), Stroke::new(1.5, theme::panel()));
                 }
                 if feedback.clicked() {
                     feedback_pressed = true;
@@ -1008,7 +1008,7 @@ impl LitorApp {
             ui.spacing_mut().item_spacing.x = theme::space::XXL;
             ui.add_space(theme::space::XL);
             for text in &counts {
-                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(theme::space::XL);
@@ -1051,8 +1051,8 @@ impl LitorApp {
         }
         ui.ctx().request_repaint_after(shown_for - age);
         let ink = match latest.kind {
-            Kind::Error => theme::BAD,
-            Kind::Warn | Kind::Info => theme::INK_MUTED,
+            Kind::Error => theme::bad(),
+            Kind::Warn | Kind::Info => theme::ink_muted(),
         };
         // Laid out right to left after the health line, in what is left less
         // a gap before the counts (and the error mark, which goes in front).
@@ -1082,7 +1082,7 @@ impl LitorApp {
         let response = response.on_hover_cursor(egui::CursorIcon::PointingHand).tip(t("Click for the log"));
         if error {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), Sense::hover());
-            paint_glyph(ui, lucide::CIRCLE_X, rect, theme::BAD);
+            paint_glyph(ui, lucide::CIRCLE_X, rect, theme::bad());
         }
         response.clicked()
     }
@@ -1103,7 +1103,7 @@ impl LitorApp {
         } else {
             egui::Panel::bottom("litor.bottom.closed").exact_size(TAB_ROW).resizable(false)
         };
-        let shown = panel.frame(theme::bare_frame(theme::PANEL)).show(ui, |ui| {
+        let shown = panel.frame(theme::bare_frame(theme::panel())).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let chosen = self.shell.chosen(tab);
             // POSE's Poses tab puts its own words and buttons at the row's
@@ -1249,7 +1249,7 @@ impl LitorApp {
                         RichText::new(format!("r{}", record.revision))
                             .monospace()
                             .size(theme::text::LABEL)
-                            .color(theme::INK_MUTED),
+                            .color(theme::ink_muted()),
                     );
                     let s = &record.stats;
                     let mut what = Vec::new();
@@ -1265,9 +1265,9 @@ impl LitorApp {
                         }
                     }
                     let what = if what.is_empty() { tf("{n} parts", &[("n", &s.parts)]) } else { what.join(" · ") };
-                    ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK));
+                    ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::ink()));
                     if !record.note.is_empty() {
-                        ui.label(RichText::new(&record.note).size(theme::text::LABEL).color(theme::INK_MUTED));
+                        ui.label(RichText::new(&record.note).size(theme::text::LABEL).color(theme::ink_muted()));
                     }
                     if ui
                         .add(ultima_egui::Button::new(t("Open")).ghost().size(ultima_egui::Size::Sm))
@@ -1299,16 +1299,16 @@ impl LitorApp {
                         egui::Label::new(
                             RichText::new(crate::status::age(now.saturating_duration_since(entry.at)))
                                 .size(theme::text::LABEL)
-                                .color(theme::INK_MUTED),
+                                .color(theme::ink_muted()),
                         ),
                     );
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), Sense::hover());
                     match entry.kind {
-                        Kind::Error => paint_glyph(ui, lucide::CIRCLE_X, rect, theme::BAD),
-                        Kind::Warn => paint_dot(ui, rect.center(), theme::WARN),
+                        Kind::Error => paint_glyph(ui, lucide::CIRCLE_X, rect, theme::bad()),
+                        Kind::Warn => paint_dot(ui, rect.center(), theme::warn()),
                         Kind::Info => {}
                     }
-                    let ink = if entry.kind == Kind::Error { theme::BAD } else { theme::INK };
+                    let ink = if entry.kind == Kind::Error { theme::bad() } else { theme::ink() };
                     ui.label(RichText::new(&entry.text).size(theme::text::LABEL).color(ink));
                 });
             }

@@ -486,7 +486,6 @@
 "Lights do not move in the viewport yet · set them in Stage, Lights" = "조명은 아직 뷰포트에서 움직일 수 없어요 · 스테이지의 조명에서 설정하세요"
 "Copies do not drag in the viewport yet · lay them out from Stage, +" = "사본은 아직 뷰포트에서 끌 수 없어요 · 스테이지의 +에서 배열하세요"
 "{name} · the camera is locked" = "{name} · 카메라가 잠겨 있어요"
-"{name} · drag to orbit, middle-drag to pan, wheel to zoom" = "{name} · 끌어서 궤도 회전, 가운데 버튼으로 이동, 휠로 확대/축소"
 "Camera lock" = "카메라 잠금"
 "Camera lock · on · the camera stays where it is" = "카메라 잠금 · 켬 · 카메라가 그 자리에 있어요"
 "Camera lock · off · the camera moves" = "카메라 잠금 · 끔 · 카메라가 움직여요"

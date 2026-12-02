@@ -686,10 +686,50 @@ impl Language {
     }
 }
 
+/// Which theme the window is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Appearance {
+    /// Follow the machine: light by day, dark by night, if it is set to.
+    System,
+    Light,
+    /// What Litor has always looked like, and what a file from before the
+    /// setting gets: nothing changes until someone asks.
+    #[default]
+    #[serde(other)]
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Self; 3] = [Self::System, Self::Dark, Self::Light];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => crate::i18n::t("System"),
+            Self::Dark => crate::i18n::t("Dark theme"),
+            Self::Light => crate::i18n::t("Light theme"),
+        }
+    }
+
+    /// What egui is asked to follow.
+    pub fn preference(self) -> egui::ThemePreference {
+        match self {
+            Self::System => egui::ThemePreference::System,
+            Self::Dark => egui::ThemePreference::Dark,
+            Self::Light => egui::ThemePreference::Light,
+        }
+    }
+}
+
 /// Things that belong to no one workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct General {
+    /// Dark, light, or the machine's. A file from before the setting reads
+    /// Dark.
+    pub appearance: Appearance,
+    /// What the mouse does to the camera. A file from before the setting
+    /// reads Litor's own.
+    pub mouse: crate::mouse::Preset,
     /// Where Save As starts. Empty means the documents folder.
     pub project_directory: String,
     /// Whether Home has been left once: until then it is the first-launch
@@ -962,6 +1002,41 @@ mod tests {
         s.general.tips.rig = true;
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.tips, s.general.tips);
+    }
+
+    #[test]
+    fn a_file_from_before_appearance_and_the_mouse_keeps_dark_and_litors_own() {
+        let old: Settings = serde_json::from_str(r#"{"general":{"seen_welcome":true,"language":"Korean"}}"#).unwrap();
+        assert_eq!(old.general.appearance, Appearance::Dark, "nobody's window turns light by itself");
+        assert_eq!(old.general.mouse, crate::mouse::Preset::Litor);
+        assert!(old.general.seen_welcome, "and what it did say is kept");
+        assert_eq!(Settings::default().general.appearance, Appearance::Dark);
+    }
+
+    #[test]
+    fn appearance_and_the_mouse_survive_a_round_trip() {
+        let mut s = Settings::default();
+        s.general.appearance = Appearance::Light;
+        s.general.mouse = crate::mouse::Preset::Trackpad;
+        let json = serde_json::to_string_pretty(&s).unwrap();
+        assert!(json.contains(r#""appearance": "Light""#) && json.contains(r#""mouse": "Trackpad""#), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.general.appearance, Appearance::Light);
+        assert_eq!(back.general.mouse, crate::mouse::Preset::Trackpad);
+        assert_eq!(back, s);
+        // A value this build has never heard of costs the setting, not the file.
+        let odd: Settings =
+            serde_json::from_str(r#"{"general":{"mouse":"Maya","appearance":"Sepia","seen_welcome":true}}"#).unwrap();
+        assert_eq!(odd.general.mouse, crate::mouse::Preset::Litor);
+        assert_eq!(odd.general.appearance, Appearance::Dark);
+        assert!(odd.general.seen_welcome);
+    }
+
+    #[test]
+    fn appearance_asks_egui_for_the_theme_it_names() {
+        assert_eq!(Appearance::Dark.preference(), egui::ThemePreference::Dark);
+        assert_eq!(Appearance::Light.preference(), egui::ThemePreference::Light);
+        assert_eq!(Appearance::System.preference(), egui::ThemePreference::System);
     }
 
     #[test]

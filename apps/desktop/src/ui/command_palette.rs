@@ -170,8 +170,8 @@ pub fn show(ctx: &egui::Context, state: &mut State, entries: &[Entry]) -> Option
     let id = Id::unique("litor.palette");
     let area = egui::Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, TOP));
     let frame = egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(RADIUS)
         .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700));
     let response = egui::Modal::new(id).area(area).frame(frame).backdrop_color(theme::SCRIM).show(ctx, |ui| {
@@ -222,15 +222,15 @@ fn search_row(ui: &mut Ui, state: &mut State) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::LG;
             let (icon, _) = ui.allocate_exact_size(vec2(theme::metric::ICON, 28.0), Sense::hover());
-            ui.painter().text(icon.center(), Align2::CENTER_CENTER, lucide::SEARCH, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+            ui.painter().text(icon.center(), Align2::CENTER_CENTER, lucide::SEARCH, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
             let room = ui.available_width() - 40.0;
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut state.query)
                     .id(Id::unique("litor.palette.query"))
                     .frame(egui::Frame::NONE)
                     .font(FontId::proportional(theme::text::TITLE))
-                    .text_color(theme::INK)
-                    .hint_text(RichText::new(t("Search actions, parts and places")).color(theme::INK_MUTED))
+                    .text_color(theme::ink())
+                    .hint_text(RichText::new(t("Search actions, parts and places")).color(theme::ink_muted()))
                     .desired_width(room)
                     .lock_focus(true)
                     .return_key(None),
@@ -255,7 +255,7 @@ fn group_heading(ui: &mut Ui, title: &str) {
     ui.add_space(theme::space::SM);
     ui.horizontal(|ui| {
         ui.add_space(theme::space::MD);
-        ui.label(RichText::new(title).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(title).size(theme::text::LABEL).color(theme::ink_muted()));
     });
     ui.add_space(theme::space::XS);
 }
@@ -265,9 +265,9 @@ fn result_row(ui: &mut Ui, entry: &Entry, current: bool) -> egui::Response {
     let enabled = entry.blocked.is_none();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &entry.label));
     let fill = if current {
-        Some(theme::SELECTED)
+        Some(theme::selected())
     } else if response.hovered() {
-        Some(theme::HOVER)
+        Some(theme::hover())
     } else {
         None
     };
@@ -277,7 +277,7 @@ fn result_row(ui: &mut Ui, entry: &Entry, current: bool) -> egui::Response {
     if current {
         response.scroll_to_me(None);
     }
-    let ink = if enabled { theme::INK } else { theme::INK_MUTED };
+    let ink = if enabled { theme::ink() } else { theme::ink_muted() };
     let painter = ui.painter();
     let mut x = rect.left() + theme::space::MD;
     painter.text(egui::pos2(x + theme::metric::ICON / 2.0, rect.center().y), Align2::CENTER_CENTER, entry.icon, ultima_egui::icon_font(theme::metric::ICON), ink);
@@ -287,13 +287,13 @@ fn result_row(ui: &mut Ui, entry: &Entry, current: bool) -> egui::Response {
     let mut right = rect.right() - theme::space::MD;
     if !entry.key.is_empty() {
         let font = FontId::proportional(theme::text::LABEL);
-        let galley = painter.layout_no_wrap(entry.key.clone(), font, theme::INK_MUTED);
+        let galley = painter.layout_no_wrap(entry.key.clone(), font, theme::ink_muted());
         let cap = egui::Rect::from_min_size(
             egui::pos2(right - galley.size().x - 2.0 * theme::space::SM, rect.center().y - 10.0),
             vec2(galley.size().x + 2.0 * theme::space::SM, 20.0),
         );
-        painter.rect(cap, theme::radius::ITEM, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
-        painter.galley(cap.center() - galley.size() / 2.0, galley, theme::INK_MUTED);
+        painter.rect(cap, theme::radius::ITEM, theme::canvas(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
+        painter.galley(cap.center() - galley.size() / 2.0, galley, theme::ink_muted());
         right = cap.left() - theme::space::MD;
     }
     let label = theme::fitted(ui, &entry.label, (right - x).max(0.0), ink);
@@ -302,10 +302,10 @@ fn result_row(ui: &mut Ui, entry: &Entry, current: bool) -> egui::Response {
     if !entry.detail.is_empty() {
         let at = x + label_w + theme::space::MD;
         if at < right {
-            let mut job = egui::text::LayoutJob::simple_singleline(entry.detail.clone(), FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+            let mut job = egui::text::LayoutJob::simple_singleline(entry.detail.clone(), FontId::proportional(theme::text::LABEL), theme::ink_muted());
             job.wrap = egui::text::TextWrapping { max_width: right - at, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
             let galley = painter.layout_job(job);
-            painter.galley(egui::pos2(at, rect.center().y - galley.size().y / 2.0), galley, theme::INK_MUTED);
+            painter.galley(egui::pos2(at, rect.center().y - galley.size().y / 2.0), galley, theme::ink_muted());
         }
     }
     match &entry.blocked {
@@ -318,11 +318,11 @@ fn footer(ui: &mut Ui, filter: Option<Kind>) {
     egui::Frame::NONE.inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let hint = |text: &str| RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED);
+            let hint = |text: &str| RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted());
             ui.label(hint(t("Up and Down to move · Enter to run · Tab to filter by kind")));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let shown = filter.map_or(t("All kinds"), Kind::title);
-                let colour = if filter.is_some() { theme::INK } else { theme::INK_MUTED };
+                let colour = if filter.is_some() { theme::ink() } else { theme::ink_muted() };
                 ui.label(RichText::new(shown).size(theme::text::LABEL).color(colour));
             });
         });

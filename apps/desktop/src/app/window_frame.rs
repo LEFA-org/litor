@@ -152,8 +152,8 @@ pub fn caption_buttons(ui: &mut egui::Ui, chrome: WindowChrome, maximized: bool)
         let fill = match (close, down, response.hovered()) {
             (true, true, _) => Some(theme::CAPTION_CLOSE_PRESSED),
             (true, false, true) => Some(theme::CAPTION_CLOSE),
-            (false, true, _) => Some(theme::PRESSED),
-            (false, false, true) => Some(theme::HOVER),
+            (false, true, _) => Some(theme::pressed()),
+            (false, false, true) => Some(theme::hover()),
             _ => None,
         };
         if let Some(fill) = fill {
@@ -162,9 +162,9 @@ pub fn caption_buttons(ui: &mut egui::Ui, chrome: WindowChrome, maximized: bool)
         let ink = if close && (down || response.hovered()) {
             theme::CAPTION_CLOSE_INK
         } else if focused || response.hovered() {
-            theme::INK
+            theme::ink()
         } else {
-            theme::INK_MUTED
+            theme::ink_muted()
         };
         caption.icon(maximized).paint(
             ui.painter(),
@@ -290,7 +290,7 @@ pub fn window_edges(ctx: &Context, chrome: WindowChrome) {
     ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("litor.window.edge"))).rect_stroke(
         screen,
         0,
-        Stroke::new(1.0, theme::HAIRLINE),
+        Stroke::new(1.0, theme::hairline_colour()),
         egui::StrokeKind::Inside,
     );
     for (i, (direction, rect)) in resize_zones(screen, false).into_iter().enumerate() {

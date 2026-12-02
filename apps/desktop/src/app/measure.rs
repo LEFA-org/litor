@@ -297,12 +297,12 @@ impl LitorApp {
             && self.measure.points.len() == 1
             && let (Some(a), Some(b)) = (to_screen(last.at), to_screen(hover.at))
         {
-            painter.line_segment([a, b], Stroke::new(1.0, theme::viewport::MEASURE.gamma_multiply(0.5)));
+            painter.line_segment([a, b], Stroke::new(1.0, theme::viewport::measure().gamma_multiply(0.5)));
         }
         if let Some(hover) = self.measure.hover
             && let Some(at) = to_screen(hover.at)
         {
-            let ring = if matches!(hover.snap, Snap::Surface) { theme::INK_MUTED } else { theme::viewport::MEASURE };
+            let ring = if matches!(hover.snap, Snap::Surface) { theme::ink_muted() } else { theme::viewport::measure() };
             painter.circle_stroke(at, 6.0, Stroke::new(2.0, ring));
             painter.circle_filled(at, 2.0, ring);
             chip(&painter, at + vec2(theme::space::MD, -theme::space::MD), snap_words(hover.snap), egui::Align2::LEFT_BOTTOM);
@@ -313,17 +313,17 @@ impl LitorApp {
 /// A label on a dark chip.
 fn chip(painter: &egui::Painter, at: Pos2, text: &str, align: egui::Align2) {
     let font = egui::FontId::proportional(theme::text::LABEL);
-    let galley = painter.layout_no_wrap(text.to_owned(), font, theme::INK);
+    let galley = painter.layout_no_wrap(text.to_owned(), font, theme::ink());
     let pad = vec2(theme::space::SM, theme::space::XXS);
     let rect = align.anchor_size(at, galley.size() + 2.0 * pad);
-    painter.rect(rect, theme::radius::ITEM, theme::PANEL, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
-    painter.galley(rect.min + pad, galley, theme::INK);
+    painter.rect(rect, theme::radius::ITEM, theme::panel(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
+    painter.galley(rect.min + pad, galley, theme::ink());
 }
 
 /// One measurement: the axis legs faint, the line, its ends, and each leg's
 /// length at its middle.
 fn draw_path(painter: &egui::Painter, path: &[Vec3], to_screen: &impl Fn(Vec3) -> Option<Pos2>, unit: Length, alpha: f32, legs: bool) {
-    let colour = theme::viewport::MEASURE.gamma_multiply(alpha);
+    let colour = theme::viewport::measure().gamma_multiply(alpha);
     for point in path {
         if let Some(at) = to_screen(*point) {
             painter.circle_filled(at, 3.5, colour);
@@ -334,7 +334,7 @@ fn draw_path(painter: &egui::Painter, path: &[Vec3], to_screen: &impl Fn(Vec3) -
         // Along X, then Z, then Y: how far each way, in the axes' colours.
         if legs && path.len() == 2 {
             let corners = [a, Vec3::new(b.x, a.y, a.z), Vec3::new(b.x, a.y, b.z), b];
-            let colours = [theme::viewport::AXIS_X, theme::viewport::AXIS_Z, theme::viewport::AXIS_Y];
+            let colours = [theme::viewport::axis_x(), theme::viewport::axis_z(), theme::viewport::axis_y()];
             for (k, c) in colours.into_iter().enumerate() {
                 if corners[k].distance(corners[k + 1]) < 0.5 {
                     continue;
@@ -361,8 +361,8 @@ fn dashed(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: Stroke) {
 pub(super) fn measure_bar(ui: &mut Ui, bar: &MeasureBar) -> Option<MeasureAction> {
     let mut action = None;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin {
             left: theme::space::XL as i8,
@@ -374,10 +374,10 @@ pub(super) fn measure_bar(ui: &mut Ui, bar: &MeasureBar) -> Option<MeasureAction
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
                 ui.set_min_height(theme::metric::SEGMENT + 2.0 * theme::space::XXS);
-                let ink = if bar.measured { theme::INK } else { theme::INK_MUTED };
+                let ink = if bar.measured { theme::ink() } else { theme::ink_muted() };
                 ui.label(RichText::new(&bar.reading).size(theme::text::BODY).color(ink));
                 if let Some(along) = &bar.along {
-                    ui.label(RichText::new(along).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(along).size(theme::text::LABEL).color(theme::ink_muted()));
                 }
                 let button = |ui: &mut Ui, label: &str, enabled: bool, why: &str| {
                     let b = ultima_egui::Button::new(label).secondary().size(ultima_egui::Size::Sm);

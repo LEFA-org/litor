@@ -26,19 +26,19 @@ use litor_lefa::MediaTarget;
 // ---------------------------------------------------------------------------
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text).size(theme::text::BODY).color(theme::ink())
 }
 
 fn strong(text: &str) -> RichText {
-    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(600))).color(theme::INK)
+    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(600))).color(theme::ink())
 }
 
 fn heading(text: &str) -> RichText {
-    RichText::new(text).font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK)
+    RichText::new(text).font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::ink())
 }
 
 /// A glyph in a box of `size`, centred on the line.
@@ -62,7 +62,7 @@ fn error_line(ui: &mut Ui, text: &str) {
 fn note(ui: &mut Ui, icon: char, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
-        glyph(ui, icon, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, icon, theme::metric::ICON_SM, theme::ink_muted());
         ui.add(egui::Label::new(muted(text)).wrap());
     });
 }
@@ -80,9 +80,9 @@ fn icon_button(ui: &mut Ui, icon: char, label: &str) -> egui::Response {
 fn avatar(ui: &mut Ui, name: &str) {
     let size = 20.0;
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::hover());
-    ui.painter().circle(rect.center(), size / 2.0, theme::RAISED, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().circle(rect.center(), size / 2.0, theme::raised(), Stroke::new(1.0, theme::hairline_colour()));
     let letter: String = name.trim_start_matches('@').chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
 }
 
 // ---------------------------------------------------------------------------
@@ -115,10 +115,10 @@ pub fn paint_pin(painter: &egui::Painter, at: Pos2, number: u32, look: PinLook, 
     let rect = pin_rect(at, number);
     let radius = egui::CornerRadius { nw: 6, ne: 6, se: 6, sw: 1 };
     let (fill, ink) = match look {
-        PinLook::Selected => (theme::ACCENT, theme::CANVAS),
-        PinLook::Resolved => (theme::RAISED, theme::INK_MUTED),
-        PinLook::Moved => (theme::CANVAS, theme::INK),
-        PinLook::Open | PinLook::NeedsReview => (theme::INK, theme::CANVAS),
+        PinLook::Selected => (theme::accent(), theme::canvas()),
+        PinLook::Resolved => (theme::raised(), theme::ink_muted()),
+        PinLook::Moved => (theme::canvas(), theme::ink()),
+        PinLook::Open | PinLook::NeedsReview => (theme::ink(), theme::canvas()),
     };
     let fill = if hovered && look != PinLook::Selected { fill.gamma_multiply(0.85) } else { fill };
     painter.rect_filled(rect.translate(vec2(0.0, 1.0)), radius, Color32::from_black_alpha(90));
@@ -129,11 +129,11 @@ pub fn paint_pin(painter: &egui::Painter, at: Pos2, number: u32, look: PinLook, 
             let r = rect.shrink(0.5);
             let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
             for pair in corners.windows(2) {
-                painter.extend(egui::Shape::dashed_line(pair, Stroke::new(1.0, theme::INK), 3.0, 2.0));
+                painter.extend(egui::Shape::dashed_line(pair, Stroke::new(1.0, theme::ink()), 3.0, 2.0));
             }
         }
         PinLook::Resolved => {
-            painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
         }
         _ => {}
     }
@@ -146,7 +146,7 @@ pub fn paint_pin(painter: &egui::Painter, at: Pos2, number: u32, look: PinLook, 
     );
     if look == PinLook::NeedsReview {
         let c = rect.right_top() + vec2(-1.0, 1.0);
-        painter.circle(c, 4.0, theme::WARN, Stroke::new(1.5, theme::CANVAS));
+        painter.circle(c, 4.0, theme::warn(), Stroke::new(1.5, theme::canvas()));
     }
 }
 
@@ -395,8 +395,8 @@ fn empty_state(ui: &mut Ui, icon: char, title: &str, words: &str, button: Option
     ui.vertical_centered(|ui| {
         ui.spacing_mut().item_spacing.y = theme::space::MD;
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(48.0), Sense::hover());
-        ui.painter().circle_filled(rect.center(), 24.0, theme::RAISED);
-        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+        ui.painter().circle_filled(rect.center(), 24.0, theme::raised());
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
         ui.add_space(theme::space::XS);
         ui.label(body(title));
         ui.allocate_ui(vec2((ui.available_width() - 48.0).max(160.0), 0.0), |ui| {
@@ -421,24 +421,24 @@ fn empty_state(ui: &mut Ui, icon: char, title: &str, words: &str, button: Option
 /// "Open 7", a pill; the chosen one carries a check.
 fn chip(ui: &mut Ui, label: &str, on: bool) -> egui::Response {
     let font = egui::FontId::proportional(theme::text::BODY);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, theme::INK);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, theme::ink());
     let check = if on { theme::metric::ICON_SM + theme::space::SM } else { 0.0 };
     let size = vec2(galley.size().x + check + 2.0 * theme::space::XL, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let fill = if on {
-        theme::SELECTED
+        theme::selected()
     } else if response.hovered() {
-        theme::HOVER
+        theme::hover()
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::CARD, fill, Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
     let mut x = rect.left() + theme::space::XL;
     if on {
-        ui.painter().text(egui::pos2(x + theme::metric::ICON_SM / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, lucide::CHECK, ultima_egui::icon_font(theme::metric::ICON_SM), theme::INK);
+        ui.painter().text(egui::pos2(x + theme::metric::ICON_SM / 2.0, rect.center().y), egui::Align2::CENTER_CENTER, lucide::CHECK, ultima_egui::icon_font(theme::metric::ICON_SM), theme::ink());
         x += check;
     }
-    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
     let name = label.to_owned();
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &name));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -550,7 +550,7 @@ fn thread_row(ui: &mut Ui, row: &ThreadRow) -> egui::Response {
                     if row.unread {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(theme::space::XS);
-                            dot(ui, theme::INK);
+                            dot(ui, theme::ink());
                         });
                     }
                 });
@@ -559,14 +559,14 @@ fn thread_row(ui: &mut Ui, row: &ThreadRow) -> egui::Response {
                 if let Some(elsewhere) = &row.elsewhere {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
-                        glyph(ui, lucide::HISTORY, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::HISTORY, theme::metric::ICON_SM, theme::ink_muted());
                         ui.label(muted(elsewhere));
                     });
                 }
                 if let Some(review) = &row.review {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
-                        dot(ui, theme::WARN);
+                        dot(ui, theme::warn());
                         ui.label(muted(review));
                     });
                 }
@@ -576,16 +576,16 @@ fn thread_row(ui: &mut Ui, row: &ThreadRow) -> egui::Response {
                     ui.spacing_mut().item_spacing.x = theme::space::XS;
                     if row.resolved {
                         ui.label(muted(t("Resolved")));
-                        glyph(ui, lucide::CHECK, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::CHECK, theme::metric::ICON_SM, theme::ink_muted());
                     } else if row.replies > 0 {
                         ui.label(muted(&row.replies.to_string()));
-                        glyph(ui, lucide::MESSAGE_CIRCLE, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::MESSAGE_CIRCLE, theme::metric::ICON_SM, theme::ink_muted());
                     }
                     ui.add_space(theme::space::MD);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
                         if let Some(part) = &row.part {
-                            glyph(ui, lucide::BOX, theme::metric::ICON_SM, theme::INK_MUTED);
+                            glyph(ui, lucide::BOX, theme::metric::ICON_SM, theme::ink_muted());
                             ui.add(egui::Label::new(muted(part)).truncate());
                         }
                     });
@@ -596,9 +596,9 @@ fn thread_row(ui: &mut Ui, row: &ThreadRow) -> egui::Response {
     let rect = inner.response.rect;
     let response = ui.interact(rect, id, Sense::click());
     let fill = if row.selected {
-        theme::SELECTED
+        theme::selected()
     } else if response.hovered() {
-        theme::HOVER
+        theme::hover()
     } else {
         Color32::TRANSPARENT
     };
@@ -619,7 +619,7 @@ fn detail_body(ui: &mut Ui, d: &DetailView, reply: &mut String, action: &mut Opt
 
             // The part, and what can be done about it.
             egui::Frame::NONE
-                .fill(theme::RAISED)
+                .fill(theme::raised())
                 .corner_radius(theme::radius::CARD)
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
@@ -627,7 +627,7 @@ fn detail_body(ui: &mut Ui, d: &DetailView, reply: &mut String, action: &mut Opt
                     ui.spacing_mut().item_spacing.y = theme::space::MD;
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::LG;
-                        glyph(ui, lucide::BOX, theme::metric::ICON, theme::INK_MUTED);
+                        glyph(ui, lucide::BOX, theme::metric::ICON, theme::ink_muted());
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
                             match &d.part {
@@ -648,7 +648,7 @@ fn detail_body(ui: &mut Ui, d: &DetailView, reply: &mut String, action: &mut Opt
                     if let Some(review) = &d.review {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::MD;
-                            dot(ui, theme::WARN);
+                            dot(ui, theme::warn());
                             ui.add(egui::Label::new(body(review)).wrap());
                         });
                         ui.horizontal(|ui| {
@@ -770,15 +770,15 @@ pub fn toast(ctx: &egui::Context, viewport: Rect, text: &str) -> Option<ToastAct
         .fixed_pos(viewport.right_bottom() - vec2(16.0, 16.0))
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::RAISED)
-                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .fill(theme::raised())
+                .stroke(Stroke::new(1.0, theme::hairline_colour()))
                 .corner_radius(theme::radius::BAR)
                 .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700))
                 .inner_margin(egui::Margin { left: 14, right: 8, top: 8, bottom: 8 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::LG;
-                        glyph(ui, lucide::BELL, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::BELL, theme::metric::ICON_SM, theme::ink_muted());
                         ui.label(body(text));
                         ui.add_space(theme::space::MD);
                         if ui.add(ultima_egui::Button::new(t("Show")).secondary().size(ultima_egui::Size::Sm)).clicked() {
@@ -799,7 +799,7 @@ pub fn toast(ctx: &egui::Context, viewport: Rect, text: &str) -> Option<ToastAct
 pub fn camera_chip(ctx: &egui::Context, viewport: Rect, gone: Option<u32>) -> bool {
     let mut back = false;
     chip_area(ctx, viewport, "litor.feedback.camera", |ui| {
-        glyph(ui, lucide::CAMERA, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, lucide::CAMERA, theme::metric::ICON_SM, theme::ink_muted());
         match gone {
             Some(n) => ui.label(body(&tf("Where pin {n} was seen from · its part isn't in this model", &[("n", &n)]))),
             None => ui.label(body(t("Camera from the comment"))),
@@ -818,7 +818,7 @@ pub fn camera_chip(ctx: &egui::Context, viewport: Rect, gone: Option<u32>) -> bo
 pub fn gone_chip(ctx: &egui::Context, viewport: Rect, n: usize) -> bool {
     let mut show = false;
     chip_area(ctx, viewport, "litor.feedback.gone", |ui| {
-        dot(ui, theme::WARN);
+        dot(ui, theme::warn());
         ui.label(body(&plural(n, "{n} pin has no part in this model", "{n} pins have no part in this model")));
         if ui.add(ultima_egui::Button::new(t("Show")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             show = true;
@@ -832,7 +832,7 @@ pub fn gone_chip(ctx: &egui::Context, viewport: Rect, n: usize) -> bool {
 pub fn pick_chip(ctx: &egui::Context, viewport: Rect, number: u32) -> bool {
     let mut cancel = false;
     chip_area(ctx, viewport, "litor.feedback.pick", |ui| {
-        glyph(ui, lucide::SCAN, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, lucide::SCAN, theme::metric::ICON_SM, theme::ink_muted());
         ui.label(body(&tf("Click the part pin {n} should follow", &[("n", &number)])));
         if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
             cancel = true;
@@ -848,8 +848,8 @@ fn chip_area(ctx: &egui::Context, viewport: Rect, id: &str, add: impl FnOnce(&mu
         .fixed_pos(egui::pos2(viewport.center().x, viewport.bottom() - 16.0))
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .fill(theme::panel())
+                .stroke(Stroke::new(1.0, theme::hairline_colour()))
                 .corner_radius(theme::radius::BAR)
                 .inner_margin(egui::Margin { left: 12, right: 6, top: 4, bottom: 4 })
                 .show(ui, |ui| {
@@ -917,34 +917,34 @@ fn media_thumb(ui: &mut Ui, thumb: &Thumb, width: f32) -> egui::Response {
     let image = Rect::from_min_size(rect.min, vec2(width, height));
     match thumb.texture {
         Some(tex) => {
-            ui.painter().rect_filled(image, theme::radius::CARD, theme::SLOT);
+            ui.painter().rect_filled(image, theme::radius::CARD, theme::slot());
             // Filled to the box's shape, the middle of the picture kept.
             let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
             ui.painter().image(tex, image.shrink(1.0), uv, Color32::WHITE);
         }
         None => {
-            ui.painter().rect_filled(image, theme::radius::CARD, theme::SLOT);
-            ui.painter().text(image.center(), egui::Align2::CENTER_CENTER, lucide::IMAGE, ultima_egui::icon_font(theme::metric::ICON_LG), theme::INK_MUTED);
+            ui.painter().rect_filled(image, theme::radius::CARD, theme::slot());
+            ui.painter().text(image.center(), egui::Align2::CENTER_CENTER, lucide::IMAGE, ultima_egui::icon_font(theme::metric::ICON_LG), theme::ink_muted());
         }
     }
     let ring = if thumb.selected {
-        Stroke::new(2.0, theme::ACCENT)
+        Stroke::new(2.0, theme::accent())
     } else if response.hovered() {
-        Stroke::new(1.0, theme::EDGE)
+        Stroke::new(1.0, theme::edge())
     } else {
-        Stroke::new(1.0, theme::HAIRLINE)
+        Stroke::new(1.0, theme::hairline_colour())
     };
     ui.painter().rect_stroke(image, theme::radius::CARD, ring, StrokeKind::Inside);
     // The tick in the corner.
     let tick = Rect::from_min_size(image.min + vec2(8.0, 8.0), egui::Vec2::splat(16.0));
-    let (fill, edge) = if thumb.selected { (theme::INK, theme::INK) } else { (theme::CANVAS.gamma_multiply(0.8), theme::EDGE) };
+    let (fill, edge) = if thumb.selected { (theme::ink(), theme::ink()) } else { (theme::canvas().gamma_multiply(0.8), theme::edge()) };
     ui.painter().rect(tick, theme::radius::SWATCH, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
     if thumb.selected {
-        ui.painter().text(tick.center(), egui::Align2::CENTER_CENTER, lucide::CHECK, ultima_egui::icon_font(12.0), theme::CANVAS);
+        ui.painter().text(tick.center(), egui::Align2::CENTER_CENTER, lucide::CHECK, ultima_egui::icon_font(12.0), theme::canvas());
     }
     let text_top = image.bottom() + theme::space::SM;
-    ui.painter().text(egui::pos2(rect.left(), text_top), egui::Align2::LEFT_TOP, &thumb.name, egui::FontId::proportional(theme::text::BODY), theme::INK);
-    ui.painter().text(egui::pos2(rect.left(), text_top + 17.0), egui::Align2::LEFT_TOP, &thumb.meta, egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    ui.painter().text(egui::pos2(rect.left(), text_top), egui::Align2::LEFT_TOP, &thumb.name, egui::FontId::proportional(theme::text::BODY), theme::ink());
+    ui.painter().text(egui::pos2(rect.left(), text_top + 17.0), egui::Align2::LEFT_TOP, &thumb.meta, egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let name = thumb.name.clone();
     let selected = thumb.selected;
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, selected, &name));
@@ -1080,14 +1080,14 @@ pub fn photos_dialog(ctx: &egui::Context, view: &PhotosView) -> Option<PhotosAct
 /// A filled line with an icon: what is worth knowing before the button.
 fn callout(ui: &mut Ui, icon: char, text: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
+        .fill(theme::panel())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::LG;
-                glyph(ui, icon, theme::metric::ICON_SM, theme::INK_MUTED);
+                glyph(ui, icon, theme::metric::ICON_SM, theme::ink_muted());
                 ui.add(egui::Label::new(body(text)).wrap());
             });
         });
@@ -1099,10 +1099,10 @@ fn status_lines(ui: &mut Ui, progress: Option<f32>, error: Option<&str>, done: O
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD;
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width() - 48.0, 4.0), Sense::hover());
-            ui.painter().rect_filled(rect, theme::radius::PILL, theme::SLOT);
+            ui.painter().rect_filled(rect, theme::radius::PILL, theme::slot());
             let mut done = rect;
             done.set_width(rect.width() * p.clamp(0.0, 1.0));
-            ui.painter().rect_filled(done, theme::radius::PILL, theme::ACCENT);
+            ui.painter().rect_filled(done, theme::radius::PILL, theme::accent());
             ui.label(muted(&format!("{:.0}%", p * 100.0)));
         });
     }
@@ -1112,7 +1112,7 @@ fn status_lines(ui: &mut Ui, progress: Option<f32>, error: Option<&str>, done: O
     if let Some(done) = done {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD;
-            glyph(ui, lucide::CHECK, theme::metric::ICON_SM, theme::INK_MUTED);
+            glyph(ui, lucide::CHECK, theme::metric::ICON_SM, theme::ink_muted());
             ui.label(body(done));
         });
     }
@@ -1173,14 +1173,14 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
         |ui| {
             dialogs::section(ui, true, None, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(egui::Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::LG;
-                            glyph(ui, lucide::FILE_TEXT, theme::metric::ICON, theme::INK_MUTED);
+                            glyph(ui, lucide::FILE_TEXT, theme::metric::ICON, theme::ink_muted());
                             ui.label(body(&view.file));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(muted(&view.pages)));
                         });
@@ -1203,7 +1203,7 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
                 }
                 if let Some(how) = view.mismatch.as_deref().filter(|_| view.done.is_none()) {
                     egui::Frame::NONE
-                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .fill(theme::warn().gamma_multiply(0.18))
                         .corner_radius(theme::radius::CARD)
                         .inner_margin(egui::Margin::symmetric(12, 10))
                         .show(ui, |ui| {
@@ -1213,7 +1213,7 @@ pub fn manual_dialog(ctx: &egui::Context, view: &ManualView) -> Option<ManualAct
                                 |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = theme::space::LG;
-                                        glyph(ui, lucide::TRIANGLE_ALERT, theme::metric::ICON_SM, theme::WARN);
+                                        glyph(ui, lucide::TRIANGLE_ALERT, theme::metric::ICON_SM, theme::warn());
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
                                             ui.add(egui::Label::new(body(how)).wrap());
@@ -1374,7 +1374,7 @@ pub fn parts_dialog(ctx: &egui::Context, view: &PartsView) -> Option<PartsAction
 /// A big number with its words under it, in a filled card.
 fn big_number(ui: &mut Ui, width: f32, number: &str, words: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
+        .fill(theme::panel())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
@@ -1382,7 +1382,7 @@ fn big_number(ui: &mut Ui, width: f32, number: &str, words: &str) {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::XS;
                 let big = egui::FontId::new(theme::text::TITLE * 2.0, ultima_egui::family(600));
-                ui.label(RichText::new(number).font(big).color(theme::INK));
+                ui.label(RichText::new(number).font(big).color(theme::ink()));
                 ui.label(muted(words));
             });
         });

@@ -60,9 +60,9 @@ impl Tone {
 
     fn ink(self) -> Color32 {
         match self {
-            Self::Info | Self::Done => theme::INK_MUTED,
-            Self::Warn => theme::WARN,
-            Self::Bad => theme::BAD,
+            Self::Info | Self::Done => theme::ink_muted(),
+            Self::Warn => theme::warn(),
+            Self::Bad => theme::bad(),
         }
     }
 
@@ -83,9 +83,9 @@ pub enum Tint {
 impl Tint {
     fn colours(self) -> (Color32, Color32) {
         match self {
-            Self::Plain => (theme::SLOT, theme::INK),
-            Self::Warn => (theme::WARN.gamma_multiply(0.18), theme::WARN),
-            Self::Bad => (theme::BAD.gamma_multiply(0.18), theme::BAD),
+            Self::Plain => (theme::slot(), theme::ink()),
+            Self::Warn => (theme::warn().gamma_multiply(0.18), theme::warn()),
+            Self::Bad => (theme::bad().gamma_multiply(0.18), theme::bad()),
         }
     }
 }
@@ -127,14 +127,14 @@ pub fn modal<R>(
     footer: impl FnOnce(&mut Ui),
 ) -> Shown<R> {
     let outer = egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(RADIUS)
         .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700));
     let mut closed = false;
     let response = egui::Modal::new(egui::Id::unique(frame.id))
         .frame(outer)
-        .backdrop_color(theme::CANVAS.gamma_multiply(0.6))
+        .backdrop_color(theme::canvas().gamma_multiply(0.6))
         .show(ctx, |ui| {
             kit::dialog_body(ui);
             ui.set_width(frame.width);
@@ -159,7 +159,7 @@ pub fn modal<R>(
                                 egui::Label::new(
                                     RichText::new(frame.title)
                                         .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                                        .color(theme::INK),
+                                        .color(theme::ink()),
                                 )
                                 .wrap(),
                             );
@@ -226,11 +226,11 @@ pub fn section<R>(ui: &mut Ui, rule_above: bool, fill: Option<Color32>, add: imp
 }
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body_text(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text).size(theme::text::BODY).color(theme::ink())
 }
 
 fn icon_tile(ui: &mut Ui, icon: char, tint: Tint) {
@@ -395,7 +395,7 @@ pub fn import_preview(ctx: &egui::Context, view: &ImportView<'_>) -> Option<Impo
             Outcome::Failed { reason, detail } => {
                 section(ui, true, None, |ui| {
                     egui::Frame::NONE
-                        .fill(theme::PANEL)
+                        .fill(theme::panel())
                         .corner_radius(theme::radius::CARD)
                         .inner_margin(Margin::same(theme::space::XL as i8))
                         .show(ui, |ui| {
@@ -462,7 +462,7 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
         });
     });
 
-    section(ui, true, Some(theme::PANEL), |ui| {
+    section(ui, true, Some(theme::panel()), |ui| {
         ui.label(muted(t("Saves as a new project")));
         ui.horizontal(|ui| {
             let change_w = 96.0;
@@ -475,7 +475,7 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
         small_note(
             ui,
             lucide::SHIELD_CHECK,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             &tf(
                 "{file} is not changed. Writing back to .{kind} is not supported yet.",
                 &[("file", &file), ("kind", &read.kind)],
@@ -485,7 +485,7 @@ fn read_body(ui: &mut Ui, file: &str, read: &ReadView<'_>, action: &mut Option<I
             small_note(
                 ui,
                 lucide::TRIANGLE_ALERT,
-                theme::WARN,
+                theme::warn(),
                 t("A file with this name is already there. Litor asks before replacing it."),
             );
         }
@@ -500,27 +500,27 @@ fn preview_tile(ui: &mut Ui, read: &ReadView<'_>) {
         return;
     }
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, theme::radius::CARD, theme::CANVAS);
+    ui.painter().rect_filled(rect, theme::radius::CARD, theme::canvas());
     ui.painter().text(
         rect.center() - vec2(0.0, 10.0),
         egui::Align2::CENTER_CENTER,
         lucide::FILE_BOX,
         ultima_egui::icon_font(theme::metric::ICON_LG),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     ui.painter().text(
         rect.center() + vec2(0.0, 18.0),
         egui::Align2::CENTER_CENTER,
         format!(".{}", read.kind),
         FontId::proportional(theme::text::LABEL),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
 }
 
 /// A number and what it counts, on a tile.
 fn stat(ui: &mut Ui, width: f32, value: usize, label: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
+        .fill(theme::panel())
         .corner_radius(theme::radius::CARD)
         .inner_margin(Margin::same(theme::space::XL as i8))
         .show(ui, |ui| {
@@ -529,7 +529,7 @@ fn stat(ui: &mut Ui, width: f32, value: usize, label: &str) {
             ui.label(
                 RichText::new(super::thousands(value as u64))
                     .font(FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                    .color(theme::INK),
+                    .color(theme::ink()),
             );
             ui.label(muted(label));
         });
@@ -539,12 +539,12 @@ fn stat(ui: &mut Ui, width: f32, value: usize, label: &str) {
 fn path_field(ui: &mut Ui, width: f32, path: &str) {
     let (rect, response) = ui.allocate_exact_size(vec2(width.max(80.0), theme::metric::FIELD), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, path));
-    ui.painter().rect(rect, theme::radius::FIELD, theme::CANVAS, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, theme::radius::FIELD, theme::canvas(), Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let icon_at = egui::pos2(rect.left() + theme::space::XL + theme::metric::ICON_SM / 2.0, rect.center().y);
-    ui.painter().text(icon_at, egui::Align2::CENTER_CENTER, lucide::FILE, ultima_egui::icon_font(theme::metric::ICON_SM), theme::INK_MUTED);
+    ui.painter().text(icon_at, egui::Align2::CENTER_CENTER, lucide::FILE, ultima_egui::icon_font(theme::metric::ICON_SM), theme::ink_muted());
     let left = icon_at.x + theme::metric::ICON_SM / 2.0 + theme::space::MD;
-    let galley = theme::fitted(ui, path, (rect.right() - theme::space::XL - left).max(0.0), theme::INK);
-    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    let galley = theme::fitted(ui, path, (rect.right() - theme::space::XL - left).max(0.0), theme::ink());
+    ui.painter().galley(egui::pos2(left, rect.center().y - galley.size().y / 2.0), galley, theme::ink());
 }
 
 // ---------------------------------------------------------------------------
@@ -577,9 +577,9 @@ impl Why {
 
     fn tint(self) -> Option<Color32> {
         match self {
-            Self::Unknown => Some(theme::BAD),
+            Self::Unknown => Some(theme::bad()),
             Self::Substituted => None,
-            Self::NoGeometry | Self::OddColour => Some(theme::WARN),
+            Self::NoGeometry | Self::OddColour => Some(theme::warn()),
         }
     }
 }
@@ -650,7 +650,7 @@ pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut 
         |ui| {
             section(ui, true, None, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .corner_radius(theme::radius::CARD)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -674,7 +674,7 @@ pub fn missing_parts(ctx: &egui::Context, view: &MissingView<'_>, choices: &mut 
                 small_note(
                     ui,
                     lucide::INFO,
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                     &tf(
                         "Placeholders keep their real part number, colour and position. Remove from model takes them out of this project only; {file} keeps them.",
                         &[("file", &view.file)],
@@ -723,13 +723,13 @@ fn missing_row(ui: &mut Ui, index: usize, row: &MissingRow, choice: &mut Use) {
             ui.label(body_text(&row.part));
         });
         cell(ui, COLUMNS[1], |ui| {
-            let galley = theme::fitted(ui, &row.name, COLUMNS[1], theme::INK_MUTED);
+            let galley = theme::fitted(ui, &row.name, COLUMNS[1], theme::ink_muted());
             let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &row.name));
-            ui.painter().galley(rect.min, galley, theme::INK_MUTED);
+            ui.painter().galley(rect.min, galley, theme::ink_muted());
         });
         cell(ui, COLUMNS[2], |ui| {
-            ui.label(RichText::new(super::thousands(row.qty as u64)).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(RichText::new(super::thousands(row.qty as u64)).size(theme::text::LABEL).color(theme::ink_muted()));
         });
         cell(ui, COLUMNS[3], |ui| badge(ui, row.why.label(), row.why.tint()));
         let label = match choice {
@@ -750,8 +750,8 @@ fn missing_row(ui: &mut Ui, index: usize, row: &MissingRow, choice: &mut Use) {
 /// A reason, as a small tinted label. Never colour alone: the words are the
 /// meaning, the tint only says how much it matters.
 fn badge(ui: &mut Ui, text: &str, tint: Option<Color32>) {
-    let ink = tint.unwrap_or(theme::INK_MUTED);
-    let fill = tint.map_or(theme::SLOT, |c| c.gamma_multiply(0.16));
+    let ink = tint.unwrap_or(theme::ink_muted());
+    let fill = tint.map_or(theme::slot(), |c| c.gamma_multiply(0.16));
     let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(theme::text::LABEL), ink);
     let size = galley.size() + vec2(2.0 * theme::space::MD, theme::space::SM);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -822,7 +822,7 @@ pub fn import_report(ctx: &egui::Context, view: &ReportView<'_>) -> Option<Repor
         |ui| {
             section(ui, true, None, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
+                    .fill(theme::panel())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(Margin::same(theme::space::XL as i8))
                     .show(ui, |ui| {
@@ -966,11 +966,11 @@ pub fn replace_file(ctx: &egui::Context, view: &ReplaceView<'_>) -> Option<Repla
         |ui| {
             section(ui, false, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::SM;
-                small_note(ui, lucide::INFO, theme::INK_MUTED, t("Replace writes this model over it; its build log carries on."));
+                small_note(ui, lucide::INFO, theme::ink_muted(), t("Replace writes this model over it; its build log carries on."));
                 small_note(
                     ui,
                     lucide::INFO,
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                     &tf("Keep both saves this one as {name}.", &[("name", &view.alternative)]),
                 );
             });
@@ -1039,7 +1039,7 @@ pub fn changed_on_disk(ctx: &egui::Context, view: &DiskView<'_>) -> Option<DiskC
                 } else {
                     t("Load from disk opens what is there now. Keep mine leaves this one open as it is.")
                 };
-                small_note(ui, lucide::INFO, theme::INK_MUTED, text);
+                small_note(ui, lucide::INFO, theme::ink_muted(), text);
             });
         },
         |ui| {
@@ -1106,12 +1106,12 @@ pub fn rescue_open(ctx: &egui::Context, view: &RescueView<'_>) -> Option<RescueC
             section(ui, false, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::SM;
                 for (label, when) in view.copies {
-                    small_note(ui, lucide::FILE, theme::INK_MUTED, &format!("{label} · {when}"));
+                    small_note(ui, lucide::FILE, theme::ink_muted(), &format!("{label} · {when}"));
                 }
                 small_note(
                     ui,
                     lucide::INFO,
-                    theme::INK_MUTED,
+                    theme::ink_muted(),
                     t("The copy opens unsaved. The damaged file stays as it is until you save."),
                 );
             });
@@ -1162,7 +1162,7 @@ pub fn busy(ctx: &egui::Context, view: &BusyView<'_>) -> bool {
             section(ui, false, None, |ui| {
                 ui.spacing_mut().item_spacing.y = theme::space::SM;
                 ui.add(ultima_egui::Progress::indeterminate());
-                ui.label(RichText::new(view.stage).size(theme::text::LABEL).color(theme::INK_MUTED));
+                ui.label(RichText::new(view.stage).size(theme::text::LABEL).color(theme::ink_muted()));
             });
         },
         |ui| {
@@ -1192,19 +1192,19 @@ pub fn crash_notice(ctx: &egui::Context) -> Option<CrashAction> {
         .fixed_pos(corner)
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::RAISED)
-                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .fill(theme::raised())
+                .stroke(Stroke::new(1.0, theme::hairline_colour()))
                 .corner_radius(theme::radius::BAR)
                 .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700))
                 .inner_margin(Margin { left: 14, right: 8, top: 8, bottom: 8 })
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::LG;
-                        ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
+                        ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::ink_muted()));
                         ui.label(
                             RichText::new(t("Litor quit unexpectedly last time. A crash log was saved on this computer."))
                                 .size(theme::text::BODY)
-                                .color(theme::INK),
+                                .color(theme::ink()),
                         );
                         if secondary(ui, t("Open crash log")).clicked() {
                             action = Some(CrashAction::Open);

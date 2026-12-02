@@ -252,7 +252,7 @@ pub fn rig_dock(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &Rig
 fn header(ui: &mut Ui, draft: &mut Draft, summary: &RigSummary, menu: &RigMenu, action: &mut Option<PoseAction>) {
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::FIELD);
-        ui.label(egui::RichText::new(t("Rig")).size(theme::text::TITLE).color(theme::INK));
+        ui.label(egui::RichText::new(t("Rig")).size(theme::text::TITLE).color(theme::ink()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
             let more = dock::icon_action(ui, lucide::ELLIPSIS, t("More rig actions"), true);
@@ -367,7 +367,7 @@ fn segments(ui: &mut Ui, current: &mut RigFilter, items: &[(RigFilter, String)])
     use ultima_egui::tokens::shadow;
     const PAD: f32 = 3.0;
     let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::ROW + 2.0 * PAD), Sense::hover());
-    ui.painter().rect(track, theme::radius::TRACK, theme::CANVAS, egui::Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    ui.painter().rect(track, theme::radius::TRACK, theme::canvas(), egui::Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     let inner = track.shrink(PAD);
     let gap = theme::space::XXS;
     let n = items.len().max(1) as f32;
@@ -379,9 +379,9 @@ fn segments(ui: &mut Ui, current: &mut RigFilter, items: &[(RigFilter, String)])
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, label));
         if on {
             ultima_egui::paint_shadow(ui.painter(), rect, theme::radius::FIELD, shadow::S100);
-            ui.painter().rect_filled(rect, theme::radius::FIELD, theme::SLOT);
+            ui.painter().rect_filled(rect, theme::radius::FIELD, theme::slot());
         }
-        let colour = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let colour = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         let galley = theme::fitted(ui, label, rect.width() - theme::space::SM, colour);
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, colour);
         if response.has_focus() {
@@ -399,9 +399,9 @@ fn tree_row(ui: &mut Ui, row: &RigRow, on: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let painter = ui.painter();
     let fill = match (on, response.hovered()) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
@@ -419,16 +419,16 @@ fn tree_row(ui: &mut Ui, row: &RigRow, on: bool) -> egui::Response {
         Align2::CENTER_CENTER,
         glyph,
         ultima_egui::icon_font(icon),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     left += icon + theme::space::SM;
 
     // From the right: the flag, then the trailing words.
     let mut right = inner.right();
     let flag = if row.review {
-        Some((lucide::TRIANGLE_ALERT, theme::WARN))
+        Some((lucide::TRIANGLE_ALERT, theme::warn()))
     } else if row.locked {
-        Some((lucide::LOCK, theme::INK_MUTED))
+        Some((lucide::LOCK, theme::ink_muted()))
     } else {
         None
     };
@@ -442,17 +442,17 @@ fn tree_row(ui: &mut Ui, row: &RigRow, on: bool) -> egui::Response {
         );
         right -= icon + theme::space::XS;
     }
-    let trail = painter.layout_no_wrap(row.trail.clone(), egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+    let trail = painter.layout_no_wrap(row.trail.clone(), egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
     let trail_w = trail.size().x;
     let name_space = right - left - theme::space::SM;
     // The trail gives way before the name does.
     let show_trail = name_space - trail_w > 48.0;
     let name_room = if show_trail { name_space - trail_w } else { right - left };
     if show_trail {
-        painter.galley(egui::pos2(right - trail_w, inner.center().y - trail.size().y / 2.0), trail, theme::INK_MUTED);
+        painter.galley(egui::pos2(right - trail_w, inner.center().y - trail.size().y / 2.0), trail, theme::ink_muted());
     }
-    let name = theme::fitted(ui, &row.name, name_room.max(0.0), theme::INK);
-    ui.painter().galley(egui::pos2(left, inner.center().y - name.size().y / 2.0), name, theme::INK);
+    let name = theme::fitted(ui, &row.name, name_room.max(0.0), theme::ink());
+    ui.painter().galley(egui::pos2(left, inner.center().y - name.size().y / 2.0), name, theme::ink());
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
     }

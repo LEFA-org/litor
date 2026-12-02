@@ -128,7 +128,7 @@ pub enum Action {
 pub fn show(ui: &mut Ui, view: &View<'_>, draft: &mut Draft) -> Option<Action> {
     let mut action = None;
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0, theme::CANVAS);
+    ui.painter().rect_filled(full, 0, theme::canvas());
     // Text on Home is to read, not to select: a label that takes the drag
     // would also take the click meant for the card under it.
     ui.style_mut().interaction.selectable_labels = false;
@@ -171,8 +171,8 @@ pub fn show(ui: &mut Ui, view: &View<'_>, draft: &mut Draft) -> Option<Action> {
 
 fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Action>) {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0, theme::PANEL);
-    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().rect_filled(rect, 0, theme::panel());
+    ui.painter().vline(rect.right() - 0.5, rect.y_range(), Stroke::new(1.0, theme::hairline_colour()));
 
     let inner = rect.shrink2(vec2(theme::space::MD, theme::space::MD));
     let account_h = 64.0;
@@ -221,7 +221,7 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<
 
     // The account, which there is not one of yet.
     let account = Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - account_h), rect.max);
-    ui.painter().hline(account.x_range(), account.top() + 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().hline(account.x_range(), account.top() + 0.5, Stroke::new(1.0, theme::hairline_colour()));
     let mut ui_account = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(account.shrink2(vec2(theme::space::XXL, 0.0)))
@@ -229,7 +229,7 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<
     );
     let signed_in = view.lefa.account.has_account() && !view.lefa.handle.is_empty();
     let (avatar, _) = ui_account.allocate_exact_size(egui::Vec2::splat(32.0), Sense::hover());
-    ui_account.painter().circle_filled(avatar.center(), 16.0, theme::SLOT);
+    ui_account.painter().circle_filled(avatar.center(), 16.0, theme::slot());
     let letter: String = match view.lefa.handle.chars().next() {
         Some(c) if signed_in => c.to_uppercase().collect(),
         _ => "?".into(),
@@ -239,22 +239,22 @@ fn sidebar(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<
         egui::Align2::CENTER_CENTER,
         letter,
         egui::FontId::proportional(theme::text::BODY),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     ui_account.add_space(theme::space::SM);
     ui_account.vertical(|ui| {
         ui.add_space(theme::space::MD + theme::space::XS);
         ui.spacing_mut().item_spacing.y = 0.0;
         if signed_in {
-            ui.label(RichText::new(format!("@{}", view.lefa.handle)).size(theme::text::BODY).color(theme::INK));
+            ui.label(RichText::new(format!("@{}", view.lefa.handle)).size(theme::text::BODY).color(theme::ink()));
             let state = match view.lefa.account {
                 crate::ui::lefa::AccountShown::Connected => t("Connected to LEFA"),
                 other => other.label(),
             };
-            ui.label(RichText::new(state).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(RichText::new(state).size(theme::text::LABEL).color(theme::ink_muted()));
         } else {
-            ui.label(RichText::new(t("Not signed in")).size(theme::text::BODY).color(theme::INK));
-            ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::INK_MUTED));
+            ui.label(RichText::new(t("Not signed in")).size(theme::text::BODY).color(theme::ink()));
+            ui.label(RichText::new(t("Litor works fully offline")).size(theme::text::LABEL).color(theme::ink_muted()));
         }
     });
     ui_account.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -286,15 +286,15 @@ fn nav_row(ui: &mut Ui, icon: char, label: &str, trail: Option<Trail>, current: 
     let hovered = enabled && response.hovered();
     let painter = ui.painter();
     if current {
-        painter.rect_filled(rect, theme::radius::CARD, theme::SELECTED);
+        painter.rect_filled(rect, theme::radius::CARD, theme::selected());
         let bar = Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), vec2(2.0, 16.0));
-        painter.rect_filled(bar, 1, theme::ACCENT);
+        painter.rect_filled(bar, 1, theme::accent());
     } else if hovered {
-        painter.rect_filled(rect, theme::radius::CARD, theme::HOVER);
+        painter.rect_filled(rect, theme::radius::CARD, theme::hover());
     }
     let fade = if enabled { 1.0 } else { 0.6 };
-    let ink = if current || hovered { theme::INK } else { theme::INK_MUTED }.gamma_multiply(fade);
-    let ink_label = if enabled { theme::INK } else { theme::INK_MUTED.gamma_multiply(fade) };
+    let ink = if current || hovered { theme::ink() } else { theme::ink_muted() }.gamma_multiply(fade);
+    let ink_label = if enabled { theme::ink() } else { theme::ink_muted().gamma_multiply(fade) };
     let x = rect.left() + theme::space::MD;
     painter.text(
         egui::pos2(x + theme::metric::ICON / 2.0, rect.center().y),
@@ -313,7 +313,7 @@ fn nav_row(ui: &mut Ui, icon: char, label: &str, trail: Option<Trail>, current: 
     let right = egui::pos2(rect.right() - theme::space::MD, rect.center().y);
     match trail {
         Some(Trail::Keys(keys)) => {
-            painter.text(right, egui::Align2::RIGHT_CENTER, keys, egui::FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+            painter.text(right, egui::Align2::RIGHT_CENTER, keys, egui::FontId::proportional(theme::text::LABEL), theme::ink_muted());
         }
         Some(Trail::Icon(icon)) => {
             painter.text(right, egui::Align2::RIGHT_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON_SM), ink);
@@ -343,8 +343,8 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
             } else {
                 (t("Home"), t("Start a model, or pick up where you left off"))
             };
-            ui.label(RichText::new(title).font(ultima_egui::font(ultima_egui::tokens::typography::H5)).color(theme::INK));
-            ui.label(RichText::new(under).size(theme::text::BODY).color(theme::INK_MUTED));
+            ui.label(RichText::new(title).font(ultima_egui::font(ultima_egui::tokens::typography::H5)).color(theme::ink()));
+            ui.label(RichText::new(under).size(theme::text::BODY).color(theme::ink_muted()));
         });
         if let Some(name) = &view.back_to {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -393,12 +393,12 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
             egui::Align2::CENTER_CENTER,
             lucide::INFO,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         ui.label(
             RichText::new(t("Drop a .litor, .io, .ldr or .mpd file anywhere in this window to open it"))
                 .size(theme::text::LABEL)
-                .color(theme::INK_MUTED),
+                .color(theme::ink_muted()),
         );
     });
     ui.add_space(theme::space::XXL + theme::space::MD);
@@ -443,9 +443,9 @@ fn page(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Option<Act
 /// A raised card: the surface, Ultima's large radius, 20 inside.
 fn card<R>(ui: &mut Ui, edge: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(CARD_RADIUS)
-        .stroke(Stroke::new(1.0, edge.unwrap_or(theme::HAIRLINE)))
+        .stroke(Stroke::new(1.0, edge.unwrap_or(theme::hairline_colour())))
         .inner_margin(egui::Margin::same(CARD_PAD as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -460,13 +460,13 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-            .color(theme::INK),
+            .color(theme::ink()),
     );
 }
 
 /// An icon on a square tile, grey: the cards' mark.
 fn tile(ui: &Ui, rect: Rect, icon: char, ink: Color32) {
-    ui.painter().rect_filled(rect, theme::radius::CARD, theme::SLOT);
+    ui.painter().rect_filled(rect, theme::radius::CARD, theme::slot());
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -486,12 +486,12 @@ fn keys(ui: &Ui, right_top: egui::Pos2, text: &str) {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(theme::text::LABEL),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let size = vec2(galley.size().x + theme::space::MD * 2.0 - 4.0, 20.0);
     let rect = Rect::from_min_size(egui::pos2(right_top.x - size.x, right_top.y), size);
-    ui.painter().rect(rect, theme::radius::SWATCH, theme::RAISED, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
-    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, theme::INK_MUTED);
+    ui.painter().rect(rect, theme::radius::SWATCH, theme::raised(), Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, theme::ink_muted());
 }
 
 /// One line of text, cut short with an ellipsis if it will not fit.
@@ -516,17 +516,17 @@ fn action_card(ui: &mut Ui, width: f32, icon: char, title: &str, under: &str, sh
     let (rect, response) = ui.allocate_exact_size(vec2(width, ACTION_HEIGHT), Sense::click());
     let name = if shortcut.is_empty() { title.to_owned() } else { format!("{title} · {shortcut}") };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-    let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-    ui.painter().rect(rect, CARD_RADIUS, fill, Stroke::new(1.0, theme::HAIRLINE), StrokeKind::Inside);
+    let fill = if response.hovered() { theme::hover() } else { theme::raised() };
+    ui.painter().rect(rect, CARD_RADIUS, fill, Stroke::new(1.0, theme::hairline_colour()), StrokeKind::Inside);
     let inner = rect.shrink(CARD_PAD);
-    tile(ui, Rect::from_min_size(inner.min, egui::Vec2::splat(TILE)), icon, theme::INK);
+    tile(ui, Rect::from_min_size(inner.min, egui::Vec2::splat(TILE)), icon, theme::ink());
     keys(ui, inner.right_top(), shortcut);
-    let title_g = line(ui, title, theme::text::TITLE, 600, theme::INK, inner.width());
-    let under_g = line(ui, under, theme::text::LABEL, 400, theme::INK_MUTED, inner.width());
+    let title_g = line(ui, title, theme::text::TITLE, 600, theme::ink(), inner.width());
+    let under_g = line(ui, under, theme::text::LABEL, 400, theme::ink_muted(), inner.width());
     let under_y = inner.bottom() - under_g.size().y;
     let title_y = under_y - theme::space::XS - title_g.size().y;
-    ui.painter().galley(egui::pos2(inner.left(), title_y), title_g, theme::INK);
-    ui.painter().galley(egui::pos2(inner.left(), under_y), under_g, theme::INK_MUTED);
+    ui.painter().galley(egui::pos2(inner.left(), title_y), title_g, theme::ink());
+    ui.painter().galley(egui::pos2(inner.left(), under_y), under_g, theme::ink_muted());
     if response.has_focus() {
         ultima_egui::paint_focus_ring(ui, rect, CARD_RADIUS);
     }
@@ -541,20 +541,20 @@ fn action_card(ui: &mut Ui, width: f32, icon: char, title: &str, under: &str, sh
 /// wants a look; one line of buttons, Restore the one to press.
 fn recovery_card(ui: &mut Ui, recovery: &Recovery, action: &mut Option<Action>) {
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(CARD_RADIUS)
-        .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.55)))
+        .stroke(Stroke::new(1.0, theme::warn().gamma_multiply(0.55)))
         .inner_margin(egui::Margin::symmetric(theme::space::XXL as i8, theme::space::XL as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(32.0), Sense::hover());
-                tile(ui, rect, lucide::ARCHIVE_RESTORE, theme::WARN);
+                tile(ui, rect, lucide::ARCHIVE_RESTORE, theme::warn());
                 ui.add_space(theme::space::XS);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                    ui.label(RichText::new(&recovery.title).size(theme::text::BODY).color(theme::INK));
-                    ui.label(RichText::new(&recovery.detail).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(&recovery.title).size(theme::text::BODY).color(theme::ink()));
+                    ui.label(RichText::new(&recovery.detail).size(theme::text::LABEL).color(theme::ink_muted()));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::MD;
@@ -620,7 +620,7 @@ fn recent_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Opt
             ui.label(
                 RichText::new(tf("Nothing here matches '{filter}'", &[("filter", &draft.filter.trim())]))
                     .size(theme::text::BODY)
-                    .color(theme::INK_MUTED),
+                    .color(theme::ink_muted()),
             );
             return;
         }
@@ -643,7 +643,7 @@ fn recent_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Opt
                         &[("shown", &shown), ("matching", &matching.len()), ("total", &total)],
                     )
                 };
-                ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK_MUTED));
+                ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::ink_muted()));
                 if matching.len() > RECENT_SHOWN {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if draft.show_all { t("Show fewer") } else { t("Show all") };
@@ -663,17 +663,17 @@ fn empty_recent(ui: &mut Ui) {
     ui.vertical_centered(|ui| {
         ui.add_space(96.0);
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(48.0), Sense::hover());
-        tile(ui, rect, lucide::FOLDER_OPEN, theme::INK_MUTED);
+        tile(ui, rect, lucide::FOLDER_OPEN, theme::ink_muted());
         ui.add_space(theme::space::XL);
         ui.label(
             RichText::new(t("No recent models yet"))
                 .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(600)))
-                .color(theme::INK),
+                .color(theme::ink()),
         );
         ui.label(
             RichText::new(t("Models you create, open or import will show up here."))
                 .size(theme::text::LABEL)
-                .color(theme::INK_MUTED),
+                .color(theme::ink_muted()),
         );
         ui.add_space(96.0);
     });
@@ -729,7 +729,7 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
 
     let hovered = row.hovered() || more.hovered() || button.hovered();
     if hovered {
-        ui.painter().rect_filled(rect, theme::radius::CARD, theme::HOVER);
+        ui.painter().rect_filled(rect, theme::radius::CARD, theme::hover());
     }
     if ready && row.clicked() {
         *action = Some(Action::OpenRecent(file.path.clone()));
@@ -740,21 +740,21 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
     let thumb = Rect::from_min_size(egui::pos2(rect.left() + pad, rect.center().y - THUMB.y / 2.0), THUMB);
     let mark = if file.kind == "litor" || file.kind == "json" { lucide::BOX } else { lucide::FILE_BOX };
     let fade: f32 = if ready { 1.0 } else { 0.5 };
-    ui.painter().rect_filled(thumb, theme::radius::CARD, theme::SLOT.gamma_multiply(fade.max(0.8)));
+    ui.painter().rect_filled(thumb, theme::radius::CARD, theme::slot().gamma_multiply(fade.max(0.8)));
     ui.painter().text(
         thumb.center(),
         egui::Align2::CENTER_CENTER,
         mark,
         ultima_egui::icon_font(theme::metric::ICON),
-        theme::INK_MUTED.gamma_multiply(fade),
+        theme::ink_muted().gamma_multiply(fade),
     );
 
     // The name and its kind.
     let x = thumb.right() + theme::space::XL;
     let avail = (text_right - x).max(40.0);
-    let name_ink = if ready { theme::INK } else { theme::INK_MUTED };
+    let name_ink = if ready { theme::ink() } else { theme::ink_muted() };
     let tag = format!(".{}", file.kind);
-    let tag_g = line(ui, &tag, theme::text::LABEL, 400, theme::INK_MUTED, 80.0);
+    let tag_g = line(ui, &tag, theme::text::LABEL, 400, theme::ink_muted(), 80.0);
     let tag_w = tag_g.size().x + theme::space::MD * 2.0;
     let name_g = line(ui, &file.name, theme::text::BODY, 500, name_ink, avail - tag_w - theme::space::MD);
     let top_y = rect.center().y - name_g.size().y - 1.0;
@@ -765,20 +765,20 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
         egui::pos2(x + name_w + theme::space::MD, top_y + (name_h - 20.0) / 2.0),
         vec2(tag_w, 20.0),
     );
-    ui.painter().rect_filled(tag_rect, theme::radius::SWATCH, theme::SLOT);
-    ui.painter().galley(tag_rect.center() - tag_g.size() / 2.0, tag_g, theme::INK_MUTED);
+    ui.painter().rect_filled(tag_rect, theme::radius::SWATCH, theme::slot());
+    ui.painter().galley(tag_rect.center() - tag_g.size() / 2.0, tag_g, theme::ink_muted());
 
     // What happened last, or what is wrong; then where it is.
     let meta_y = rect.center().y + 3.0;
     let mut cx = x;
     let (state_icon, state_text, state_ink) = match reach {
         Reach::Ready => match &file.imported_from {
-            Some(from) if file.kind == "litor" => (Some(lucide::FILE_INPUT), tf("Imported from {from}", &[("from", from)]), theme::INK_MUTED),
-            _ => (None, touched(file.touch, &ago(view.now, file.at)), theme::INK_MUTED),
+            Some(from) if file.kind == "litor" => (Some(lucide::FILE_INPUT), tf("Imported from {from}", &[("from", from)]), theme::ink_muted()),
+            _ => (None, touched(file.touch, &ago(view.now, file.at)), theme::ink_muted()),
         },
-        Reach::Missing => (Some(lucide::TRIANGLE_ALERT), t("File moved or renamed").to_owned(), theme::WARN),
-        Reach::NoPermission => (Some(lucide::LOCK), t("No permission to read").to_owned(), theme::BAD),
-        Reach::DriveMissing => (Some(lucide::UNPLUG), t("Drive not connected").to_owned(), theme::INK_MUTED),
+        Reach::Missing => (Some(lucide::TRIANGLE_ALERT), t("File moved or renamed").to_owned(), theme::warn()),
+        Reach::NoPermission => (Some(lucide::LOCK), t("No permission to read").to_owned(), theme::bad()),
+        Reach::DriveMissing => (Some(lucide::UNPLUG), t("Drive not connected").to_owned(), theme::ink_muted()),
     };
     if let Some(icon) = state_icon {
         let size = theme::metric::ICON_SM - 2.0;
@@ -806,8 +806,8 @@ fn recent_row(ui: &mut Ui, view: &View<'_>, file: &RecentFile, reach: Reach, act
     let path = short_path(&file.path, view.home_dir.as_deref());
     let rest = (text_right - cx).max(0.0);
     if rest > 24.0 {
-        let path_g = line(ui, &format!("{sep}{path}"), theme::text::LABEL, 400, theme::INK_MUTED, rest);
-        ui.painter().galley(egui::pos2(cx, meta_y), path_g, theme::INK_MUTED);
+        let path_g = line(ui, &format!("{sep}{path}"), theme::text::LABEL, 400, theme::ink_muted(), rest);
+        ui.painter().galley(egui::pos2(cx, meta_y), path_g, theme::ink_muted());
     }
     if ready {
         row.on_hover_cursor(egui::CursorIcon::PointingHand).tip(&file.path);
@@ -899,7 +899,7 @@ fn lefa_card(ui: &mut Ui, view: &View<'_>, draft: &mut Draft, action: &mut Optio
             t("Connect your LEFA account to sync models between Macs and read 3D feedback here. Litor never publishes anything on its own.")
                 .to_owned()
         };
-        ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())).wrap());
         ui.add_space(theme::space::XS);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::XL;
@@ -932,14 +932,14 @@ fn status_badge(ui: &mut Ui, text: &str) {
     let galley = ui.painter().layout_no_wrap(
         text.to_owned(),
         egui::FontId::proportional(theme::text::LABEL),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let size = vec2(galley.size().x + 22.0, 22.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
-    ui.painter().rect_filled(rect, theme::radius::SWATCH, theme::SLOT);
-    ui.painter().circle_filled(egui::pos2(rect.left() + 9.0, rect.center().y), 2.5, theme::INK_MUTED);
-    ui.painter().galley(egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0), galley, theme::INK_MUTED);
+    ui.painter().rect_filled(rect, theme::radius::SWATCH, theme::slot());
+    ui.painter().circle_filled(egui::pos2(rect.left() + 9.0, rect.center().y), 2.5, theme::ink_muted());
+    ui.painter().galley(egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0), galley, theme::ink_muted());
 }
 
 /// The sample, offered while there is nothing of your own to open.
@@ -950,29 +950,29 @@ fn sample_card(ui: &mut Ui, view: &View<'_>, action: &mut Option<Action>) {
             egui::Label::new(
                 RichText::new(t("Rigged and split into steps, so every workspace has something to show"))
                     .size(theme::text::LABEL)
-                    .color(theme::INK_MUTED),
+                    .color(theme::ink_muted()),
             )
             .wrap(),
         );
         ui.add_space(theme::space::XS);
         egui::Frame::NONE
-            .fill(theme::CANVAS)
+            .fill(theme::canvas())
             .corner_radius(theme::radius::CARD)
             .inner_margin(egui::Margin::same(theme::space::MD as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(40.0), Sense::hover());
-                    tile(ui, rect, lucide::BOXES, theme::INK_MUTED);
+                    tile(ui, rect, lucide::BOXES, theme::ink_muted());
                     ui.add_space(theme::space::XS);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = theme::space::XXS;
                         ui.add_space(theme::space::XXS);
-                        ui.label(RichText::new(litor_build::demo::SAMPLE_NAME).size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(litor_build::demo::SAMPLE_NAME).size(theme::text::BODY).color(theme::ink()));
                         ui.label(
                             RichText::new(t("2,317 parts · 761 steps"))
                                 .size(theme::text::LABEL)
-                                .color(theme::INK_MUTED),
+                                .color(theme::ink_muted()),
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1003,7 +1003,7 @@ fn keys_card(ui: &mut Ui) {
         ] {
             ui.horizontal(|ui| {
                 ui.set_min_height(theme::metric::ROW);
-                ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK_MUTED));
+                ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::ink_muted()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
                     keys(ui, rect.right_top(), &key);

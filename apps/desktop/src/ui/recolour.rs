@@ -60,7 +60,7 @@ pub enum Action {
 }
 
 fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+    ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
 }
 
 fn line(ui: &mut Ui, text: &str, colour: egui::Color32) {
@@ -97,7 +97,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
             }
             None => t("Pick a colour").to_owned(),
         };
-        ui.label(RichText::new(name).size(theme::text::BODY).color(theme::INK));
+        ui.label(RichText::new(name).size(theme::text::BODY).color(theme::ink()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let words = if picking { t("Click a part…") } else { t("Pick from the model") };
             let mut button = ultima_egui::Button::new(words).leading_icon(lucide::PIPETTE).size(ultima_egui::Size::Sm);
@@ -113,7 +113,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
     }
 
     heading(ui, t("Replace with"));
-    line(ui, to.map_or(t("Pick a colour"), |s| s.name.as_str()), theme::INK);
+    line(ui, to.map_or(t("Pick a colour"), |s| s.name.as_str()), theme::ink());
     egui::ScrollArea::vertical().id_salt("litor.recolour.to").max_height(150.0).show(ui, |ui| {
         if let Some(code) = swatch_row(ui, palette, to.map_or(u16::MAX, |s| s.code), |_, _| {}) {
             action = Some(Action::To(code));
@@ -134,7 +134,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
             line(
                 ui,
                 &tf("{parts} change from {from} to {to}", &[("parts", &crate::ui::steps::parts(outcome.parts)), ("from", &a.name), ("to", &b.name)]),
-                theme::INK,
+                theme::ink(),
             );
             if outcome.unmade_count > 0 {
                 let mut names = outcome.unmade.join(", ");
@@ -147,18 +147,18 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
                         "{n} of them were never made in {colour} — fine to build, not to buy: {parts}",
                         &[("n", &outcome.unmade_count), ("colour", &b.name), ("parts", &names)],
                     ),
-                    theme::WARN,
+                    theme::warn(),
                 );
             }
             if outcome.has_data && outcome.unknown > 0 {
-                line(ui, &tf("No colour data for {n} of them", &[("n", &outcome.unknown)]), theme::INK_MUTED);
+                line(ui, &tf("No colour data for {n} of them", &[("n", &outcome.unknown)]), theme::ink_muted());
             }
         }
-        (Some(why), ..) => line(ui, why, theme::INK_MUTED),
+        (Some(why), ..) => line(ui, why, theme::ink_muted()),
         _ => {}
     }
     if outcome.locked > 0 {
-        line(ui, &plural(outcome.locked, "{n} locked part stays as it is", "{n} locked parts stay as they are"), theme::INK_MUTED);
+        line(ui, &plural(outcome.locked, "{n} locked part stays as it is", "{n} locked parts stay as they are"), theme::ink_muted());
     }
 
     ui.add_space(theme::space::SM);

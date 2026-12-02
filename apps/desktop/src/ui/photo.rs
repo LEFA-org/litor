@@ -102,7 +102,7 @@ pub fn frame_rect(available: egui::Rect, aspect: AspectRatio) -> egui::Rect {
 
 /// Draw the composition guides over the photo frame.
 pub fn paint_guides(painter: &egui::Painter, rect: egui::Rect, scene: &Scene) {
-    let line = Stroke::new(1.0, theme::INK.gamma_multiply(0.28));
+    let line = Stroke::new(1.0, theme::ink().gamma_multiply(0.28));
 
     if scene.guides.thirds {
         for i in 1..3 {
@@ -117,7 +117,7 @@ pub fn paint_guides(painter: &egui::Painter, rect: egui::Rect, scene: &Scene) {
     if scene.guides.centre {
         let centre = rect.center();
         let arm = rect.height().min(rect.width()) * 0.04;
-        let strong = Stroke::new(1.0, theme::INK.gamma_multiply(0.47));
+        let strong = Stroke::new(1.0, theme::ink().gamma_multiply(0.47));
         painter.line_segment(
             [egui::pos2(centre.x - arm, centre.y), egui::pos2(centre.x + arm, centre.y)],
             strong,
@@ -133,16 +133,16 @@ pub fn paint_guides(painter: &egui::Painter, rect: egui::Rect, scene: &Scene) {
         // Dashed, so it never reads as the frame's own edge.
         let safe = rect.shrink2(egui::vec2(rect.width() * 0.05, rect.height() * 0.05));
         let corners = [safe.left_top(), safe.right_top(), safe.right_bottom(), safe.left_bottom(), safe.left_top()];
-        painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.0, theme::INK.gamma_multiply(0.35)), 4.0, 4.0));
+        painter.extend(egui::Shape::dashed_line(&corners, Stroke::new(1.0, theme::ink().gamma_multiply(0.35)), 4.0, 4.0));
     }
 
     // The frame edge, always: it is what says where the photo ends.
-    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Outside);
+    painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Outside);
 }
 
 /// Dim everything outside the photo frame.
 pub fn paint_letterbox(painter: &egui::Painter, available: egui::Rect, frame: egui::Rect) {
-    let shade = theme::CANVAS.gamma_multiply(0.6);
+    let shade = theme::canvas().gamma_multiply(0.6);
     let full = available;
     // Four bands around the frame.
     for rect in [
@@ -172,22 +172,22 @@ pub fn paint_frame_notes(painter: &egui::Painter, frame: Rect, shot: Option<&str
     let mut x = frame.left();
     let baseline = frame.top() - theme::space::SM;
     if let Some(name) = shot {
-        let g = painter.layout_no_wrap(name.to_owned(), FontId::proportional(theme::text::LABEL), theme::INK);
+        let g = painter.layout_no_wrap(name.to_owned(), FontId::proportional(theme::text::LABEL), theme::ink());
         let at = pos2(x, baseline - g.size().y);
         x += g.size().x + theme::space::SM;
-        painter.galley(at, g, theme::INK);
+        painter.galley(at, g, theme::ink());
     }
-    let g = painter.layout_no_wrap(spec, FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
-    painter.galley(pos2(x, baseline - g.size().y), g, theme::INK_MUTED);
+    let g = painter.layout_no_wrap(spec, FontId::proportional(theme::text::LABEL), theme::ink_muted());
+    painter.galley(pos2(x, baseline - g.size().y), g, theme::ink_muted());
 
     // Inside the frame, top right. No dot: nothing about it needs a look.
-    let live = note_chip(painter, frame.right_top() + vec2(-theme::space::SM, theme::space::SM), Align2::RIGHT_TOP, t("Live preview · fast"), theme::INK);
+    let live = note_chip(painter, frame.right_top() + vec2(-theme::space::SM, theme::space::SM), Align2::RIGHT_TOP, t("Live preview · fast"), theme::ink());
     let _ = live;
 
     // Under the frame: what the light is set to.
     let mut at = frame.left_bottom() + vec2(0.0, theme::space::SM);
     for text in exposure_readouts(scene) {
-        let rect = note_chip(painter, at, Align2::LEFT_TOP, &text, theme::INK_MUTED);
+        let rect = note_chip(painter, at, Align2::LEFT_TOP, &text, theme::ink_muted());
         at.x = rect.right() + theme::space::XS;
     }
 }
@@ -206,7 +206,7 @@ fn note_chip(painter: &egui::Painter, at: egui::Pos2, anchor: Align2, text: &str
     let g = painter.layout_no_wrap(text.to_owned(), FontId::proportional(theme::text::LABEL), ink);
     let size = g.size() + vec2(theme::space::MD * 2.0, theme::space::XS * 2.0);
     let rect = anchor.anchor_size(at, size);
-    painter.rect(rect, theme::radius::ITEM, theme::PANEL, Stroke::new(1.0, theme::HAIRLINE), egui::StrokeKind::Inside);
+    painter.rect(rect, theme::radius::ITEM, theme::panel(), Stroke::new(1.0, theme::hairline_colour()), egui::StrokeKind::Inside);
     painter.galley(rect.min + vec2(theme::space::MD, theme::space::XS), g, ink);
     rect
 }
@@ -241,18 +241,18 @@ pub const OUTDATED_BODY: &str = "The preview shows the current model; the saved 
 pub fn outdated_banner(ui: &mut Ui, title: &str) -> Option<OutdatedAction> {
     let mut picked = None;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::WARN))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::warn()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(Margin::symmetric(theme::space::XL as i8, theme::space::MD as i8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                crate::ui::inspector::glyph(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                crate::ui::inspector::glyph(ui, lucide::TRIANGLE_ALERT, theme::warn());
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                    ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
-                    ui.label(RichText::new(t(OUTDATED_BODY)).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(title).size(theme::text::BODY).color(theme::ink()));
+                    ui.label(RichText::new(t(OUTDATED_BODY)).size(theme::text::LABEL).color(theme::ink_muted()));
                 });
                 if ui
                     .add(ultima_egui::Button::new(t("Keep old image")).ghost().size(ultima_egui::Size::Sm))
@@ -575,7 +575,7 @@ fn field_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_size(vec2(LABEL_WIDTH, theme::metric::FIELD));
-                ui.label(RichText::new(label).size(theme::text::LABEL).color(theme::INK_MUTED));
+                ui.label(RichText::new(label).size(theme::text::LABEL).color(theme::ink_muted()));
             },
         );
         add(ui)
@@ -588,7 +588,7 @@ fn section_head(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     egui::Sides::new().height(theme::metric::FIELD).show(
         ui,
         |ui| {
-            ui.label(RichText::new(title).size(theme::text::TITLE).color(theme::INK));
+            ui.label(RichText::new(title).size(theme::text::TITLE).color(theme::ink()));
         },
         right,
     );
@@ -598,7 +598,7 @@ fn section_head(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
 /// A pill to pick: outlined at rest, filled grey with a tick when chosen.
 fn chip(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
     let font = FontId::proportional(theme::text::BODY);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, theme::INK);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, theme::ink());
     let tick = if on { theme::metric::ICON_SM + theme::space::XS } else { 0.0 };
     let size = vec2(galley.size().x + tick + theme::space::XL * 2.0, theme::metric::ROW);
     let enabled = enabled && ui.is_enabled();
@@ -610,14 +610,14 @@ fn chip(ui: &mut Ui, text: &str, on: bool, enabled: bool) -> Response {
     }
     let hovered = enabled && response.hovered();
     let fill = match (on, hovered) {
-        (true, true) => theme::PRESSED,
-        (true, false) => theme::SELECTED,
-        (false, true) => theme::HOVER,
+        (true, true) => theme::pressed(),
+        (true, false) => theme::selected(),
+        (false, true) => theme::hover(),
         (false, false) => Color32::TRANSPARENT,
     };
     let fade = if enabled { 1.0 } else { 0.5 };
-    let ink = if on || hovered { theme::INK } else { theme::INK_MUTED }.gamma_multiply(fade);
-    ui.painter().rect(rect, theme::radius::PILL, fill, Stroke::new(1.0, theme::EDGE.gamma_multiply(fade)), egui::StrokeKind::Inside);
+    let ink = if on || hovered { theme::ink() } else { theme::ink_muted() }.gamma_multiply(fade);
+    ui.painter().rect(rect, theme::radius::PILL, fill, Stroke::new(1.0, theme::edge().gamma_multiply(fade)), egui::StrokeKind::Inside);
     let mut x = rect.left() + theme::space::XL;
     if on {
         ui.painter().text(
@@ -781,9 +781,9 @@ fn stage_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: char
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = match (selected, response.hovered()) {
-            (true, true) => Some(theme::PRESSED),
-            (true, false) => Some(theme::SELECTED),
-            (false, true) => Some(theme::HOVER),
+            (true, true) => Some(theme::pressed()),
+            (true, false) => Some(theme::selected()),
+            (false, true) => Some(theme::hover()),
             (false, false) => None,
         };
         if let Some(fill) = fill {
@@ -797,25 +797,25 @@ fn stage_row(ui: &mut Ui, id: impl std::hash::Hash + std::fmt::Debug, icon: char
             Align2::CENTER_CENTER,
             icon,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::INK_MUTED.gamma_multiply(dim),
+            theme::ink_muted().gamma_multiply(dim),
         );
         let x = left + theme::metric::ICON_SM + theme::space::XL;
         let width = eye_rect.left() - theme::space::SM - x;
-        let name_g = one_line(ui, name, theme::text::BODY, width, theme::INK.gamma_multiply(dim));
-        let meta_g = one_line(ui, meta, theme::text::LABEL, width, theme::INK_MUTED.gamma_multiply(dim));
+        let name_g = one_line(ui, name, theme::text::BODY, width, theme::ink().gamma_multiply(dim));
+        let meta_g = one_line(ui, meta, theme::text::LABEL, width, theme::ink_muted().gamma_multiply(dim));
         let top = rect.center().y - (name_g.size().y + meta_g.size().y + theme::space::XXS) / 2.0;
         let name_h = name_g.size().y;
-        painter.galley(pos2(x, top), name_g, theme::INK);
-        painter.galley(pos2(x, top + name_h + theme::space::XXS), meta_g, theme::INK_MUTED);
+        painter.galley(pos2(x, top), name_g, theme::ink());
+        painter.galley(pos2(x, top + name_h + theme::space::XXS), meta_g, theme::ink_muted());
         if eye.hovered() {
-            painter.rect_filled(eye_rect, theme::radius::ITEM, theme::PRESSED);
+            painter.rect_filled(eye_rect, theme::radius::ITEM, theme::pressed());
         }
         painter.text(
             eye_rect.center(),
             Align2::CENTER_CENTER,
             if shown { lucide::EYE } else { lucide::EYE_OFF },
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            if eye.hovered() { theme::INK } else { theme::INK_MUTED },
+            if eye.hovered() { theme::ink() } else { theme::ink_muted() },
         );
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -1177,7 +1177,7 @@ fn shots_section(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             None => rows.last().map_or(0.0, |r| r.bottom() + 1.0),
         };
         let x = rows.first().map_or(ui.max_rect().x_range(), |r| r.x_range());
-        ui.painter().hline(x, y, Stroke::new(2.0, theme::INK));
+        ui.painter().hline(x, y, Stroke::new(2.0, theme::ink()));
         if released || !ui.input(|i| i.pointer.any_down()) {
             d.draft.dragging = None;
             if to != from && to != from + 1 {
@@ -1245,9 +1245,9 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
         let fill = match (current, response.hovered()) {
-            (true, true) => Some(theme::PRESSED),
-            (true, false) => Some(theme::SELECTED),
-            (false, true) => Some(theme::HOVER),
+            (true, true) => Some(theme::pressed()),
+            (true, false) => Some(theme::selected()),
+            (false, true) => Some(theme::hover()),
             (false, false) => None,
         };
         if let Some(fill) = fill {
@@ -1258,7 +1258,7 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
             Align2::CENTER_CENTER,
             lucide::GRIP_VERTICAL,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         let thumb = Rect::from_min_size(pos2(grip_rect.right() + theme::space::XS, rect.center().y - THUMB.y / 2.0), THUMB);
         match info.thumb {
@@ -1266,26 +1266,26 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
                 egui::Image::new((texture, THUMB)).corner_radius(theme::radius::SWATCH).paint_at(ui, thumb);
             }
             None => {
-                painter.rect_filled(thumb, theme::radius::SWATCH, theme::SLOT);
+                painter.rect_filled(thumb, theme::radius::SWATCH, theme::slot());
             }
         }
         let x = thumb.right() + theme::space::LG;
         let mut right = rect.right() - theme::space::MD;
         if info.outdated {
-            let g = painter.layout_no_wrap(t("Outdated").to_owned(), FontId::proportional(theme::text::LABEL), theme::WARN);
+            let g = painter.layout_no_wrap(t("Outdated").to_owned(), FontId::proportional(theme::text::LABEL), theme::warn());
             let dot = 6.0;
             let size = vec2(g.size().x + dot + theme::space::XS + theme::space::SM * 2.0, g.size().y + theme::space::XS);
             let tag = Rect::from_min_size(pos2(right - size.x, rect.center().y - size.y / 2.0), size);
-            painter.rect_filled(tag, theme::radius::ITEM, theme::SLOT);
-            painter.circle_filled(pos2(tag.left() + theme::space::SM + dot / 2.0, tag.center().y), dot / 2.0, theme::WARN);
-            painter.galley(pos2(tag.left() + theme::space::SM + dot + theme::space::XS, tag.top() + theme::space::XXS), g, theme::WARN);
+            painter.rect_filled(tag, theme::radius::ITEM, theme::slot());
+            painter.circle_filled(pos2(tag.left() + theme::space::SM + dot / 2.0, tag.center().y), dot / 2.0, theme::warn());
+            painter.galley(pos2(tag.left() + theme::space::SM + dot + theme::space::XS, tag.top() + theme::space::XXS), g, theme::warn());
             right = tag.left() - theme::space::SM;
         }
         let width = right - x;
         // The hero shot's star goes before its name.
         let star = if shot.hero { theme::metric::ICON_SM + theme::space::XS } else { 0.0 };
-        let name_g = one_line(ui, &shot.name, theme::text::BODY, width - star, theme::INK);
-        let meta_g = one_line(ui, &meta, theme::text::LABEL, width, theme::INK_MUTED);
+        let name_g = one_line(ui, &shot.name, theme::text::BODY, width - star, theme::ink());
+        let meta_g = one_line(ui, &meta, theme::text::LABEL, width, theme::ink_muted());
         let top = rect.center().y - (name_g.size().y + meta_g.size().y + theme::space::XXS) / 2.0;
         let name_h = name_g.size().y;
         if shot.hero {
@@ -1294,11 +1294,11 @@ fn shot_row(ui: &mut Ui, index: usize, shot: &litor_photo::Shot, info: ShotInfo,
                 Align2::LEFT_CENTER,
                 lucide::STAR,
                 ultima_egui::icon_font(theme::metric::ICON_SM),
-                theme::ACCENT,
+                theme::accent(),
             );
         }
-        painter.galley(pos2(x + star, top), name_g, theme::INK);
-        painter.galley(pos2(x, top + name_h + theme::space::XXS), meta_g, theme::INK_MUTED);
+        painter.galley(pos2(x + star, top), name_g, theme::ink());
+        painter.galley(pos2(x, top + name_h + theme::space::XXS), meta_g, theme::ink_muted());
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
         }
@@ -1398,7 +1398,7 @@ pub fn inspector(ui: &mut Ui, d: &mut Docks<'_>) -> PanelAction {
         .inner_margin(Margin::symmetric(pad, theme::space::XL as i8))
         .show(ui, |ui| {
             if error {
-                ui.add(egui::Label::new(RichText::new(d.status).size(theme::text::LABEL).color(theme::BAD)).truncate());
+                ui.add(egui::Label::new(RichText::new(d.status).size(theme::text::LABEL).color(theme::bad())).truncate());
             }
             if let Some(progress) = &d.draft.anim.info.running {
                 if anim::running_row(ui, progress) {
@@ -1461,7 +1461,7 @@ fn rendering_row(ui: &mut Ui, rendering: &Rendering) -> bool {
         "" => tf("Rendering {w} × {h}…", &[("w", &w), ("h", &h)]),
         stage => tf("Rendering {w} × {h} · {stage}", &[("w", &w), ("h", &h), ("stage", &t(stage))]),
     };
-    ui.add(egui::Label::new(RichText::new(line).size(theme::text::LABEL).color(theme::INK_MUTED)).truncate());
+    ui.add(egui::Label::new(RichText::new(line).size(theme::text::LABEL).color(theme::ink_muted())).truncate());
     let mut cancel = false;
     egui::Sides::new().show(
         ui,
@@ -1487,24 +1487,24 @@ fn tab_row(ui: &mut Ui, current: &mut DockTab) {
     let height = theme::metric::FIELD + theme::space::XS;
     let (allocated, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let row = allocated.expand2(vec2(PAD / 2.0, 0.0));
-    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, theme::hairline_colour()));
     let pad = theme::space::MD;
     let mut x = allocated.left() - pad;
     for tab in DockTab::ALL {
-        let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), FontId::proportional(theme::text::BODY), theme::INK);
+        let galley = ui.painter().layout_no_wrap(tab.label().to_owned(), FontId::proportional(theme::text::BODY), theme::ink());
         let rect = Rect::from_min_size(pos2(x, row.top()), vec2(galley.size().x + pad * 2.0, height));
         x = rect.right() + theme::space::XXS;
         let response = ui.interact(rect, ui.scope_id().with(("litor.photo.tab", tab as u8)), Sense::click());
         let on = *current == tab;
         crate::ui::tab(&response, tab.label(), on);
         if response.hovered() && !on {
-            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::HOVER);
+            ui.painter().rect_filled(rect.shrink2(vec2(0.0, theme::space::XS)), theme::radius::CARD, theme::hover());
         }
-        let colour = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let colour = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         ui.painter().galley(pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0), galley, colour);
         if on {
             let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
-            ui.painter().rect_filled(line, 0.0, theme::INK);
+            ui.painter().rect_filled(line, 0.0, theme::ink());
         }
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
@@ -1549,7 +1549,7 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
     egui::Sides::new().show(
         ui,
         |ui| theme::label(ui, t("Lens")),
-        |ui| ui.label(RichText::new(lens_label(d.scene.lens.focal_length_mm)).size(theme::text::LABEL).color(theme::INK)),
+        |ui| ui.label(RichText::new(lens_label(d.scene.lens.focal_length_mm)).size(theme::text::LABEL).color(theme::ink())),
     );
     let mut focal = d.scene.lens.focal_length_mm;
     ui.add(
@@ -1609,7 +1609,7 @@ fn camera_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         let room = ui.available_width() - gap * 2.0;
         let wide = vec2((room * 0.4).floor(), theme::metric::FIELD);
         let narrow = vec2((room * 0.3).floor(), theme::metric::FIELD);
-        let word = |w: &str| RichText::new(format!("{w} ")).size(theme::text::LABEL).color(theme::INK_MUTED);
+        let word = |w: &str| RichText::new(format!("{w} ")).size(theme::text::LABEL).color(theme::ink_muted());
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             let size = wide;
@@ -1732,14 +1732,14 @@ fn look_tile(ui: &mut Ui, preset: LookPreset, width: f32, scene: &mut Scene) {
         preset.apply(&mut preview);
         paint_backdrop(ui.painter(), swatch, &preview.backdrop);
         let edge = if on {
-            Stroke::new(1.5, theme::ACCENT)
+            Stroke::new(1.5, theme::accent())
         } else if response.hovered() {
-            Stroke::new(1.0, theme::EDGE)
+            Stroke::new(1.0, theme::edge())
         } else {
-            Stroke::new(1.0, theme::HAIRLINE)
+            Stroke::new(1.0, theme::hairline_colour())
         };
         ui.painter().rect_stroke(swatch, theme::radius::SWATCH, edge, egui::StrokeKind::Inside);
-        let ink = if on || response.hovered() { theme::INK } else { theme::INK_MUTED };
+        let ink = if on || response.hovered() { theme::ink() } else { theme::ink_muted() };
         let label = one_line(ui, preset.label(), theme::text::LABEL, width, ink);
         ui.painter().galley(pos2(rect.left(), swatch.bottom() + theme::space::XS), label, ink);
         if response.has_focus() {
@@ -1760,7 +1760,7 @@ fn look_tile(ui: &mut Ui, preset: LookPreset, width: f32, scene: &mut Scene) {
 fn paint_backdrop(painter: &egui::Painter, rect: Rect, backdrop: &Backdrop) {
     if *backdrop == Backdrop::Transparent {
         // A checker, as every image program shows see-through.
-        painter.rect_filled(rect, theme::radius::SWATCH, theme::SLOT);
+        painter.rect_filled(rect, theme::radius::SWATCH, theme::slot());
         let cell = rect.height() / 4.0;
         let mut y = rect.top();
         let mut row = 0;
@@ -1768,7 +1768,7 @@ fn paint_backdrop(painter: &egui::Painter, rect: Rect, backdrop: &Backdrop) {
             let mut x = rect.left() + if row % 2 == 0 { 0.0 } else { cell };
             while x < rect.right() {
                 let r = Rect::from_min_max(pos2(x, y), pos2((x + cell).min(rect.right()), (y + cell).min(rect.bottom())));
-                painter.rect_filled(r, 0.0, theme::RAISED);
+                painter.rect_filled(r, 0.0, theme::raised());
                 x += cell * 2.0;
             }
             y += cell;
@@ -2051,19 +2051,19 @@ fn folder_field(ui: &mut Ui, text: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), theme::metric::FIELD), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tf("Folder {path}", &[("path", &text)])));
     if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-        ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, theme::EDGE), egui::StrokeKind::Inside);
+        let fill = if response.hovered() { theme::hover() } else { theme::raised() };
+        ui.painter().rect(rect, theme::radius::FIELD, fill, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
         let inner = rect.shrink2(vec2(theme::space::LG, 0.0));
         ui.painter().text(
             pos2(inner.left() + theme::metric::ICON_SM / 2.0, inner.center().y),
             Align2::CENTER_CENTER,
             lucide::FOLDER,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         let left = inner.left() + theme::metric::ICON_SM + theme::space::MD;
-        let galley = one_line(ui, text, theme::text::BODY, inner.right() - left, theme::INK);
-        ui.painter().galley(pos2(left, inner.center().y - galley.size().y / 2.0), galley, theme::INK);
+        let galley = one_line(ui, text, theme::text::BODY, inner.right() - left, theme::ink());
+        ui.painter().galley(pos2(left, inner.center().y - galley.size().y / 2.0), galley, theme::ink());
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::FIELD);
         }
@@ -2298,8 +2298,8 @@ fn shot_card(ui: &mut Ui, name: &str, hero: bool, info: ShotInfo, on: bool) -> R
         response.ctx.accesskit_node_builder(response.id, |node| node.set_description(described.join(" · ")));
     }
     if ui.is_rect_visible(rect) {
-        let fill = if response.hovered() { theme::HOVER } else { theme::RAISED };
-        let edge = if on { Stroke::new(1.5, theme::ACCENT) } else { Stroke::new(1.0, theme::HAIRLINE) };
+        let fill = if response.hovered() { theme::hover() } else { theme::raised() };
+        let edge = if on { Stroke::new(1.5, theme::accent()) } else { Stroke::new(1.0, theme::hairline_colour()) };
         ui.painter().rect(rect, theme::radius::CARD, fill, edge, egui::StrokeKind::Inside);
         let thumb = Rect::from_min_size(rect.min + vec2(pad, pad), picture);
         match info.thumb {
@@ -2307,13 +2307,13 @@ fn shot_card(ui: &mut Ui, name: &str, hero: bool, info: ShotInfo, on: bool) -> R
                 egui::Image::new((texture, picture)).corner_radius(theme::radius::SWATCH).paint_at(ui, thumb);
             }
             None => {
-                ui.painter().rect_filled(thumb, theme::radius::SWATCH, theme::SLOT);
+                ui.painter().rect_filled(thumb, theme::radius::SWATCH, theme::slot());
             }
         }
         let mut x = thumb.left();
         let y = thumb.bottom() + theme::space::XS + theme::text::BODY / 2.0 + theme::space::XXS;
         if info.outdated {
-            ui.painter().circle_filled(pos2(x + 3.0, y), 3.0, theme::WARN);
+            ui.painter().circle_filled(pos2(x + 3.0, y), 3.0, theme::warn());
             x += 6.0 + theme::space::XS;
         }
         if hero {
@@ -2322,12 +2322,12 @@ fn shot_card(ui: &mut Ui, name: &str, hero: bool, info: ShotInfo, on: bool) -> R
                 Align2::LEFT_CENTER,
                 lucide::STAR,
                 ultima_egui::icon_font(theme::metric::ICON_SM),
-                theme::ACCENT,
+                theme::accent(),
             );
             x += theme::metric::ICON_SM + theme::space::XS;
         }
-        let galley = one_line(ui, name, theme::text::BODY, thumb.right() - x, theme::INK);
-        ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, theme::INK);
+        let galley = one_line(ui, name, theme::text::BODY, thumb.right() - x, theme::ink());
+        ui.painter().galley(pos2(x, y - galley.size().y / 2.0), galley, theme::ink());
         if response.has_focus() {
             ultima_egui::paint_focus_ring(ui, rect, theme::radius::CARD);
         }
@@ -2404,31 +2404,31 @@ fn queue_row(ui: &mut Ui, index: usize, row: &QueueRow) -> Option<QueueAction> {
     let (glyph, ink, under, button) = match &row.state {
         QueueState::Rendering { done, total } => (
             lucide::LOADER_CIRCLE,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             tf("Rendering · {n} of {total}", &[("n", &(done + 1).min(*total)), ("total", total)]),
             (t("Cancel"), QueueAction::Cancel, t("Stop the batch after this render")),
         ),
         QueueState::Queued { place } => (
             lucide::CLOCK,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             tf("Queued · {place}", &[("place", &ordinal(*place))]),
             (t("Remove"), QueueAction::Remove(index), t("Take it out of the queue")),
         ),
         QueueState::Done { bytes } => (
             lucide::CIRCLE_CHECK,
-            theme::INK_MUTED,
+            theme::ink_muted(),
             tf("Done · {size}", &[("size", &bytes_label(*bytes))]),
             (t("Show in Finder"), QueueAction::Show(index), t("Show the file in its folder")),
         ),
         QueueState::Failed { reason } => (
             lucide::CIRCLE_X,
-            theme::BAD,
+            theme::bad(),
             tf("Failed · {reason}", &[("reason", reason)]),
             (t("Retry"), QueueAction::Retry(index), t("Put it back in the queue")),
         ),
     };
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(theme::radius::CARD)
         .inner_margin(Margin::symmetric(theme::space::XL as i8, theme::space::MD as i8))
         .show(ui, |ui| {
@@ -2441,8 +2441,8 @@ fn queue_row(ui: &mut Ui, index: usize, row: &QueueRow) -> Option<QueueAction> {
                         crate::ui::inspector::glyph(ui, glyph, ink);
                         ui.vertical(|ui| {
                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                            ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::BODY).color(theme::INK)).truncate());
-                            let under_ink = if matches!(row.state, QueueState::Failed { .. }) { theme::BAD } else { theme::INK_MUTED };
+                            ui.add(egui::Label::new(RichText::new(&row.title).size(theme::text::BODY).color(theme::ink())).truncate());
+                            let under_ink = if matches!(row.state, QueueState::Failed { .. }) { theme::bad() } else { theme::ink_muted() };
                             ui.add(egui::Label::new(RichText::new(&under).size(theme::text::LABEL).color(under_ink)).truncate());
                         });
                     });

@@ -226,7 +226,7 @@ impl LitorApp {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let color = theme::line(theme::INK, 0.9);
+        let color = theme::line(theme::ink(), 0.9);
         for body in self.bodies.iter().take(24) {
             let c = Vec3::from(body.centre);
             let r = 4.0 + body.mass_g.sqrt() * 2.0;
@@ -588,7 +588,7 @@ impl LitorApp {
         egui::Frame::NONE
             .inner_margin(egui::Margin { left: pad, right: pad, top: theme::space::XL as i8, bottom: 0 })
             .show(ui, |ui| {
-                ui.label(egui::RichText::new(t("Analyze")).size(theme::text::TITLE).color(theme::INK));
+                ui.label(egui::RichText::new(t("Analyze")).size(theme::text::TITLE).color(theme::ink()));
                 ui.add_space(theme::space::MD);
                 let context = self.analyze_context();
                 pick = view::context_box(ui, &context);
@@ -1607,7 +1607,7 @@ impl LitorApp {
         }
         let poly = &self.analysis.support_polygon;
         if poly.len() >= 3 {
-            let c = theme::line(theme::INK, 0.35);
+            let c = theme::line(theme::ink(), 0.35);
             for i in 0..poly.len() {
                 let a = poly[i];
                 let b = poly[(i + 1) % poly.len()];
@@ -1617,7 +1617,7 @@ impl LitorApp {
         }
         // A crosshair, and its plumb line to the ground.
         let com = Vec3::from(self.analysis.centre_of_mass);
-        let colour = balance_tone(self.analysis.balance).colour(theme::INK);
+        let colour = balance_tone(self.analysis.balance).colour(theme::ink());
         let c = theme::line(colour, 1.0);
         let arm = 14.0;
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {

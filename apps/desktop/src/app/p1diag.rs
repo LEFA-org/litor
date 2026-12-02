@@ -111,7 +111,7 @@ impl LitorApp {
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for (title, rows) in &report.sections {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(title.to_uppercase()).size(theme::text::LABEL).color(theme::INK_MUTED));
+                    ui.label(RichText::new(title.to_uppercase()).size(theme::text::LABEL).color(theme::ink_muted()));
                     for (k, v) in rows {
                         super::kv(ui, k, v);
                     }
@@ -200,18 +200,18 @@ impl LitorApp {
 fn frame_graph(ui: &mut egui::Ui, samples: &[f32]) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(200.0), 64.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, theme::CANVAS);
+    painter.rect_filled(rect, 2.0, theme::canvas());
     // Up to 50 ms on the scale; anything slower is pinned to the top.
     let top = diagnostics::HITCH_MS;
     let y = |ms: f32| rect.bottom() - (ms.min(top) / top) * rect.height();
     for (ms, label) in [(1000.0 / 60.0, "60"), (1000.0 / 30.0, "30")] {
-        painter.hline(rect.x_range(), y(ms), egui::Stroke::new(1.0, theme::HAIRLINE));
+        painter.hline(rect.x_range(), y(ms), egui::Stroke::new(1.0, theme::hairline_colour()));
         painter.text(
             egui::pos2(rect.right() - 2.0, y(ms) - 1.0),
             egui::Align2::RIGHT_BOTTOM,
             label,
             egui::FontId::monospace(9.0),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
     }
     if samples.len() < 2 {
@@ -220,5 +220,5 @@ fn frame_graph(ui: &mut egui::Ui, samples: &[f32]) {
     let dx = rect.width() / (diagnostics::FRAMES - 1) as f32;
     let start = rect.right() - dx * (samples.len() - 1) as f32;
     let points: Vec<egui::Pos2> = samples.iter().enumerate().map(|(i, ms)| egui::pos2(start + dx * i as f32, y(*ms))).collect();
-    painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, theme::ACCENT)));
+    painter.add(egui::Shape::line(points, egui::Stroke::new(1.0, theme::accent())));
 }

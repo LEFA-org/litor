@@ -24,15 +24,15 @@ use litor_lefa::SyncPolicy;
 // ---------------------------------------------------------------------------
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text).size(theme::text::BODY).color(theme::ink())
 }
 
 fn strong(text: &str) -> RichText {
-    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500))).color(theme::INK)
+    RichText::new(text).font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500))).color(theme::ink())
 }
 
 /// A glyph in a box of `size`, centred on the line.
@@ -52,7 +52,7 @@ fn dot(ui: &mut Ui, ink: Color32) {
 fn note(ui: &mut Ui, icon: char, text: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
-        glyph(ui, icon, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, icon, theme::metric::ICON_SM, theme::ink_muted());
         ui.add(egui::Label::new(muted(text)).wrap());
     });
 }
@@ -80,18 +80,18 @@ fn error_line(ui: &mut Ui, text: &str) {
 /// A model's tile: a box on the slot grey.
 fn tile(ui: &mut Ui, icon: char, size: egui::Vec2) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::SLOT);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON), theme::INK_MUTED);
+    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::slot());
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, ultima_egui::icon_font(theme::metric::ICON), theme::ink_muted());
 }
 
 /// A radio's mark, painted: filled when on.
 fn radio_mark(ui: &Ui, rect: egui::Rect, on: bool) {
     let painter = ui.painter();
     if on {
-        painter.circle_filled(rect.center(), 8.0, theme::INK);
-        painter.circle_filled(rect.center(), 3.0, theme::RAISED);
+        painter.circle_filled(rect.center(), 8.0, theme::ink());
+        painter.circle_filled(rect.center(), 3.0, theme::raised());
     } else {
-        painter.circle(rect.center(), 7.5, theme::CANVAS, Stroke::new(1.0, theme::EDGE));
+        painter.circle(rect.center(), 7.5, theme::canvas(), Stroke::new(1.0, theme::edge()));
     }
 }
 
@@ -99,7 +99,7 @@ fn radio_mark(ui: &Ui, rect: egui::Rect, on: bool) {
 /// holds when chosen. The chosen one has the orange edge. True when its
 /// radio was pressed.
 fn choice_card(ui: &mut Ui, selected: bool, enabled: bool, title: &str, detail: &str, inner: impl FnOnce(&mut Ui)) -> bool {
-    let edge = if selected { theme::ACCENT } else { theme::HAIRLINE };
+    let edge = if selected { theme::accent() } else { theme::hairline_colour() };
     let mut clicked = false;
     egui::Frame::NONE
         .stroke(Stroke::new(1.0, edge))
@@ -137,7 +137,7 @@ pub struct Side<'a> {
 
 fn side_card(ui: &mut Ui, side: &Side<'_>, width: f32) {
     egui::Frame::NONE
-        .fill(theme::SLOT)
+        .fill(theme::slot())
         .corner_radius(theme::radius::CARD)
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -146,7 +146,7 @@ fn side_card(ui: &mut Ui, side: &Side<'_>, width: f32) {
                 ui.spacing_mut().item_spacing.y = theme::space::XXS;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::SM;
-                    glyph(ui, side.icon, theme::metric::ICON_SM, theme::INK_MUTED);
+                    glyph(ui, side.icon, theme::metric::ICON_SM, theme::ink_muted());
                     ui.label(muted(side.caption));
                 });
                 ui.label(strong(side.title));
@@ -165,7 +165,7 @@ fn sides(ui: &mut Ui, here: &Side<'_>, there: &Side<'_>, arrow: bool) {
         if arrow {
             ui.allocate_ui(vec2(gap, 40.0), |ui| {
                 ui.centered_and_justified(|ui| {
-                    glyph(ui, lucide::ARROW_RIGHT, theme::metric::ICON_SM, theme::INK_MUTED);
+                    glyph(ui, lucide::ARROW_RIGHT, theme::metric::ICON_SM, theme::ink_muted());
                 });
             });
         }
@@ -178,7 +178,7 @@ fn from_to(ui: &mut Ui, from: &str, to: &str) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = theme::space::SM;
         ui.label(muted(to));
-        glyph(ui, lucide::ARROW_RIGHT, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, lucide::ARROW_RIGHT, theme::metric::ICON_SM, theme::ink_muted());
         ui.label(muted(from));
     });
 }
@@ -324,7 +324,7 @@ pub fn link_dialog(ctx: &egui::Context, view: &LinkView<'_>, draft: &mut LinkDra
                                             ui.label(body(&choice.title));
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = theme::space::SM;
-                                                glyph(ui, if choice.photo { lucide::IMAGE } else { lucide::CLOUD }, theme::metric::ICON_SM, theme::INK_MUTED);
+                                                glyph(ui, if choice.photo { lucide::IMAGE } else { lucide::CLOUD }, theme::metric::ICON_SM, theme::ink_muted());
                                                 ui.label(muted(&choice.meta));
                                             });
                                         });
@@ -427,7 +427,7 @@ pub fn replace_dialog(ctx: &egui::Context, view: &ReplaceView<'_>) -> Option<Rep
         },
         |ui| {
             dialogs::section(ui, true, None, |ui| {
-                egui::Frame::NONE.fill(theme::SLOT).corner_radius(theme::radius::CARD).inner_margin(Margin::same(12)).show(ui, |ui| {
+                egui::Frame::NONE.fill(theme::slot()).corner_radius(theme::radius::CARD).inner_margin(Margin::same(12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::LG;
@@ -501,7 +501,7 @@ fn count_row(ui: &mut Ui, icon: char, label: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.set_min_height(24.0);
         ui.spacing_mut().item_spacing.x = theme::space::LG;
-        glyph(ui, icon, theme::metric::ICON_SM, theme::INK_MUTED);
+        glyph(ui, icon, theme::metric::ICON_SM, theme::ink_muted());
         ui.label(body(label));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.label(strong(value)));
     });
@@ -531,7 +531,7 @@ pub fn sync_dialog(ctx: &egui::Context, view: &SyncView<'_>, note_text: &mut Str
                 ui.spacing_mut().item_spacing.y = theme::space::LG;
                 sides(ui, &view.here, &view.there, true);
                 egui::Frame::NONE
-                    .fill(theme::SLOT)
+                    .fill(theme::slot())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(Margin::symmetric(16, 14))
                     .show(ui, |ui| {
@@ -726,12 +726,12 @@ pub fn conflict_dialog(ctx: &egui::Context, view: &ConflictView<'_>, choice: &mu
                     });
                 });
                 if let Some(kept) = view.kept {
-                    egui::Frame::NONE.fill(theme::SLOT).corner_radius(theme::radius::CARD).inner_margin(Margin::same(14)).show(ui, |ui| {
+                    egui::Frame::NONE.fill(theme::slot()).corner_radius(theme::radius::CARD).inner_margin(Margin::same(14)).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = theme::space::SM;
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::MD;
-                            glyph(ui, lucide::CIRCLE_CHECK, theme::metric::ICON_SM, theme::INK_MUTED);
+                            glyph(ui, lucide::CIRCLE_CHECK, theme::metric::ICON_SM, theme::ink_muted());
                             ui.label(body(&tf("v{n} is saved beside this model.", &[("n", &view.latest)])));
                         });
                         ui.add(egui::Label::new(muted(kept)).wrap());
@@ -904,7 +904,7 @@ fn check_row(ui: &mut Ui, on: &mut bool, enabled: bool, label: &str, aside: Opti
         if let Some((icon, text)) = aside {
             ui.spacing_mut().item_spacing.x = theme::space::XS;
             if let Some(icon) = icon {
-                glyph(ui, icon, theme::metric::ICON_SM, theme::INK_MUTED);
+                glyph(ui, icon, theme::metric::ICON_SM, theme::ink_muted());
             }
             ui.label(muted(text));
         }
@@ -947,7 +947,7 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
                 ui.allocate_ui_with_layout(vec2(half, 0.0), Layout::top_down(Align::Min), |ui| {
                     dialogs::section(ui, false, None, |ui| {
                         ui.spacing_mut().item_spacing.y = theme::space::MD;
-                        egui::Frame::NONE.fill(theme::SLOT).corner_radius(theme::radius::CARD).inner_margin(Margin::same(10)).show(ui, |ui| {
+                        egui::Frame::NONE.fill(theme::slot()).corner_radius(theme::radius::CARD).inner_margin(Margin::same(10)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = theme::space::LG;
@@ -957,7 +957,7 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
                                     ui.label(strong(&format!("{} · {}", view.name, view.header)));
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = theme::space::SM;
-                                        glyph(ui, lucide::CLOUD, theme::metric::ICON_SM, theme::INK_MUTED);
+                                        glyph(ui, lucide::CLOUD, theme::metric::ICON_SM, theme::ink_muted());
                                         ui.label(muted(view.header_meta));
                                     });
                                 });
@@ -1013,7 +1013,7 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
                 });
                 // Right: who sees it, and what goes with it.
                 let (rect, _) = ui.allocate_exact_size(vec2(1.0, ui.min_rect().height().max(360.0)), Sense::hover());
-                ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, theme::HAIRLINE));
+                ui.painter().vline(rect.center().x, rect.y_range(), Stroke::new(1.0, theme::hairline_colour()));
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::top_down(Align::Min), |ui| {
                     dialogs::section(ui, false, None, |ui| {
                         ui.spacing_mut().item_spacing.y = theme::space::SM;
@@ -1034,7 +1034,7 @@ pub fn publish_dialog(ctx: &egui::Context, view: &PublishView<'_>, draft: &mut P
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::MD;
                             ui.add(ultima_egui::Radio::new(false, t("Unlisted")).enabled(false)).disabled_tip(t("Not available yet"));
-                            egui::Frame::NONE.fill(theme::SLOT).corner_radius(theme::radius::ITEM).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                            egui::Frame::NONE.fill(theme::slot()).corner_radius(theme::radius::ITEM).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
                                 ui.label(muted(t("Not available yet")));
                             });
                         });
@@ -1126,7 +1126,7 @@ fn pins_summary(ui: &mut Ui, pins: &PinsShown) {
     }
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::MD;
-        let ink = if pins.warn { theme::WARN } else { theme::INK_MUTED };
+        let ink = if pins.warn { theme::warn() } else { theme::ink_muted() };
         glyph(ui, lucide::MESSAGE_SQUARE, theme::metric::ICON_SM, ink);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
@@ -1328,7 +1328,7 @@ pub fn connection_dialog(ctx: &egui::Context, view: &ConnectionView<'_>) -> Opti
                 setting_row(ui, t("Public version"), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::space::SM;
-                        glyph(ui, lucide::GLOBE, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::GLOBE, theme::metric::ICON_SM, theme::ink_muted());
                         match view.public {
                             Some(n) => {
                                 ui.label(strong(&format!("v{n}")));
@@ -1345,7 +1345,7 @@ pub fn connection_dialog(ctx: &egui::Context, view: &ConnectionView<'_>) -> Opti
                     Some((when, line)) => {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::SM;
-                            glyph(ui, lucide::LOCK, theme::metric::ICON_SM, theme::INK_MUTED);
+                            glyph(ui, lucide::LOCK, theme::metric::ICON_SM, theme::ink_muted());
                             ui.label(strong(when));
                             ui.label(muted(t("· private")));
                         });
@@ -1485,17 +1485,17 @@ pub fn source_filter(ui: &mut Ui, source: Source) -> Option<Source> {
 /// A badge: a grey pill, with a dot or an icon where it means something.
 pub fn badge(ui: &mut Ui, badge: Badge) {
     egui::Frame::NONE
-        .fill(theme::SLOT)
+        .fill(theme::slot())
         .corner_radius(theme::radius::ITEM)
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::XS;
                 match badge {
-                    Badge::Published => dot(ui, theme::INK),
-                    Badge::Failed => dot(ui, theme::BAD),
+                    Badge::Published => dot(ui, theme::ink()),
+                    Badge::Failed => dot(ui, theme::bad()),
                     Badge::Uploading => {
-                        glyph(ui, lucide::LOADER_CIRCLE, theme::metric::ICON_SM, theme::INK_MUTED);
+                        glyph(ui, lucide::LOADER_CIRCLE, theme::metric::ICON_SM, theme::ink_muted());
                     }
                     Badge::LocalOnly | Badge::Synced => {}
                 }
@@ -1540,7 +1540,7 @@ pub fn remote_rows(ui: &mut Ui, view: &LefaRevisions<'_>) -> Option<RemoteAction
 
 fn remote_row(ui: &mut Ui, row: &RemoteRow, open: bool) -> Option<RemoteAction> {
     let mut action = None;
-    let fill = if open { theme::GROUP } else { Color32::TRANSPARENT };
+    let fill = if open { theme::group() } else { Color32::TRANSPARENT };
     let hover_bg = ui.painter().add(egui::Shape::Noop);
     let mut head_bottom = 0.0;
     let framed = egui::Frame::NONE.fill(fill).corner_radius(theme::radius::CARD).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
@@ -1550,10 +1550,10 @@ fn remote_row(ui: &mut Ui, row: &RemoteRow, open: bool) -> Option<RemoteAction> 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD;
             let (rect, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(rect.center(), 3.5, if open { theme::ACCENT } else { theme::INK_MUTED });
+            ui.painter().circle_filled(rect.center(), 3.5, if open { theme::accent() } else { theme::ink_muted() });
             ui.label(muted(&format!("v{}", row.number)));
             let label = if row.label.trim().is_empty() { t("Untitled revision") } else { row.label.as_str() };
-            ui.add(egui::Label::new(RichText::new(label).size(theme::text::BODY).color(theme::INK)).truncate());
+            ui.add(egui::Label::new(RichText::new(label).size(theme::text::BODY).color(theme::ink())).truncate());
         });
         ui.horizontal(|ui| {
             ui.add_space(theme::space::MD + 8.0);
@@ -1596,7 +1596,7 @@ fn remote_row(ui: &mut Ui, row: &RemoteRow, open: bool) -> Option<RemoteAction> 
         egui::WidgetInfo::selected(egui::Role::Button, true, open, tf("v{n} · {label}", &[("n", &row.number), ("label", &row.label)]))
     });
     if response.hovered() && !open {
-        ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::HOVER));
+        ui.painter().set(hover_bg, egui::epaint::RectShape::filled(whole, theme::radius::CARD, theme::hover()));
     }
     if response.clicked() && action.is_none() {
         action = Some(RemoteAction::Select(row.number));

@@ -251,8 +251,8 @@ impl LitorApp {
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
+                    .fill(theme::panel())
+                    .stroke(egui::Stroke::new(1.0, theme::hairline_colour()))
                     .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700))
                     .show(ui, |ui| {
                         ui.set_width(rect.width());

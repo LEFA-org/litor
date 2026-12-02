@@ -36,11 +36,11 @@ pub const CHECKS_LIMIT: &str =
     "These checks cover steps and layout. They cannot tell whether the real model goes together in this order.";
 
 fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text.into()).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 fn body(text: impl Into<String>) -> RichText {
-    RichText::new(text.into()).size(theme::text::BODY).color(theme::INK)
+    RichText::new(text.into()).size(theme::text::BODY).color(theme::ink())
 }
 
 fn sm() -> ultima_egui::Size {
@@ -128,7 +128,7 @@ pub enum SpreadAction {
 pub fn spread(ui: &mut Ui, s: &Spread<'_>) -> Option<SpreadAction> {
     let mut action = None;
     let area = ui.available_rect_before_wrap();
-    ui.painter().rect_filled(area, 0, theme::CANVAS);
+    ui.painter().rect_filled(area, 0, theme::canvas());
     let size = s.left.or(s.right).map_or((297.0, 210.0), |p| p.size_mm);
     let gap_mm = 3.0;
     let both = (size.0 * 2.0 + gap_mm, size.1);
@@ -140,7 +140,7 @@ pub fn spread(ui: &mut Ui, s: &Spread<'_>) -> Option<SpreadAction> {
             let Some(sheet) = sheet else { continue };
             let x = origin.x + side as f32 * (size.0 + gap_mm) * scale;
             let rect = Rect::from_min_size(pos2(x, origin.y), vec2(size.0 * scale, size.1 * scale));
-            ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::HAIRLINE), StrokeKind::Outside);
+            ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::hairline_colour()), StrokeKind::Outside);
             paint_sheet(ui.painter(), rect, sheet, true);
             paint_credit(ui.painter(), rect, sheet.size_mm, s.credit);
             if s.guides {
@@ -187,11 +187,11 @@ pub fn spread(ui: &mut Ui, s: &Spread<'_>) -> Option<SpreadAction> {
 /// "Near the edge": a small amber tag with its icon, at a block's corner.
 fn edge_badge(ui: &Ui, corner: egui::Pos2, text: &str) {
     let font = FontId::proportional(theme::text::LABEL);
-    let galley = ui.painter().layout_no_wrap(format!("{} {text}", lucide::TRIANGLE_ALERT), font, theme::CANVAS);
+    let galley = ui.painter().layout_no_wrap(format!("{} {text}", lucide::TRIANGLE_ALERT), font, theme::canvas());
     let size = galley.size() + vec2(theme::space::MD, theme::space::XXS * 2.0);
     let rect = Rect::from_min_size(corner - size, size);
-    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::WARN);
-    ui.painter().galley(rect.min + vec2(theme::space::XS, theme::space::XXS), galley, theme::CANVAS);
+    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::warn());
+    ui.painter().galley(rect.min + vec2(theme::space::XS, theme::space::XXS), galley, theme::canvas());
 }
 
 /// The bottom panel's flip control: previous, "Pages 10-11 of 64", next.
@@ -238,7 +238,7 @@ pub fn checks_dock(ui: &mut Ui, found: &[Check]) -> Option<usize> {
             for severity in Severity::ALL {
                 let n = found.iter().filter(|c| c.severity == severity).count();
                 let (g, ink) = severity_mark(severity);
-                icon(ui, g, if n == 0 { theme::INK_MUTED } else { ink });
+                icon(ui, g, if n == 0 { theme::ink_muted() } else { ink });
                 ui.label(muted(count_words(severity, n)));
                 ui.add_space(theme::space::MD);
             }
@@ -269,7 +269,7 @@ pub fn checks_dock(ui: &mut Ui, found: &[Check]) -> Option<usize> {
     });
     let foot = Rect::from_min_max(pos2(full.left(), list.bottom()), full.max);
     let mut f = ui.new_child(egui::UiBuilder::new().id_salt("litor.manual.checks.foot").max_rect(foot));
-    f.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, theme::HAIRLINE));
+    f.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, theme::hairline_colour()));
     f.add_space(theme::space::XL);
     crate::ui::parts::padded(&mut f, |ui| {
         ui.add(egui::Label::new(muted(t(CHECKS_LIMIT))).wrap());
@@ -282,7 +282,7 @@ pub fn checks_dock(ui: &mut Ui, found: &[Check]) -> Option<usize> {
 fn check_card(ui: &mut Ui, check: &Check) -> bool {
     let mut pressed = false;
     egui::Frame::NONE
-        .fill(theme::RAISED)
+        .fill(theme::raised())
         .corner_radius(theme::radius::CARD)
         .inner_margin(egui::Margin::same(theme::space::LG as i8))
         .show(ui, |ui| {
@@ -340,7 +340,7 @@ fn orientation_label(o: PageOrientation) -> &'static str {
 fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(96.0, theme::metric::ROW), Sense::hover());
-        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::text::LABEL), theme::INK_MUTED);
+        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(theme::text::LABEL), theme::ink_muted());
         // Each row its own scope: two segmented controls side by side
         // would otherwise share their segments' ids.
         ui.push_id(label, add).inner
@@ -731,7 +731,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                 });
                 if blocked {
                     egui::Frame::NONE
-                        .fill(theme::BAD.gamma_multiply(0.22))
+                        .fill(theme::bad().gamma_multiply(0.22))
                         .corner_radius(theme::radius::CARD)
                         .inner_margin(egui::Margin::same(theme::space::LG as i8))
                         .show(ui, |ui| {
@@ -741,7 +741,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                                 |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = theme::space::MD;
-                                        icon(ui, lucide::CIRCLE_X, theme::BAD);
+                                        icon(ui, lucide::CIRCLE_X, theme::bad());
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
                                             let n = view.blocking.len();
@@ -765,7 +765,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                 }
                 if let Some(how) = view.stale {
                     egui::Frame::NONE
-                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .fill(theme::warn().gamma_multiply(0.18))
                         .corner_radius(theme::radius::CARD)
                         .inner_margin(egui::Margin::same(theme::space::LG as i8))
                         .show(ui, |ui| {
@@ -775,7 +775,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                                 |ui| {
                                     ui.horizontal_top(|ui| {
                                         ui.spacing_mut().item_spacing.x = theme::space::MD;
-                                        icon(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                                        icon(ui, lucide::TRIANGLE_ALERT, theme::warn());
                                         ui.vertical(|ui| {
                                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
                                             ui.label(body(t("This document is out of date with the model")));
@@ -794,14 +794,14 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                 }
                 if !view.layout.is_empty() {
                     egui::Frame::NONE
-                        .fill(theme::WARN.gamma_multiply(0.18))
+                        .fill(theme::warn().gamma_multiply(0.18))
                         .corner_radius(theme::radius::CARD)
                         .inner_margin(egui::Margin::same(theme::space::LG as i8))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                                icon(ui, lucide::TRIANGLE_ALERT, theme::WARN);
+                                icon(ui, lucide::TRIANGLE_ALERT, theme::warn());
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
                                     let n = view.layout.len();
@@ -834,7 +834,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                         });
                 }
                 egui::Frame::NONE
-                    .fill(theme::GROUP)
+                    .fill(theme::group())
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(egui::Margin::same(theme::space::LG as i8))
                     .show(ui, |ui| {
@@ -843,7 +843,7 @@ pub fn export_dialog(ctx: &egui::Context, view: &ExportView<'_>, s: &mut ExportS
                             ui,
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    icon(ui, lucide::FILE_TEXT, theme::INK_MUTED);
+                                    icon(ui, lucide::FILE_TEXT, theme::ink_muted());
                                     ui.label(body(view.file));
                                 });
                             },

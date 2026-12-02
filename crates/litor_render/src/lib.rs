@@ -794,6 +794,7 @@ pub struct Renderer {
     blended_batches: BTreeMap<u16, InstanceBatch>,
 
     grid: (wgpu::Buffer, u32),
+    grid_colors: GridColors,
     overlay: InstanceBatchless,
     targets: Option<Targets>,
     stats: FrameStats,
@@ -1684,7 +1685,8 @@ impl Renderer {
             cache: None,
         });
 
-        let grid = build_ground_grid(device);
+        let grid_colors = GridColors::default();
+        let grid = build_ground_grid(device, &grid_colors);
         let sweep_quad = build_sweep_quad(device);
         let post = Post::new(device, samples);
         let decals = Decals::new(device, &camera_layout, samples);
@@ -1718,6 +1720,7 @@ impl Renderer {
             ghost_batches: BTreeMap::new(),
             blended_batches: BTreeMap::new(),
             grid,
+            grid_colors,
             overlay: InstanceBatchless {
                 buffer: device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("litor.overlay"),
@@ -1908,6 +1911,15 @@ impl Renderer {
     /// Whether to draw the ground grid. Off for part thumbnails.
     pub fn set_show_grid(&mut self, on: bool) {
         self.show_grid = on;
+    }
+
+    /// The ground grid's three line weights. A no-op while they are what
+    /// they were; the lines are laid out again when they change.
+    pub fn set_grid_colors(&mut self, colors: GridColors) {
+        if colors != self.grid_colors {
+            self.grid = build_ground_grid(&self.device, &colors);
+            self.grid_colors = colors;
+        }
     }
 
     /// Background colour, in linear space.
@@ -2857,8 +2869,28 @@ fn build_sweep_quad(device: &wgpu::Device) -> wgpu::Buffer {
     buf
 }
 
+/// The colours of the ground grid's lines, in linear light, as RGBA: the two
+/// axes through the origin, every eighth stud, and the rest. Dark by default;
+/// whoever draws on a light ground passes lines darker than it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridColors {
+    pub axis: [f32; 4],
+    pub major: [f32; 4],
+    pub minor: [f32; 4],
+}
+
+impl Default for GridColors {
+    fn default() -> Self {
+        Self {
+            axis: [0.24, 0.27, 0.33, 1.0],
+            major: [0.115, 0.125, 0.15, 1.0],
+            minor: [0.075, 0.08, 0.095, 1.0],
+        }
+    }
+}
+
 /// Baseplate-style ground grid: a line per stud, emphasised every 8.
-fn build_ground_grid(device: &wgpu::Device) -> (wgpu::Buffer, u32) {
+fn build_ground_grid(device: &wgpu::Device, colors: &GridColors) -> (wgpu::Buffer, u32) {
     const HALF: i32 = 32;
     let pitch = litor_model::LDU_PER_STUD;
     let extent = HALF as f32 * pitch;
@@ -2869,11 +2901,11 @@ fn build_ground_grid(device: &wgpu::Device) -> (wgpu::Buffer, u32) {
         // Values are linear; the sRGB target roughly doubles their apparent
         // lightness, so these are darker than they look here.
         let c = if i == 0 {
-            [0.24, 0.27, 0.33, 1.0]
+            colors.axis
         } else if i % 8 == 0 {
-            [0.115, 0.125, 0.15, 1.0]
+            colors.major
         } else {
-            [0.075, 0.08, 0.095, 1.0]
+            colors.minor
         };
         verts.push(LineVertex::new(Vec3::new(p, 0.0, -extent), c));
         verts.push(LineVertex::new(Vec3::new(p, 0.0, extent), c));

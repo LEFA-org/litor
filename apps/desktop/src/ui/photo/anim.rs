@@ -280,7 +280,7 @@ pub(super) fn tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction, curr
             egui::Label::new(
                 RichText::new(t("Large for a GIF — a narrower width, a lower frame rate or fewer seconds will make it smaller."))
                     .size(theme::text::LABEL)
-                    .color(theme::WARN),
+                    .color(theme::warn()),
             )
             .wrap(),
         );
@@ -332,7 +332,7 @@ pub(super) fn footer(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
             ui.label(
                 RichText::new(tf("{frames} · {length}", &[("frames", &plural(count, "{n} frame", "{n} frames")), ("length", &seconds_label(length))]))
                     .size(theme::text::LABEL)
-                    .color(theme::INK_MUTED),
+                    .color(theme::ink_muted()),
             );
         },
         |ui| {
@@ -365,7 +365,7 @@ pub(super) fn running_row(ui: &mut Ui, progress: &AnimProgress) -> bool {
         ),
         (total, None) => tf("Frame {n} of {total}", &[("n", &(progress.done + 1).min(total)), ("total", &total)]),
     };
-    ui.add(egui::Label::new(RichText::new(line).size(theme::text::LABEL).color(theme::INK_MUTED)).truncate());
+    ui.add(egui::Label::new(RichText::new(line).size(theme::text::LABEL).color(theme::ink_muted())).truncate());
     let mut cancel = false;
     egui::Sides::new().show(
         ui,

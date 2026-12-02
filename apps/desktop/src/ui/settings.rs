@@ -19,7 +19,7 @@ use crate::app::command::Command;
 use crate::app::keymap;
 use crate::i18n::{plural, t, tf};
 use super::shortcuts::{self, Scope, ShortcutRow};
-use crate::settings::{AddTo, Build, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
+use crate::settings::{AddTo, Appearance, Build, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
 use crate::theme;
 
 /// The window's width, from the board.
@@ -36,6 +36,8 @@ pub enum Section {
     Build,
     Parts,
     Viewport,
+    /// What the mouse does to the camera.
+    Controls,
     Pose,
     Steps,
     Photo,
@@ -47,11 +49,12 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::General,
         Self::Build,
         Self::Parts,
         Self::Viewport,
+        Self::Controls,
         Self::Pose,
         Self::Steps,
         Self::Photo,
@@ -67,6 +70,7 @@ impl Section {
             Self::Build => t("Build"),
             Self::Parts => t("Parts & Colors"),
             Self::Viewport => t("Viewport"),
+            Self::Controls => t("Controls"),
             Self::Pose => t("Pose"),
             Self::Steps => t("Steps"),
             Self::Photo => t("Photo"),
@@ -264,8 +268,8 @@ pub fn show(ctx: &egui::Context, window: &mut Window, settings: &mut Settings, v
     }
     let height = (ctx.content_rect().height() - 100.0).clamp(420.0, 800.0);
     let frame = egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(RADIUS)
         .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S700));
     let mut close = false;
@@ -283,7 +287,7 @@ pub fn show(ctx: &egui::Context, window: &mut Window, settings: &mut Settings, v
                 ui.set_height(body);
                 sections(ui, &mut window.section, body);
                 let (rule, _) = ui.allocate_exact_size(vec2(1.0, body), Sense::hover());
-                ui.painter().rect_filled(rule, 0, theme::HAIRLINE);
+                ui.painter().rect_filled(rule, 0, theme::hairline_colour());
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::vertical()
@@ -321,7 +325,7 @@ fn header(ui: &mut Ui) -> bool {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.set_height(HEADER);
-            ui.label(RichText::new(t("Preferences")).font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK));
+            ui.label(RichText::new(t("Preferences")).font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::ink()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 close = ui.add(ultima_egui::IconButton::new(lucide::X, t("Close")).size(ultima_egui::Size::Sm)).clicked();
             });
@@ -342,9 +346,9 @@ fn sections(ui: &mut Ui, current: &mut Section, height: f32) {
                 let on = *current == section;
                 crate::ui::tab(&response, section.label(), on);
                 let fill = if on {
-                    Some(theme::SELECTED)
+                    Some(theme::selected())
                 } else if response.hovered() {
-                    Some(theme::HOVER)
+                    Some(theme::hover())
                 } else {
                     None
                 };
@@ -356,7 +360,7 @@ fn sections(ui: &mut Ui, current: &mut Section, height: f32) {
                     Align2::LEFT_CENTER,
                     section.label(),
                     FontId::proportional(theme::text::BODY),
-                    if on || response.hovered() { theme::INK } else { theme::INK_MUTED },
+                    if on || response.hovered() { theme::ink() } else { theme::ink_muted() },
                 );
                 if response.clicked() {
                     *current = section;
@@ -373,6 +377,7 @@ fn page(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &View, 
         Section::Build => build(ui, settings),
         Section::Parts => parts(ui, settings),
         Section::Viewport => viewport(ui, settings),
+        Section::Controls => controls(ui, settings),
         Section::Pose => pose(ui, settings),
         Section::Steps => steps(ui, settings),
         Section::Photo => photo(ui, settings, actions),
@@ -388,18 +393,18 @@ fn page(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &View, 
 // ---------------------------------------------------------------------------
 
 fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::INK));
+    ui.label(RichText::new(text).font(FontId::new(theme::text::TITLE, ultima_egui::family(600))).color(theme::ink()));
     ui.add_space(theme::space::MD);
 }
 
 /// A heading inside a page, above a group of rows.
 fn group(ui: &mut Ui, text: &str) {
     ui.add_space(theme::space::XXL + theme::space::MD);
-    ui.label(RichText::new(text).font(FontId::new(theme::text::BODY, ultima_egui::family(600))).color(theme::INK));
+    ui.label(RichText::new(text).font(FontId::new(theme::text::BODY, ultima_egui::family(600))).color(theme::ink()));
 }
 
 fn muted(text: &str) -> RichText {
-    RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED)
+    RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
 }
 
 /// A setting row: the title and what it does on the left, the control at the
@@ -420,7 +425,7 @@ fn setting<R>(ui: &mut Ui, title: &str, description: &str, control: impl FnOnce(
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.set_width(room);
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
-                    ui.add(egui::Label::new(RichText::new(title).size(theme::text::BODY).color(theme::INK)).wrap());
+                    ui.add(egui::Label::new(RichText::new(title).size(theme::text::BODY).color(theme::ink())).wrap());
                     if !description.is_empty() {
                         ui.add(egui::Label::new(muted(description)).wrap());
                     }
@@ -468,7 +473,7 @@ fn path_field(ui: &mut Ui, text: &mut String, hint: &str, choose: &str) -> bool 
 
 /// A value that cannot be changed here, written where the control would be.
 fn fixed(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(theme::text::BODY).color(theme::INK_MUTED));
+    ui.label(RichText::new(text).size(theme::text::BODY).color(theme::ink_muted()));
 }
 
 fn note(ui: &mut Ui, text: &str) {
@@ -487,6 +492,14 @@ fn general(ui: &mut Ui, settings: &mut Settings) {
     setting(ui, crate::i18n::t("Language"), crate::i18n::t("System follows the language macOS is set to"), |ui| {
         segments(ui, &mut g.language, Language::ALL.map(|l| (l, l.label().to_owned())));
     });
+    setting(
+        ui,
+        t("Appearance"),
+        t("Dark, light, or whichever the machine is set to. The 3D view's ground and grid change with it; photos and instruction pages never do."),
+        |ui| {
+            segments(ui, &mut g.appearance, Appearance::ALL.map(|a| (a, a.label().to_owned())));
+        },
+    );
     setting(ui, t("Interface size"), t("Everything larger or smaller: text, controls and panels"), |ui| {
         let mut percent = (g.ui_scale() * 100.0).round() as u32;
         segments(ui, &mut percent, General::UI_SCALES.map(|p| (p, format!("{p}%"))));
@@ -644,6 +657,40 @@ fn viewport(ui: &mut Ui, settings: &mut Settings) {
     );
 }
 
+fn controls(ui: &mut Ui, settings: &mut Settings) {
+    use crate::mouse::{Preset, cheat_sheet};
+    setting(ui, t("Mouse"), t("Which buttons orbit, pan and zoom the 3D view"), |ui| {
+        segments(ui, &mut settings.general.mouse, Preset::ALL.map(|p| (p, p.label().to_owned())));
+    });
+    let preset = settings.general.mouse;
+    note(ui, preset.blurb());
+    group(ui, t("What each button does"));
+    ui.add_space(theme::space::MD);
+    egui::Frame::NONE
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
+        .corner_radius(theme::radius::CARD)
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = theme::space::MD;
+            for (input, does) in cheat_sheet(&preset.scheme()) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::space::XXL;
+                    ui.allocate_ui_with_layout(vec2(180.0, 0.0), Layout::top_down(Align::Min), |ui| {
+                        ui.set_width(180.0);
+                        ui.label(muted(input));
+                    });
+                    ui.add(egui::Label::new(RichText::new(does).size(theme::text::BODY).color(theme::ink())).wrap());
+                });
+            }
+        });
+    note(
+        ui,
+        t("A click on a part always selects it. A handle on the gizmo takes the left drag before the camera does, and so does a hose being bent."),
+    );
+}
+
 fn pose(ui: &mut Ui, settings: &mut Settings) {
     let p = &mut settings.pose;
     switch_row(ui, &mut p.show_bodies, t("Show bodies"), t("Tint each rigid body of the rig. POSE's Rig dock has the same switch."));
@@ -710,7 +757,7 @@ fn input(ui: &mut Ui, window: &mut Window, settings: &mut Settings, rows: &[Shor
     let shown: Vec<usize> = (0..rows.len())
         .filter(|i| rows[*i].matches(&window.query) && window.scope.is_none_or(|s| rows[*i].scope == s))
         .collect();
-    egui::Frame::NONE.stroke(Stroke::new(1.0, theme::HAIRLINE)).corner_radius(theme::radius::BAR).show(ui, |ui| {
+    egui::Frame::NONE.stroke(Stroke::new(1.0, theme::hairline_colour())).corner_radius(theme::radius::BAR).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if shown.is_empty() {
             egui::Frame::NONE.inner_margin(Margin::same(16)).show(ui, |ui| {
@@ -753,7 +800,7 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool, keys: &mut keyma
     let clash = keys.clash.filter(|c| Some(c.command) == command);
     let refused = keys.refused.filter(|(c, ..)| Some(*c) == command && listening);
     let mut changed = false;
-    let fill = if conflict { theme::WARN.gamma_multiply(0.18) } else { egui::Color32::TRANSPARENT };
+    let fill = if conflict { theme::warn().gamma_multiply(0.18) } else { egui::Color32::TRANSPARENT };
     egui::Frame::NONE.fill(fill).inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -761,7 +808,7 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool, keys: &mut keyma
             let action_w = 260.0;
             ui.allocate_ui_with_layout(vec2(action_w, 38.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_width(action_w);
-                ui.label(RichText::new(&row.action).size(theme::text::BODY).color(theme::INK));
+                ui.label(RichText::new(&row.action).size(theme::text::BODY).color(theme::ink()));
             });
             ui.label(muted(row.scope.label()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -793,7 +840,7 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool, keys: &mut keyma
                     }
                 }
                 if conflict {
-                    ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN))
+                    ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::warn()))
                         .tip(t("Another command answers to this key here too"));
                 }
             });
@@ -818,7 +865,7 @@ fn shortcut_row(ui: &mut Ui, row: &ShortcutRow, conflict: bool, keys: &mut keyma
                 }
                 None => t("Press the new key · Esc cancels · Delete leaves it without one").to_owned(),
             };
-            let ink = if refused.is_some() { theme::WARN } else { theme::INK_MUTED };
+            let ink = if refused.is_some() { theme::warn() } else { theme::ink_muted() };
             ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(ink)).wrap());
             ui.add_space(theme::space::MD);
         }
@@ -832,7 +879,7 @@ fn binding(ui: &mut Ui, row: &ShortcutRow, listening: bool) -> egui::Response {
     let pad = theme::space::XS;
     let gap = theme::space::SM;
     let chip = |ui: &Ui, text: &str| {
-        let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(theme::text::LABEL), theme::INK);
+        let galley = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(theme::text::LABEL), theme::ink());
         vec2(galley.size().x + 2.0 * theme::space::MD, 20.0)
     };
     let inner = if listening {
@@ -848,7 +895,7 @@ fn binding(ui: &mut Ui, row: &ShortcutRow, listening: bool) -> egui::Response {
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.hovered() && !listening {
-        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+        ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
     }
     let body = rect.shrink(pad);
     let pill = |ui: &Ui, text: &str, ink: egui::Color32, fill: egui::Color32, edge: egui::Color32| {
@@ -859,9 +906,9 @@ fn binding(ui: &mut Ui, row: &ShortcutRow, listening: bool) -> egui::Response {
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     };
     if listening {
-        pill(ui, t("Press a key…"), theme::ACCENT, theme::ACCENT.gamma_multiply(0.12), theme::ACCENT);
+        pill(ui, t("Press a key…"), theme::accent(), theme::accent().gamma_multiply(0.12), theme::accent());
     } else if row.keys.is_empty() {
-        pill(ui, t("Add key"), theme::INK_MUTED, egui::Color32::TRANSPARENT, theme::HAIRLINE);
+        pill(ui, t("Add key"), theme::ink_muted(), egui::Color32::TRANSPARENT, theme::hairline_colour());
     } else {
         // Real keycaps, so each key is still something a reader can find.
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).layout(Layout::left_to_right(Align::Center)));
@@ -878,20 +925,20 @@ fn binding(ui: &mut Ui, row: &ShortcutRow, listening: bool) -> egui::Response {
 fn clash_note(ui: &mut Ui, clash: keymap::Clash) -> Option<bool> {
     let mut answer = None;
     egui::Frame::NONE
-        .fill(theme::WARN.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.4)))
+        .fill(theme::warn().gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, theme::warn().gamma_multiply(0.4)))
         .corner_radius(theme::radius::BAR)
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::MD;
-                ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::WARN));
+                ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::warn()));
                 let text = tf(
                     "{key} already runs {command}. Replace takes it from there.",
                     &[("key", &clash.shortcut.label()), ("command", &clash.other.label())],
                 );
-                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
                         answer = Some(false);
@@ -910,19 +957,19 @@ fn conflict_banner(ui: &mut Ui, count: usize, first: &shortcuts::Conflict, rows:
     let a = &rows[first.first];
     let b = &rows[first.second];
     egui::Frame::NONE
-        .fill(theme::WARN.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, theme::WARN.gamma_multiply(0.4)))
+        .fill(theme::warn().gamma_multiply(0.12))
+        .stroke(Stroke::new(1.0, theme::warn().gamma_multiply(0.4)))
         .corner_radius(theme::radius::BAR)
         .inner_margin(Margin::symmetric(16, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::space::LG;
-                ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON)).color(theme::WARN));
+                ui.label(RichText::new(lucide::TRIANGLE_ALERT.to_string()).font(ultima_egui::icon_font(theme::metric::ICON)).color(theme::warn()));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = theme::space::XXS;
                     let title = plural(count, "{n} shortcut conflict", "{n} shortcut conflicts");
-                    ui.label(RichText::new(title).size(theme::text::BODY).color(theme::INK));
+                    ui.label(RichText::new(title).size(theme::text::BODY).color(theme::ink()));
                     ui.add(
                         egui::Label::new(muted(&tf(
                             "{key} is {first} in {first_scope} and {second} in {second_scope}.",
@@ -1107,7 +1154,7 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
             ui.label(muted(t("Checking your LEFA account…")));
             return;
         }
-        match lefa::signed_out_card(ui, theme::SLOT) {
+        match lefa::signed_out_card(ui, theme::slot()) {
             Some(SignedOutAction::Connect) => actions.push(Action::LefaConnect),
             Some(SignedOutAction::WhatIs) => actions.push(Action::LefaAbout),
             None => {}
@@ -1119,7 +1166,7 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
         ui.add_space(theme::space::XL);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = theme::space::MD;
-            ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::INK_MUTED));
+            ui.label(RichText::new(lucide::INFO.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(theme::ink_muted()));
             ui.label(muted(t("Sync, feedback and connection settings appear here once you connect.")));
         });
         return;
@@ -1131,7 +1178,7 @@ fn account(ui: &mut Ui, settings: &mut Settings, view: &AccountView, actions: &m
     detail.push(tf("token kept in {where}", &[("where", &view.keychain)]));
     let detail = detail.join(" · ");
     let card = lefa::AccountCard { shown: view.shown, handle: &view.handle, detail: &detail, button: CardButton::ViewProfile };
-    match lefa::account_card(ui, &card, theme::SLOT) {
+    match lefa::account_card(ui, &card, theme::slot()) {
         Some(CardAction::ViewProfile | CardAction::Manage) => actions.push(Action::LefaProfile),
         Some(CardAction::Reconnect) => actions.push(Action::LefaConnect),
         Some(CardAction::Retry) => actions.push(Action::LefaRetry),
@@ -1205,7 +1252,7 @@ fn advanced(ui: &mut Ui, settings: &mut Settings, view: &View, actions: &mut Vec
 fn diagnostics_card(ui: &mut Ui, card: &Diagnostics) -> bool {
     let mut copy = false;
     egui::Frame::NONE
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(Margin::symmetric(16, 14))
         .show(ui, |ui| {
@@ -1229,7 +1276,7 @@ fn diagnostics_card(ui: &mut Ui, card: &Diagnostics) -> bool {
                             ui.set_width(column);
                             ui.spacing_mut().item_spacing.y = theme::space::XXS;
                             ui.label(muted(cell.label));
-                            let ink = if cell.warn { theme::WARN } else { theme::INK };
+                            let ink = if cell.warn { theme::warn() } else { theme::ink() };
                             ui.add(egui::Label::new(RichText::new(&cell.value).size(theme::text::LABEL).color(ink)).truncate());
                         });
                     }
@@ -1250,7 +1297,7 @@ mod tests {
         for section in Section::ALL {
             assert!(seen.insert(section.label()), "duplicate {}", section.label());
         }
-        assert_eq!(seen.len(), 11);
+        assert_eq!(seen.len(), 12);
     }
 
     #[test]

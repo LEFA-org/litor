@@ -372,8 +372,8 @@ enum CardPick {
 /// The card: raised, a hairline edge, radius 12, 16 in, a shadow under it.
 fn card_frame() -> egui::Frame {
     egui::Frame::NONE
-        .fill(theme::RAISED)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::raised())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin::same(theme::space::XXL as i8))
         .shadow(ultima_egui::shadow(ultima_egui::tokens::shadow::S400))
@@ -472,10 +472,10 @@ fn tour_card(ui: &mut Ui, step: usize) -> Option<TourPick> {
     ui.label(
         RichText::new(tf("{n} of {total}", &[("n", &(step + 1)), ("total", &TOUR.len())]))
             .size(theme::text::LABEL)
-            .color(theme::INK_MUTED),
+            .color(theme::ink_muted()),
     );
     title(ui, t(mark.title));
-    ui.add(egui::Label::new(RichText::new(t(mark.body)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+    ui.add(egui::Label::new(RichText::new(t(mark.body)).size(theme::text::LABEL).color(theme::ink_muted())).wrap());
     ui.add_space(theme::space::XS);
     let mut pick = None;
     ui.horizontal(|ui| {
@@ -498,7 +498,7 @@ fn title(ui: &mut Ui, text: &str) {
         egui::Label::new(
             RichText::new(text)
                 .font(egui::FontId::new(theme::text::TITLE, ultima_egui::family(500)))
-                .color(theme::INK),
+                .color(theme::ink()),
         )
         .wrap(),
     );
@@ -557,22 +557,22 @@ fn icon_row(ui: &mut Ui, row: Row) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = theme::space::XL;
         let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::hover());
-        ui.painter().rect_filled(tile, theme::radius::ITEM, theme::SLOT);
+        ui.painter().rect_filled(tile, theme::radius::ITEM, theme::slot());
         ui.painter().text(
             tile.center(),
             Align2::CENTER_CENTER,
             row.glyph,
             ultima_egui::icon_font(theme::metric::ICON_SM),
-            theme::INK_MUTED,
+            theme::ink_muted(),
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = theme::space::XXS;
             ui.label(
                 RichText::new(t(row.term))
                     .font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500)))
-                    .color(theme::INK),
+                    .color(theme::ink()),
             );
-            ui.add(egui::Label::new(RichText::new(t(row.line)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+            ui.add(egui::Label::new(RichText::new(t(row.line)).size(theme::text::LABEL).color(theme::ink_muted())).wrap());
         });
     });
 }
@@ -605,15 +605,15 @@ pub fn concepts(ui: &mut Ui) -> bool {
         ui.label(
             RichText::new(t(*term))
                 .font(egui::FontId::new(theme::text::BODY, ultima_egui::family(500)))
-                .color(theme::INK),
+                .color(theme::ink()),
         );
-        ui.add(egui::Label::new(RichText::new(t(*line)).size(theme::text::LABEL).color(theme::INK_MUTED)).wrap());
+        ui.add(egui::Label::new(RichText::new(t(*line)).size(theme::text::LABEL).color(theme::ink_muted())).wrap());
     }
     ui.add_space(theme::space::XL);
     let mut again = false;
     ui.horizontal(|ui| {
         again = show_tips_again_button(ui).clicked();
-        ui.label(RichText::new(t("Also in Preferences > General")).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(t("Also in Preferences > General")).size(theme::text::LABEL).color(theme::ink_muted()));
     });
     again
 }

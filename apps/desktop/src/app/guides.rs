@@ -137,13 +137,13 @@ fn length_text(ldu: f32, unit: Length) -> Option<String> {
 fn axis_colour(axis: Vec3) -> egui::Color32 {
     let a = axis.abs();
     if a.x > 0.999 {
-        theme::viewport::AXIS_X
+        theme::viewport::axis_x()
     } else if a.y > 0.999 {
-        theme::viewport::AXIS_Y
+        theme::viewport::axis_y()
     } else if a.z > 0.999 {
-        theme::viewport::AXIS_Z
+        theme::viewport::axis_z()
     } else {
-        theme::viewport::RING
+        theme::viewport::ring()
     }
 }
 
@@ -171,13 +171,13 @@ fn readout(ctx: &egui::Context, id: &str, at: Pos2, lines: &[String]) {
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme::PANEL)
-                .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                .fill(theme::panel())
+                .stroke(Stroke::new(1.0, theme::hairline_colour()))
                 .corner_radius(theme::radius::ITEM)
                 .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
                 .show(ui, |ui| {
                     for (i, line) in lines.iter().enumerate() {
-                        let (size, ink) = if i == 0 { (theme::text::BODY, theme::INK) } else { (theme::text::LABEL, theme::INK_MUTED) };
+                        let (size, ink) = if i == 0 { (theme::text::BODY, theme::ink()) } else { (theme::text::LABEL, theme::ink_muted()) };
                         ui.label(RichText::new(line).size(size).color(ink));
                     }
                 });
@@ -436,7 +436,7 @@ impl LitorApp {
     }
 
     fn paint_dial(&self, ctx: &egui::Context, painter: &egui::Painter, g: &TurnShown, to_screen: &impl Fn(Vec3) -> Option<Pos2>) {
-        let ring = theme::viewport::RING;
+        let ring = theme::viewport::ring();
         let point = |reading: f32, scale: f32| to_screen(on_ring(g.at, g.axis, g.radius * scale, reading));
         // Ticks at the step, from where the turn started; whole quarters
         // longer. A free step ticks every 15°.
@@ -471,7 +471,7 @@ impl LitorApp {
         }
         // The joint's own line, through the pivot.
         if let (Some(a), Some(b)) = (to_screen(g.at - g.axis * g.radius * 0.6), to_screen(g.at + g.axis * g.radius * 0.6)) {
-            painter.line_segment([a, b], Stroke::new(2.0, theme::viewport::JOINT.gamma_multiply(0.9)));
+            painter.line_segment([a, b], Stroke::new(2.0, theme::viewport::joint().gamma_multiply(0.9)));
         }
         // Above the angle box, where the eye already is; at the arc's end
         // when the box has no room.
@@ -597,19 +597,19 @@ impl LitorApp {
             .interactable(false)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL.gamma_multiply(0.88))
-                    .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                    .fill(theme::panel().gamma_multiply(0.88))
+                    .stroke(Stroke::new(1.0, theme::hairline_colour()))
                     .corner_radius(theme::radius::CARD)
                     .inner_margin(egui::Margin { left: 10, right: 28, top: 6, bottom: 8 })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(title).size(theme::text::LABEL).color(theme::INK_MUTED));
+                        ui.label(RichText::new(title).size(theme::text::LABEL).color(theme::ink_muted()));
                         egui::Grid::new("litor.viewport.key_hints.grid")
                             .num_columns(2)
                             .spacing([theme::space::LG, theme::space::XXS])
                             .show(ui, |ui| {
                                 for (key, what) in &rows {
-                                    ui.label(RichText::new(key).size(theme::text::LABEL).color(theme::INK));
-                                    ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::INK_MUTED));
+                                    ui.label(RichText::new(key).size(theme::text::LABEL).color(theme::ink()));
+                                    ui.label(RichText::new(what).size(theme::text::LABEL).color(theme::ink_muted()));
                                     ui.end_row();
                                 }
                             });
@@ -628,14 +628,14 @@ impl LitorApp {
                 let name = t("Hide key hints");
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                 if response.hovered() {
-                    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+                    ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
                 }
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     "\u{d7}",
                     egui::FontId::proportional(theme::text::BODY),
-                    if response.hovered() { theme::INK } else { theme::INK_MUTED },
+                    if response.hovered() { theme::ink() } else { theme::ink_muted() },
                 );
                 ultima_egui::tooltip(&response, t("Hide key hints · Show key hints in Preferences, Build brings them back"));
                 close = response.clicked();

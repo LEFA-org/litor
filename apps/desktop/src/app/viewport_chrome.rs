@@ -485,8 +485,8 @@ fn step_words(kind: PivotKind) -> String {
 /// hairline, radius 10 with 4 of padding around 6-radius buttons.
 fn strip_frame() -> egui::Frame {
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::STRIP)
         .inner_margin(egui::Margin::same(theme::space::XS as i8))
 }
@@ -501,18 +501,18 @@ fn tool_button(ui: &mut Ui, glyph: char, name: &str, tip: &str, on: bool, enable
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
     let hot = enabled && response.hovered();
     let fill = match (on, hot) {
-        (true, true) => Some(theme::PRESSED),
-        (true, false) => Some(theme::SELECTED),
-        (false, true) => Some(theme::HOVER),
+        (true, true) => Some(theme::pressed()),
+        (true, false) => Some(theme::selected()),
+        (false, true) => Some(theme::hover()),
         (false, false) => None,
     };
     if let Some(fill) = fill {
         ui.painter().rect_filled(rect, theme::radius::ITEM, fill);
     }
     let ink = match (enabled, on || hot) {
-        (false, _) => theme::INK_MUTED.gamma_multiply(0.5),
-        (true, true) => theme::INK,
-        (true, false) => theme::INK_MUTED,
+        (false, _) => theme::ink_muted().gamma_multiply(0.5),
+        (true, true) => theme::ink(),
+        (true, false) => theme::ink_muted(),
     };
     ui.painter().text(
         rect.center(),
@@ -532,7 +532,7 @@ fn tool_button(ui: &mut Ui, glyph: char, name: &str, tip: &str, on: bool, enable
 /// The 1 px line between the tools and the toggles.
 fn strip_divider(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(theme::metric::TOOL, 1.0), Sense::hover());
-    ui.painter().rect_filled(rect.shrink2(vec2(theme::space::XS, 0.0)), 0, theme::HAIRLINE);
+    ui.painter().rect_filled(rect.shrink2(vec2(theme::space::XS, 0.0)), 0, theme::hairline_colour());
 }
 
 /// The tools, in strip order: the tool, its icon, its name and its key.
@@ -654,7 +654,7 @@ pub(super) const PHOTO_TOOLS: [(char, &str, Option<&str>); 4] = [
 
 /// PHOTO's tool strip, BUILD's in shape: the tools, a divider, and the
 /// camera lock. Returns whether the lock was turned.
-pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool) -> bool {
+pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool, scheme: &crate::mouse::MouseScheme) -> bool {
     let mut changed = false;
     strip_frame().show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
@@ -664,7 +664,14 @@ pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool) -> bool {
                 let tip = match blocked {
                     Some(why) => format!("{name} · {}", t(why)),
                     None if *locked => tf("{name} · the camera is locked", &[("name", &name)]),
-                    None => tf("{name} · drag to orbit, middle-drag to pan, wheel to zoom", &[("name", &name)]),
+                    None => {
+                        let how = crate::mouse::camera_hints(scheme, true)
+                            .iter()
+                            .map(|(gesture, action)| format!("{gesture} {action}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("{name} · {how}")
+                    }
                 };
                 let _ = tool_button(ui, glyph, name, &tip, blocked.is_none(), blocked.is_none());
             }
@@ -701,14 +708,14 @@ fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
         egui::Align2::LEFT_TOP,
         collision_name(option),
         egui::FontId::proportional(theme::text::BODY),
-        theme::INK,
+        theme::ink(),
     );
     painter.text(
         inner.left_bottom(),
         egui::Align2::LEFT_BOTTOM,
         collision_says(option),
         egui::FontId::proportional(theme::text::LABEL),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     if on {
         painter.text(
@@ -716,7 +723,7 @@ fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
             egui::Align2::CENTER_CENTER,
             lucide::CHECK,
             ultima_egui::icon_font(theme::metric::ICON),
-            theme::INK,
+            theme::ink(),
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -812,13 +819,13 @@ fn segment_track_responses(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> (Opt
     let font = egui::FontId::proportional(theme::text::BODY);
     let galleys: Vec<_> = items
         .iter()
-        .map(|s| ui.painter().layout_no_wrap(s.label.to_owned(), font.clone(), theme::INK))
+        .map(|s| ui.painter().layout_no_wrap(s.label.to_owned(), font.clone(), theme::ink()))
         .collect();
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 2.0 * theme::space::MD).collect();
     let inner_w: f32 = widths.iter().sum();
     let size = vec2(inner_w + 2.0 * PAD, theme::metric::SEGMENT + 2.0 * PAD);
     let (track, _) = ui.allocate_exact_size(size, Sense::hover());
-    ui.painter().rect_filled(track, theme::radius::FIELD, theme::CANVAS);
+    ui.painter().rect_filled(track, theme::radius::FIELD, theme::canvas());
 
     let mut clicked = None;
     let mut responses = Vec::with_capacity(items.len());
@@ -837,16 +844,16 @@ fn segment_track_responses(ui: &mut Ui, id: &str, items: &[Segment<'_>]) -> (Opt
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, enabled, on, &label));
         let hot = enabled && response.hovered();
         if item.on {
-            ui.painter().rect_filled(rect, theme::radius::ITEM, if hot { theme::PRESSED } else { theme::SELECTED });
+            ui.painter().rect_filled(rect, theme::radius::ITEM, if hot { theme::pressed() } else { theme::selected() });
         } else if hot {
-            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::HOVER);
+            ui.painter().rect_filled(rect, theme::radius::ITEM, theme::hover());
         }
         let ink = if !enabled {
-            theme::INK_MUTED.gamma_multiply(0.5)
+            theme::ink_muted().gamma_multiply(0.5)
         } else if item.on || hot {
-            theme::INK
+            theme::ink()
         } else {
-            theme::INK_MUTED
+            theme::ink_muted()
         };
         ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
         if let Some(why) = item.blocked {
@@ -885,7 +892,7 @@ fn choose<T: Copy + PartialEq>(
 
 /// A field's name in the bar: muted, never the tool's own name.
 fn bar_label(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(theme::text::BODY).color(theme::INK_MUTED));
+    ui.label(RichText::new(text).size(theme::text::BODY).color(theme::ink_muted()));
 }
 
 /// A number of the builder's own in a step menu, indented as the menu's
@@ -903,7 +910,7 @@ fn custom_field(ui: &mut Ui, salt: &str, name: &str, unit: &str, hint: &str, see
 fn menu_note(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(theme::space::MD);
-        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK_MUTED));
+        ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted()));
     });
 }
 
@@ -977,23 +984,23 @@ fn grid_select(ui: &mut Ui, build: &mut BuildSettings) -> bool {
         format!("{} · {}", grid_label(build.grid_studs), vertical_label(up))
     };
     let font = egui::FontId::proportional(theme::text::BODY);
-    let galley = ui.painter().layout_no_wrap(text.clone(), font, theme::INK);
+    let galley = ui.painter().layout_no_wrap(text.clone(), font, theme::ink());
     let item_w = theme::space::MD + galley.size().x + theme::space::XS + theme::metric::ICON_SM + theme::space::SM;
     let (track, _) = ui.allocate_exact_size(vec2(item_w + 2.0 * PAD, theme::metric::SEGMENT + 2.0 * PAD), Sense::hover());
-    ui.painter().rect_filled(track, theme::radius::FIELD, theme::CANVAS);
+    ui.painter().rect_filled(track, theme::radius::FIELD, theme::canvas());
     let rect = track.shrink(PAD);
     let response = ui.interact(rect, ui.scope_id().with("litor.grid_step"), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &text));
-    let fill = if response.hovered() { theme::PRESSED } else { theme::SELECTED };
+    let fill = if response.hovered() { theme::pressed() } else { theme::selected() };
     ui.painter().rect_filled(rect, theme::radius::ITEM, fill);
     let text_at = pos2(rect.left() + theme::space::MD, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(text_at, galley, theme::INK);
+    ui.painter().galley(text_at, galley, theme::ink());
     ui.painter().text(
         pos2(rect.right() - theme::space::SM - theme::metric::ICON_SM / 2.0, rect.center().y),
         egui::Align2::CENTER_CENTER,
         lucide::CHEVRON_DOWN,
         ultima_egui::icon_font(theme::metric::ICON_SM),
-        theme::INK_MUTED,
+        theme::ink_muted(),
     );
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     ultima_egui::tooltip(&response, t("How far a drag or an arrow key moves"));
@@ -1095,8 +1102,8 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
     let (left, right) = bar.margins();
     let mut changed = false;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin {
             left: left as i8,
@@ -1111,7 +1118,7 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                 ui.set_min_height(theme::metric::SEGMENT + 2.0 * theme::space::XXS);
                 match bar {
                     Bar::Placing { name } => {
-                        ui.label(RichText::new(tf("Placing {name}", &[("name", name)])).size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(tf("Placing {name}", &[("name", name)])).size(theme::text::BODY).color(theme::ink()));
                         bar_label(ui, t("· R rotates · Esc stops"));
                     }
                     Bar::Select => {
@@ -1139,10 +1146,10 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
                         ui.painter().rect_stroke(
                             rect,
                             theme::radius::SWATCH,
-                            Stroke::new(1.0, theme::ACCENT),
+                            Stroke::new(1.0, theme::accent()),
                             StrokeKind::Outside,
                         );
-                        ui.label(RichText::new(*name).size(theme::text::BODY).color(theme::INK));
+                        ui.label(RichText::new(*name).size(theme::text::BODY).color(theme::ink()));
                         bar_label(ui, t("Click parts to paint · Alt-click picks a colour"));
                     }
                     Bar::Delete => {
@@ -1159,8 +1166,8 @@ pub(super) fn option_bar(ui: &mut Ui, bar: &Bar<'_>, opts: &mut ToolOptions, bui
 pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides) -> bool {
     let mut guides_changed = false;
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::BAR)
         .inner_margin(egui::Margin {
             left: theme::space::XL as i8,
@@ -1196,8 +1203,8 @@ pub(super) fn photo_bar(ui: &mut Ui, guides: &mut litor_photo::Guides) -> bool {
 /// the click will be refused.
 fn snap_chip_body(ui: &mut Ui, glyph: char, warn: bool, text: &str) {
     egui::Frame::NONE
-        .fill(theme::PANEL)
-        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0, theme::hairline_colour()))
         .corner_radius(theme::radius::ITEM)
         .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
         .show(ui, |ui| {
@@ -1209,9 +1216,9 @@ fn snap_chip_body(ui: &mut Ui, glyph: char, warn: bool, text: &str) {
                     egui::Align2::CENTER_CENTER,
                     glyph,
                     ultima_egui::icon_font(theme::metric::ICON_SM),
-                    if warn { theme::WARN } else { theme::INK_MUTED },
+                    if warn { theme::warn() } else { theme::ink_muted() },
                 );
-                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::INK));
+                ui.label(RichText::new(text).size(theme::text::LABEL).color(theme::ink()));
             });
         });
 }
@@ -1262,9 +1269,10 @@ impl LitorApp {
         }
         if self.tab.is_photo() {
             let mut lock_changed = false;
+            let scheme = self.settings.general.mouse.scheme();
             let strip = egui::Area::new(egui::Id::unique("litor.viewport.photo.tools"))
                 .fixed_pos(viewport.left_top() + vec2(inset, inset))
-                .show(ctx, |ui| lock_changed = photo_strip(ui, &mut self.stage.camera_locked));
+                .show(ctx, |ui| lock_changed = photo_strip(ui, &mut self.stage.camera_locked, &scheme));
             let lane = TopLane::between(viewport, strip.response.rect, view);
             let id = egui::Id::unique("litor.viewport.photo");
             let (pivot, at) = lane.place(ctx, id, inset);
@@ -1671,14 +1679,14 @@ impl LitorApp {
             .fixed_pos(at)
             .show(ctx, |ui| {
                 egui::Frame::NONE
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(1.0, theme::HAIRLINE))
+                    .fill(theme::panel())
+                    .stroke(Stroke::new(1.0, theme::hairline_colour()))
                     .corner_radius(theme::radius::ITEM)
                     .inner_margin(egui::Margin::symmetric(theme::space::MD as i8, theme::space::XS as i8))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = theme::space::SM;
-                            let name = ui.label(RichText::new(t("Turn by")).size(theme::text::LABEL).color(theme::INK_MUTED));
+                            let name = ui.label(RichText::new(t("Turn by")).size(theme::text::LABEL).color(theme::ink_muted()));
                             let field = ui.add(crate::ui::kit::TextEdit::singleline(&mut text).id(id).hint_text("0").desired_width(64.0));
                             let field = field.labelled_by(name.id);
                             ultima_egui::tooltip(&field, t("Type an angle and press Enter · Tab: next axis · Esc cancels"));
@@ -1702,8 +1710,8 @@ impl LitorApp {
                                 submit = enter;
                                 cancel = esc;
                             }
-                            ui.label(RichText::new("\u{b0}").size(theme::text::BODY).color(theme::INK));
-                            ui.label(RichText::new(&about).size(theme::text::LABEL).color(theme::INK_MUTED));
+                            ui.label(RichText::new("\u{b0}").size(theme::text::BODY).color(theme::ink()));
+                            ui.label(RichText::new(&about).size(theme::text::LABEL).color(theme::ink_muted()));
                         });
                     });
             });
@@ -1859,7 +1867,7 @@ impl LitorApp {
         let cp = &self.connector_pivot;
         let picked = self.picked_connector();
         let dot = theme::SPOTLIGHT.gamma_multiply(0.9);
-        let edge = Stroke::new(1.0, theme::CANVAS.gamma_multiply(0.8));
+        let edge = Stroke::new(1.0, theme::canvas().gamma_multiply(0.8));
         let mut hover_at = None;
         for (i, c) in cp.list.iter().enumerate() {
             let Some(at) = to_screen(c.pos) else { continue };
@@ -1873,7 +1881,7 @@ impl LitorApp {
         // ring is drawn around.
         let picked_at = picked.and_then(|c| to_screen(c.pos).map(|at| (at, c)));
         if let Some((at, _)) = picked_at {
-            painter.circle_stroke(at, 8.0, Stroke::new(2.0, theme::ACCENT));
+            painter.circle_stroke(at, 8.0, Stroke::new(2.0, theme::accent()));
         }
 
         let ctx = painter.ctx();
@@ -2268,7 +2276,7 @@ mod tests {
     fn photos_strip_has_camera_on_the_rest_greyed_and_a_lock() {
         let mut harness = themed().build_ui_state(
             |ui, locked: &mut bool| {
-                photo_strip(ui, locked);
+                photo_strip(ui, locked, &crate::mouse::Preset::Litor.scheme());
             },
             false,
         );

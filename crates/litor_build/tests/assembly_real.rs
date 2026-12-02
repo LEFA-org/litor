@@ -309,6 +309,51 @@ fn a_pin_held_the_wrong_way_turns_to_go_in_from_the_face_pointed_at() {
     }
 }
 
+/// Aimed at a pin standing in a beam, a part is put on the pin and not on
+/// something else in reach: the pin's own hole turned to it, even when
+/// Prevent refuses that seat, rather than the beam's free hole beside it
+/// by the part's axle, or studs a stud and a half from where the pointer is.
+#[test]
+fn a_part_aimed_at_a_standing_pin_goes_on_the_pin_not_beside_it() {
+    let Some(catalog) = library() else { return };
+    for name in ["57796bc02", "4261"] {
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let at = Vec3::new(0.0, 30.0, 0.0);
+        let eye = at + Vec3::new(70.0, 220.0, -110.0);
+        let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+        let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, name), Orientation::IDENTITY, true, 0).expect("a snap");
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.theirs, joint.onto), (ConnectorKind::Pin, pin), "{name}: {snap:?}");
+    }
+}
+
+/// A long pin or a half pin into a thin liftarm, whose hole is shorter than
+/// a half of a pin, goes in at the face looked at, from above and from
+/// below: its collar flush on that face. It went in from the other one for
+/// the length of it that stood out towards the builder.
+#[test]
+fn a_long_or_half_pin_goes_into_a_thin_liftarm_at_the_face_looked_at() {
+    let Some(catalog) = library() else { return };
+    let beam = "32063";
+    let hole = kinds(catalog, beam, ConnectorKind::PinHole).into_iter().find(|h| h.axis.y.abs() > 0.99).expect("an upright hole");
+    assert!(hole.depth < 20.0, "a thin liftarm: {hole:?}");
+    let middle = hole.position + hole.axis * hole.middle;
+    let (top, bottom) = (middle - Vec3::Y * hole.depth * 0.5, middle + Vec3::Y * hole.depth * 0.5);
+    // LDraw's Y is down: the face with the smaller y is the upper one.
+    for pin in ["32054", "11214", "65304", "4274", "89678"] {
+        for (face, eye) in [(top, top + Vec3::new(70.0, -200.0, -110.0)), (bottom, bottom + Vec3::new(70.0, 200.0, 110.0))] {
+            let mut w = Workspace::new();
+            let id_beam = put(&mut w, catalog, beam, Pos::new(0, 0, 0));
+            let snap = aim(&w, catalog, pin, eye, face);
+            let id = click(&mut w, catalog, pin, snap);
+            let flush = sockets(&w, id).iter().any(|s| s.kind == ConnectorKind::Pin && s.axis.y.abs() > 0.99 && s.pos.distance(face) < 1.0 && (s.axis.y > 0.0) == (face.y < middle.y));
+            assert!(flush, "{pin}: collar on the face looked at {face}: {snap:?} {:?}", sockets(&w, id));
+            assert!(joined(&w, id, id_beam), "{pin}");
+        }
+    }
+}
+
 /// The pins a part made of others has inside its own holes — a giant's
 /// arms pinned into its torso — are in use and not offered: aimed at a
 /// beam's hole, the torso went in by one of them.

@@ -227,6 +227,10 @@ const AIMED: f32 = 15.0;
 /// into from the side it faces. Only when something faces the builder.
 const BEHIND: f32 = 1000.0;
 
+/// What a pin's going in at the face looked at is worth: more than the
+/// most `placed` tells a pin's two ways in apart by, 4.
+const NEAR_FACE: f32 = 5.0;
+
 /// What a joint read off a round shape is worth when it is what the
 /// pointer is on, nearer than any stud: more than any count of studs.
 const POINTED: f32 = 100.0;
@@ -557,10 +561,14 @@ pub fn candidates(
             };
             // And in at the face looked at: a half pin is as much out of
             // the hole one way round as the other, and went in from the far
-            // face as often as not. A third of a joint's tenth: it settles
-            // that, never how much of a part stands out.
+            // face as often as not; a long pin or a half pin into a thin
+            // liftarm, whose hole is shorter than a half, went in from the
+            // far face for the length of it that then stood out towards the
+            // builder. More than any of that is worth, which is at most
+            // four: the collar on the face looked at, and of the ways in
+            // from there, the one that leaves most of the part out.
             let near_face = match o.side {
-                Some((_, out)) if turned[o.primary.0].1.dot(out) < -0.5 => 0.3,
+                Some((_, out)) if turned[o.primary.0].1.dot(out) < -0.5 => NEAR_FACE,
                 _ => 0.0,
             };
             let placed = placed + near_face;

@@ -58,6 +58,10 @@ pub struct Context<'a> {
     pub stage: Option<&'a dyn Fn(&'static str)>,
     /// At most this many proposals; 0 means the default, 6.
     pub max_proposals: usize,
+    /// How long the search for remedies may take, after the weak spots are
+    /// found; `None` is the default, 600 ms. A search that runs out of time
+    /// returns what it has.
+    pub budget: Option<Duration>,
 }
 
 impl Context<'_> {
@@ -119,11 +123,13 @@ pub struct Report {
     /// How much was looked at.
     pub parts: usize,
     pub took: Duration,
+    /// Where the time went, stage by stage.
+    pub stages: Vec<(&'static str, Duration)>,
 }
 
 impl Report {
     fn new(intent: Intent, parts: usize) -> Self {
-        Self { intent, proposals: Vec::new(), spots: Vec::new(), spots_total: 0, explanations: Vec::new(), remarks: Vec::new(), parts, took: Duration::ZERO }
+        Self { intent, proposals: Vec::new(), spots: Vec::new(), spots_total: 0, explanations: Vec::new(), remarks: Vec::new(), parts, took: Duration::ZERO, stages: Vec::new() }
     }
 }
 
@@ -163,18 +169,25 @@ pub fn assist(workspace: &Workspace, catalog: &Catalog, intent: Intent, scope: &
 fn sturdier(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Context<'_>, limit: usize, report: &mut Report) {
     ctx.said("Looking for weak spots");
     let graph = Graph::of(workspace);
+    let lap = Instant::now();
     let found = weakness::find(workspace, catalog, scope, ctx.rig, &graph);
+    report.stages.extend(found.stages.iter().cloned());
+    report.stages.push(("weak spots in all", lap.elapsed()));
     report.spots_total = found.spots.len();
     report.spots = found.spots.iter().take(20).cloned().collect();
     if let Some(s) = found.spots.iter().find(|s| s.kind == WeakKind::OffBalance) {
         report.remarks.push(Remark::OffBalance { margin_mm: s.margin_mm.unwrap_or(0.0) });
     }
+    let lap = Instant::now();
     ctx.said("Finding parts that would hold it");
     let mut proposals: Vec<(f32, Proposal)> = Vec::new();
     let mut without = 0;
     let mut tried = 0;
+    let until = Instant::now() + ctx.budget.unwrap_or(Duration::from_millis(600));
+    // Judging stand-ins loads parts the model does not use: twice at most.
+    let mut longer_left = 2;
     for spot in &found.spots {
-        if ctx.stopped() || tried >= 10 {
+        if ctx.stopped() || tried >= 40 || Instant::now() >= until || proposals.len() >= 3 * limit {
             break;
         }
         if !spot.kind.has_remedy() {
@@ -186,7 +199,7 @@ fn sturdier(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Conte
             continue;
         }
         tried += 1;
-        let candidates = reinforce::for_spot(workspace, catalog, spot, &graph, 2);
+        let candidates = reinforce::for_spot(workspace, catalog, spot, &graph, 2, until, &mut longer_left);
         if candidates.is_empty() {
             without += 1;
             continue;
@@ -198,9 +211,12 @@ fn sturdier(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Conte
         }
     }
     // The loose parts in scope, seated, as one proposal.
+    report.stages.push(("remedies", lap.elapsed()));
+    let lap = Instant::now();
     if let Some(p) = loose_parts(workspace, catalog, scope) {
         proposals.push((20.0, p));
     }
+    report.stages.push(("loose parts", lap.elapsed()));
     proposals.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut seen: Vec<Vec<String>> = Vec::new();
     for (_, p) in proposals {
@@ -232,7 +248,7 @@ fn sturdier(workspace: &Workspace, catalog: &Catalog, scope: &Scope, ctx: &Conte
 pub fn why_weak(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot) -> String {
     let model = workspace.model();
     let name = |id: PartInstanceId| model.get(id).map_or_else(|| "A part".to_owned(), |i| weakness::name_of(catalog, i.part));
-    let hang = spot.hanging.len();
+    let hang = spot.hanging_parts;
     match spot.kind {
         WeakKind::Contact => format!(
             "{} only rests on other parts: no connector is seated, so nothing but gravity holds it.",

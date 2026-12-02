@@ -63,6 +63,7 @@ pub fn seats_near(
     allow: Allowed,
     limit: usize,
     floor: i32,
+    min_joints: usize,
     want: &dyn Fn(&Seat) -> bool,
 ) -> Vec<Seat> {
     let local = PartConnectors::connectors(catalog, part);
@@ -73,7 +74,12 @@ pub fn seats_near(
     let params = litor_snap::Params { allow, radius, centre: Some((Vec3::from(lo) + Vec3::from(hi)) * 0.5), ..Default::default() };
     let found = litor_snap::candidates(&local, workspace.sockets(), near, params);
     let mut out: Vec<Seat> = Vec::new();
-    for snap in found.iter().take(40) {
+    for snap in found.iter().take(400) {
+        // The engine's own count of connectors seated: a part that seats
+        // fewer than asked is not looked at further.
+        if snap.joints < min_joints {
+            continue;
+        }
         let turned = match snap.rotation {
             Some(m) => litor_model::Transform { cols: [m.x_axis.to_array(), m.y_axis.to_array(), m.z_axis.to_array(), [0.0; 3]] },
             None => litor_model::Transform::from_grid(Pos::new(0, 0, 0), snap.orientation),
@@ -82,19 +88,21 @@ pub fn seats_near(
         if out.iter().any(|s| s.placement == placement) {
             continue;
         }
-        let inst = probe(part, placement);
-        if inst.bounds(catalog.size(part).extent()).0.y < floor {
-            continue;
-        }
-        if !workspace.blockers_of(catalog, &inst).is_empty() {
-            continue;
-        }
+        // What it would join first, and whether that is what was asked for:
+        // cheap. Whether it is in the way, which is not, last.
         let (joined, mates) = joins_of(workspace, catalog, part, placement);
         if joined.is_empty() {
             continue;
         }
         let found = Seat { placement, joined, mates };
         if !want(&found) {
+            continue;
+        }
+        let inst = probe(part, placement);
+        if inst.bounds(catalog.size(part).extent()).0.y < floor {
+            continue;
+        }
+        if !workspace.blockers_of(catalog, &inst).is_empty() {
             continue;
         }
         out.push(found);

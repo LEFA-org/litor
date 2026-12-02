@@ -20,6 +20,7 @@
 //! estimates and are shown as such.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use glam::Vec3;
 use litor_ldraw::ConnectorKind;
@@ -40,7 +41,7 @@ const BRIDGES: &[&str] = &["3023b", "3623", "3710", "3666", "3460", "3022", "302
 /// Pins tried in a pair of free holes: with friction ridges first.
 const PINS: &[&str] = &["2780", "6558", "3673"];
 /// The most seats asked of the engine for one spot: each is a search.
-const SEAT_BUDGET: usize = 28;
+const SEAT_BUDGET: usize = 12;
 
 /// A way to strengthen a spot, checked.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,13 +124,13 @@ fn make(
         moment_nmm: spot.moment_nmm,
         lever_mm: spot.lever_mm,
         hanging_g: spot.hanging_g,
-        hanging_parts: spot.hanging.len() as u32,
+        hanging_parts: spot.hanging_parts as u32,
     });
     Candidate { proposal: p, gain_nmm: gain, cost }
 }
 
 /// Plates and tiles across free studs (or tubes) on both sides of the join.
-fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &mut usize, floor: i32) -> Vec<Candidate> {
+fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &mut usize, floor: i32, until: Instant) -> Vec<Candidate> {
     if spot.join.is_none() {
         return Vec::new();
     }
@@ -165,7 +166,7 @@ fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &m
         let mid = (s.pos + t.pos) * 0.5;
         let reach = s.pos.distance(t.pos) / 20.0 + 1.0;
         for designation in BRIDGES {
-            if *budget == 0 {
+            if *budget == 0 || Instant::now() >= until {
                 return out;
             }
             let Some(part) = catalog.find(designation) else { continue };
@@ -177,7 +178,9 @@ fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &m
             }
             *budget -= 1;
             let both = |s: &Seat| s.joined.iter().any(|j| anchor.contains(j)) && s.joined.iter().any(|j| hanging.contains(j));
-            for seat in seat::seats_near(workspace, catalog, part, mid, 24.0, Allowed::Any, 3, floor, &both) {
+            // Studs and tubes that face up or down: the plate keeps its way up.
+            let allow = if s.axis.y.abs() > 0.99 { Allowed::Upright } else { Allowed::Any };
+            for seat in seat::seats_near(workspace, catalog, part, mid, 24.0, allow, 3, floor, 1, &both) {
                 if seen.contains(&seat.placement) {
                     continue;
                 }
@@ -214,7 +217,7 @@ fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &m
 }
 
 /// A pin in a pair of free holes, one in each side, on one line.
-fn second_pins(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &mut usize, floor: i32) -> Vec<Candidate> {
+fn second_pins(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &mut usize, floor: i32, until: Instant) -> Vec<Candidate> {
     if spot.join.is_none() {
         return Vec::new();
     }
@@ -259,13 +262,13 @@ fn second_pins(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget
             if found {
                 break;
             }
-            if *budget == 0 {
+            if *budget == 0 || Instant::now() >= until {
                 return out;
             }
             let Some(part) = catalog.find(designation) else { continue };
             *budget -= 1;
             let both = |s: &Seat| s.joined.iter().any(|j| anchor.contains(j)) && s.joined.iter().any(|j| hanging.contains(j));
-            for seat in seat::seats_near(workspace, catalog, part, mid, 14.0, Allowed::Any, 4, floor, &both) {
+            for seat in seat::seats_near(workspace, catalog, part, mid, 14.0, Allowed::Any, 4, floor, 2, &both) {
                 if seen.contains(&seat.placement) {
                     continue;
                 }
@@ -351,7 +354,7 @@ fn longer(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, graph: &gra
     let was: f32 = super::weakness::edge_holds(workspace, catalog, edge);
     let own = catalog.connectors(old.part).len();
     let mut out = Vec::new();
-    for c in replace::similar(catalog, old.part, 80).into_iter().take(60) {
+    for c in replace::similar(catalog, old.part, 40).into_iter().take(40) {
         if c.lost() > 0 || catalog.connectors(c.part).len() <= own {
             continue;
         }
@@ -396,7 +399,7 @@ fn longer(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, graph: &gra
 }
 
 /// The verified reinforcements for `spot`, best first, at most `limit`.
-pub fn for_spot(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, graph: &graph::Graph, limit: usize) -> Vec<Candidate> {
+pub fn for_spot(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, graph: &graph::Graph, limit: usize, until: Instant, longer_left: &mut usize) -> Vec<Candidate> {
     let mut found: Vec<Candidate> = Vec::new();
     if !spot.kind.has_remedy() || spot.join.is_none() {
         return found;
@@ -407,20 +410,25 @@ pub fn for_spot(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, graph
     let pin = spot.join.and_then(|(a, b)| graph.edge(a, b)).is_some_and(|e| e.mates.iter().any(|m| m.male.1 == ConnectorKind::Pin));
     match spot.kind {
         WeakKind::Swing => {
-            found.extend(second_pins(workspace, catalog, spot, &mut budget, floor));
+            found.extend(second_pins(workspace, catalog, spot, &mut budget, floor, until));
             found.extend(friction_swaps(workspace, catalog, spot, graph));
-            found.extend(bridges(workspace, catalog, spot, &mut budget, floor));
+            found.extend(bridges(workspace, catalog, spot, &mut budget, floor, until));
         }
         _ => {
             if pin {
-                found.extend(second_pins(workspace, catalog, spot, &mut budget, floor));
+                found.extend(second_pins(workspace, catalog, spot, &mut budget, floor, until));
                 found.extend(friction_swaps(workspace, catalog, spot, graph));
             }
-            found.extend(bridges(workspace, catalog, spot, &mut budget, floor));
+            found.extend(bridges(workspace, catalog, spot, &mut budget, floor, until));
             if studs {
-                found.extend(second_pins(workspace, catalog, spot, &mut budget, floor));
+                found.extend(second_pins(workspace, catalog, spot, &mut budget, floor, until));
             }
-            found.extend(longer(workspace, catalog, spot, graph));
+            // A longer part is the last resort: judging stand-ins loads
+            // many parts the model does not use.
+            if found.is_empty() && *longer_left > 0 && Instant::now() + std::time::Duration::from_millis(250) < until {
+                *longer_left -= 1;
+                found.extend(longer(workspace, catalog, spot, graph));
+            }
         }
     }
     // Only what the engines let through.

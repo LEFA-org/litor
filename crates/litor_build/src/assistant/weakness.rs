@@ -125,6 +125,9 @@ pub struct WeakSpot {
     pub moment_nmm: f32,
     pub lever_mm: f32,
     pub hanging_g: f32,
+    /// How many parts that is (`hanging` may be shorter, or empty, where the
+    /// rig says only how many).
+    pub hanging_parts: usize,
     /// The rig reads the join as a joint that is meant to turn.
     pub designed_joint: bool,
     /// Pins and axles that are parts of their own and make the join.
@@ -143,6 +146,8 @@ pub struct Findings {
     /// Joins looked at that held little.
     pub low_joins: usize,
     pub took: Duration,
+    /// Where the time went.
+    pub stages: Vec<(&'static str, Duration)>,
 }
 
 /// 0 to 1: how heavy a load is, on a log scale (100 N·mm is a lot here).
@@ -214,6 +219,8 @@ fn in_scope(chosen: &Option<HashSet<PartInstanceId>>, join: Option<(PartInstance
 /// a large model is the dear part.
 pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option<&Rig>, graph: &Graph) -> Findings {
     let started = Instant::now();
+    let mut lap = Instant::now();
+    let mut stages: Vec<(&'static str, Duration)> = Vec::new();
     let model = workspace.model();
     // The model as built, measured as ANALYZE measures it: the analysis that
     // knows which parts only rest on others.
@@ -223,6 +230,8 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
     let floor = super::seat::floor_of(workspace, catalog);
     let support: HashSet<PartInstanceId> =
         model.iter().filter(|i| i.bounds(catalog.size(i.part).extent()).0.y <= floor + 1).map(|i| i.id).collect();
+    stages.push(("analysis", lap.elapsed()));
+    lap = Instant::now();
     let built;
     let rig = match rig {
         Some(r) => r,
@@ -238,6 +247,8 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
     let joint_pairs: HashSet<(PartInstanceId, PartInstanceId)> =
         rig.joints.iter().map(|j| if j.parts.0 < j.parts.1 { j.parts } else { (j.parts.1, j.parts.0) }).collect();
 
+    stages.push(("rig", lap.elapsed()));
+    lap = Instant::now();
     let mut spots: Vec<WeakSpot> = Vec::new();
     let mut low_joins = 0;
 
@@ -245,6 +256,10 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
     for edge in graph.edges() {
         let holds = edge_holds(workspace, catalog, edge);
         if holds > LOW_NMM {
+            continue;
+        }
+        // A turntable is made to turn: it is not a weak join.
+        if edge.mates.iter().all(|m| m.male.1 == litor_ldraw::ConnectorKind::TurntableTop) {
             continue;
         }
         let (a, b) = edge.parts;
@@ -285,18 +300,21 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
             hanging,
             anchor,
             at: at.to_array(),
-            score: score_of(kind, moment, both_stand, designed && kind == WeakKind::Swing),
+            score: score_of(kind, moment, both_stand, designed),
             connectors: edge.connectors(),
             holds_nmm: holds,
             moment_nmm: moment,
             lever_mm,
             hanging_g: mass.g,
+            hanging_parts: mass.parts,
             designed_joint: designed,
             via: edge.via.clone(),
             margin_mm: None,
         });
     }
 
+    stages.push(("joins", lap.elapsed()));
+    lap = Instant::now();
     // Parts that only rest.
     for id in &analysis.held_by_contact {
         if !in_scope(&chosen, None, std::slice::from_ref(id), &[]) {
@@ -317,18 +335,21 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
             moment_nmm: moment,
             lever_mm: REST_LEVER_MM,
             hanging_g: g,
+            hanging_parts: 1,
             designed_joint: false,
             via: Vec::new(),
             margin_mm: None,
         });
     }
 
+    stages.push(("resting", lap.elapsed()));
+    lap = Instant::now();
     // Joints the rig reads, loaded.
     if !rig.joints.is_empty() {
         let loads = load::joint_loads(model, rig, &Pose::default(), catalog, &analysis.support_parts);
         for l in loads.joints.iter().filter(|l| l.ratio >= LOAD_RATIO) {
             let Some(joint) = rig.joint(l.joint) else { continue };
-            let hanging: Vec<PartInstanceId> = rig.segment(joint.child).map(|s| s.parts.clone()).unwrap_or_default();
+            let hanging: Vec<PartInstanceId> = if l.carried == load::Carried::Child { rig.segment(joint.child).map(|s| s.parts.clone()).unwrap_or_default() } else { Vec::new() };
             let anchor: Vec<PartInstanceId> = rig.segment(joint.parent).map(|s| s.parts.clone()).unwrap_or_default();
             if !in_scope(&chosen, Some(joint.parts), &hanging, &[]) {
                 continue;
@@ -346,8 +367,11 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
                 connectors: 1,
                 holds_nmm: l.capacity_nmm,
                 moment_nmm: l.moment_nmm,
-                lever_mm: if l.carried_g > 0.0 { l.moment_nmm / (l.carried_g * N_PER_G) } else { 0.0 },
+                // Only where the side that moves is what is carried does the
+                // moment say how far it hangs.
+                lever_mm: if l.carried == load::Carried::Child && l.carried_g > 0.0 { l.moment_nmm / (l.carried_g * N_PER_G) } else { 0.0 },
                 hanging_g: l.carried_g,
+                hanging_parts: l.carried_parts,
                 designed_joint: true,
                 via: Vec::new(),
                 margin_mm: None,
@@ -355,6 +379,7 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
         }
     }
 
+    stages.push(("joint load", lap.elapsed()));
     // The balance, for the whole model only.
     if matches!(scope, Scope::Whole) && matches!(analysis.balance, Balance::Unstable | Balance::Marginal) {
         let kind = WeakKind::OffBalance;
@@ -370,6 +395,7 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
             moment_nmm: 0.0,
             lever_mm: 0.0,
             hanging_g: analysis.total_weight_g,
+            hanging_parts: model.len(),
             designed_joint: false,
             via: Vec::new(),
             margin_mm: Some(analysis.balance_margin_mm),
@@ -377,7 +403,7 @@ pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option
     }
 
     spots.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.at.partial_cmp(&b.at).unwrap_or(std::cmp::Ordering::Equal)));
-    Findings { spots, parts: model.len(), low_joins, took: started.elapsed() }
+    Findings { spots, parts: model.len(), low_joins, took: started.elapsed(), stages }
 }
 
 /// How many spots of each kind.

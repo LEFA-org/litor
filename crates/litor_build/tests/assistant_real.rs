@@ -27,7 +27,7 @@ fn put(ws: &mut Workspace, catalog: &Catalog, d: &str, colour: u16, pos: Pos) ->
 /// A part put where the connection engine seats it near `near`.
 fn seated(ws: &mut Workspace, catalog: &Catalog, d: &str, colour: u16, near: Vec3) -> PartInstanceId {
     let part = catalog.find_redirecting(d).unwrap_or_else(|| panic!("{d} in the library"));
-    let seats = seat::seats_near(ws, catalog, part, near, 30.0, litter(), 6, i32::MIN, &|_| true);
+    let seats = seat::seats_near(ws, catalog, part, near, 30.0, litter(), 6, i32::MIN, 1, &|_| true);
     let seat = seats.first().unwrap_or_else(|| panic!("{d} seats near {near:?}"));
     let step = ws.model().first_step();
     ws.add_part_placed(catalog, part, colour, seat.placement, step).expect("room")

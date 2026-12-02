@@ -62,6 +62,22 @@ fn main() {
         Some("rig") => rig_checksum(catalog),
         // Every part that turns, on its natural partner, through the rig.
         Some("rig-audit") => place::rig_audit(catalog, limit, value("--only").as_deref(), value("--parts").as_deref()),
+        // `pattern-explain --fixed 22969a --parts 46490c01 --class pinhole --nth 0 --eye 0 [--turned]`
+        Some("pattern-explain") => pattern::explain(
+            catalog,
+            &value("--fixed").unwrap_or_default(),
+            &value("--parts").unwrap_or_default(),
+            match value("--class").as_deref() {
+                Some("pin") => pattern::Class::Pin,
+                Some("axle") => pattern::Class::Axle,
+                Some("axlehole") => pattern::Class::AxleHole,
+                _ => pattern::Class::PinHole,
+            },
+            value("--nth").and_then(|v| v.parse().ok()).unwrap_or(0),
+            value("--eye").and_then(|v| v.parse().ok()).unwrap_or(0),
+            args.iter().any(|a| a == "--turned"),
+        ),
+        Some("pattern-audit") => pattern::run(catalog, limit, value("--parts").as_deref(), value("--partner").as_deref()),
         Some("explain") => {
             let eye: Vec<f32> = value("--eye").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
             place::explain(
@@ -389,6 +405,9 @@ fn table(out: &mut String, head: &[&str], rows: impl IntoIterator<Item = Vec<Str
     }
     let _ = writeln!(out);
 }
+
+#[path = "assembly_audit/pattern.rs"]
+mod pattern;
 
 mod data {
     use super::*;
@@ -1111,7 +1130,7 @@ mod place {
 
     /// The eyes a target is aimed at from: out of it along its axis, tilted
     /// three ways, and for a line from the side too.
-    fn eyes(target: &Socket) -> Vec<Vec3> {
+    pub(crate) fn eyes(target: &Socket) -> Vec<Vec3> {
         let a = target.axis.normalize_or(Vec3::Y);
         let side = if a.y.abs() > 0.9 { Vec3::X } else { Vec3::Y };
         let other = a.cross(side).normalize();
@@ -1135,7 +1154,7 @@ mod place {
 
     /// Where on a target the pointer goes: the face of a hole on the eye's
     /// side, the cap of a stud, the connector itself otherwise.
-    fn aim_point(target: &Socket, eye: Vec3) -> Vec3 {
+    pub(crate) fn aim_point(target: &Socket, eye: Vec3) -> Vec3 {
         match target.kind {
             ConnectorKind::PinHole | ConnectorKind::AxleHole => {
                 let middle = target.pos + target.axis * target.middle;

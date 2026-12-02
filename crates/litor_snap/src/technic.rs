@@ -389,8 +389,16 @@ pub(crate) struct Pointer<'a> {
 /// What in the model a part may be seated on: the holes and the halves of
 /// pins free to take it, and the axles, within `radius` of the cursor. Read
 /// once for every way the part is turned.
+///
+/// A line the pointer's line runs on to past the cursor ([`lies_beyond`]) is
+/// taken too, to be kept or dropped by [`keep_seen`] once the faces of its
+/// part are known: a hub's pin holes at the bottom of a wheel's dish are
+/// further from the box the line enters by than `radius`.
 pub(crate) fn targets(model: &Lines<u32>, pointer: &Pointer<'_>, radius: f32) -> Lines<u32> {
-    let near = |line: &Stretch| segment_distance(pointer.cursor, pointer.cursor, line.start, line.end()) <= radius;
+    let near = |line: &Stretch| {
+        segment_distance(pointer.cursor, pointer.cursor, line.start, line.end()) <= radius
+            || lies_beyond(line, pointer, crate::engine::AIM_LDU)
+    };
     Lines {
         holes: model.holes.iter().filter(|h| near(&h.stretch()) && !model.hole_taken(h)).copied().collect(),
         halves: model
@@ -400,6 +408,20 @@ pub(crate) fn targets(model: &Lines<u32>, pointer: &Pointer<'_>, radius: f32) ->
             .copied()
             .collect(),
         rods: model.rods.iter().filter(|r| near(&r.line)).copied().collect(),
+    }
+}
+
+/// Of `targets`, what is near the cursor or, past it, what the line of sight
+/// reaches once the faces of the parts are asked ([`aim`]): the lines
+/// [`targets`] took for lying beyond the cursor, and which the faces say are
+/// hidden, go.
+pub(crate) fn keep_seen(targets: Lines<u32>, pointer: &Pointer<'_>, radius: f32) -> Lines<u32> {
+    let near = |line: &Stretch| segment_distance(pointer.cursor, pointer.cursor, line.start, line.end()) <= radius;
+    let seen = |line: &Stretch, owner: Option<PartInstanceId>| near(line) || aim(line, owner, pointer) <= crate::engine::AIM_LDU;
+    Lines {
+        holes: targets.holes.into_iter().filter(|h| seen(&h.stretch(), h.owner)).collect(),
+        halves: targets.halves.into_iter().filter(|h| seen(&h.line, h.owner)).collect(),
+        rods: targets.rods.into_iter().filter(|r| seen(&r.line, r.owner)).collect(),
     }
 }
 

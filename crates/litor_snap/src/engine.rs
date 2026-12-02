@@ -460,6 +460,7 @@ pub fn candidates_through(
         Vec::new()
     };
     let pointer = technic::Pointer { surfaces: &surfaces, ..pointer };
+    let targets = technic::keep_seen(targets, &pointer, params.radius);
     // How far a joint is from what the builder points at: the pointer's line
     // when there is one, the cursor otherwise.
     let aim = |p: Vec3| match params.sight {

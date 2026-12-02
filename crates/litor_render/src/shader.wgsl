@@ -243,9 +243,16 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 
 /// LDraw's "complement" edge colour: dark on a light part, light on a dark
 /// one. The outlines use it, and so does a face painted in code 24.
+///
+/// The light one is a mid grey (0.30 linear, 149 of 255), not white: LDraw's
+/// own edge colour for black is #595959, and a viewport's dark ground wants
+/// a little more than that, but a near-white (it was 0.72, 220 of 255)
+/// outline on a black part with a few thousand segments in it — a wheel's
+/// tessellated barrel, its spokes' inset panels — reads as a wireframe laid
+/// over the part rather than as its outline.
 fn edge_colour(base: vec3<f32>) -> vec3<f32> {
     let luma = dot(base, vec3<f32>(0.2126, 0.7152, 0.0722));
-    return select(vec3<f32>(0.72), vec3<f32>(0.04), luma > 0.06);
+    return select(vec3<f32>(0.30), vec3<f32>(0.04), luma > 0.06);
 }
 
 // ACES filmic curve (Narkowicz's fit). Without it, a key light bright enough to

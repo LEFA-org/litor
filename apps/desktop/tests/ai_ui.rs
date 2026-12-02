@@ -124,8 +124,8 @@ fn a_photo_is_previewed_sent_only_on_send_and_comes_back_as_possible_matches() {
     assert!(has_label(&harness, "Possible matches from your photo"), "{:?}", labels(&harness));
     assert!(has_label(&harness, "Not sure — check the studs, holes and size yourself."), "the second guess is under 70%");
     assert!(has_label(&harness, "The AI says: the photo is blurry."));
-    assert!(has_label(&harness, "90% · Brick"), "{:?}", labels(&harness));
-    assert!(has_label(&harness, "35% · not sure · Plate"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "AI 90% · Brick"), "{:?}", labels(&harness));
+    assert!(has_label(&harness, "AI 35% · not sure · Plate"), "{:?}", labels(&harness));
 
     // Nothing was placed, selected or put in hand.
     assert_eq!(harness.state().headless_part_ids().len(), parts_before);

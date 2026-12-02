@@ -678,9 +678,9 @@ impl LitorApp {
             items.push(p.part);
             let pct = format!("{:.0}", p.confidence * 100.0);
             why.push(if p.sure() {
-                tf("{pct}% · {what}", &[("pct", &pct), ("what", &p.description)])
+                tf("AI {pct}% · {what}", &[("pct", &pct), ("what", &p.description)])
             } else {
-                tf("{pct}% · not sure · {what}", &[("pct", &pct), ("what", &p.description)])
+                tf("AI {pct}% · not sure · {what}", &[("pct", &pct), ("what", &p.description)])
             });
         }
         (items, why)

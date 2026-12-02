@@ -1,16 +1,17 @@
 # 부품 찾기 — 자연어 검색, 비슷한 부품, 자리 추천, 교체 검사
 
-체크리스트 09 "AI 부품 찾기" 중 **이 컴퓨터 안에서 할 수 있는 부분**의 명세와 현재 상태. LITOR-09-01(명세·평가셋), 09-02(카탈로그 정규화), 09-03(자연어 검색), 09-05(비슷한 부품), 09-06(맥락 추천), 09-07(교체 검사), 09-08(검색 UI), 09-10(실패 처리), 09-11(평가)을 다룬다. 09-04(사진으로 부품 찾기)는 09-09의 결정을 기다리므로 빠져 있다.
+체크리스트 09 "AI 부품 찾기" 중 **이 컴퓨터 안에서 할 수 있는 부분**의 명세와 현재 상태. LITOR-09-01(명세·평가셋), 09-02(카탈로그 정규화), 09-03(자연어 검색), 09-05(비슷한 부품), 09-06(맥락 추천), 09-07(교체 검사), 09-08(검색 UI), 09-10(실패 처리), 09-11(평가)을 다룬다. 09-04(사진으로 부품 찾기)와 09-03의 "문장으로 물어보기" 확장, 그것들이 지나가는 문(09-09·09-17)은 아래 "온라인 AI (Gemini)" 장에 있다 — **로컬 검색이 먼저고, 온라인 AI는 꺼져 있어도 아무것도 줄지 않는 선택 사항이다.**
 
-## 원칙: 지금은 전부 로컬
+## 원칙: 로컬이 먼저
 
-**LITOR-09-09 — 외부 서비스로 무엇이든 보내도 되는지, 어떤 모델을 쓸지, 비용 한도 — 는 아직 결정되지 않았다.** 그래서 지금 있는 것은 모두
+**LITOR-09-09는 2026-12-02에 결정됐다**(공급자 Google Gemini, 키는 사용자가 `.env`나 키체인에 둔다, 기본 꺼짐; 아래 "온라인 AI" 장). 그래도 이 장 아래의 것 — 검색, 매핑, 추천, 평가 — 은 모두 로컬이고 그대로다.
 
-- 네트워크 호출이 없고 (검색, 매핑, 추천, 평가 어디에도),
-- 새 ML 런타임이나 모델 파일이 없고 (`litor_parts`에 추가된 의존성 없음),
+- `litor_parts`에는 네트워크 호출이 없고 (검색, 매핑, 추천, 평가 어디에도), 의존성도 늘지 않았다.
+- 새 ML 런타임이나 모델 파일이 없고,
 - 판단 근거가 LDraw 라이브러리 자체 — 설명, `!KEYWORDS`, 분류, 별칭·`~Moved to` 스텁, `LDConfig.ldr`의 색 이름 — 와 저장소에 들어 있는 단어 표뿐이다.
+- 온라인 AI가 꺼져 있거나 실패해도 이 모든 것은 그대로 된다.
 
-외부·신경망 방식이 들어올 자리는 `litor_parts::search::PartFinder` 트레이트다. 브라우저는 `Catalog::find_parts`를 부르고, 그것은 `LocalFinder`를 부른다. 다른 finder는 같은 `Request`를 받아 같은 `Found`(부품, 점수, 이유, 제안)를 돌려주면 되고, 로컬 결과를 받아 다시 순위를 매기는 방식도 가능하다. 평가(`search::eval::run`)는 아무 `PartFinder`나 받으므로, 외부 방식을 결정하기 **전에** 같은 질문으로 로컬과 비교할 수 있다.
+외부·신경망 방식이 들어올 자리는 `litor_parts::search::PartFinder` 트레이트다 (`litor_ai::parts::RephrasingFinder`가 첫 사용자다: 질의를 다시 쓴 뒤 `LocalFinder`를 부른다). 브라우저는 `Catalog::find_parts`를 부르고, 그것은 `LocalFinder`를 부른다. 다른 finder는 같은 `Request`를 받아 같은 `Found`(부품, 점수, 이유, 제안)를 돌려주면 되고, 로컬 결과를 받아 다시 순위를 매기는 방식도 가능하다. 평가(`search::eval::run`)는 아무 `PartFinder`나 받으므로, 외부 방식을 결정하기 **전에** 같은 질문으로 로컬과 비교할 수 있다.
 
 ## 무엇이 어디에 있나
 
@@ -106,12 +107,102 @@ LITOR_LDRAW_PATH=~/ldraw cargo t1 litor_parts -- --nocapture search_eval
 
 **이 수치는 낙관적이다.** 평가셋은 점수 함수를 다듬는 동안 같은 사람이 썼다. 1위를 놓친 12개는 대개 LDraw 이름이 정말 모호한 경우(`2x2 round brick`에 Grille 달린 둥근 브릭이 먼저, `hinge plate 1x4`에 Car Roof Holder가 먼저)이지만, 실제 사용자의 질의로 만든 별도 셋이 있어야 정직한 숫자가 된다. 다음 단계는 앱 안에서 (사용자가 켜면) 검색어와 고른 부품을 **이 컴퓨터에만** 남겨 두었다가 평가셋 후보로 내보내는 것이다 — 이것도 09-09에 걸려 있지 않다.
 
-## 09-09를 기다리는 것
+## 09-09의 결정과 남은 것
 
-- **외부 모델/서비스 사용 여부**: 질의 다시 쓰기(LLM), 설명 임베딩 검색, 사진 식별(09-04). 각각 무엇이 기기를 떠나는지(질의 텍스트, 모델 스냅샷, 사진), 누가 보관하는지가 정해져야 한다.
-- **어떤 모델**: 로컬 임베딩(모델 파일 수십~수백 MB를 앱과 함께 배포) 대 원격 API. 로컬이라도 새 ML 런타임이 들어오므로 지금은 넣지 않았다.
-- **비용 한도**: 원격이면 질의당 비용과 월 한도, 오프라인일 때의 동작(로컬로 떨어짐).
-- **정해지면 할 일**: `PartFinder` 구현 하나 추가, `search::eval::run`으로 로컬과 같은 셋에서 비교, 로컬 결과를 다시 순위 매기는 방식부터 시작.
+결정된 것(2026-12-02, `~/Downloads/litor-ai-assistant-plan.md` 3장): 공급자 Google Gemini · 키는 `.env`/키체인 · 온라인 AI 기본 꺼짐 · 기능별 동의 · 사진은 보낼 때마다 미리보기와 보내기 확인 · 문장은 검색어만 · 하루 요청 한도와 내용 없는 전송 기록. 구현은 아래 "온라인 AI" 장.
+
+아직 남은 것:
+
+- **설명 임베딩 검색**(로컬 임베딩 모델 파일을 앱과 함께 배포할지)은 결정하지 않았고 넣지 않았다.
+- **Assistant가 모델의 요약을 보낼 때**(09-13 이후)는 같은 문(`AiGate::run`)을 쓰되, 보내기 전에 요약을 보여 주고 승인받는다. 그 기능은 `Feature::Assistant`와 `Payload`만 정해 두었다.
+- **실제 사용자 질의로 만든 별도 평가셋**: 아래 live 수치는 로컬 검색의 평가셋을 그대로 쓴 것이라 문장 이해가 필요한 질의에 대한 수치가 아니다.
+
+## 온라인 AI (Gemini) — `litor_ai`
+
+사용 설명은 `docs/user/ai.md`. 여기는 구조와 보장.
+
+### 무엇을 하나
+
+| 기능 | 항목 | 하는 일 | 보내는 것 |
+|---|---|---|---|
+| 사진으로 부품 찾기 | 09-04 | 사진 한 장 → 후보 설명 최대 5개(종류, 크기, 특징, 색, 확신 0~1, 근거) + 주의(흐림, 여러 부품, 일부만 보임…) → 설명마다 **로컬 검색**(`Catalog::find_parts`)으로 라이브러리 부품을 찾아 "사진에서 찾은 후보"에 확신 순으로 | 미리보기를 보고 **보내기**를 누른 사진 한 장 |
+| AI에게 다시 써 달라고 하기 | 09-03 확장 | 로컬 검색이 "모르는 말"이 있거나 모든 말에 맞는 부품이 없을 때만 제안. 키워드·크기·색·종류를 돌려받아 로컬 검색 | 검색어, 그리고 정해진 낱말 목록(크기 꼴, 분류 이름, 색 이름, 부품 이름 낱말) |
+| 연결 확인 | 09-17 | 낱말 `ping` 하나 | `ping` |
+
+모델은 부품 번호를 말하지 않는다. 설명만 하고, 번호는 라이브러리가 낸다 — 그래서 제안되는 부품은 모두 라이브러리에 있다. 후보를 자동으로 놓거나 고르지 않는다. 결과는 평소 부품 격자(미리보기, **비슷한 부품**, 클릭하면 손에 쥠)와 같고, **해당 없음**이 한 번의 클릭이다. 다시 쓴 검색어는 입력한 말 옆에 "AI는 이렇게 읽었어요" 줄로 나오며, 입력한 말을 덮어쓰지 않는다 (입력을 고치면 사라지고, **내가 쓴 말 그대로**로 바로 돌아간다).
+
+### 문: `AiGate::run(feature, &Payload, call)`
+
+`litor_ai`에서 `Gemini` 클라이언트에 닿는 길은 이것 하나다. 순서대로, **어느 하나라도 걸리면 네트워크 요청이 0번이고 키도 찾지 않는다**:
+
+1. 마스터 스위치 **온라인 AI**(기본 꺼짐) → 아니면 `OnlineAiOff`
+2. 기능별 동의가 현재 문구 버전(`Feature::wording_version`)으로 기록돼 있나 → 아니면 `ConsentRequired`. 보내는 내용이 바뀌면 버전을 올려 모든 동의를 무효로 한다
+3. 사진처럼 `per_send`인 기능은 이번 전송에 사용자가 **보내기**를 눌렀나(`Payload::confirmed`), 아니면 "이번 실행 동안 다시 묻지 않기"를 켰나 → 아니면 `ConsentRequired`
+4. 보여 줄 내용(`Payload::preview`)과 크기가 있나 → 아니면 `NothingToSend`
+5. 오늘 요청 수가 하루 한도(기본 30) 미만인가 → 아니면 `LimitReached`
+6. 키 찾기 → 없으면 `NoKey`
+7. 요청 수를 **보내기 전에** 센다(`ai-usage.json`, 지역 시간대의 하루). 재시도(아래)는 한 번으로 센다
+8. 호출 뒤 전송 기록에 시각·기능·바이트·결과를 쓴다(`ai-log.json`, 최근 200개). **내용·검색어·키는 쓰지 않는다**
+
+Assistant는 `gate.run(Feature::Assistant, &Payload::new(보여 준 요약, 바이트).confirmed(), |gemini| ...)`로 같은 문을 쓴다. 정책은 앱이 `gate.set_policy(&settings.ai)`로 넘기고, `call`은 호출한 스레드에서 돌므로 워커에서 부른다.
+
+### Gemini 호출 (2026-12-02에 공식 문서로 확인)
+
+- 문서: <https://ai.google.dev/gemini-api/docs/models> (→ `aistudio.google.com/docs/models`로 옮겨 감), `.../structured-output`, `.../image-understanding`, 가격 <https://aistudio.google.com/docs/pricing.md>, REST 참조 <https://aistudio.google.com/api-reference/generate-content.md>, 이전 안내 <https://aistudio.google.com/docs/migrate-to-interactions.md>.
+- **엔드포인트**: `POST https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`. 키는 `x-goog-api-key` 헤더(주소에 넣지 않는다). 본문은 `contents[0].parts`에 `{"text"}`와 `{"inline_data": {"mime_type", "data"}}`, `generationConfig.responseMimeType = "application/json"` + `responseJsonSchema`(소문자 타입, `["string","null"]`로 null), `systemInstruction`. 인라인 이미지는 요청 전체 20 MB까지(Litor는 1024 px JPEG라 수십 KB).
+- **주의**: 문서는 이제 **Interactions API**(`/v1beta/interactions`)를 새 개발의 기본으로 권하고 `generateContent`를 "레거시지만 계속 지원"이라 쓴다(폐기 날짜 없음). 이 구현은 요청대로 `generateContent`다. Interactions로 옮기려면 `gemini.rs`의 `Prompt::body`와 `read_answer`만 바꾸면 된다(`response_format`, `input`, `Api-Revision` 헤더).
+- **모델**: 기본 `gemini-3.1-flash-lite` — 문서에서 *Stable*, 입력 텍스트·이미지·비디오·오디오·PDF, 구조화 출력 지원, 가격 입력 $0.25 / 출력 $1.50 (100만 토큰당, 이미지 입력도 $0.25). 대안 `gemini-3.5-flash-lite`($0.30/$2.50, Stable), 더 싼 `gemini-2.5-flash-lite`는 "접근이 제한적이고 추후 공지까지 제공"이라 기본으로 쓰지 않았다. `gemini-2.5-flash`는 폐기돼 다른 모델로 라우팅된다. 모델 ID는 환경설정 › AI의 설정이고, 영문자·숫자·`-._`만 허용해 요청 경로를 바꿀 수 없다.
+- **오류 → 하나의 `AiError`**: 오프라인/DNS/연결 거부 = `Offline`, 시간 초과 = `Timeout`, 400+`API key not valid` 또는 401 = `KeyRejected`, 403 = `Denied`, 404 = `ModelNotFound`, 그 밖의 4xx = `BadRequest`, 429 = `RateLimited`(Retry-After가 있으면 초), 5xx = `Server`, 안전 차단/`promptFeedback.blockReason` = `Blocked`, 빈 후보 = `Empty`, JSON이 아니거나 `MAX_TOKENS`로 잘림 = `Malformed`. 메시지는 짧은 문장이며 **키, 주소, 프롬프트, Google의 오류 문장을 담지 않는다**. **재시도는 429와 503만, 최대 2번**, 2 s·6 s 대기(Retry-After는 8 s까지). 시간 초과는 60 s이고 재시도하지 않는다. 리디렉션은 따르지 않는다(키가 헤더에 있으므로).
+
+### 키
+
+환경 변수 `GEMINI_API_KEY`(없으면 `GOOGLE_API_KEY`) → 현재 폴더와 그 위 폴더의 `.env`(`KEY=value`, 따옴표, `export `, 주석) → `LITOR_ENV_FILE`이 가리키는 파일 → 환경설정에서 입력해 키체인(`litor_lefa::TokenStore`, 계정 `ai:gemini`)에 저장한 키. 메모리에서는 `Secret`이 들고 있고, `Debug`/`Display`는 길이도 접두어도 없이 `…`만 찍는다. 키체인은 **마지막에, 한 번, 사용자의 동작 뒤에만** 읽는다: 지원 폴더의 표식 파일 `ai-key.json`(`{"stored":true}`, 키 아님)이 "저장돼 있음"을 말하고, 표식이 없으면 키체인에 묻지 않는다. **앱을 열 때와 홈에서 놀고 있을 때는 키체인도, `.env`도, 사용 횟수 파일도 건드리지 않는다**(`tests/launch_prompts.rs`가 AI 코드까지 확인).
+
+### 사진과 메타데이터
+
+사진은 EXIF 방향대로 세운 뒤 긴 변 1024 px 이하로 줄여 **JPEG로 다시 쓴다**. 픽셀만 옮겨 쓰므로 EXIF, GPS, 썸네일, 주석, PNG 텍스트 청크 같은 메타데이터가 목록 없이 전부 사라진다(투명한 PNG는 흰 바탕에 합친다). 읽을 수 있는 것은 PNG·JPEG·WebP, 파일 40 MB·한 변 16,384 px까지. 미리보기는 전송될 바로 그 픽셀이다.
+
+### 보장과 그것을 지키는 시험
+
+| 보장 | 어디서 지키나 |
+|---|---|
+| 기본 꺼짐. 꺼짐·동의 없음·보내기 안 누름·한도 초과·키 없음이면 요청 0번, 이 경우 키 검색도 안 함 | `tests/gate.rs` `without_the_switch_consent_or_a_send_...`, `no_key_...`, `the_daily_cap_...` (mock 서버의 요청 수와 `KeyProvider::lookups`) |
+| 키는 헤더에만, 주소·본문에 없음. 리디렉션에 키를 실어 보내지 않음 | `the_request_has_the_documented_shape_...`, `a_redirect_is_not_followed_...` |
+| 키는 Debug·Display·오류 문장·로그·파일 어디에도 없음(서버가 오류에 키를 되돌려 줘도) | `secret.rs`, `keys.rs` `nothing_prints_the_key`, `gate.rs` `the_key_is_in_no_debug_display_error_log_or_file`, `ai_ui.rs`(화면의 모든 이름) |
+| 키체인은 열 때 읽지 않고, 표식이 없으면 묻지 않고, 한 번만 읽음 | `keys.rs` `the_keychain_is_not_asked_...`, `launch_prompts.rs` |
+| 오류는 하나의 타입, 재시도는 429/503만 최대 2번 | `every_failure_is_one_typed_error`, `only_429_and_503_are_retried_...`, `an_unreachable_or_a_slow_...` |
+| 문장은 검색어만(+ 정해진 낱말 목록) | `a_sentence_goes_alone_with_only_fixed_vocabulary`, `the_fixed_instruction_is_vocabulary_only` |
+| 사진은 줄이고 메타데이터를 지움 | `image.rs` 시험 6개(EXIF/GPS/PNG 텍스트, 방향, 크기), `a_photograph_goes_as_one_prepared_jpeg_...` |
+| 하루 한도를 지키고, 다시 켜도 유지되고, 시간대의 하루로 넘어감 | `the_daily_cap_...`, `the_day_changes_where_the_person_is` |
+| 전송 기록은 메타데이터뿐이고 지울 수 있음 | `the_log_has_metadata_and_nothing_else`, `ai_ui.rs` `preferences_ai_...` |
+| 사진은 미리보기 뒤 보내기 클릭에만 전송, 아무것도 자동으로 놓거나 고르지 않음, 확신이 낮으면 정직한 줄 | `ai_ui.rs` `a_photo_is_previewed_sent_only_on_send_...`, `a_photo_dropped_while_online_ai_is_off_...` |
+| 실패해도 모달 반복·자동 재시도 없고 로컬 검색은 계속 됨 | `ai_ui.rs` `an_unreachable_or_refusing_ai_says_so_calmly_...`, `the_daily_cap_is_said_calmly_...` |
+
+모든 자동 시험은 이 컴퓨터의 stand-in 서버(`litor_ai::mock`)와 가짜 키를 쓴다. 네트워크도 진짜 키도 `cargo tw`에 들어 있지 않다. 진짜 호출은 손으로 돌리는 `cargo run -p litor_ai --example live`(`check`, `photo DIR`, `rephrase N`)뿐이고, `LITOR_ENV_FILE=…/.env`로 키를 넘기며 하루 40번 한도를 스스로 건다. 보내는 입력은 라이브러리 부품을 그린 그림(`cargo run -p litor_render --example partshot`)과 평가셋의 질의뿐이고, 그림은 파일 이름이 라이브러리 부품 번호인 것만 보낸다.
+
+### 평가 결과 (2026-12-02, 모델 `gemini-3.1-flash-lite`)
+
+**문장 다시 쓰기, 평가셋 189개 질의 전체, stand-in(오라클)** — 파이프라인(요청 → 응답 읽기 → 로컬 검색)만 재는 상한이다. 오라클은 정답 부품의 이름으로 답하므로 R@1 1.000은 모델의 실력이 아니라 배선이 맞다는 뜻이다. 요청은 질의마다 정확히 한 번이고 질의만 실린다.
+
+| | 질의 | R@1 | R@5 | R@10 | MRR |
+|---|---|---|---|---|---|
+| 로컬만 | 189 | 0.937 | 1.000 | 1.000 | 0.965 |
+| 다시 쓰기 + 로컬(오라클) | 189 | 1.000 | 1.000 | 1.000 | 1.000 |
+
+**문장 다시 쓰기, 실제 Gemini 호출 16번** (로컬이 1위를 놓친 12개 + 나머지에서 고른 4개): 로컬만 R@1 0.250 / R@5 1.000 / MRR 0.583, 다시 쓰기 + 로컬 R@1 0.250 / R@5 1.000 / MRR 0.583 — **차이 없음.** 다시 쓴 말은 모두 말이 되었다(`2x2 round brick` → `2 x 2 Brick round brick`, `역경사 2x1` → `1 x 2 Slope inverted`). 1위를 놓친 것들은 LDraw 이름이 정말 모호한 경우여서 다시 쓴다고 풀리지 않는다. 이 평가셋은 로컬 검색이 이미 100% 5위 안에 답하는 질의들이라 **다시 쓰기가 더 나아지게 할 여지가 거의 없다.** 모델이 정말 필요한 "알아듣지 못하는 문장"에 대한 숫자는 이 셋으로는 나오지 않고, 실제 사용자 질의 셋이 있어야 한다(호출 예산 때문에 손으로 쓴 문장 셋도 돌리지 못했다).
+
+**사진 식별, 렌더한 부품 그림 8장 (시간 초과 1번 포함)**: 3001 Brick 2 x 4, 3010 Brick 1 x 4, 3020 Plate 2 x 4는 라이브러리 후보의 1위로 정확히 나왔다(3/8). 3045 Slope 2 x 2 x 2는 "Slope 2 x 2 x 2 single stud"로 설명돼 후보 3개 안에 정답이 없었고, 3069b Tile 1 x 2 Groove는 "Tile 4 x 8"로 읽어 틀렸지만 그때는 스스로 불확실하다고 했다. 32524 Technic Beam 7은 "Beam 1 x 9"로 구멍 수를 틀렸고(Beam 계열 후보는 나왔다), 2780 Technic Pin은 "Connectors bushes 2L"로 읽었다. 3710 Plate 1 x 4는 60 s 시간 초과. **모델이 스스로 말하는 확신은 믿을 만하지 않다**: 틀린 답에도 95~100%를 붙였고 "스스로 불확실"이라고 한 것은 8장 중 1장뿐이다. 그래서 화면은 확신을 "AI 95%"로 *AI의 말*이라고 적고, 70% 이상이라고 안심시키지 않으며, 늘 "AI는 설명만 한다 — 직접 확인하세요" 줄을 둔다. 지연은 2.6~7 s가 보통이고 10~40 s, 한 번은 60 s 초과가 있었다(그림 크기와 무관: 같은 크기의 그림들이다). 그림은 렌더 그림이지 실제 사진이 아니다 — 실제 사진은 배경과 조명이 더 어려우므로 이 수치는 낙관적이다.
+
+**호출 수**: 연결 확인 1, 사진 21번(8장을 한 번씩, 그중 3장은 결과 기록이 잘려서 한 번 더, 그리고 10번은 시험 폴더에 섞여 있던 앱의 헤드리스 화면 캡처 — 샘플 모델 화면과 로고 비교 그림 — 를 내가 실수로 보낸 것이다. 마지막 하나는 멈추기 직전에 나가던 중이었다. 사용자의 모델이나 스크린샷이 아니라 에이전트가 만든 캡처지만 의도한 입력이 아니었고, 그 뒤 `live`가 라이브러리 부품 번호로 이름 붙은 파일만 보내도록 고쳤다), 문장 16번, 합계 38번.
+
+### 알려진 한계
+
+- 모델의 확신은 보정돼 있지 않다(위). 화면은 이를 숨기지 않으려고 "AI"라고 쓰고 늘 확인을 권한다.
+- 문서가 Interactions API를 권하므로 언젠가 `generateContent`가 사라질 수 있다 (폐기 날짜는 문서에 없다).
+- 지연이 길 수 있다(수 초 ~ 수십 초). 요청은 워커 스레드에서 돌고 창은 멈추지 않으며, **기다리지 않기**로 놓을 수 있다. 놓아도 이미 나간 요청은 한도에 센다.
+- 일반 문장("튼튼한 로봇 다리에 쓸 가벼운 부품")은 이 기능의 범위가 아니다. 키워드·크기·색·종류로 바꿀 수 있는 검색어만 다룬다.
+- 같은 사진을 다시 보내면 다시 센다(결과를 저장하지 않는다 — 저장하면 내용이 디스크에 남는다).
+- 지원 운영체제에서 키체인 접근 대화상자는 OS가 정한다(Litor는 한 번만, 사용자의 동작 뒤에만 읽는다).
 
 ## 알려진 한계
 

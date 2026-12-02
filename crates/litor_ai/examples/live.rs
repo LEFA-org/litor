@@ -71,6 +71,12 @@ fn photo(gate: &AiGate, dir: &str) {
     let (mut asked, mut top1, mut top5, mut any_possible) = (0, 0, 0, 0);
     for path in files {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        // Only pictures of library parts, named by their number: anything
+        // else in the folder is not ours to send.
+        if catalog.find(&stem).is_none() {
+            println!("{stem}: skipped (not named after a library part)");
+            continue;
+        }
         let prepared = litor_ai::image::prepare(&std::fs::read(&path).expect("a picture")).expect("a picture Litor can read");
         let payload = Payload::new("a picture of a part", prepared.jpeg.len()).confirmed();
         let started = std::time::Instant::now();

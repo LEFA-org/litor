@@ -949,3 +949,90 @@ fn a_part_that_really_overlaps_the_beam_is_still_refused() {
     let sunk = litor_model::Placement::Grid { pos: Pos::new(0, 8, 0), orient: Orientation::IDENTITY };
     assert!(!w.blockers_placed(catalog, part(catalog, "32523"), sunk).is_empty(), "a beam sunk into a beam runs into it");
 }
+
+// --- Phase 7: wheels, tyres and hubs over a pin ---------------------------------
+
+/// How deep, in LDU, the placed part's faces go into the other's; the
+/// collision check's own meetings, deeper than a press fit or not.
+fn deepest_meeting(w: &Workspace, catalog: &Catalog, name: &str, snap: &SnapPlacement, other: PartInstanceId) -> f32 {
+    let mut me = litor_model::PartInstance::on_grid(PartInstanceId(u64::MAX), part(catalog, name), 0, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST);
+    me.placement = snap.exact;
+    let other = w.model().get(other).expect("the other part");
+    litor_build::inspect::meetings(catalog, &me, other, litor_build::surface::Tolerance::PARTS, 256).iter().map(|m| m.depth).fold(0.0, f32::max)
+}
+
+/// Wheel rims with pegholes sit their holes 18 LDU (22253, 6595c02), 17
+/// (23800c01) or 7.5 (32077, 44292) inside the lip of a dish; on a pin that
+/// stands out of a 3L beam the beam would lie in the dish, and it is 58 LDU
+/// long and 18 wide: it goes through the lip or the barrel in every roll
+/// about the pin and by every hole. Measured with the probe's ray-parity
+/// estimator (`VOLUME=1`) the least a seat of each overlaps is 450-1,340 LDU
+/// cubed, and the faces meet 3 to 6.5 LDU deep, 2 to 4 times the press fit.
+/// The refusal is right and must stay: nothing the search does gets round it.
+#[test]
+fn a_rim_whose_dish_is_too_small_for_the_beam_stays_refused() {
+    let Some(catalog) = library() else { return };
+    for name in ["22253", "23800c01", "32077", "44292", "6595c02"] {
+        let mut w = Workspace::new();
+        let (beam, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.mine, joint.theirs, joint.onto), (ConnectorKind::PinHole, ConnectorKind::Pin, pin), "{name}: {snap:?}");
+        assert!(!snap.valid, "{name}: refused under Prevent: {snap:?}");
+        assert!(!w.blockers_placed(catalog, part(catalog, name), snap.exact).is_empty(), "{name}: the beam is in the way");
+        assert!(w.add_part_placed(catalog, part(catalog, name), 4, snap.exact, StepId::FIRST).is_err(), "{name}: the click is refused");
+        let depth = deepest_meeting(&w, catalog, name, &snap, beam);
+        assert!(depth > 2.0, "{name}: the faces go {depth:.1} LDU into each other, not a press fit");
+    }
+}
+
+/// The troll arms 60672c02 and 60673c03p01 have 5 to 6 LDU of body, a patch
+/// 28 by 23 wide, beyond the mouth of their pin hole, and the connector
+/// 89650 has four posts, cylinders of radius 9, 20 LDU off its pin hole and
+/// 10 long: on a pin standing out of the side of a Technic brick 3700 the
+/// arms go 6 LDU into the brick (865 LDU cubed by the ray-parity estimate)
+/// and the lowest post 2.8 LDU into its bottom wall (112 LDU cubed, deeper
+/// than the 1.75 press fit). Real overlaps, so refused whichever roll the
+/// engine tries.
+#[test]
+fn a_socket_and_a_post_that_run_into_the_brick_stay_refused() {
+    let Some(catalog) = library() else { return };
+    for (name, least) in [("60672c02", 4.0), ("60673c03p01", 4.0), ("89650", 2.0)] {
+        let mut w = Workspace::new();
+        let brick = put(&mut w, catalog, "3700", Pos::new(0, 0, 0));
+        let pinned = aim(&w, catalog, "3673", Vec3::new(-110.0, 84.0, 210.0), Vec3::new(0.0, 14.0, 10.0));
+        let pin = click(&mut w, catalog, "3673", pinned);
+        assert!(joined(&w, pin, brick));
+        let snap = aim(&w, catalog, name, Vec3::new(-110.0, 84.0, 210.0), Vec3::new(0.0, 14.0, 10.0));
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.mine, joint.theirs, joint.onto), (ConnectorKind::PinHole, ConnectorKind::Pin, pin), "{name}: {snap:?}");
+        assert!(!snap.valid, "{name}: refused under Prevent: {snap:?}");
+        assert!(w.add_part_placed(catalog, part(catalog, name), 4, snap.exact, StepId::FIRST).is_err(), "{name}: the click is refused");
+        let depth = deepest_meeting(&w, catalog, name, &snap, brick);
+        assert!(depth >= least, "{name}: the faces go {depth:.1} LDU into each other");
+    }
+}
+
+/// The hub 92909 has three pins round its axle hole. Aimed at an axle that
+/// stands in a beam, the engine's first seat is the one that puts a pin of
+/// it into the beam's next hole as well: the probe called it "onto another
+/// part" because the joint it names first is the pin's. It is on the axle
+/// all the same, joined, and stands flush on the beam where the other seat
+/// of the axle alone sinks the hub five LDU in.
+#[test]
+fn a_hub_with_pins_aimed_at_an_axle_in_a_beam_is_on_the_axle_and_fits() {
+    let Some(catalog) = library() else { return };
+    for eye in [Vec3::new(70.0, -200.0, 110.0), Vec3::new(0.0, -200.0, -120.0), Vec3::new(-60.0, -160.0, 40.0)] {
+        let mut w = Workspace::new();
+        let beam = put(&mut w, catalog, "32523", Pos::new(0, 0, 0));
+        let standing = aim(&w, catalog, "3705", Vec3::new(70.0, 220.0, 140.0), Vec3::new(0.0, 20.0, 0.0));
+        let axle = click(&mut w, catalog, "3705", standing);
+        assert!(joined(&w, axle, beam));
+        let tips: Vec<Vec3> = sockets(&w, axle).iter().filter(|s| s.kind == ConnectorKind::Axle).map(|s| s.pos).collect();
+        let near = *tips.iter().min_by(|a, b| a.y.total_cmp(&b.y)).expect("a tip");
+        let snap = aim(&w, catalog, "92909", eye, near);
+        assert!(snap.valid && snap.joints >= 2, "the seat is not refused, and holds the axle and a pin: {snap:?}");
+        let id = click(&mut w, catalog, "92909", snap);
+        assert!(joined(&w, id, axle), "from {eye}: on the axle: {snap:?}");
+    }
+}

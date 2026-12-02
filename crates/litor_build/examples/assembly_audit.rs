@@ -1322,6 +1322,11 @@ mod place {
     /// each body (three directions, the majority): an estimate of the volume
     /// the face test's verdict stands for, independent of that test.
     fn overlap_volume(catalog: &Catalog, a: &litor_model::PartInstance, b: &litor_model::PartInstance) -> f32 {
+        overlap_cloud(catalog, a, b).len() as f32
+    }
+
+    /// The 1 LDU cells inside both bodies, by their centres.
+    fn overlap_cloud(catalog: &Catalog, a: &litor_model::PartInstance, b: &litor_model::PartInstance) -> Vec<Vec3> {
         let tris = |i: &litor_model::PartInstance| -> Vec<[Vec3; 3]> {
             let mesh = catalog.mesh(i.part);
             let body = (mesh.lod_indices[mesh.lod_indices.len() - 1] as usize).min(mesh.indices.len());
@@ -1333,7 +1338,7 @@ mod place {
         let ((alo, ahi), (blo, bhi)) = (bounds(&ta), bounds(&tb));
         let (lo, hi) = (alo.max(blo), ahi.min(bhi));
         if lo.cmpgt(hi).any() {
-            return 0.0;
+            return Vec::new();
         }
         let dirs = [Vec3::new(0.577, 0.2113, 0.7887).normalize(), Vec3::new(-0.31, 0.83, 0.46).normalize(), Vec3::new(0.12, -0.45, 0.88).normalize()];
         let inside = |t: &[[Vec3; 3]], p: Vec3| -> bool {
@@ -1365,7 +1370,7 @@ mod place {
             });
             votes.count() >= 2
         };
-        let mut n = 0;
+        let mut n = Vec::new();
         let mut x = lo.x + 0.5;
         while x < hi.x {
             let mut y = lo.y + 0.5;
@@ -1374,7 +1379,7 @@ mod place {
                 while z < hi.z {
                     let p = Vec3::new(x, y, z);
                     if inside(&ta, p) && inside(&tb, p) {
-                        n += 1;
+                        n.push(p);
                     }
                     z += 1.0;
                 }
@@ -1382,7 +1387,7 @@ mod place {
             }
             x += 1.0;
         }
-        n as f32
+        n
     }
 
     /// A refused seat, classified (`CLASSIFY=1`): where its body meets what
@@ -1402,6 +1407,14 @@ mod place {
             let rad = met.iter().map(|m| { let d = m.at - middle; (d - target.axis * d.dot(target.axis)).length() }).fold(f32::MAX, f32::min);
             let along = met.iter().map(|m| (m.at - middle).dot(target.axis)).fold(f32::MAX, f32::min);
             let flush = met.iter().filter(|m| m.flush).count();
+            if std::env::var_os("DUMP").is_some() {
+                eprintln!("DUMP part {} target {:?} {:?} middle {middle:?} placement {:?} other {:?}", catalog.designation(part), target.pos, target.axis, snap.exact, other.placement);
+                let inv = Mat4::from_cols_array(&probe(snap.exact).transform().to_mat4()).inverse();
+                let invn = glam::Mat3::from_mat4(inv);
+                for m in &met {
+                    eprintln!("  at {:.1} rel {:.1} partframe {:.1} normal(part frame) {:.2} other normal {:.2} depth {:.2} flush {}", m.at, m.at - middle, inv.transform_point3(m.at), invn * m.normals.0, m.normals.1, m.depth, m.flush);
+                }
+            }
             let vol = if std::env::var_os("VOLUME").is_some() { overlap_volume(catalog, &probe(snap.exact), other) } else { -1.0 };
             why.push(format!("{} n{} deepest {deepest:.1} flush {flush} nearest-axis r{rad:.1} lowest-along {along:.1} vol {vol:.0}", catalog.designation(other.part), met.len()));
         }
@@ -1420,6 +1433,63 @@ mod place {
         'search: {
             let best = found.first().map(|f| f.score).unwrap_or(0.0);
             let on_target = |s: &litor_snap::Snap| s.kinds == (family.mine, family.theirs) && w.sockets().get(s.primary.1).is_some_and(|t| t.owner == target.owner && t.pos.distance(target.pos) < 2.0);
+            static DONE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            let key = format!("{}@{:?}@{:?}", catalog.designation(part), target.pos, target.axis);
+            let first = {
+                let mut d = DONE.lock().unwrap();
+                if d.contains(&key) { false } else { d.push(key); true }
+            };
+            if first && std::env::var_os("SEATS").is_some() {
+                eprintln!("PARTNER {}", w.blockers_placed(catalog, part, snap.exact).first().and_then(|b| w.model().get(*b)).map(|i| catalog.designation(i.part).to_owned()).unwrap_or_default());
+                for s in found.iter().filter(|s| on_target(s) && s.slide_axis.is_none()) {
+                    let at = exact(s, Vec3::ZERO);
+                    let me = probe(at);
+                    let mut vol = 0usize;
+                    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                    let mut sum = Vec3::ZERO;
+                    for b in w.blockers_placed(catalog, part, at) {
+                        if let Some(other) = w.model().get(b) {
+                            for p in overlap_cloud(catalog, &me, other) {
+                                vol += 1;
+                                lo = lo.min(p - middle);
+                                hi = hi.max(p - middle);
+                                sum += p - middle;
+                            }
+                        }
+                    }
+                    let inv = Mat4::from_cols_array(&me.transform().to_mat4()).inverse();
+                    let (mut llo, mut lhi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                    let cell = |p: Vec3| inv.transform_point3(p);
+                    for b in w.blockers_placed(catalog, part, at) {
+                        if let Some(other) = w.model().get(b) {
+                            for p in overlap_cloud(catalog, &me, other) {
+                                let q = cell(p);
+                                llo = llo.min(q);
+                                lhi = lhi.max(q);
+                            }
+                        }
+                    }
+                    eprintln!("   wheel-frame box {llo:.1}..{lhi:.1}");
+                    if std::env::var("HIST").is_ok_and(|v| v.split(',').any(|x| x.parse::<usize>().ok() == Some(vol))) {
+                        // Radius from the part's own middle line (its box's xy middle), by depth.
+                        let (blo, bhi) = catalog.mesh(part).bounds();
+                        let (cx, cy) = ((blo[0] + bhi[0]) * 0.5, (blo[1] + bhi[1]) * 0.5);
+                        let mut bins: std::collections::BTreeMap<(i32, i32), usize> = Default::default();
+                        for b in w.blockers_placed(catalog, part, at) {
+                            if let Some(other) = w.model().get(b) {
+                                for p in overlap_cloud(catalog, &me, other) {
+                                    let q = cell(p);
+                                    let r = ((q.x - cx).powi(2) + (q.y - cy).powi(2)).sqrt();
+                                    *bins.entry(((r / 4.0).floor() as i32 * 4, (q.z / 4.0).floor() as i32 * 4)).or_default() += 1;
+                                }
+                            }
+                        }
+                        eprintln!("   HIST {} (r from the part's middle line, z) -> cells: {bins:?}", catalog.designation(part));
+                    }
+                    let c = if vol > 0 { sum / vol as f32 } else { Vec3::ZERO };
+                    eprintln!("SEAT {} on {} hole#{} orient {} vol {vol} centroid {c:.1} box {lo:.1}..{hi:.1} score {:.1}", catalog.designation(part), catalog.designation(w.model().get(target.owner).map(|i| i.part).unwrap_or(part)), s.primary.0, s.orientation.index(), s.score);
+                }
+            }
             let mut rank = 0;
             let mut boxes_clear = 0;
             for s in found.iter().filter(|s| on_target(s)) {
@@ -1518,6 +1588,9 @@ mod place {
                 .partners
                 .iter()
                 .filter_map(|(designation, kind)| {
+                    if std::env::var("PARTNER").is_ok_and(|p| p != *designation) {
+                        return None;
+                    }
                     let (w, partner) = fixture(catalog, designation, *kind)?;
                     let mut targets: Vec<Socket> = w.sockets().of_owner(partner).map(|(_, s)| *s).filter(|s| s.kind == family.theirs).collect();
                     // A pin standing in a hole: its free half, the one up.

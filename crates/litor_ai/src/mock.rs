@@ -73,8 +73,12 @@ impl Seen {
     }
 }
 
+type Handler = Box<dyn Fn(&Seen) -> Reply + Send + Sync>;
+
 #[derive(Default)]
 struct State {
+    /// Answers from the request itself, when there is one.
+    handler: Mutex<Option<Handler>>,
     script: Mutex<Vec<Reply>>,
     next: Mutex<usize>,
     seen: Mutex<Vec<Seen>>,
@@ -91,10 +95,19 @@ impl Mock {
     /// Answer with `script` in turn, and with its last entry once it runs
     /// out.
     pub fn start(script: Vec<Reply>) -> Self {
+        Self::start_inner(script, None)
+    }
+
+    /// Answer each request by asking `handler`, which sees what was sent.
+    pub fn start_with(handler: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> Self {
+        Self::start_inner(Vec::new(), Some(Box::new(handler)))
+    }
+
+    fn start_inner(script: Vec<Reply>, handler: Option<Handler>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
         let port = listener.local_addr().expect("an address").port();
         listener.set_nonblocking(true).expect("non-blocking");
-        let state = Arc::new(State { script: Mutex::new(script), ..State::default() });
+        let state = Arc::new(State { script: Mutex::new(script), handler: Mutex::new(handler), ..State::default() });
         let theirs = state.clone();
         std::thread::spawn(move || {
             while !theirs.stop.load(Ordering::SeqCst) {
@@ -171,16 +184,18 @@ fn serve(mut stream: TcpStream, state: &State) {
         .map(|(n, v)| (n.trim().to_ascii_lowercase(), v.trim().to_owned()))
         .collect();
     let body = String::from_utf8_lossy(&buf[head_end..(head_end + length).min(buf.len())]).into_owned();
-    if let Ok(mut seen) = state.seen.lock() {
-        seen.push(Seen { request_line, headers, body });
+    let seen = Seen { request_line, headers, body };
+    let answered = state.handler.lock().ok().and_then(|h| h.as_ref().map(|h| h(&seen)));
+    if let Ok(mut log) = state.seen.lock() {
+        log.push(seen);
     }
-    let reply = {
+    let reply = answered.unwrap_or_else(|| {
         let script = state.script.lock().map(|s| s.clone()).unwrap_or_default();
         let mut next = state.next.lock().expect("script position");
         let reply = script.get(*next).or(script.last()).cloned().unwrap_or_else(|| Reply::status(500, "no script"));
         *next += 1;
         reply
-    };
+    });
     std::thread::sleep(reply.delay);
     let mut out = format!("HTTP/1.1 {} X\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n", reply.status, reply.body.len());
     for (n, v) in &reply.headers {

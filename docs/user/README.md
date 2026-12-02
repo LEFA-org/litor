@@ -14,7 +14,8 @@ English: [en/README.md](en/README.md)
 4. [다섯 가지 작업 공간](workspaces.md) — 빌드, 포즈, 분석, 사진, 설명서
 5. [내보내기](export.md) — LDraw 파일, 사진, 설명서 PDF
 6. [LEFA 연동](lefa.md) — 연결, 프로젝트 연결, 동기화와 게시, 피드백, 부품 구하기
-7. [문제 해결](troubleshooting.md)
+7. [온라인 AI](ai.md) — 사진으로 부품 찾기, 검색어 다시 쓰기, 키·한도·기록 (선택 사항, 기본은 꺼짐)
+8. [문제 해결](troubleshooting.md)
 
 ## 처음 5분
 

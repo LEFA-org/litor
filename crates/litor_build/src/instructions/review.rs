@@ -486,6 +486,9 @@ struct Ctx<'a, P: PartMetrics> {
 /// A suggestion in the making.
 type Candidate = Suggestion;
 
+/// The most parts a group put on together has for its way on to be checked.
+const BLOCKED_MOST: usize = 12;
+
 fn union(a: Aabb, b: Aabb) -> Aabb {
     Aabb {
         min: [a.min[0].min(b.min[0]), a.min[1].min(b.min[1]), a.min[2].min(b.min[2])],
@@ -639,6 +642,22 @@ fn loose_parts(model: &Model, graph: &Graph, holding: &Holding<'_>) -> Vec<PartI
     out
 }
 
+/// The parts of a model that its steps build before what holds them: the
+/// check a review and every apply is held to, on its own.
+pub fn unheld_parts(model: &Model, graph: &Graph, parts: &impl PartMetrics) -> Vec<PartInstanceId> {
+    let held = Holding::new(model, graph, parts, []);
+    let loose = loose_parts(model, graph, &held);
+    let holding = held.with_loose(loose);
+    let seq = Seq::of(model);
+    let at = seq.place_of();
+    let mut out = Vec::new();
+    for (i, slot) in seq.slots.iter().enumerate() {
+        out.extend(holding.unreached_by(&slot.parts, &|q| at.get(&q).is_some_and(|k| *k < i)));
+    }
+    out.sort_unstable();
+    out
+}
+
 impl<'a, P: PartMetrics> Ctx<'a, P> {
     // -- the check everything is held to ---------------------------------
 
@@ -780,11 +799,45 @@ impl<'a, P: PartMetrics> Ctx<'a, P> {
         groups.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(&b.0)));
         let mut out = Vec::new();
         for (slot, g) in groups.into_iter().take(24) {
+            if self.waits_for_a_sub_assembly(slot, &g) || !self.rests_on_later(slot, &g) {
+                continue;
+            }
             if let Some(c) = self.order_fix(slot, &g) {
                 out.push(c);
             }
         }
         out
+    }
+
+    /// Whether a part of the group stands on a part built later: one under
+    /// it, touching. A group that is only *joined* to later parts — beside
+    /// them, or hung from them — is as likely a piece built in hand and put
+    /// on later, which is how a printed manual builds most things, so it is
+    /// not for this to call it out of order.
+    fn rests_on_later(&self, slot: usize, g: &[PartInstanceId]) -> bool {
+        g.iter().any(|p| {
+            let Some(a) = self.boxes.get(p) else { return false };
+            self.graph.neighbours(*p).iter().filter(|q| self.slot(q) > slot).any(|q| {
+                self.boxes.get(q).is_some_and(|b| {
+                    overlap_len(*a, *b, 0) > 1.0 && overlap_len(*a, *b, 2) > 1.0 && (a.min[1] - b.max[1]).abs() <= 3.0
+                })
+            })
+        })
+    }
+
+    /// Whether what holds a group, later, is an assembly built in hand and
+    /// attached to the one the group is in. The flat steps of a file put
+    /// such an assembly's own steps wherever it was written, and what the
+    /// step order says about the attachment is not for this to second-guess.
+    fn waits_for_a_sub_assembly(&self, slot: usize, g: &[PartInstanceId]) -> bool {
+        let subs: Vec<litor_model::SubmodelId> = g.iter().filter_map(|p| self.model.get(*p)).map(|i| i.submodel).collect();
+        let holders: Vec<PartInstanceId> =
+            g.iter().flat_map(|p| self.graph.neighbours(*p).iter().copied()).filter(|q| self.slot(q) > slot).collect();
+        !holders.is_empty()
+            && holders.iter().all(|h| {
+                let Some(inside) = self.model.get(*h).map(|i| i.submodel) else { return false };
+                subs.iter().any(|s| *s != inside && self.model.submodel_contains(*s, inside))
+            })
     }
 
     /// The shortest chain of later parts that, built with the group,
@@ -928,9 +981,15 @@ impl<'a, P: PartMetrics> Ctx<'a, P> {
             let lifted = lift::lift_step_in(self.model, &index, id, joins, &[]);
             let held: HashMap<PartInstanceId, bool> = lifted.auto.iter().map(|a| (a.part, a.held)).collect();
             for group in &lifted.groups {
-                if group.parts.iter().any(|p| !held.get(p).copied().unwrap_or(false) || self.bad.contains(p)) {
+                // A big piece lifted whole is a sub-assembly put on, which no
+                // box sweep says anything useful about.
+                if group.parts.len() > BLOCKED_MOST
+                    || group.parts.iter().any(|p| !held.get(p).copied().unwrap_or(false) || self.bad.contains(p))
+                {
                     continue;
                 }
+                let subs: HashSet<litor_model::SubmodelId> =
+                    group.parts.iter().filter_map(|p| self.model.get(*p)).map(|i| i.submodel).collect();
                 let way = Vec3::from(group.way);
                 let far = Vec3::from(group.seat.min) + way * self.settings.sweep;
                 let far2 = Vec3::from(group.seat.max) + way * self.settings.sweep;
@@ -952,6 +1011,11 @@ impl<'a, P: PartMetrics> Ctx<'a, P> {
                 let mut blockers: Vec<PartInstanceId> = Vec::new();
                 for (q, k) in &self.slot_of {
                     if *k >= slot || near.contains(q) {
+                        continue;
+                    }
+                    // What stands in the way is what is in the same
+                    // assembly: another one is built in hand, elsewhere.
+                    if !self.model.get(*q).is_some_and(|i| subs.contains(&i.submodel)) {
                         continue;
                     }
                     let Some(b) = self.boxes.get(q).copied() else { continue };

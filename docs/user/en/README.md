@@ -289,6 +289,24 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   printed at 100% ("Actual size", not "Fit to page"). Exported as PNG
   pages, the export lists a Look at by each ruler, since not every program
   prints a PNG at its own resolution.
+  **Review.** In Steps and Pages, **Review** at the top of the right dock
+  (or **Review instruction steps** in the command palette) looks at the
+  order and size of the steps and at the pages, and lists up to eight
+  suggestions, best first. Each has a plain-language reason with the numbers
+  it was found from, what it would change (which parts go to which step; **Show
+  parts** selects them in the viewport), **Apply** and **Ignore**, and
+  **Apply all safe ones**. Nothing changes until you click. The checks:
+  parts built before what they rest on (the support is pulled up, or the
+  part waits for it; pieces built in hand are left alone), a way on blocked
+  by parts built earlier (**Estimated** — from boxes, so never in "all safe
+  ones"), a large flat base built late, steps with more than 12 parts, runs
+  of one-part steps that sit together, rigid sub-assemblies of six or more
+  parts built in scattered steps, and pages that cut a step's parts box
+  or picture short or let text run out of its box. An applied suggestion
+  changes only which step each part is in — parts, positions and
+  connections are untouched — brings the pages along when the document is
+  current, and is one undo, also from the toast that says what was done.
+  With nothing to find it says "No problems found with these checks."
   **Paper and pages by hand.** Page setup › **Size** is A4, A3, A5, B5,
   Letter, Legal, Tabloid, Square or **Custom** (width × height typed in mm
   or inches, 50 to 1000 mm a side), portrait or landscape, with one margin

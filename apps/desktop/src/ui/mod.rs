@@ -24,6 +24,7 @@ pub mod home;
 pub mod inspector;
 pub mod instructions;
 pub mod instructions_print;
+pub mod instructions_review;
 pub mod kit;
 pub mod lefa;
 pub mod lefa_share;

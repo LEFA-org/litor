@@ -26,7 +26,7 @@ files; add keys only to your catalog.
 | photo | `photo.toml` | `app/p1photo.rs`, `ui/photo.rs` |
 | dialogs | `dialogs.toml` | `app/import_flow.rs` (import, missing parts, confirm/recovery dialogs, and the **Project** menu, `project_menu`), `ui/dialogs.rs`, `app/history_drawer.rs`, `ui/history.rs`, `app/p1history.rs`, `app/export_center.rs`, `ui/export.rs`, `app/p1diag.rs`, `diagnostics.rs` |
 | prefs | `prefs.toml` | `ui/settings.rs`, `app/prefs.rs`, `settings.rs` (labels of the enums), `ui/command_palette.rs`, `app/palette.rs`, `ui/shortcuts.rs`, `ui/help.rs`, `app/onboarding.rs`, `ui/onboarding.rs` |
-| instructions | `instructions.toml` | `app/instructions.rs`, `ui/instructions.rs`, `ui/instructions_print.rs`, `print.rs` |
+| instructions | `instructions.toml` | `app/instructions.rs`, `app/instructions/review.rs`, `ui/instructions.rs`, `ui/instructions_print.rs`, `ui/instructions_review.rs`, `print.rs` |
 | lefa | `lefa.toml` | `app/lefa/` (all of it: the core, `share.rs`, `feedback.rs`), `ui/lefa.rs`, and the LEFA parts of `ui/home.rs`, `ui/settings.rs`, `app/prefs.rs`, `app/shell.rs`, `app/command.rs`. Shared by the LEFA work: add keys under your own heading |
 
 Labels defined in another crate are translated by the area that shows them,

@@ -36,7 +36,11 @@ enum Entry {
     /// One step of the workspace's own history.
     Model,
     /// The side state from before (or, once undone, after) a change.
-    Side { label: &'static str, key: u64, state: Box<SideState> },
+    ///
+    /// `joined` is how many model entries sit just under it that were made
+    /// with it: a change that is both (a review's suggestion moves parts
+    /// between steps and brings the document along) is one undo, not two.
+    Side { label: &'static str, key: u64, state: Box<SideState>, joined: usize },
 }
 
 #[derive(Debug, Default)]
@@ -99,7 +103,17 @@ impl UndoLog {
         {
             return;
         }
-        self.done.push(Entry::Side { label, key, state: Box::new(before) });
+        self.done.push(Entry::Side { label, key, state: Box::new(before), joined: 0 });
+    }
+
+    /// Make the newest side entry and the `models` model entries under it
+    /// one undo. Call straight after [`Self::record_side`], when that many
+    /// model edits were made just before it.
+    pub fn join_last(&mut self, models: usize) {
+        let under = self.done.iter().rev().skip(1).take_while(|e| matches!(e, Entry::Model)).count();
+        if let Some(Entry::Side { joined, .. }) = self.done.last_mut() {
+            *joined = models.min(under);
+        }
     }
 
     /// Take the newest side entry off, as an undo would, and give back the
@@ -175,11 +189,30 @@ impl LitorApp {
                 self.undo_log.model_depth = self.workspace.history().depth();
                 Entry::Model
             }
-            Entry::Side { label, key, state } => {
+            Entry::Side { label, key, state, joined } => {
+                // The model edits made with it go first, and go along: they
+                // are put on the other stack under it, as they were.
+                let mut taken = 0;
+                for _ in 0..joined {
+                    let from = if forward { &mut self.undo_log.undone } else { &mut self.undo_log.done };
+                    if !matches!(from.last(), Some(Entry::Model)) {
+                        break;
+                    }
+                    from.pop();
+                    if forward {
+                        self.workspace.redo(&self.catalog);
+                    } else {
+                        self.workspace.undo(&self.catalog);
+                    }
+                    taken += 1;
+                }
+                self.undo_log.model_depth = self.workspace.history().depth();
+                let to = if forward { &mut self.undo_log.done } else { &mut self.undo_log.undone };
+                to.extend(std::iter::repeat_n(Entry::Model, taken));
                 let now = self.side_state();
                 self.restore_side(*state);
                 self.status = crate::i18n::tf("{verb} {what}.", &[("verb", &verb), ("what", &crate::i18n::t(label))]);
-                Entry::Side { label, key, state: Box::new(now) }
+                Entry::Side { label, key, state: Box::new(now), joined: taken }
             }
         };
         if forward {

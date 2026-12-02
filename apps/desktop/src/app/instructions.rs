@@ -34,6 +34,8 @@ use litor_build::instructions::{
 };
 use litor_model::{Model, PartId, StepId, SubmodelId};
 
+pub(super) mod review;
+
 use super::shell::BottomTab;
 use super::steps_panel::StepAction;
 use super::{LitorApp, Tab};
@@ -1970,6 +1972,9 @@ impl LitorApp {
     // -- the right dock --------------------------------------------------------
 
     pub(super) fn manual_right(&mut self, ui: &mut egui::Ui) {
+        if self.review_dock(ui) {
+            return;
+        }
         match self.manual.mode {
             Mode::Steps => self.manual_step_props(ui),
             Mode::Pages => self.manual_block_props(ui),
@@ -2968,6 +2973,7 @@ impl LitorApp {
     /// everything.
     pub(super) fn manual_dialogs(&mut self, ctx: &egui::Context) {
         self.export_dialogs(ctx);
+        self.review_toast(ctx);
         if let Some((id, mut setup)) = self.manual.setup.take() {
             match print_view::page_setup(ctx, &mut setup) {
                 Some(SetupAction::Apply) => {

@@ -247,6 +247,9 @@ pub enum Command {
     ReplaceColour,
     /// Steps worked out from the model, previewed before they are applied.
     GenerateSteps,
+    /// INSTRUCTIONS' Review: suggestions about the order and size of the
+    /// steps and the layout of the pages, each applied only when asked.
+    ReviewSteps,
     /// The selected hose's ends taken in hand to bend it, or put down.
     BendFlexible,
     /// BUILD's Measure tool, taken up or put down.
@@ -318,7 +321,7 @@ impl Command {
         out.extend([Self::SaveViewportImage, Self::CopyViewportImage]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible, Self::Measure]);
+        out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::ReviewSteps, Self::BendFlexible, Self::Measure]);
         out.extend([Self::AddFlexPoint, Self::LockFlexPoint]);
         out.extend([
             Self::NewDocument,
@@ -388,6 +391,7 @@ impl Command {
             Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::ReplaceColour => t("Replace colour…").into(),
             Self::GenerateSteps => t("Generate steps…").into(),
+            Self::ReviewSteps => t("Review instruction steps").into(),
             Self::BendFlexible => t("Edit flexible shape").into(),
             Self::Measure => t("Measure").into(),
             Self::AddFlexPoint => t("Add control point").into(),
@@ -607,6 +611,7 @@ impl Command {
             Self::TurnByAngle => "turn_by_angle",
             Self::ReplaceColour => "replace_colour",
             Self::GenerateSteps => "generate_steps",
+            Self::ReviewSteps => "review_steps",
             Self::BendFlexible => "edit_flexible_shape",
             Self::Measure => "measure",
             Self::AddFlexPoint => "add_control_point",
@@ -755,6 +760,7 @@ impl LitorApp {
                     ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
+            Command::ReviewSteps => (!self.manual_is_open()).then(|| t("Open an instruction document first")),
             Command::Measure => (!building).then(|| t("Only in Build")),
             Command::Display(_) => self.tab.is_photo().then(|| t("PHOTO always draws the photograph shaded")),
             Command::SaveViewportImage | Command::CopyViewportImage => self.viewport_image_blocked(),
@@ -835,6 +841,7 @@ impl LitorApp {
             }
             Command::ReplaceColour => self.open_replace_colour(None),
             Command::GenerateSteps => self.open_generate_steps(),
+            Command::ReviewSteps => self.open_instruction_review(),
             Command::BendFlexible => {
                 if self.bend.is_some() {
                     self.stop_bend();

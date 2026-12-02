@@ -147,6 +147,11 @@ impl LitorApp {
         self.finish_open_blocking();
     }
 
+    /// INSTRUCTIONS' Review: the suggestions on show.
+    pub fn headless_review_suggestions(&self) -> Vec<litor_build::instructions::review::Suggestion> {
+        self.review.suggestions().to_vec()
+    }
+
     /// INSTRUCTIONS: press a button on the documents page.
     pub fn headless_manual(&mut self, action: crate::ui::instructions::DocsAction) {
         self.manual_docs_action(action);

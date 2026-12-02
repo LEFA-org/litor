@@ -777,6 +777,9 @@ pub struct LitorApp {
     /// INSTRUCTIONS' own state: which document, which mode, the selection on
     /// the page, the pictures. See `app/instructions.rs`.
     manual: instructions::ManualView,
+    /// INSTRUCTIONS' Review: what the last review found. See
+    /// `app/instructions/review.rs`.
+    review: instructions::review::ReviewState,
     /// The open document's link to its project on LEFA, saved with it
     /// (version 13). Read on open, written on every save, cleared by New.
     /// Not part of undo: it records what the server knows, not an edit.
@@ -1041,6 +1044,7 @@ impl LitorApp {
             focus_parts_search: false,
             manuals: Vec::new(),
             manual: instructions::ManualView::default(),
+            review: Default::default(),
             lefa_link: None,
             lefa,
             lefa_feedback: lefa::feedback::Feedback::new(),

@@ -3,6 +3,7 @@
 //! connections as they were and every part held.
 
 use super::*;
+use std::collections::BTreeMap;
 use crate::instructions::lint::Approx;
 use crate::instructions::{PagePreset, create_from_steps_on};
 use litor_model::{Extent, GridSize, Orientation, PartId, Pos};
@@ -505,6 +506,62 @@ fn applying_every_order_suggestion_leaves_no_part_before_its_support_when_all_ar
         }
     }
     assert!(cleared > 20, "{cleared} builds cleared");
+}
+
+/// Wide builds: a floor of plates with walls on it, in a few big steps and
+/// some runs of one-part ones, and a rigid piece spread across them.
+fn wide_build(seed: u64) -> (Model, Graph) {
+    let mut rng = Lcg(seed);
+    let mut m = Model::new();
+    let n_steps = 4 + rng.next(14) as usize;
+    let s = steps(&mut m, n_steps);
+    let mut piece = Vec::new();
+    for x in 0..(12 + rng.next(16) as i32) {
+        let step = if rng.next(3) == 0 { s[rng.next(n_steps as u64) as usize] } else { s[(x as usize / 2).min(n_steps - 1)] };
+        let id = put(&mut m, PLATE, x * 2, 0, 0, step);
+        if x % 3 == 0 {
+            piece.push(id);
+        }
+        for h in 0..(if x % 3 == 0 { 0 } else { rng.next(3) as i32 }) {
+            let step = s[rng.next(n_steps as u64) as usize];
+            put(&mut m, BRICK, x * 2, 1 + h * 3, 0, step);
+        }
+    }
+    for k in 0..rng.next(25) as i32 {
+        put(&mut m, PLATE, (k % 12) * 2, 0, 4 + (k / 12) * 2, s[0]);
+    }
+    let stacked = stacked(&m);
+    let pairs = stacked.pairs();
+    let rigid = if piece.len() >= 6 { vec![piece] } else { Vec::new() };
+    (m, Graph::new(pairs, rigid))
+}
+
+#[test]
+fn splits_joins_and_gathers_on_wide_random_builds_keep_everything_held() {
+    let mut kinds: BTreeMap<Kind, usize> = BTreeMap::new();
+    for seed in 0..250u64 {
+        let (m, g) = wide_build(seed);
+        let before_unheld = unheld_now(&m, &g);
+        let parts_before = frozen(&m);
+        let all = Settings { most: 64, ..Settings::default() };
+        let inputs = Inputs { model: &m, graph: &g, parts: &Bricks, joins: None, doc: None, measure: &Approx };
+        let r = review(&inputs, &HashSet::new(), &all);
+        for s in &r.suggestions {
+            *kinds.entry(s.kind).or_default() += 1;
+            let mut w = workspace(m.clone());
+            let done = apply_suggestion(&mut w, None, &g, &Bricks, s, name);
+            assert!(done.is_ok(), "seed {seed}: {} did not apply: {done:?}", s.key);
+            assert_eq!(frozen(w.model()), parts_before, "seed {seed}: {}: the model's parts changed", s.key);
+            assert!(unheld_now(w.model(), &g) <= before_unheld, "seed {seed}: {} left a part unheld", s.key);
+            assert!(w.model().steps().iter().all(|st| !st.name.is_empty()));
+            // Applied, asked for again: it has nothing left to say about itself.
+            let again = review(&Inputs { model: w.model(), ..inputs }, &HashSet::new(), &all);
+            assert!(again.suggestions.iter().all(|a| a.key != s.key), "seed {seed}: {} is still there after it was applied", s.key);
+        }
+    }
+    for (kind, least) in [(Kind::Big, 10), (Kind::Merge, 5), (Kind::Group, 2)] {
+        assert!(kinds.get(&kind).copied().unwrap_or(0) >= least, "{kind:?} was barely exercised: {kinds:?}");
+    }
 }
 
 #[test]

@@ -185,3 +185,31 @@ fn the_samples_manual_prints_lengths_and_a_ruler_with_nothing_blocking() {
     assert_eq!(png[0].severity, Severity::LookAt);
     assert_eq!(png[0].target, Some(ins::Target::Block { page, block: ruler }));
 }
+
+#[test]
+fn every_menu_sheet_and_a_custom_one_cut_the_samples_manual_with_every_step_once() {
+    let Some(model) = sample() else { return };
+    let mut sheets = PagePreset::menu();
+    let mut custom = PagePreset { size: ins::PageSize::Custom, ..PagePreset::default() };
+    custom.custom = ins::CustomSheet { width_mm: 6.0 * 25.4, height_mm: 9.0 * 25.4, unit: ins::SizeUnit::Inch };
+    custom.set_margins(ins::Margins { top: 6.0, right: 9.0, bottom: 14.0, left: 11.0 });
+    sheets.push(custom);
+    for preset in sheets {
+        let (w, h) = preset.dimensions_mm();
+        for template in [Template::TwoPerPage, Template::Auto] {
+            let doc = ins::create_from_steps_on(&model, template, preset);
+            every_step_once(&doc, &model);
+            let safe = ins::objects::safe_area(&preset);
+            for block in doc.pages.iter().flat_map(|p| &p.blocks) {
+                let r = block.rect;
+                assert!(
+                    r.x >= safe.x - 0.01 && r.y >= safe.y - 0.01 && r.x + r.w <= safe.x + safe.w + 0.01 && r.y + r.h <= safe.y + safe.h + 0.01,
+                    "{} {template:?}: {r:?} outside {safe:?} on {w} x {h}",
+                    preset.label()
+                );
+            }
+            let blocking: Vec<_> = doc.checks(&model, true).into_iter().filter(|f| f.severity == Severity::Blocking).collect();
+            assert!(blocking.is_empty(), "{}: {blocking:?}", preset.label());
+        }
+    }
+}

@@ -11,6 +11,8 @@
 //! page number the same, the credit line about 7.4 pt. Text a builder sets
 //! smaller is a finding, not refused.
 
+use serde::{Deserialize, Serialize};
+
 use super::{BlockStyle, CalloutAt, RectMm};
 
 /// A point, in millimetres.
@@ -137,6 +139,93 @@ pub fn number_width(number: usize, box_h: f32) -> f32 {
     box_h * 0.62 * number.to_string().len() as f32 + 1.0
 }
 
+/// One of the three pieces of a step block that the builder can move on
+/// its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Piece {
+    /// The step's number.
+    Number,
+    /// The box of parts the step adds.
+    Parts,
+    /// The picture of the model.
+    Picture,
+}
+
+impl Piece {
+    pub const ALL: [Self; 3] = [Self::Number, Self::Parts, Self::Picture];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Number => "Step number",
+            Self::Parts => "Parts box",
+            Self::Picture => "Step picture",
+        }
+    }
+}
+
+/// A rectangle as shares of a block: left, top, width, height, each 0 to 1.
+pub type Share = [f32; 4];
+
+/// Where the builder has put the pieces of a step block, when not where the
+/// layout would. Each is a share of the block, so a block that is moved or
+/// resized takes its pieces with it, and a piece never leaves its block.
+/// What is `None` follows the automatic layout.
+///
+/// This is what [`step_layout`] takes in place of a second layout: the
+/// page, the preview, the export and the checks all ask the one function,
+/// so all of them see what the builder arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Pieces {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<Share>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Share>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Share>,
+}
+
+impl Pieces {
+    /// Every piece where the layout puts it.
+    pub fn is_auto(&self) -> bool {
+        self.number.is_none() && self.parts.is_none() && self.picture.is_none()
+    }
+
+    pub fn get(&self, piece: Piece) -> Option<Share> {
+        match piece {
+            Piece::Number => self.number,
+            Piece::Parts => self.parts,
+            Piece::Picture => self.picture,
+        }
+    }
+
+    pub fn set(&mut self, piece: Piece, share: Option<Share>) {
+        match piece {
+            Piece::Number => self.number = share,
+            Piece::Parts => self.parts = share,
+            Piece::Picture => self.picture = share,
+        }
+    }
+}
+
+/// The smallest a piece can be made, in millimetres.
+pub const MIN_PIECE_MM: f32 = 6.0;
+
+/// `rect` as shares of `block`, held inside it and no smaller than
+/// [`MIN_PIECE_MM`].
+pub fn share_of(block: RectMm, rect: RectMm) -> Share {
+    let (bw, bh) = (block.w.max(1e-3), block.h.max(1e-3));
+    let w = (rect.w / bw).clamp((MIN_PIECE_MM / bw).min(1.0), 1.0);
+    let h = (rect.h / bh).clamp((MIN_PIECE_MM / bh).min(1.0), 1.0);
+    let x = ((rect.x - block.x) / bw).clamp(0.0, 1.0 - w);
+    let y = ((rect.y - block.y) / bh).clamp(0.0, 1.0 - h);
+    [x, y, w, h]
+}
+
+/// The rectangle a share is of `block`.
+pub fn share_rect(block: RectMm, share: Share) -> RectMm {
+    RectMm::new(block.x + share[0] * block.w, block.y + share[1] * block.h, share[2] * block.w, share[3] * block.h)
+}
+
 /// Where a step block's pieces go.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StepLayout {
@@ -215,13 +304,43 @@ pub fn step_layout_sized(rect: RectMm, style: &BlockStyle, number: usize, tiles:
             RectMm::new(rect.x, y, rect.w, rect.y + rect.h - y)
         }
     };
-    StepLayout {
+    let auto = StepLayout {
         number: number_rect,
         callout,
         columns,
         shown,
         picture: RectMm { w: picture.w.max(1.0), h: picture.h.max(1.0), ..picture },
+    };
+    apply_pieces(auto, rect, style, parts)
+}
+
+/// A layout with the builder's own places for its pieces put over it. The
+/// picture keeps the room the automatic layout gave it, so moving the
+/// number or the box does not make the picture jump; a parts box put
+/// where the builder wants it shows as many tiles as its size holds.
+fn apply_pieces(mut laid: StepLayout, block: RectMm, style: &BlockStyle, parts: usize) -> StepLayout {
+    let own = &style.pieces;
+    if own.is_auto() {
+        return laid;
     }
+    if let (Some(share), Some(_)) = (own.number, laid.number) {
+        laid.number = Some(share_rect(block, share));
+    }
+    if let (Some(share), true) = (own.parts, parts > 0) {
+        let boxed = share_rect(block, share);
+        let cell = PART_MM + PAD_MM;
+        let row_h = PART_MM + COUNT_MM + PAD_MM;
+        let columns = (((boxed.w - PAD_MM) / cell).floor() as usize).clamp(1, parts);
+        let rows = (((boxed.h - PAD_MM) / row_h).floor() as usize).max(1);
+        laid.callout = Some(boxed);
+        laid.columns = columns;
+        laid.shown = (columns * rows).min(parts);
+    }
+    if let Some(share) = own.picture {
+        let picture = share_rect(block, share);
+        laid.picture = RectMm { w: picture.w.max(1.0), h: picture.h.max(1.0), ..picture };
+    }
+    laid
 }
 
 /// A parts list block's grid: tiles per row, and rows.

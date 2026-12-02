@@ -15,8 +15,8 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use litor_build::instructions::objects::{SnapLines, drag_rect, drag_rect_keeping, snap_point};
 use litor_build::instructions::{
-    ArrowCurve, ArrowEnds, BlockId, BlockStyle, CalloutAt, DocStyles, DocumentId, Grip, Guide, NoteTint, PageGrid,
-    PagePreset, PageId, RectMm, SectionId, Severity, Template,
+    ArrowCurve, ArrowEnds, BlockId, BlockStyle, CalloutAt, DocStyles, DocumentId, Grip, Guide, NoteTint, Order,
+    PageGrid, PagePreset, PageId, Piece, RectMm, SectionId, Severity, Template,
 };
 use litor_model::StepId;
 use ultima_egui::icons as lucide;
@@ -160,7 +160,26 @@ pub fn step_title(number: usize, name: &str) -> String {
 
 /// "A4 landscape", in the words of the interface.
 pub fn preset_label(preset: &PagePreset) -> String {
-    tf("{size} {orientation}", &[("size", &t(preset.size.label())), ("orientation", &t(preset.orientation.label()))])
+    use litor_build::instructions::{PageSize, shown_side};
+    match preset.size {
+        // A square is the same either way up.
+        PageSize::Square => t("Square").to_owned(),
+        // "Custom 8.5 × 11 in portrait": the sides in the unit they were typed in.
+        PageSize::Custom => {
+            let (w, h) = preset.dimensions_mm();
+            let unit = preset.custom.unit;
+            tf(
+                "Custom {w} × {h} {unit} {orientation}",
+                &[
+                    ("w", &shown_side(w, unit)),
+                    ("h", &shown_side(h, unit)),
+                    ("unit", &t(unit.label())),
+                    ("orientation", &t(preset.orientation.label())),
+                ],
+            )
+        }
+        _ => tf("{size} {orientation}", &[("size", &t(preset.size.label())), ("orientation", &t(preset.orientation.label()))]),
+    }
 }
 
 /// "2 steps per page", "Auto · by step size", "2 × 3 grid", in the words
@@ -686,13 +705,17 @@ pub fn doc_bar(ui: &mut Ui, bar: &Bar<'_>) -> Option<BarAction> {
         let paper_size = select_button(ui, None, &preset_label(&bar.preset), t("Page size"));
         let paper_size = paper_size.tip(t("The paper the pages are laid out on"));
         ultima_egui::dropdown_menu(&paper_size, 200.0, |ui| {
-            for preset in PagePreset::choices() {
-                let preset = PagePreset { margin_mm: bar.preset.margin_mm, ..preset };
-                if ui.add(ultima_egui::Button::new(preset_label(&preset)).ghost().full_width(true)).clicked() {
-                    action = Some(BarAction::Preset(preset));
-                    ui.close();
+            egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                for preset in PagePreset::menu() {
+                    let preset = PagePreset { margin_mm: bar.preset.margin_mm, margins: bar.preset.margins, ..preset };
+                    if ui.add(ultima_egui::Button::new(preset_label(&preset)).ghost().full_width(true)).clicked() {
+                        action = Some(BarAction::Preset(preset));
+                        ui.close();
+                    }
                 }
-            }
+            });
+            ui.separator();
+            ui.add(egui::Label::new(muted(t("Custom sizes and margins: Page setup"))).wrap());
         });
         if let Some(zoom) = bar.zoom {
             ui.label(muted(zoom_label(zoom)));
@@ -1419,6 +1442,10 @@ pub struct SheetView {
     /// The language words printed on the page are in: the document's, not
     /// the interface's.
     pub lang: Lang,
+    /// The colour of the paper, when it is not white.
+    pub background: Option<[u8; 3]>,
+    /// The grid, in millimetres, blocks snap to as well as to the margins.
+    pub grid_mm: Option<f32>,
 }
 
 impl SheetView {
@@ -1432,6 +1459,8 @@ impl SheetView {
             safe: RectMm::new(m, m, size_mm.0 - 2.0 * m, size_mm.1 - 2.0 * m),
             styles: DocStyles::default(),
             lang: crate::i18n::current(),
+            background: None,
+            grid_mm: None,
         }
     }
 }
@@ -1562,7 +1591,7 @@ pub fn paint_sheet(painter: &egui::Painter, rect: Rect, sheet: &SheetView, detai
     let at = |x: f32, y: f32| pos2(rect.left() + x * scale, rect.top() + y * scale);
     let to_screen = |r: RectMm| Rect::from_min_size(at(r.x, r.y), vec2(r.w * scale, r.h * scale));
     let box_px = (sheet.styles.box_pt * PT_MM * scale).max(1.0);
-    painter.rect_filled(rect, 2.0, paper::SHEET);
+    painter.rect_filled(rect, 2.0, sheet.background.map_or(paper::SHEET, paper::tint));
     for block in &sheet.blocks {
         let area = to_screen(block.rect);
         match &block.what {
@@ -1664,6 +1693,26 @@ pub fn paint_credit(painter: &egui::Painter, rect: Rect, size_mm: (f32, f32), te
         FontId::proportional((2.6 * scale).max(7.0)),
         paper::INK_MUTED,
     );
+}
+
+/// The grid blocks snap to, as faint lines from the margins' corner; nothing
+/// when there is none, or when it would be a mist.
+pub fn paint_grid(painter: &egui::Painter, rect: Rect, sheet: &SheetView, scale: f32) {
+    let Some(step) = sheet.grid_mm.filter(|s| s.is_finite() && *s > 0.0) else { return };
+    if step * scale < 5.0 {
+        return;
+    }
+    let stroke = Stroke::new(0.5, paper::GUIDE.gamma_multiply(0.35));
+    let mut x = sheet.safe.x;
+    while x <= sheet.size_mm.0 {
+        painter.vline(rect.left() + x * scale, rect.y_range(), stroke);
+        x += step;
+    }
+    let mut y = sheet.safe.y;
+    while y <= sheet.size_mm.1 {
+        painter.hline(rect.x_range(), rect.top() + y * scale, stroke);
+        y += step;
+    }
 }
 
 /// Print guides: the trim and the safe area as dashed outlines.
@@ -1954,6 +2003,9 @@ pub enum CanvasAction {
     /// A block moved or resized, sent each frame of the drag. `drag` tells
     /// one drag from the next, so each is one undo.
     Place { id: BlockId, rect: RectMm, drag: u64 },
+    /// One piece of a step block — its number, parts box or picture — moved
+    /// or resized the same way.
+    Piece { id: BlockId, piece: Piece, rect: RectMm, drag: u64 },
     /// An arrow's ends moved.
     Arrow { id: BlockId, from: [f32; 2], to: [f32; 2], drag: u64 },
     Delete(BlockId),
@@ -1970,13 +2022,25 @@ pub struct CanvasIn<'a> {
     pub tool: PageTool,
     /// Words being edited in place, and their block.
     pub editing: Option<(BlockId, &'a mut String)>,
+    /// Which piece of the selected step block the handles are round, when
+    /// not the block as a whole.
+    pub piece: Option<Piece>,
 }
 
 /// A drag in progress, kept between frames.
 #[derive(Debug, Clone, Copy)]
 enum Held {
-    /// A block, by a grip.
-    Block { id: BlockId, grip: Grip, rect: RectMm, from: [f32; 2], to: [f32; 2], origin: [f32; 2], serial: u64 },
+    /// A block, by a grip; or, with `piece`, one piece of it.
+    Block {
+        id: BlockId,
+        grip: Grip,
+        rect: RectMm,
+        from: [f32; 2],
+        to: [f32; 2],
+        origin: [f32; 2],
+        serial: u64,
+        piece: Option<Piece>,
+    },
     /// A new block being drawn out.
     Drawing { origin: [f32; 2] },
 }
@@ -2003,7 +2067,7 @@ fn distance_to_line(p: Pos2, points: &[Pos2]) -> f32 {
 /// Del takes it off. With another tool a click or a drag puts a new block
 /// down. Returns the zoom too: points per mm.
 pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
-    let CanvasIn { sheet, selected, tool, editing } = input;
+    let CanvasIn { sheet, selected, tool, editing, piece } = input;
     let (area, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     ui.painter().rect_filled(area, 0, theme::canvas());
     let room = Rect::from_min_max(area.min + vec2(0.0, TOOLBAR_SPACE * 0.6), area.max);
@@ -2012,6 +2076,7 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     ui.painter().rect_stroke(rect.expand(1.0), 2.0, Stroke::new(1.0, theme::hairline_colour()), StrokeKind::Outside);
     paint_sheet(ui.painter(), rect, sheet, true);
     let scale = rect.width() / sheet.size_mm.0.max(1.0);
+    paint_grid(ui.painter(), rect, sheet, scale);
     let at = |p: [f32; 2]| pos2(rect.left() + p[0] * scale, rect.top() + p[1] * scale);
     let to_screen = |r: RectMm| Rect::from_min_size(at([r.x, r.y]), vec2(r.w * scale, r.h * scale));
     let to_mm = |p: Pos2| [(p.x - rect.left()) / scale, (p.y - rect.top()) / scale];
@@ -2062,17 +2127,41 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
 
     // The selection: an orange outline with handles, or an arrow's two ends.
     let chosen = selected.and_then(|id| sheet.blocks.iter().find(|b| b.id == id));
+    // A step block's pieces, where the layout puts them now, and the one the
+    // handles are round.
+    let laid: Option<StepLayout> = match chosen {
+        Some(BlockView { rect, what: BlockWhat::Step { number, style, parts, .. }, .. }) if tool == PageTool::Select => {
+            Some(step_layout(*rect, style, *number, parts.len()))
+        }
+        _ => None,
+    };
+    let piece_at: Option<(Piece, RectMm)> = laid.zip(piece).and_then(|(laid, p)| {
+        match p {
+            Piece::Number => laid.number,
+            Piece::Parts => laid.callout,
+            Piece::Picture => Some(laid.picture),
+        }
+        .map(|r| (p, r))
+    });
     let handles: Vec<(Grip, Pos2)> = match chosen {
         Some(BlockView { what: BlockWhat::Arrow { from, to, .. }, .. }) => vec![(Grip::Start, at(*from)), (Grip::End, at(*to))],
         Some(b) => {
-            let r = to_screen(b.rect);
+            let r = to_screen(piece_at.map_or(b.rect, |(_, r)| r));
             Grip::HANDLES.iter().map(|g| (*g, pos2(r.left() + r.width() * g.anchor()[0], r.top() + r.height() * g.anchor()[1]))).collect()
         }
         None => Vec::new(),
     };
     if let Some(b) = chosen {
         if arrow_line(b).is_none() {
-            ui.painter().rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
+            match piece_at {
+                Some((_, r)) => {
+                    ui.painter().rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.0, theme::edge()), StrokeKind::Outside);
+                    ui.painter().rect_stroke(to_screen(r), 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
+                }
+                None => {
+                    ui.painter().rect_stroke(to_screen(b.rect), 0.0, Stroke::new(1.5, theme::accent()), StrokeKind::Outside);
+                }
+            }
         }
         for (_, p) in &handles {
             let handle = Rect::from_center_size(*p, vec2(7.0, 7.0));
@@ -2083,7 +2172,22 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     // Drags.
     let others = |except: Option<BlockId>| -> SnapLines {
         let rects: Vec<RectMm> = sheet.blocks.iter().filter(|b| Some(b.id) != except).map(|b| b.rect).collect();
-        SnapLines::within(sheet.size_mm, sheet.safe, &rects)
+        SnapLines::within(sheet.size_mm, sheet.safe, &rects).with_grid(sheet.size_mm, sheet.safe, sheet.grid_mm)
+    };
+    // A piece snaps to its block's edges and the other pieces', as well as
+    // the margins and the grid.
+    let piece_lines = |block: RectMm, held: Piece| -> SnapLines {
+        let mut rects = vec![block];
+        if let Some(l) = laid {
+            for p in Piece::ALL.into_iter().filter(|p| *p != held) {
+                rects.extend(match p {
+                    Piece::Number => l.number,
+                    Piece::Parts => l.callout,
+                    Piece::Picture => Some(l.picture),
+                });
+            }
+        }
+        SnapLines::within(sheet.size_mm, sheet.safe, &rects).with_grid(sheet.size_mm, sheet.safe, sheet.grid_mm)
     };
     let mut guides: Vec<Guide> = Vec::new();
     if response.drag_started()
@@ -2096,13 +2200,27 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
                 .iter()
                 .find(|(_, p)| (*p - origin).length() <= GRAB)
                 .and_then(|(g, _)| chosen.map(|b| (b, *g)))
+                .or_else(|| {
+                    // Inside the piece that has the handles: move the piece.
+                    piece_at.filter(|(_, r)| to_screen(*r).contains(origin)).and_then(|_| chosen.map(|b| (b, Grip::Move)))
+                })
                 .or_else(|| hit(origin).map(|b| (b, Grip::Move)));
             grabbed.map(|(b, grip)| {
                 let (from, to) = match &b.what {
                     BlockWhat::Arrow { from, to, .. } => (*from, *to),
                     _ => ([0.0; 2], [0.0; 2]),
                 };
-                Held::Block { id: b.id, grip, rect: b.rect, from, to, origin: to_mm(origin), serial }
+                let own = piece_at.filter(|_| Some(b.id) == selected);
+                Held::Block {
+                    id: b.id,
+                    grip,
+                    rect: own.map_or(b.rect, |(_, r)| r),
+                    from,
+                    to,
+                    origin: to_mm(origin),
+                    serial,
+                    piece: own.map(|(p, _)| p),
+                }
             })
         } else {
             Some(Held::Drawing { origin: to_mm(origin) })
@@ -2123,10 +2241,17 @@ pub fn canvas(ui: &mut Ui, input: CanvasIn<'_>) -> (Option<CanvasAction>, f32) {
     {
         let now = to_mm(pointer);
         match held {
-            Held::Block { id, grip, rect: start, from, to, origin, serial } => {
+            Held::Block { id, grip, rect: start, from, to, origin, serial, piece: held_piece } => {
                 let delta = [now[0] - origin[0], now[1] - origin[1]];
                 let lines = others(Some(id));
                 match grip {
+                    _ if held_piece.is_some() => {
+                        let held_piece = held_piece.unwrap_or(Piece::Picture);
+                        let block = sheet.blocks.iter().find(|b| b.id == id).map_or(start, |b| b.rect);
+                        let snapped = drag_rect(start, grip, delta, &piece_lines(block, held_piece), tol);
+                        guides = snapped.guides;
+                        action = Some(CanvasAction::Piece { id, piece: held_piece, rect: snapped.rect, drag: serial });
+                    }
                     Grip::Start | Grip::End => {
                         let moved = if grip == Grip::Start { from } else { to };
                         let (p, g) = snap_point([moved[0] + delta[0], moved[1] + delta[1]], &lines, tol);
@@ -2388,6 +2513,20 @@ pub struct BlockProps<'a> {
     pub lift: Option<LiftProps>,
     /// A ruler's length, in studs.
     pub ruler: Option<u8>,
+    /// A step block's arrangement.
+    pub pieces: Option<PiecesProps>,
+    /// A block that can be stacked over or under others: which of
+    /// [`Order::ALL`] it can go now.
+    pub order: Option<[bool; 4]>,
+}
+
+/// A step block's pieces, as its properties show them.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PiecesProps {
+    /// The piece the handles are round; `None` for the block as a whole.
+    pub current: Option<Piece>,
+    /// Any piece has been moved or resized.
+    pub moved: bool,
 }
 
 /// A turn sign, as its properties show it.
@@ -2429,6 +2568,8 @@ impl<'a> BlockProps<'a> {
             file: None,
             lift: None,
             ruler: None,
+            pieces: None,
+            order: None,
         }
     }
 }
@@ -2460,6 +2601,13 @@ pub enum BlockAction {
     /// A ruler is this many studs long.
     RulerStuds(u8),
     Lift(LiftAction),
+    /// Put the handles round one piece of a step block, or with `None`
+    /// round the block.
+    Piece(Option<Piece>),
+    /// Every piece of a step block back where the layout puts it.
+    ResetPieces,
+    /// Move the block up or down the stack of blocks on the page.
+    Order(Order),
     Delete,
     PageSetup,
 }
@@ -2573,10 +2721,63 @@ pub fn block_props(ui: &mut Ui, props: BlockProps<'_>) -> Option<BlockAction> {
                 }
             });
         }
+        if let Some(pieces) = props.pieces {
+            group_label(ui, t("Arrange"));
+            labelled(ui, t("Move"), |ui| {
+                let shown = pieces.current.map_or(t("Whole block"), |p| t(p.label()));
+                let pick = select_button(ui, Some(lucide::MOVE), shown, t("Move"));
+                let pick = pick.tip(t("Choose the number, the parts box or the picture to move and resize it on its own"));
+                ultima_egui::dropdown_menu(&pick, 200.0, |ui| {
+                    for (choice, label) in std::iter::once((None, t("Whole block")))
+                        .chain(Piece::ALL.into_iter().map(|p| (Some(p), t(p.label()))))
+                    {
+                        let button = ultima_egui::Button::new(label).full_width(true);
+                        if ui.add(if pieces.current == choice { button.secondary() } else { button.ghost() }).clicked() {
+                            action = Some(BlockAction::Piece(choice));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            ui.add(
+                egui::Label::new(muted(t("Drag it on the page, or drag a handle to resize it. It snaps to the margins and the grid."))).wrap(),
+            );
+            if ui
+                .add_enabled(pieces.moved, ultima_egui::Button::new(t("Back to automatic")).ghost().size(sm()))
+                .tip(t("Number, parts box and picture back where the layout puts them"))
+                .disabled_tip(t("Nothing on this block has been moved"))
+                .clicked()
+            {
+                action = Some(BlockAction::ResetPieces);
+            }
+        }
         if let Some(lift) = &props.lift
             && let Some(a) = lift_section(ui, lift)
         {
             action = Some(BlockAction::Lift(a));
+        }
+
+        if let Some(can) = props.order {
+            group_label(ui, t("Order"));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::space::SM;
+                for (order, glyph) in Order::ALL.into_iter().zip([
+                    lucide::ARROW_UP_TO_LINE,
+                    lucide::ARROW_UP,
+                    lucide::ARROW_DOWN,
+                    lucide::ARROW_DOWN_TO_LINE,
+                ]) {
+                    let enabled = can[Order::ALL.iter().position(|o| *o == order).unwrap_or(0)];
+                    if ui
+                        .add_enabled(enabled, ultima_egui::IconButton::new(glyph, t(order.label())).size(sm()))
+                        .tip(t(order.label()))
+                        .disabled_tip(t("It is already as far as it goes"))
+                        .clicked()
+                    {
+                        action = Some(BlockAction::Order(order));
+                    }
+                }
+            });
         }
 
 
@@ -2728,6 +2929,52 @@ pub enum PageAction {
     /// The page is cut its own way from now on, or with `None` the
     /// document's.
     Template(Option<Template>),
+    /// The paper of this page is this colour, or with `None` white.
+    Background(Option<[u8; 3]>),
+    /// Every page's paper is this colour, or with `None` white.
+    BackgroundAll(Option<[u8; 3]>),
+    /// Blocks snap to a grid this many millimetres apart, or with `None`
+    /// to no grid.
+    Grid(Option<f32>),
+    /// Put the page back as the layout made it.
+    Reset,
+    /// A text box on the page.
+    AddText,
+    /// An image from a file on the page.
+    AddImage,
+}
+
+/// What the page's properties show of how it is arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PageArrange {
+    /// The colour of the paper.
+    pub background: Option<[u8; 3]>,
+    /// The grid blocks snap to, in millimetres.
+    pub grid_mm: Option<f32>,
+    /// Something on the page was put there by hand: Reset has work to do.
+    pub hand_made: bool,
+}
+
+/// The colour a swatch or a menu entry shows, in the words of the interface.
+fn tint_name(tint: Option<[u8; 3]>) -> &'static str {
+    match tint {
+        None => t("Paper white"),
+        Some(rgb) => litor_build::instructions::page_edit::PAGE_TINTS
+            .into_iter()
+            .find(|(_, c)| *c == rgb)
+            .map_or(t("Custom colour"), |(name, _)| t(name)),
+    }
+}
+
+/// A swatch of a page colour: a small square, ringed when it is the page's.
+fn swatch(ui: &mut Ui, rgb: [u8; 3], on: bool, label: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
+    let ring = if on { Stroke::new(2.0, theme::accent()) } else if response.hovered() { Stroke::new(1.0, theme::edge()) } else { Stroke::new(1.0, theme::hairline_colour()) };
+    ui.painter().rect_filled(rect.shrink(2.0), 4.0, paper::tint(rgb));
+    ui.painter().rect_stroke(rect.shrink(1.0), 5.0, ring, StrokeKind::Inside);
+    ultima_egui::tooltip(&response, label);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// INS-06's right dock with nothing selected: the page itself. A step page
@@ -2739,6 +2986,7 @@ pub fn page_props(
     layout: &str,
     blocks: usize,
     cut: Option<(Option<Template>, Template)>,
+    arrange: &PageArrange,
 ) -> Option<PageAction> {
     let mut action = None;
     ui.add_space(theme::space::XL);
@@ -2775,6 +3023,70 @@ pub fn page_props(
         }));
         ui.add_space(theme::space::MD);
         ui.add(egui::Label::new(muted(t("Click a block on the page to change what it shows, or pick a tool above the page to add one."))).wrap());
+
+        crate::ui::inspector::group_label(ui, t("Paper colour"));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(theme::space::XS, theme::space::XS);
+            for (name, rgb) in litor_build::instructions::page_edit::PAGE_TINTS {
+                let white = rgb == [255, 255, 255];
+                let on = arrange.background == if white { None } else { Some(rgb) } ;
+                if swatch(ui, rgb, on, t(name)).clicked() {
+                    action = Some(PageAction::Background(if white { None } else { Some(rgb) }));
+                }
+            }
+        });
+        ui.label(muted(tint_name(arrange.background)));
+        if arrange.background.is_some()
+            && ui
+                .add(ultima_egui::Button::new(t("Use this colour on every page")).ghost().size(sm()))
+                .tip(t("The paper of the whole manual"))
+                .clicked()
+        {
+            action = Some(PageAction::BackgroundAll(arrange.background));
+        }
+
+        crate::ui::inspector::group_label(ui, t("Snap to grid"));
+        labelled(ui, t("Grid"), |ui| {
+            let shown = arrange.grid_mm.map_or_else(|| t("Off").to_owned(), |mm| tf("{mm} mm", &[("mm", &mm)]));
+            let pick = select_button(ui, Some(lucide::GRID_3X3), &shown, t("Grid spacing"));
+            let pick = pick.tip(t("Blocks snap to a grid counted from the margins, as well as to each other"));
+            ultima_egui::dropdown_menu(&pick, 160.0, |ui| {
+                let off = ultima_egui::Button::new(t("Off")).full_width(true);
+                if ui.add(if arrange.grid_mm.is_none() { off.secondary() } else { off.ghost() }).clicked() {
+                    action = Some(PageAction::Grid(None));
+                    ui.close();
+                }
+                for mm in litor_build::instructions::objects::GRID_STEPS_MM {
+                    let button = ultima_egui::Button::new(tf("{mm} mm", &[("mm", &mm)])).full_width(true);
+                    if ui.add(if arrange.grid_mm == Some(mm) { button.secondary() } else { button.ghost() }).clicked() {
+                        action = Some(PageAction::Grid(Some(mm)));
+                        ui.close();
+                    }
+                }
+            });
+        });
+
+        crate::ui::inspector::group_label(ui, t("Add to this page"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::space::SM;
+            if ui.add(ultima_egui::Button::new(t("Text box")).secondary().leading_icon(lucide::TYPE).size(sm())).clicked() {
+                action = Some(PageAction::AddText);
+            }
+            if ui.add(ultima_egui::Button::new(t("Image…")).secondary().leading_icon(lucide::IMAGE_PLUS).size(sm())).clicked() {
+                action = Some(PageAction::AddImage);
+            }
+        });
+
+        crate::ui::inspector::group_label(ui, t("Layout by hand"));
+        if ui
+            .add_enabled(arrange.hand_made, ultima_egui::Button::new(t("Reset page to auto layout")).secondary().leading_icon(lucide::UNDO).size(sm()))
+            .tip(t("Colour, moved pieces and the step blocks' places go back to what the layout makes; what you added stays"))
+            .disabled_tip(t("This page is as the layout made it"))
+            .clicked()
+        {
+            action = Some(PageAction::Reset);
+        }
+        ui.add_space(theme::space::MD);
         if document_styles(ui).is_some() {
             action = Some(PageAction::Setup);
         }

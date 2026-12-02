@@ -211,6 +211,29 @@ impl LitorApp {
         self.manual_export_to(path, format, quality, pages);
     }
 
+    /// INSTRUCTIONS: the same at `dpi` dots per inch, as the dialog's Custom
+    /// quality does.
+    pub fn headless_manual_export_dpi(
+        &mut self,
+        path: &Path,
+        format: crate::ui::instructions_print::ExportFormat,
+        dpi: u32,
+        pages: Option<(usize, usize)>,
+    ) {
+        use crate::ui::instructions_print::Quality;
+        self.manual_export_to(path, format, Quality::Custom, pages);
+        self.manual_export_dpi(dpi);
+    }
+
+    /// INSTRUCTIONS: change the open document as one undoable edit, as the
+    /// page's own controls do.
+    pub fn headless_manual_edit(
+        &mut self,
+        change: impl FnOnce(&mut litor_build::instructions::InstructionDocument, &litor_model::Model),
+    ) {
+        self.manual_edit("Test edit", 0, change);
+    }
+
     /// INSTRUCTIONS: run the export dialog's Export to the end.
     pub fn headless_manual_export_run(&mut self) -> Result<std::path::PathBuf, String> {
         self.manual_export_run()

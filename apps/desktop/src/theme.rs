@@ -403,6 +403,11 @@ pub mod paper {
 
     /// The sheet.
     pub const SHEET: Color32 = Color32::WHITE;
+    /// A sheet the builder gave a colour: the document keeps it as red,
+    /// green and blue, and this is how it is drawn. Opaque.
+    pub fn tint([r, g, b]: [u8; 3]) -> Color32 {
+        Color32::from_rgb(r, g, b)
+    }
     /// Step numbers, headings, counts.
     pub const INK: Color32 = Color32::from_rgb(0x1c, 0x1c, 0x1e);
     /// The page number, a caption.

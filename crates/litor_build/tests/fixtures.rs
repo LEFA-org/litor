@@ -428,7 +428,7 @@ fn version_15(catalog: &Catalog) -> serde_json::Value {
     let (id, block) = (PageId(doc.next_id), litor_build::instructions::BlockId(doc.next_id + 1));
     doc.next_id += 2;
     let more = PageBlock { id: block, kind: BlockKind::PartsList { step: None, from: 4 }, rect: list, style: BlockStyle::default() };
-    doc.pages.insert(2, InstructionPage { id, layout: PageLayout::PartsList, blocks: vec![more] });
+    doc.pages.insert(2, InstructionPage { id, layout: PageLayout::PartsList, blocks: vec![more], background: None });
     value["instructions"][0] = serde_json::to_value(&doc).unwrap();
     value
 }

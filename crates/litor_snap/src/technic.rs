@@ -286,7 +286,7 @@ impl<Id: Copy> Lines<Id> {
 /// The model's lines near `at`, out to `reach` — and an axle whose tips are
 /// both further than that but which passes by, whole.
 pub(crate) fn model_lines(index: &Index, at: Vec3, reach: f32) -> Lines<u32> {
-    let near = index.near(at, reach);
+    let near = index.near_technic(at, reach);
     // As far as a bar is looked for: an axle is found by its tips.
     let mut owners: Vec<PartInstanceId> = index
         .near_lines(at, reach + crate::engine::BAR_REACH)

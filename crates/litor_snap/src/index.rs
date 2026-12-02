@@ -6,6 +6,7 @@
 //! one stud, which is the distance between the features it holds.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 use glam::{IVec3, Vec3};
 use litor_ldraw::ConnectorKind;
@@ -38,6 +39,52 @@ impl Socket {
     }
 }
 
+/// A multiply-and-rotate hash for the cells and ids the index is keyed by:
+/// small integers nobody chooses to collide, looked up thousands of times
+/// a frame, where SipHash's protection against that is a third of the
+/// time. The order of a map is never read (`near` sorts what it finds).
+#[derive(Default, Clone, Copy)]
+pub struct CellHasher(u64);
+
+const MIX: u64 = 0x517c_c1b7_2722_0a95;
+
+impl CellHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(MIX);
+    }
+}
+
+impl Hasher for CellHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.add(u64::from_le_bytes(word));
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.add(u64::from(v));
+    }
+    #[inline]
+    fn write_i32(&mut self, v: i32) {
+        self.add(u64::from(v as u32));
+    }
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.add(v);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        // The low bits of a product hold only the low bits of what went in.
+        self.0.rotate_left(26)
+    }
+}
+
+pub type CellMap<K, V> = HashMap<K, V, BuildHasherDefault<CellHasher>>;
+
 /// One stud. Small enough that a query touches few cells, large enough that a
 /// cell holds few connectors.
 pub const CELL_LDU: f32 = 20.0;
@@ -48,12 +95,16 @@ pub struct Index {
     /// `None` once its owner has been removed; ids stay valid so a candidate
     /// held across a frame cannot come to mean a different connector.
     live: Vec<bool>,
-    buckets: HashMap<IVec3, Vec<u32>>,
-    by_owner: HashMap<PartInstanceId, Vec<u32>>,
+    buckets: CellMap<IVec3, Vec<u32>>,
+    by_owner: CellMap<PartInstanceId, Vec<u32>>,
     /// Every pin, axle and bar end, live or not: what [`Index::near_lines`]
     /// looks through. A model has few of them, and they are looked for
     /// five studs out, which is over a thousand cells.
     lines: Vec<u32>,
+    /// Every pin, axle and hole of either, live or not, in id order: what
+    /// [`Index::near_technic`] looks through. Studs and tubes are most of a
+    /// model's connectors and none of what a beam's search is after.
+    technic: Vec<u32>,
 }
 
 /// Whether a kind is the end of a line another part goes onto: a pin, an
@@ -90,6 +141,9 @@ impl Index {
         self.by_owner.entry(socket.owner).or_default().push(id);
         if is_line(socket.kind) {
             self.lines.push(id);
+        }
+        if crate::technic::is_technic(socket.kind) {
+            self.technic.push(id);
         }
         self.sockets.push(socket);
         self.live.push(true);
@@ -151,6 +205,26 @@ impl Index {
         }
         // In the order they were put in, which is the order of their ids.
         self.lines
+            .iter()
+            .filter(|&&id| self.live[id as usize])
+            .map(|&id| (id, &self.sockets[id as usize]))
+            .filter(|(_, s)| s.pos.distance(pos) <= radius)
+            .collect()
+    }
+
+    /// [`Index::near`], of the kinds [`crate::technic::is_technic`] says
+    /// only: the same answer, in the same order. A long beam looks a few
+    /// hundred LDU out, thousands of cells, for the few of them there are.
+    pub fn near_technic(&self, pos: Vec3, radius: f32) -> Vec<(u32, &Socket)> {
+        let (lo, hi) = (cell_of(pos - Vec3::splat(radius)), cell_of(pos + Vec3::splat(radius)));
+        let span = |a: i32, b: i32| i64::from(b) - i64::from(a) + 1;
+        if span(lo.x, hi.x) * span(lo.y, hi.y) * span(lo.z, hi.z) <= self.technic.len() as i64 {
+            let mut found = self.near(pos, radius);
+            found.retain(|(_, s)| crate::technic::is_technic(s.kind));
+            return found;
+        }
+        // In the order they were put in, which is the order of their ids.
+        self.technic
             .iter()
             .filter(|&&id| self.live[id as usize])
             .map(|&id| (id, &self.sockets[id as usize]))
@@ -263,6 +337,23 @@ mod tests {
             let mut by_cells = index.near(at, radius);
             by_cells.retain(|(_, s)| matches!(s.kind, ConnectorKind::Pin | ConnectorKind::Axle | ConnectorKind::Bar));
             assert_eq!(index.near_lines(at, radius), by_cells, "{at} {radius}");
+        }
+    }
+
+    #[test]
+    fn the_technic_near_are_the_pins_axles_and_holes_near_in_the_same_order() {
+        let mut index = Index::new();
+        let kinds = [ConnectorKind::Stud, ConnectorKind::Pin, ConnectorKind::PinHole, ConnectorKind::Axle, ConnectorKind::AxleHole, ConnectorKind::Bar];
+        for i in 0..500u64 {
+            let kind = kinds[(i * 7 % 6) as usize];
+            let pos = Vec3::new((i * 37 % 300) as f32 - 150.0, (i * 11 % 90) as f32, (i * 53 % 260) as f32 - 130.0);
+            index.insert(Socket::new(PartInstanceId(i / 3), kind, pos, Vec3::Y));
+        }
+        index.remove_owner(PartInstanceId(7));
+        for (at, radius) in [(Vec3::ZERO, 2.0), (Vec3::new(30.0, 10.0, -20.0), 100.0), (Vec3::ZERO, 400.0), (Vec3::new(-60.0, 0.0, 40.0), 150.0)] {
+            let mut by_cells = index.near(at, radius);
+            by_cells.retain(|(_, s)| crate::technic::is_technic(s.kind));
+            assert_eq!(index.near_technic(at, radius), by_cells, "{at} {radius}");
         }
     }
 

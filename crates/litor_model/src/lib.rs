@@ -827,6 +827,11 @@ pub struct Model {
     flexibles: Vec<Flexible>,
     #[serde(default)]
     next_flexible: u32,
+    /// Where each part is in `instances`, built the first time a part is
+    /// looked up by id and kept up to date by `insert`; dropped by `remove`
+    /// and not saved. [`Model::get`] is asked thousands of times a hover.
+    #[serde(skip)]
+    slots: std::sync::OnceLock<HashMap<PartInstanceId, usize>>,
 }
 
 impl Default for Model {
@@ -855,6 +860,7 @@ impl Model {
             locks: Locks::default(),
             flexibles: Vec::new(),
             next_flexible: 0,
+            slots: std::sync::OnceLock::new(),
         }
     }
 
@@ -1582,7 +1588,20 @@ impl Model {
     }
 
     pub fn get(&self, id: PartInstanceId) -> Option<&PartInstance> {
-        self.instances.iter().find(|i| i.id == id)
+        let slots = self.slots.get_or_init(|| {
+            let mut slots = HashMap::with_capacity(self.instances.len());
+            for (at, inst) in self.instances.iter().enumerate() {
+                // The first of two parts with one id, as a search would find.
+                slots.entry(inst.id).or_insert(at);
+            }
+            slots
+        });
+        match slots.get(&id) {
+            Some(&at) if self.instances.get(at).is_some_and(|i| i.id == id) => Some(&self.instances[at]),
+            // An id changed through `get_mut`, which nothing does: look.
+            Some(_) => self.instances.iter().find(|i| i.id == id),
+            None => None,
+        }
     }
 
     pub fn get_mut(&mut self, id: PartInstanceId) -> Option<&mut PartInstance> {
@@ -1594,11 +1613,15 @@ impl Model {
         // Saturating: a part at `u64::MAX` has no id after it (see
         // `allocate_id`), and `+ 1` there was a panic on load.
         self.next_id = self.next_id.max(inst.id.0.saturating_add(1));
+        if let Some(slots) = self.slots.get_mut() {
+            slots.entry(inst.id).or_insert(self.instances.len());
+        }
         self.instances.push(inst);
     }
 
     pub fn remove(&mut self, id: PartInstanceId) -> Option<PartInstance> {
         let idx = self.instances.iter().position(|i| i.id == id)?;
+        self.slots = std::sync::OnceLock::new();
         Some(self.instances.remove(idx))
     }
 
@@ -1742,6 +1765,37 @@ mod tests {
             })
             .collect();
         (m, ids)
+    }
+
+    #[test]
+    fn a_part_is_found_by_its_id_through_inserts_removals_and_copies() {
+        // Looked up thousands of times a hover, by an index that is kept
+        // up to date and not saved: every answer is the search's.
+        let (mut m, ids) = grouped_model();
+        let by_search = |m: &Model, id: PartInstanceId| m.iter().find(|i| i.id == id).map(|i| i.id);
+        for id in &ids {
+            assert_eq!(m.get(*id).map(|i| i.id), by_search(&m, *id));
+        }
+        // An insert after the index was built.
+        let late = m.allocate_id();
+        m.insert(PartInstance::on_grid(late, PartId(0), 4, Pos::from_cells(40, 0, 0), Orientation::IDENTITY, StepId::FIRST));
+        assert_eq!(m.get(late).map(|i| i.id), Some(late));
+        // A removal moves every part after it.
+        assert!(m.remove(ids[1]).is_some());
+        assert!(m.get(ids[1]).is_none());
+        for id in ids.iter().skip(2).chain([&ids[0], &late]) {
+            assert_eq!(m.get(*id).map(|i| i.id), Some(*id), "{id:?} after a removal");
+        }
+        // A copy, and a model read back from a file, have their own.
+        let copy = m.clone();
+        m.remove(ids[0]);
+        assert!(copy.get(ids[0]).is_some() && m.get(ids[0]).is_none());
+        let saved = serde_json::to_string(&copy).expect("saves");
+        let read: Model = serde_json::from_str(&saved).expect("reads");
+        for id in ids.iter().skip(2).chain([&ids[0], &late]) {
+            assert_eq!(read.get(*id).map(|i| i.id), Some(*id));
+        }
+        assert!(read.get(PartInstanceId(u64::MAX)).is_none());
     }
 
     #[test]

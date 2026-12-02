@@ -196,9 +196,14 @@ impl Surface {
         if self.nodes.is_empty() {
             return;
         }
-        let mut stack = vec![0usize];
-        while let Some(at) = stack.pop() {
-            let node = self.nodes[at];
+        // Depth-first, one more place on the stack for each level of the
+        // tree: a tree of 2^40 faces would not fill it. Asked once for each
+        // face of a part, where a `Vec` was an allocation each.
+        let mut stack = [0u32; 48];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let node = self.nodes[stack[top] as usize];
             if !boxes_meet(node.lo, node.hi, lo, hi, by) {
                 continue;
             }
@@ -210,8 +215,9 @@ impl Surface {
                     }
                 }
             } else {
-                stack.push(node.first as usize);
-                stack.push(node.first as usize + 1);
+                stack[top] = node.first;
+                stack[top + 1] = node.first + 1;
+                top += 2;
             }
         }
     }

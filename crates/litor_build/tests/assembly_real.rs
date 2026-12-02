@@ -635,3 +635,106 @@ fn a_wheel_with_pin_holes_round_its_hub_goes_onto_an_axle_and_fits() {
         assert!(joined(&w, id, axle), "{wheel}: {snap:?}");
     }
 }
+
+// --- Axle holes drawn by hand -------------------------------------------------
+
+/// A cross drawn out of rectangles and rings, which no primitive names, is an
+/// axle hole where the gear's faces say it is: the one in the middle of
+/// 3648a's and 3648b's gears, 19.2 deep, along the way the gear is
+/// drawn. And what has the walls and not the hole is none: a fez's ribs,
+/// a tow hook's claw, the points of a train track. (The gears 641 to 644,
+/// which were listed with them, are round-bored: no cross is drawn in them.)
+#[test]
+fn a_cross_drawn_by_hand_is_an_axle_hole_and_other_crosses_are_not() {
+    let Some(catalog) = library() else { return };
+    for gear in ["3648a", "3648b"] {
+        let holes = kinds(catalog, gear, ConnectorKind::AxleHole);
+        assert_eq!(holes.len(), 1, "{gear}: {holes:?}");
+        let h = holes[0];
+        let (lo, hi) = catalog.mesh(part(catalog, gear)).bounds();
+        assert!(h.axis.z.abs() > 0.99, "{gear}: along the gear's axis, {h:?}");
+        assert!((h.depth - 19.2).abs() < 0.3, "{gear}: as deep as the gear is thick, {h:?}");
+        assert!(h.position.x.abs() < 0.3 && (h.position.y - (lo[1] + hi[1]) * 0.5).abs() < 0.3, "{gear}: in the middle of the gear, {h:?}");
+        assert!((h.position.z + h.axis.z * h.middle - (lo[2] + hi[2]) * 0.5).abs() < 0.5, "{gear}: its middle in the gear's, {h:?}");
+    }
+    for name in ["3942c", "28598"] {
+        // The cones', which the same walls say they have.
+        let holes = kinds(catalog, name, ConnectorKind::AxleHole);
+        assert_eq!(holes.len(), 1, "{name}: {holes:?}");
+    }
+    for name in ["85975", "3997c01", "92218", "98590", "16965", "2743", "8043", "641", "642", "643", "644"] {
+        let holes = kinds(catalog, name, ConnectorKind::AxleHole);
+        assert!(holes.is_empty(), "{name} has no axle hole: {holes:?}");
+    }
+}
+
+/// An axle goes into the cross of a gear, and a gear goes onto an axle, by
+/// the hole read off its faces: a part with a hole it never had is a part
+/// nothing fitted.
+#[test]
+fn an_axle_goes_into_a_gears_drawn_hole_and_a_gear_goes_onto_an_axle() {
+    let Some(catalog) = library() else { return };
+    for gear in ["3648a", "3648b"] {
+        // Axle into gear.
+        let hole = kinds(catalog, gear, ConnectorKind::AxleHole)[0];
+        let middle = hole.position + hole.axis * hole.middle;
+        let face = middle - hole.axis * hole.depth * 0.5;
+        for axle in ["3705", "4519", "32073"] {
+            let mut w = Workspace::new();
+            let base = put(&mut w, catalog, gear, Pos::new(0, 0, 0));
+            let snap = aim(&w, catalog, axle, face - hole.axis * 200.0 + Vec3::new(70.0, 100.0, 0.0), face);
+            assert_eq!(snap.joint.map(|j| (j.mine, j.theirs)), Some((ConnectorKind::Axle, ConnectorKind::AxleHole)), "{axle} into {gear}: {snap:?}");
+            let id = click(&mut w, catalog, axle, snap);
+            assert!(joined(&w, id, base), "{axle} into {gear}: {snap:?}");
+        }
+
+        // Gear onto an axle standing in a beam.
+        let mut w = Workspace::new();
+        let beam = put(&mut w, catalog, "32523", Pos::new(0, 0, 0));
+        let standing = aim(&w, catalog, "3705", Vec3::new(70.0, 220.0, 140.0), Vec3::new(0.0, 20.0, 0.0));
+        let axle = click(&mut w, catalog, "3705", standing);
+        assert!(joined(&w, axle, beam));
+        let tips: Vec<Vec3> = sockets(&w, axle).iter().filter(|s| s.kind == ConnectorKind::Axle).map(|s| s.pos).collect();
+        let far = *tips.iter().max_by(|a, b| a.y.total_cmp(&b.y)).expect("a tip");
+        let at = far - Vec3::Y * 20.0;
+        let snap = aim(&w, catalog, gear, at + Vec3::new(200.0, 60.0, 120.0), at);
+        let id = click(&mut w, catalog, gear, snap);
+        assert!(joined(&w, id, axle), "{gear} onto the axle: {snap:?}");
+    }
+}
+
+/// The pins of the wheel rims drawn with `connect.dat` — three of them, on
+/// the hub's back — are read where that primitive is placed: at the collar,
+/// the shaft running out along the axis to the tip 20 LDU on. Not the
+/// "tip read" they were wondered to be: the shaft is where the axis goes
+/// and nothing of it is behind the collar.
+#[test]
+fn the_pins_of_a_wheel_rim_are_read_at_their_collar() {
+    let Some(catalog) = library() else { return };
+    for rim in ["37383", "5428", "68577", "73389", "73398"] {
+        let id = part(catalog, rim);
+        let pins = kinds(catalog, rim, ConnectorKind::Pin);
+        assert_eq!(pins.len(), 3, "{rim}: three pins");
+        let mesh = catalog.mesh(id);
+        let faces: Vec<[Vec3; 3]> = mesh.indices.chunks_exact(3).map(|t| [0, 1, 2].map(|k| Vec3::from(mesh.vertices[t[k] as usize].position))).collect();
+        for pin in pins {
+            // Faces of the pin's shaft, as far out from the line as its
+            // radius, and where along the line they run.
+            let along = |p: Vec3| (p - pin.position).dot(pin.axis);
+            let near = |p: Vec3| (p - pin.position).reject_from(pin.axis).length() <= 4.3;
+            let shaft: Vec<(f32, f32)> = faces
+                .iter()
+                .filter(|t| t.iter().all(|p| near(*p)))
+                .map(|t| (t.iter().map(|p| along(*p)).fold(f32::MAX, f32::min), t.iter().map(|p| along(*p)).fold(f32::MIN, f32::max)))
+                .collect();
+            // The shaft starts at the collar and runs out to the tip, and
+            // nothing of it crosses the collar's plane.
+            let ahead: Vec<&(f32, f32)> = shaft.iter().filter(|(a, _)| *a >= -0.5).collect();
+            let lo = ahead.iter().map(|(a, _)| *a).fold(f32::MAX, f32::min);
+            let hi = ahead.iter().map(|(_, b)| *b).fold(f32::MIN, f32::max);
+            assert!(lo.abs() < 0.5, "{rim}: the shaft starts at the collar: {lo} at {pin:?}");
+            assert!((hi - 20.0).abs() < 0.5, "{rim}: the tip 20 out from the collar: {hi} at {pin:?}");
+            assert!(!shaft.iter().any(|(a, b)| *a < -0.5 && *b > 0.5), "{rim}: no shaft through the collar's plane, at {pin:?}");
+        }
+    }
+}

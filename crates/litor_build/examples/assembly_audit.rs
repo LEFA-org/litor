@@ -18,6 +18,11 @@
 //! nothing afterwards, seated short or deep, turned up into the air, coming
 //! off when turned about the joint.
 //!
+//! `time` is what a hover costs on the sample; `time-loop --parts 32524
+//! --reps 3000` is the same hover over parts, for one part, repeated, to
+//! hold a sampler to (`--fresh N` starts the workspace again N times,
+//! `--prewarm 3001` asks another part's tries first).
+//!
 //! Either writes its findings as Markdown to `--out FILE` (stdout without).
 //! `--limit N` lists that many offenders per table (default 25); `--only
 //! FAMILY` runs one placement family.
@@ -98,6 +103,49 @@ fn main() {
             }
             }
             out
+        }
+        // The hover over parts, for one part, repeated: to profile with a
+        // sampler. `--parts 32524 --reps 400`.
+        Some("time-loop") => {
+            let fresh: usize = value("--fresh").and_then(|v| v.parse().ok()).unwrap_or(1);
+            let d = value("--parts").unwrap_or_else(|| "32524".into());
+            let reps: usize = value("--reps").and_then(|v| v.parse().ok()).unwrap_or(200);
+            let mut all = Vec::new();
+            let mut per: Vec<Vec<std::time::Duration>> = Vec::new();
+            // `--fresh N`: a new workspace N times over, so that every
+            // call is the first at its target, caches and all.
+            for _ in 0..fresh {
+            let sample = litor_build::demo::sample(catalog);
+            let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+            let w = &sample.workspace;
+            let p = catalog.find(&d).expect("a part");
+            let over: Vec<Vec3> = w.model().iter().step_by(97).take(24).map(|i| i.origin() + Vec3::new(0.0, 30.0, 0.0)).collect();
+            per.resize(over.len(), Vec::new());
+            // `--prewarm 3001`: another part's tries first, so that what is
+            // cached per part (not per pair) is there.
+            if let Some(q) = value("--prewarm").and_then(|d| catalog.find(&d)) {
+                for t in &over {
+                    let eye = *t + Vec3::new(120.0, 260.0, 200.0);
+                    let ray = Ray { origin: eye, dir: (*t - eye).normalize() };
+                    let _ = w.resolve_snap_turning(catalog, &ray, q, Orientation::IDENTITY, true, 0);
+                }
+            }
+            for _ in 0..reps {
+                for (n, t) in over.iter().enumerate() {
+                    let eye = *t + Vec3::new(120.0, 260.0, 200.0);
+                    let ray = Ray { origin: eye, dir: (*t - eye).normalize() };
+                    let s = std::time::Instant::now();
+                    let _ = w.resolve_snap_turning(catalog, &ray, p, Orientation::IDENTITY, true, 0);
+                    all.push(s.elapsed());
+                    per[n].push(s.elapsed());
+                }
+            }
+            }
+            all.sort();
+            let mut each: Vec<(std::time::Duration, usize)> = per.iter_mut().enumerate().map(|(n, v)| { v.sort(); (v[v.len() / 2], n) }).collect();
+            each.sort();
+            let slow: Vec<String> = each.iter().rev().take(6).map(|(t, n)| format!("#{n} {t:?}")).collect();
+            format!("{d}: {:?} median, {:?} p95, {:?} worst of {}; slowest targets (median): {}\n", all[all.len() / 2], all[all.len() * 95 / 100], all[all.len() - 1], all.len(), slow.join(", "))
         }
         // Every part of the library and its holes, to diff.
         Some("holes") => {
@@ -890,6 +938,8 @@ mod place {
         Family { name: "on-a-side-stud", mine: ConnectorKind::StudTube, theirs: ConnectorKind::Stud, partners: &[("87087", Fixture::Alone), ("99781", Fixture::Alone)] },
         Family { name: "pin-into-pin-hole", mine: ConnectorKind::Pin, theirs: ConnectorKind::PinHole, partners: &[("32523", Fixture::Alone), ("3700", Fixture::Alone), ("32063", Fixture::Alone)] },
         Family { name: "axle-into-axle-hole", mine: ConnectorKind::Axle, theirs: ConnectorKind::AxleHole, partners: &[("41677", Fixture::Alone), ("32064a", Fixture::Alone), ("3713", Fixture::Alone)] },
+        // The same, into the holes drawn by hand: a gear's cross, a cone's (see `litor_ldraw::crosses`).
+        Family { name: "axle-into-drawn-hole", mine: ConnectorKind::Axle, theirs: ConnectorKind::AxleHole, partners: &[("3648b", Fixture::Alone), ("3648a", Fixture::Alone), ("3942c", Fixture::Alone)] },
         Family { name: "axle-into-round-hole", mine: ConnectorKind::Axle, theirs: ConnectorKind::PinHole, partners: &[("32523", Fixture::Alone), ("3700", Fixture::Alone)] },
         Family { name: "pin-hole-onto-pin", mine: ConnectorKind::PinHole, theirs: ConnectorKind::Pin, partners: &[("32523", Fixture::StandingPin), ("3700", Fixture::StandingPin)] },
         Family { name: "axle-hole-onto-axle", mine: ConnectorKind::AxleHole, theirs: ConnectorKind::Axle, partners: &[("32523", Fixture::StandingAxle), ("3700", Fixture::StandingAxle)] },

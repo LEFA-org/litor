@@ -97,7 +97,7 @@ impl LitorApp {
         self.set_tool(super::Tool::Rotate);
         let space = if local { Space::Local } else { Space::World };
         self.tool_options.space = space;
-        self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[axis.min(2)];
+        self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[axis.min(3)];
     }
 
     /// Do what a click in the Structure tree asks for.
@@ -410,6 +410,32 @@ impl LitorApp {
     /// Choose the mouse scheme, as Preferences, Controls does.
     pub fn headless_mouse(&mut self, preset: crate::mouse::Preset) {
         self.settings.general.mouse = preset;
+    }
+
+    /// Choose how an orbit drag turns the view, as Preferences, Controls does.
+    pub fn headless_orbit_style(&mut self, style: crate::mouse::OrbitStyle) {
+        self.settings.general.orbit = style;
+    }
+
+    /// How an orbit drag turns the view now.
+    pub fn headless_orbit(&self) -> crate::mouse::OrbitStyle {
+        self.settings.general.orbit
+    }
+
+    /// The viewport's Reset view button.
+    pub fn headless_view_reset(&mut self) {
+        self.view_action(super::viewport_chrome::ViewAction::Reset);
+    }
+
+    /// The camera's roll about the line of sight, in radians, and whether it
+    /// is in a tumbled form a turntable could not have made.
+    pub fn headless_camera_roll(&self) -> (f32, bool) {
+        (self.camera.roll(), self.camera.is_tumbled())
+    }
+
+    /// Which way is up on the screen, in the world, and where the eye is.
+    pub fn headless_camera_axes(&self) -> (glam::Vec3, glam::Vec3) {
+        (self.camera.axes().1, self.camera.eye())
     }
 
     /// Where the camera stands: yaw, pitch, the point it looks at, and how

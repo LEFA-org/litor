@@ -661,12 +661,17 @@ fn viewport(ui: &mut Ui, settings: &mut Settings) {
 }
 
 fn controls(ui: &mut Ui, settings: &mut Settings) {
-    use crate::mouse::{Preset, cheat_sheet};
+    use crate::mouse::{OrbitStyle, Preset, cheat_sheet};
     setting(ui, t("Mouse"), t("Which buttons orbit, pan and zoom the 3D view"), |ui| {
         segments(ui, &mut settings.general.mouse, Preset::ALL.map(|p| (p, p.label().to_owned())));
     });
     let preset = settings.general.mouse;
     note(ui, preset.blurb());
+    setting(ui, t("Orbit style"), t("What an orbit drag does, whichever button it is on"), |ui| {
+        segments(ui, &mut settings.general.orbit, OrbitStyle::ALL.map(|o| (o, o.label().to_owned())));
+    });
+    let orbit = settings.general.orbit;
+    note(ui, &orbit.blurb());
     group(ui, t("What each button does"));
     ui.add_space(theme::space::MD);
     egui::Frame::NONE
@@ -677,7 +682,7 @@ fn controls(ui: &mut Ui, settings: &mut Settings) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = theme::space::MD;
-            for (input, does) in cheat_sheet(&preset.scheme()) {
+            for (input, does) in cheat_sheet(&preset.scheme().with_orbit(orbit)) {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = theme::space::XXL;
                     ui.allocate_ui_with_layout(vec2(180.0, 0.0), Layout::top_down(Align::Min), |ui| {

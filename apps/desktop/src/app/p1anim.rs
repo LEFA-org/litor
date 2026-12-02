@@ -144,7 +144,7 @@ fn draw(
         Kind::BuildUp => ((frame.stages, frame.arriving.map(f32::to_bits)), Some(frame)),
     };
     let mut camera = request.camera;
-    camera.yaw += frame.turn;
+    camera.spin(frame.turn);
     let drawn = gpu.guarded(|device, queue| {
         if *shown != Some(key) {
             renderer.set_instances(device, queue, catalog, &request.subject.grouped(which, request.drop));
@@ -321,7 +321,7 @@ impl LitorApp {
     pub(super) fn anim_preview_camera(&self) -> Option<crate::camera::OrbitCamera> {
         let frame = self.anim_preview()?;
         let mut camera = self.camera;
-        camera.yaw += frame.turn;
+        camera.spin(frame.turn);
         Some(camera)
     }
 

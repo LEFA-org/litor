@@ -72,6 +72,7 @@ pub fn orbit_from(camera: &PinCamera, base: OrbitCamera) -> OrbitCamera {
         // `OrbitCamera::eye` is target + (cos p · sin y, sin p, cos p · cos y) · d.
         out.pitch = dir.y.clamp(-1.0, 1.0).asin().clamp(-1.54, 1.54);
         out.yaw = dir.x.atan2(dir.z);
+        out.tumble = None;
         out.distance = distance.clamp(OrbitCamera::MIN_DISTANCE, OrbitCamera::MAX_DISTANCE);
     }
     if camera.fov > 1.0 && camera.fov < 170.0 {

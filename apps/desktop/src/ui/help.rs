@@ -147,6 +147,14 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Nudge the selection", "Arrow keys, as the screen faces; Shift for up and down"),
     ("Slide along an axle", "Left and Right, on the part being placed or the one part selected"),
     ("Fine drag", "Hold Shift while dragging"),
+    (
+        "Tumble, roll and level the view",
+        "Free tumble (Preferences, Controls) turns the model any way, over the top and underneath; Opt-drag rolls it about the line of sight; View, Level the horizon stands it upright",
+    ),
+    (
+        "Turn a part about the screen",
+        "Select it, pick up Rotate, choose Screen in Turn about: R, the ring and the angle box turn it as the picture looks",
+    ),
     ("Drag a copy", "Opt-drag a part or a gizmo arrow"),
     ("Turn by a typed angle", "Rotate, then type in the box by the ring and press Enter"),
     ("Key hints", "A card in the viewport's corner while Move or Rotate is in hand; its × hides it, Show key hints in Preferences, Build brings it back"),

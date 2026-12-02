@@ -1,6 +1,6 @@
 //! Orbit camera for the viewport.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 /// Right-handed, Y-up, orbiting a target point. Distances are LDU.
 #[derive(Debug, Clone, Copy)]
@@ -13,6 +13,34 @@ pub struct OrbitCamera {
     /// How the frame is flattened. Stored in the scene, because a shot has to
     /// remember it; kept here too so every read is one field away.
     pub projection: litor_photo::Projection,
+    /// The orientation of a freely tumbled view, which yaw and pitch alone
+    /// cannot say (a roll, or a view past the pole). `None` is an upright
+    /// camera, which is all yaw and pitch ever described.
+    ///
+    /// Valid only while `yaw` and `pitch` still read what they did when it was
+    /// stored. A great many places set those two fields directly — a saved
+    /// view, a pin, a preset — and every one of them means "stand upright
+    /// here", so a stale value is ignored rather than fought: nothing that
+    /// writes `yaw` or `pitch` has to know this exists.
+    pub(crate) tumble: Option<Tumble>,
+}
+
+/// A quaternion orientation, with the yaw and pitch it was stored beside.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Tumble {
+    q: Quat,
+    yaw: f32,
+    pitch: f32,
+}
+
+/// How fast an easing camera closes on where it is going, per second: the
+/// share of the remaining turn left after a second is `e^-9`.
+pub const SETTLE_RATE: f32 = 9.0;
+
+/// The upright orientation for a yaw and pitch: the camera's right, up and
+/// back axes in the world, as a rotation. `eye = target + q * Z * distance`.
+pub fn upright(yaw: f32, pitch: f32) -> Quat {
+    Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch)
 }
 
 impl Default for OrbitCamera {
@@ -24,6 +52,7 @@ impl Default for OrbitCamera {
             distance: 420.0,
             fov_y: 0.7,
             projection: litor_photo::Projection::Perspective,
+            tumble: None,
         }
     }
 }
@@ -44,6 +73,7 @@ impl OrbitCamera {
         self.target = Vec3::from(c.target);
         self.yaw = c.yaw;
         self.pitch = c.pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+        self.tumble = None;
         self.distance = c.distance.clamp(Self::MIN_DISTANCE, Self::MAX_DISTANCE);
         self.projection = c.projection;
     }
@@ -59,14 +89,93 @@ impl OrbitCamera {
         }
     }
 
+    /// The freely tumbled orientation, if there is one and it is still the
+    /// one `yaw` and `pitch` describe.
+    fn free(&self) -> Option<Quat> {
+        self.tumble.filter(|t| t.yaw == self.yaw && t.pitch == self.pitch).map(|t| t.q)
+    }
+
+    /// Whether the view is one a turntable could not have made: rolled, or
+    /// carried over a pole. An upright camera is not.
+    pub fn is_tumbled(&self) -> bool {
+        self.free().is_some()
+    }
+
+    /// Which way the camera is turned, as a rotation. Upright for a camera
+    /// that has never tumbled.
+    pub fn orientation(&self) -> Quat {
+        self.free().unwrap_or_else(|| upright(self.yaw, self.pitch))
+    }
+
+    /// Stand at `q`. Yaw and pitch are kept equal to the direction the eye
+    /// is in, so everything that reads them still sees where the camera is;
+    /// only a roll, or a view carried over the pole, is left to `q`.
+    pub fn set_orientation(&mut self, q: Quat) {
+        let q = q.normalize();
+        let back = q * Vec3::Z;
+        // Straight up or down the horizontal direction is undefined: keep the
+        // yaw it had rather than spin to zero.
+        if back.x * back.x + back.z * back.z > 1e-10 {
+            self.yaw = back.x.atan2(back.z);
+        }
+        self.pitch = back.y.clamp(-1.0, 1.0).asin();
+        self.tumble = Some(Tumble { q, yaw: self.yaw, pitch: self.pitch });
+    }
+
+    /// Stand upright at `yaw` and `pitch`: no roll, the turntable's own
+    /// range of pitch.
+    pub fn set_upright(&mut self, yaw: f32, pitch: f32) {
+        self.yaw = yaw;
+        self.pitch = pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+        self.tumble = None;
+    }
+
+    /// The rotation about the line of sight, in radians, away from upright:
+    /// 0 when the horizon is level.
+    pub fn roll(&self) -> f32 {
+        let Some(q) = self.free() else { return 0.0 };
+        let upright = upright(self.yaw, self.pitch);
+        let right = q * Vec3::X;
+        right.dot(upright * Vec3::Y).atan2(right.dot(upright * Vec3::X))
+    }
+
+    /// The upright `(yaw, pitch)` closest to this view: the roll taken out,
+    /// facing the same way, the pitch within what a turntable allows. What
+    /// "level the horizon" and a return to the turntable settle on.
+    pub fn level_target(&self) -> (f32, f32) {
+        (self.yaw, self.pitch.clamp(-Self::MAX_PITCH, Self::MAX_PITCH))
+    }
+
+    /// Whether the view has any tilt a level would take away.
+    pub fn needs_level(&self) -> bool {
+        self.is_tumbled() && (self.roll().abs() > 1e-3 || self.pitch.abs() > Self::MAX_PITCH)
+    }
+
     pub fn eye(&self) -> Vec3 {
+        if let Some(q) = self.free() {
+            return self.target + q * Vec3::Z * self.distance;
+        }
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
         self.target + Vec3::new(cp * sy, sp, cp * cy) * self.distance
     }
 
     pub fn view(&self) -> Mat4 {
+        if let Some(q) = self.free() {
+            return Mat4::from_quat(q.conjugate()) * Mat4::from_translation(-self.eye());
+        }
         glam::camera::rh::view::look_at_mat4(self.eye(), self.target, Vec3::Y)
+    }
+
+    /// The camera's `(right, up, back)` axes in the world; `back` points from
+    /// the target to the eye.
+    pub fn axes(&self) -> (Vec3, Vec3, Vec3) {
+        if let Some(q) = self.free() {
+            return (q * Vec3::X, q * Vec3::Y, q * Vec3::Z);
+        }
+        let back = (self.eye() - self.target).normalize_or(Vec3::Z);
+        let right = Vec3::Y.cross(back).normalize_or(Vec3::X);
+        (right, back.cross(right), back)
     }
 
     /// Near plane, in LDU.
@@ -154,17 +263,46 @@ impl OrbitCamera {
         viewport_height_px / self.visible_height().max(1e-3)
     }
 
+    /// The turntable: about the vertical, and tilted up and down no further
+    /// than just short of the poles. A tumbled camera is stood upright first.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
+        self.tumble = None;
         self.yaw -= dx * 0.008;
         self.pitch = (self.pitch + dy * 0.008).clamp(-Self::MAX_PITCH, Self::MAX_PITCH);
+    }
+
+    /// Radians of turn per point dragged, the turntable's own rate.
+    const TURN_PER_POINT: f32 = 0.008;
+
+    /// Free tumble: a drag turns the model about the screen's own vertical
+    /// and horizontal axes, so there is no pole to stop at, and the view can
+    /// go over the top, underneath and on round. The same rate as
+    /// [`Self::orbit`], and the same sense: dragging right brings the model's
+    /// right side toward you, down brings its top.
+    pub fn tumble(&mut self, dx: f32, dy: f32) {
+        let turn = Quat::from_rotation_y(-dx * Self::TURN_PER_POINT) * Quat::from_rotation_x(-dy * Self::TURN_PER_POINT);
+        self.set_orientation(self.orientation() * turn);
+    }
+
+    /// Roll about the line of sight by a drag of `dx` points, wherever the
+    /// camera is. Dragging right turns the picture clockwise.
+    pub fn roll_by(&mut self, dx: f32) {
+        self.set_orientation(self.orientation() * Quat::from_rotation_z(dx * Self::TURN_PER_POINT));
+    }
+
+    /// Turn the camera about the world's vertical by `angle`: what a
+    /// turntable animation does each frame. A tumbled view keeps its tilt.
+    pub fn spin(&mut self, angle: f32) {
+        match self.free() {
+            Some(q) => self.set_orientation(Quat::from_rotation_y(angle) * q),
+            None => self.yaw += angle,
+        }
     }
 
     /// Pan in the camera's screen plane, scaled so the model tracks the cursor
     /// at roughly 1:1 regardless of zoom.
     pub fn pan(&mut self, dx: f32, dy: f32, viewport_height: f32) {
-        let forward = (self.target - self.eye()).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let up = right.cross(forward);
+        let (right, up, _) = self.axes();
         let units_per_pixel = 2.0 * self.distance * (self.fov_y * 0.5).tan() / viewport_height.max(1.0);
         self.target += (-right * dx + up * dy) * units_per_pixel;
     }
@@ -204,9 +342,7 @@ impl OrbitCamera {
         // clear of most models, so the margin is small.
         let tan_v = (self.fov_y * 0.5).tan().max(1e-3) * 0.95;
         let tan_h = tan_v * aspect.max(0.1);
-        let back = (self.eye() - self.target).normalize_or(Vec3::Z);
-        let right = Vec3::Y.cross(back).normalize_or(Vec3::X);
-        let up = back.cross(right);
+        let (right, up, back) = self.axes();
         let perspective = self.projection == litor_photo::Projection::Perspective;
         let mut need: f32 = 1.0;
         let corners = boxes.iter().flat_map(|&(min, max)| {
@@ -369,5 +505,206 @@ mod tests {
         let half_width_at_distance = (wide.fov_y * 0.5).tan() * wide.distance * 2.26;
         assert!(half_width_at_distance > 260.0, "the row would be cropped");
         assert!(half_width_at_distance < 650.0, "far too far back");
+    }
+
+    // -- the free tumble -------------------------------------------------------
+
+    fn near(a: Vec3, b: Vec3, eps: f32) -> bool {
+        (a - b).abs().max_element() < eps
+    }
+
+    #[test]
+    fn an_upright_camera_is_read_exactly_as_it_always_was() {
+        let c = OrbitCamera::default();
+        assert!(!c.is_tumbled());
+        assert_eq!(c.roll(), 0.0);
+        // The quaternion form of yaw and pitch agrees with the old look-at.
+        let back = c.orientation() * Vec3::Z;
+        assert!(near(c.eye(), c.target + back * c.distance, 1e-3));
+        let (r, u, b) = c.axes();
+        assert!(near(r, c.orientation() * Vec3::X, 1e-5));
+        assert!(near(u, c.orientation() * Vec3::Y, 1e-5));
+        assert!(near(b, back, 1e-5));
+        let from_quat = Mat4::from_quat(c.orientation().conjugate()) * Mat4::from_translation(-c.eye());
+        assert!(c.view().abs_diff_eq(from_quat, 1e-3), "the same view either way");
+    }
+
+    #[test]
+    fn a_tumble_drag_turns_about_the_screens_axes_and_round_trips_to_yaw_and_pitch() {
+        let mut c = OrbitCamera::default();
+        let (yaw0, pitch0) = (c.yaw, c.pitch);
+        // Sideways is the same motion as the turntable's when upright and
+        // level: the eye goes round the vertical... only from a level view.
+        let mut level = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
+        let mut turntable = level;
+        level.tumble(40.0, 0.0);
+        turntable.orbit(40.0, 0.0);
+        assert!(near(level.eye(), turntable.eye(), 1e-2), "{} vs {}", level.eye(), turntable.eye());
+        assert!(level.roll().abs() < 1e-4, "a sideways drag from a level view does not roll");
+        // Up and down likewise, from a level view.
+        let mut level = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
+        let mut turntable = level;
+        level.tumble(0.0, 25.0);
+        turntable.orbit(0.0, 25.0);
+        assert!(near(level.eye(), turntable.eye(), 1e-2));
+        // Yaw and pitch are what the eye's direction says, so everything that
+        // reads them still places the camera.
+        let dir = (level.eye() - level.target).normalize();
+        assert!((level.pitch - dir.y.asin()).abs() < 1e-5);
+        assert!((dir.x.atan2(dir.z) - level.yaw).abs() < 1e-5);
+        // And an untouched camera still reads its own.
+        assert_eq!((c.yaw, c.pitch), (yaw0, pitch0));
+        c.tumble(0.0, 0.0);
+        assert!((c.yaw - yaw0).abs() < 1e-5 && (c.pitch - pitch0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn it_goes_over_the_pole_without_locking_and_keeps_going() {
+        let mut c = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
+        let mut was = c.eye();
+        let mut went_over = false;
+        // 400 drags of 10 points down: a full lap and a half over the top.
+        for _ in 0..400 {
+            c.tumble(0.0, 10.0);
+            assert!(c.view().is_finite() && c.eye().is_finite());
+            let (r, u, b) = c.axes();
+            assert!((r.length() - 1.0).abs() < 1e-3 && (u.length() - 1.0).abs() < 1e-3 && (b.length() - 1.0).abs() < 1e-3);
+            assert!(r.dot(u).abs() < 1e-3 && u.dot(b).abs() < 1e-3, "the frame stays square");
+            assert!((c.eye() - was).length() < 40.0, "the camera never jumps at the pole");
+            was = c.eye();
+            // Upside down: its up points down.
+            went_over |= u.y < -0.5;
+        }
+        assert!(went_over, "it turned over");
+        // Dragging sideways at the top still turns about the screen's vertical.
+        let before = c.eye();
+        c.tumble(30.0, 0.0);
+        assert!(c.eye().distance(before) > 10.0, "no gimbal lock: the sideways drag still moves it");
+    }
+
+    #[test]
+    fn it_can_look_at_the_bottom() {
+        let mut c = OrbitCamera::default();
+        for _ in 0..200 {
+            c.tumble(0.0, -10.0);
+            if c.eye().y < c.target.y - c.distance * 0.99 {
+                break;
+            }
+        }
+        assert!(c.eye().y < c.target.y - c.distance * 0.99, "the eye is under the model: {}", c.eye());
+        // And what is beneath is what faces the eye: the view's forward points up.
+        let forward = -c.axes().2;
+        assert!(forward.y > 0.99);
+    }
+
+    #[test]
+    fn a_roll_turns_the_picture_about_the_line_of_sight_only() {
+        let mut c = OrbitCamera::default();
+        let eye = c.eye();
+        let (yaw, pitch) = (c.yaw, c.pitch);
+        c.roll_by(50.0);
+        assert!(near(c.eye(), eye, 1e-2), "the eye does not move");
+        assert!((c.yaw - yaw).abs() < 1e-4 && (c.pitch - pitch).abs() < 1e-4);
+        assert!((c.roll() - 50.0 * 0.008).abs() < 1e-4, "{}", c.roll());
+        assert!(c.is_tumbled() && c.needs_level());
+        // The screen's up is no longer the world's.
+        assert!(c.axes().1.dot(Vec3::Y) < 1.0 - 1e-3);
+    }
+
+    #[test]
+    fn levelling_takes_out_the_roll_and_keeps_where_the_eye_is() {
+        let mut c = OrbitCamera::default();
+        c.tumble(35.0, -22.0);
+        c.roll_by(90.0);
+        let eye = c.eye();
+        let (yaw, pitch) = c.level_target();
+        c.set_upright(yaw, pitch);
+        assert!(!c.is_tumbled());
+        assert_eq!(c.roll(), 0.0);
+        assert!(near(c.eye(), eye, 1e-2), "same place, now upright");
+        assert!(c.axes().1.y > 0.0, "and the right way up");
+        // Past the pole it settles just short of it.
+        let mut over = OrbitCamera { pitch: 0.0, ..OrbitCamera::default() };
+        for _ in 0..170 {
+            over.tumble(0.0, 10.0);
+        }
+        let (_, p) = over.level_target();
+        assert!(p.abs() <= OrbitCamera::MAX_PITCH + 1e-6);
+    }
+
+    #[test]
+    fn setting_yaw_or_pitch_directly_stands_the_camera_upright_again() {
+        // The saved view, the pin and the preset all write the two fields.
+        let mut c = OrbitCamera::default();
+        c.tumble(30.0, 20.0);
+        c.roll_by(80.0);
+        assert!(c.is_tumbled());
+        c.yaw += 0.1;
+        assert!(!c.is_tumbled(), "a stale tumble is not obeyed");
+        assert_eq!(c.roll(), 0.0);
+        let want = OrbitCamera { yaw: c.yaw, pitch: c.pitch, ..OrbitCamera::default() };
+        assert!(near(c.eye(), want.eye(), 1e-3));
+        // And so does the stored camera of a photograph.
+        let mut c = OrbitCamera::default();
+        c.roll_by(80.0);
+        c.take_photo_camera(&litor_photo::Camera::default());
+        assert!(!c.is_tumbled());
+    }
+
+    #[test]
+    fn a_tumbled_camera_pans_and_frames_along_its_own_screen() {
+        let mut c = OrbitCamera::default();
+        c.tumble(0.0, 400.0);
+        c.roll_by(120.0);
+        let (right, up, _) = c.axes();
+        let target = c.target;
+        c.pan(10.0, 0.0, 800.0);
+        let moved = c.target - target;
+        assert!(moved.normalize().dot(-right) > 0.999, "dragging right slides the picture right");
+        c.pan(0.0, 10.0, 800.0);
+        assert!((c.target - target - moved).normalize().dot(up) > 0.99);
+        // Every corner of a framed box is on screen from where it is.
+        let (min, max) = (Vec3::new(-100.0, 0.0, -50.0), Vec3::new(100.0, 80.0, 50.0));
+        c.frame(min, max, 1.5);
+        let vp = c.view_projection(1.5);
+        for i in 0..8 {
+            let p = Vec3::new(
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
+            );
+            let clip = vp * p.extend(1.0);
+            assert!(clip.w > 0.0);
+            assert!(clip.x.abs() <= clip.w * 1.001 && clip.y.abs() <= clip.w * 1.001, "{p} off screen");
+        }
+    }
+
+    #[test]
+    fn a_turntable_animation_keeps_a_tumbled_views_tilt() {
+        let mut upright = OrbitCamera::default();
+        upright.spin(0.5);
+        assert_eq!(upright.yaw, OrbitCamera::default().yaw + 0.5, "exactly the old yaw += turn");
+        let mut c = OrbitCamera::default();
+        c.roll_by(60.0);
+        let roll = c.roll();
+        let eye = c.eye();
+        c.spin(0.5);
+        assert!(c.is_tumbled());
+        // The eye went round the vertical through the target by half a radian.
+        let (a, b) = (eye - c.target, c.eye() - c.target);
+        assert!((a.y - b.y).abs() < 1e-2);
+        assert!(((b.x.atan2(b.z) - a.x.atan2(a.z)) - 0.5).abs() < 1e-3);
+        assert!(c.roll().is_finite() && (c.roll() - roll).abs() < 0.2);
+    }
+
+    #[test]
+    fn the_turntable_orbit_is_what_it_was() {
+        // Stood upright by the turntable: a tumbled camera's next turntable
+        // drag starts from its yaw and pitch.
+        let mut c = OrbitCamera::default();
+        c.tumble(10.0, 10.0);
+        c.orbit(5.0, 5.0);
+        assert!(!c.is_tumbled());
+        assert!(c.pitch.abs() <= OrbitCamera::MAX_PITCH);
     }
 }

@@ -239,10 +239,19 @@ impl AiGate {
             Err(_) => return Err(AiError::Keychain),
         };
         let today = self.shared.clock.today();
-        if let Ok(mut l) = self.shared.ledger.lock() {
-            l.spend(today);
-        }
         let policy = self.policy();
+        // The last look at the cap and the count are one step, so two calls
+        // at once cannot both take the day's last request.
+        let spent = self.shared.ledger.lock().is_ok_and(|mut l| {
+            let room = l.count(today) < policy.daily_cap;
+            if room {
+                l.spend(today);
+            }
+            room
+        });
+        if !spent {
+            return Err(AiError::LimitReached { cap: policy.daily_cap });
+        }
         let gemini = Gemini::with_endpoint(key, policy.model_id(), &self.shared.base, self.shared.timeout, self.shared.backoff.clone());
         let result = call(&gemini);
         let outcome = match &result {

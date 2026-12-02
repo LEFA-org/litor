@@ -290,6 +290,10 @@ impl LitorApp {
     /// "Find by photo" asked for: choose a file, unless Online AI is off or
     /// this is not yet allowed, which is explained first.
     pub(super) fn ai_find_by_photo(&mut self) {
+        // A photo is already being worked on: its step is on screen.
+        if self.ai.photo.is_some() {
+            return;
+        }
         self.tab = super::Tab::Build;
         self.build_draft.left_tab = crate::ui::build::LeftTab::Parts;
         self.settings.viewport.show_context = true;

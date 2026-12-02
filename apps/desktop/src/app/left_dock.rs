@@ -659,11 +659,9 @@ impl LitorApp {
     /// "Find by photo", under the list's caption. Always there: with Online
     /// AI off it explains itself instead of sending anything.
     fn photo_entry(&mut self, ui: &mut egui::Ui) {
-        let busy = self.ai.photo.is_some();
-        let response = ui.add_enabled(
-            !busy,
-            ultima_egui::Button::new(t("Find by photo")).ghost().size(ultima_egui::Size::Sm).leading_icon(ultima_egui::icons::CAMERA),
-        );
+        // Not greyed while a photo is being worked on: asking again just
+        // brings that step back (`ai_find_by_photo`).
+        let response = ui.add(ultima_egui::Button::new(t("Find by photo")).ghost().size(ultima_egui::Size::Sm).leading_icon(ultima_egui::icons::CAMERA));
         if response.on_hover_text(t("Describe a part from a photo with the AI, then find it in the library")).clicked() {
             self.run(super::command::Command::FindByPhoto);
         }

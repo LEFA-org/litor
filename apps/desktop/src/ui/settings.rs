@@ -1461,7 +1461,7 @@ mod tests {
         for section in Section::ALL {
             assert!(seen.insert(section.label()), "duplicate {}", section.label());
         }
-        assert_eq!(seen.len(), 12);
+        assert_eq!(seen.len(), 13);
     }
 
     #[test]

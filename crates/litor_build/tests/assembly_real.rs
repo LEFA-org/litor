@@ -309,6 +309,51 @@ fn a_pin_held_the_wrong_way_turns_to_go_in_from_the_face_pointed_at() {
     }
 }
 
+/// Aimed at a pin standing in a beam, a part is put on the pin and not on
+/// something else in reach: the pin's own hole turned to it, even when
+/// Prevent refuses that seat, rather than the beam's free hole beside it
+/// by the part's axle, or studs a stud and a half from where the pointer is.
+#[test]
+fn a_part_aimed_at_a_standing_pin_goes_on_the_pin_not_beside_it() {
+    let Some(catalog) = library() else { return };
+    for name in ["57796bc02", "4261"] {
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let at = Vec3::new(0.0, 30.0, 0.0);
+        let eye = at + Vec3::new(70.0, 220.0, -110.0);
+        let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+        let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, name), Orientation::IDENTITY, true, 0).expect("a snap");
+        let joint = snap.joint.expect("a joint");
+        assert_eq!((joint.theirs, joint.onto), (ConnectorKind::Pin, pin), "{name}: {snap:?}");
+    }
+}
+
+/// A long pin or a half pin into a thin liftarm, whose hole is shorter than
+/// a half of a pin, goes in at the face looked at, from above and from
+/// below: its collar flush on that face. It went in from the other one for
+/// the length of it that stood out towards the builder.
+#[test]
+fn a_long_or_half_pin_goes_into_a_thin_liftarm_at_the_face_looked_at() {
+    let Some(catalog) = library() else { return };
+    let beam = "32063";
+    let hole = kinds(catalog, beam, ConnectorKind::PinHole).into_iter().find(|h| h.axis.y.abs() > 0.99).expect("an upright hole");
+    assert!(hole.depth < 20.0, "a thin liftarm: {hole:?}");
+    let middle = hole.position + hole.axis * hole.middle;
+    let (top, bottom) = (middle - Vec3::Y * hole.depth * 0.5, middle + Vec3::Y * hole.depth * 0.5);
+    // LDraw's Y is down: the face with the smaller y is the upper one.
+    for pin in ["32054", "11214", "65304", "4274", "89678"] {
+        for (face, eye) in [(top, top + Vec3::new(70.0, -200.0, -110.0)), (bottom, bottom + Vec3::new(70.0, 200.0, 110.0))] {
+            let mut w = Workspace::new();
+            let id_beam = put(&mut w, catalog, beam, Pos::new(0, 0, 0));
+            let snap = aim(&w, catalog, pin, eye, face);
+            let id = click(&mut w, catalog, pin, snap);
+            let flush = sockets(&w, id).iter().any(|s| s.kind == ConnectorKind::Pin && s.axis.y.abs() > 0.99 && s.pos.distance(face) < 1.0 && (s.axis.y > 0.0) == (face.y < middle.y));
+            assert!(flush, "{pin}: collar on the face looked at {face}: {snap:?} {:?}", sockets(&w, id));
+            assert!(joined(&w, id, id_beam), "{pin}");
+        }
+    }
+}
+
 /// The pins a part made of others has inside its own holes — a giant's
 /// arms pinned into its torso — are in use and not offered: aimed at a
 /// beam's hole, the torso went in by one of them.
@@ -355,6 +400,35 @@ fn a_deep_hole_over_a_pin_goes_on_the_way_round_it_is_joined() {
         let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
         let id = click(&mut w, catalog, name, snap);
         assert!(joined(&w, id, pin), "{name}: {snap:?}");
+    }
+}
+
+/// A hole deeper than a beam — two beams, a crane arm's, a pin joiner's, a
+/// gear's — has a pin in it when half of the pin's half is, not only when
+/// the hole's middle is a stud from the collar: flush on a collar, its
+/// middle is at the half's tip. The parts were put on and not joined, or
+/// not offered at all.
+#[test]
+fn a_hole_deeper_than_a_beam_is_joined_to_the_pin_in_it() {
+    let Some(catalog) = library() else { return };
+    for name in ["2350c", "62462", "3590", "4751b", "55981"] {
+        let hole = kinds(catalog, name, ConnectorKind::PinHole).iter().map(|h| h.depth).fold(0.0, f32::max);
+        assert!(hole > 22.0, "{name}: a deep hole, {hole}");
+        // Onto a pin standing in a beam.
+        let mut w = Workspace::new();
+        let (_, pin) = beam_with_a_standing_pin(&mut w, catalog);
+        let snap = aim(&w, catalog, name, Vec3::new(70.0, 220.0, -110.0), Vec3::new(0.0, 30.0, 0.0));
+        let id = click(&mut w, catalog, name, snap);
+        assert!(joined(&w, id, pin), "{name} onto a pin: {snap:?}");
+        // A pin into it.
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, name, Pos::new(0, 0, 0));
+        let h = kinds(catalog, name, ConnectorKind::PinHole).into_iter().max_by(|a, b| a.depth.total_cmp(&b.depth)).expect("a hole");
+        let at = h.position + h.axis * h.middle;
+        let eye = at + h.axis * 200.0 + Vec3::new(40.0, 60.0, 30.0);
+        let snap = aim(&w, catalog, "3673", eye, at);
+        let id = click(&mut w, catalog, "3673", snap);
+        assert!(joined(&w, id, base), "a pin into {name}: {snap:?}");
     }
 }
 
@@ -511,6 +585,33 @@ fn a_towball_aimed_at_a_plates_socket_goes_into_it_not_onto_its_studs() {
         assert_eq!((joint.mine, joint.theirs), (ConnectorKind::Ball, ConnectorKind::Socket), "{ball}: {snap:?}");
         let id = click(&mut w, catalog, ball, snap);
         assert!(joined(&w, id, plate), "{ball}");
+    }
+}
+
+/// A ball goes in a socket of its size and no other: a towball is not a
+/// Technic ball joint's, and a Technic ball does not go in a towball's
+/// socket. The size is the sphere's radius, carried on both connectors.
+#[test]
+fn a_ball_does_not_go_into_a_socket_of_another_size() {
+    let Some(catalog) = library() else { return };
+    let size = |d: &str, kind| kinds(catalog, d, kind)[0].depth;
+    assert!((size("14417", ConnectorKind::Ball) - 8.0).abs() < 0.01);
+    assert!((size("3731", ConnectorKind::Ball) - 8.0).abs() < 0.01);
+    assert!((size("32474", ConnectorKind::Ball) - 12.81).abs() < 0.01);
+    assert!((size("14418", ConnectorKind::Socket) - 8.0).abs() < 0.01, "the Joint-8 socket primitive");
+    assert!((size("3730", ConnectorKind::Socket) - 8.0).abs() < 0.01);
+    assert!((size("32174", ConnectorKind::Socket) - 12.81).abs() < 0.01);
+    // (ball, plate with the socket, goes in)
+    for (ball, plate, fits) in [("14417", "14418", true), ("3731", "3730", true), ("32474", "32174", true), ("32474", "3730", false), ("3731", "32174", false), ("14417", "32174", false)] {
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, plate, Pos::new(0, 0, 0));
+        let socket = kinds(catalog, plate, ConnectorKind::Socket)[0];
+        let at = socket.position;
+        let eye = at + Vec3::new(120.0, 200.0, 90.0);
+        let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+        let snap = w.resolve_snap_turning(catalog, &ray, part(catalog, ball), Orientation::IDENTITY, true, 0);
+        let in_it = snap.and_then(|s| s.joint).is_some_and(|j| (j.mine, j.theirs) == (ConnectorKind::Ball, ConnectorKind::Socket) && j.onto == base);
+        assert_eq!(in_it, fits, "{ball} aimed at the socket of {plate}: {snap:?}");
     }
 }
 

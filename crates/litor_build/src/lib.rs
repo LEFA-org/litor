@@ -658,12 +658,21 @@ impl Workspace {
         let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, reach);
         match (as_held, turned) {
             (Some((held, held_aim)), Some((turned, turned_aim))) => {
-                // Never turned into a seat Prevent refuses when held fits:
-                // a wheel with pin holes round its hub turned onto the axle
-                // by one of them, into the beam, where held it went on by
-                // its hub.
+                // Turned is what is meant when it is on the pointer and
+                // nearer it than held, refused under Prevent or not: held
+                // is off the pointer by more than `ON_POINTER` here, or it
+                // would have been returned above, and a seat that fits
+                // somewhere else is no answer to where the pointer is — a
+                // cannon's beam holes held beside the pin it was aimed at,
+                // a part's tubes on the studs a stud and a half off it.
+                // The seat the pointer is on is shown, red if Prevent
+                // refuses it. (The wheel with pin holes round its hub,
+                // aimed at an axle in a beam, is not turned onto it by one
+                // of them: that is the engine's, which tries the part's
+                // other holes and the roll about the joint before it gives
+                // a seat up.)
                 let nearer = turned_aim <= litor_snap::AIM_LDU && turned_aim + NEARER < held_aim;
-                Some(if nearer && (turned.valid || !held.valid) { turned } else { held })
+                Some(if nearer { turned } else { held })
             }
             (held, turned) => held.or(turned).map(|(p, _)| p),
         }

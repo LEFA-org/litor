@@ -118,6 +118,19 @@ pub fn mating(a: ConnectorKind, b: ConnectorKind) -> Option<Mating> {
     }
 }
 
+/// How far two balls' radii may differ and still be one size, LDU: the
+/// system's sizes are 8, 12.81, 22.5 and 24, the nearest 1.5 apart.
+pub const BALL_SIZE_SLACK: f32 = 0.75;
+
+/// Whether two connectors of these kinds, each carrying `size` (a ball's or
+/// a socket's radius, in `depth`; 0 where it is not known), are of a size
+/// to join. Only a ball and a socket have one: a towball does not go in a
+/// Technic socket, nor a Technic ball in a towball's.
+pub fn sizes_fit(a: ConnectorKind, a_size: f32, b: ConnectorKind, b_size: f32) -> bool {
+    let ball_and_socket = matches!((a, b), (ConnectorKind::Ball, ConnectorKind::Socket) | (ConnectorKind::Socket, ConnectorKind::Ball));
+    !ball_and_socket || a_size <= 0.0 || b_size <= 0.0 || (a_size - b_size).abs() <= BALL_SIZE_SLACK
+}
+
 /// Whether two kinds join at all.
 pub fn compatible(a: ConnectorKind, b: ConnectorKind) -> bool {
     mating(a, b).is_some()
@@ -127,6 +140,17 @@ pub fn compatible(a: ConnectorKind, b: ConnectorKind) -> bool {
 mod tests {
     use super::*;
     use ConnectorKind::*;
+
+    #[test]
+    fn a_ball_goes_in_a_socket_of_its_size_only() {
+        use ConnectorKind::*;
+        assert!(sizes_fit(Ball, 8.0, Socket, 8.0));
+        assert!(sizes_fit(Socket, 12.81, Ball, 12.81));
+        assert!(!sizes_fit(Ball, 8.0, Socket, 12.81));
+        assert!(!sizes_fit(Socket, 22.5, Ball, 24.0));
+        assert!(sizes_fit(Ball, 8.0, Socket, 0.0), "a size not known is not a refusal");
+        assert!(sizes_fit(Pin, 3.0, PinHole, 20.0), "only balls have a size");
+    }
 
     #[test]
     fn the_table_is_symmetric() {

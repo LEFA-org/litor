@@ -32,7 +32,7 @@ use litor_ldraw::{Connector, ConnectorKind};
 use litor_model::Orientation;
 
 use crate::index::{Index, Socket};
-use crate::mating::{Freedom, Grip, mating};
+use crate::mating::{Freedom, Grip, mating, sizes_fit};
 use crate::technic;
 
 /// A connector of the part being placed, in the part's own space.
@@ -226,6 +226,10 @@ const AIMED: f32 = 15.0;
 /// the brick, though the top has more of them; a stud can only be pressed
 /// into from the side it faces. Only when something faces the builder.
 const BEHIND: f32 = 1000.0;
+
+/// What a pin's going in at the face looked at is worth: more than the
+/// most `placed` tells a pin's two ways in apart by, 4.
+const NEAR_FACE: f32 = 5.0;
 
 /// What a joint read off a round shape is worth when it is what the
 /// pointer is on, nearer than any stud: more than any count of studs.
@@ -504,6 +508,9 @@ pub fn candidates(
                 kind => {
                     for (target_id, target) in &nearby {
                         let Some(rule) = mating(kind, target.kind) else { continue };
+                        if !sizes_fit(kind, socket.depth, target.kind, target.depth) {
+                            continue;
+                        }
                         if !axes_meet(socket, axis, target, params.axis_tolerance) {
                             continue;
                         }
@@ -554,10 +561,14 @@ pub fn candidates(
             };
             // And in at the face looked at: a half pin is as much out of
             // the hole one way round as the other, and went in from the far
-            // face as often as not. A third of a joint's tenth: it settles
-            // that, never how much of a part stands out.
+            // face as often as not; a long pin or a half pin into a thin
+            // liftarm, whose hole is shorter than a half, went in from the
+            // far face for the length of it that then stood out towards the
+            // builder. More than any of that is worth, which is at most
+            // four: the collar on the face looked at, and of the ways in
+            // from there, the one that leaves most of the part out.
             let near_face = match o.side {
-                Some((_, out)) if turned[o.primary.0].1.dot(out) < -0.5 => 0.3,
+                Some((_, out)) if turned[o.primary.0].1.dot(out) < -0.5 => NEAR_FACE,
                 _ => 0.0,
             };
             let placed = placed + near_face;
@@ -673,7 +684,9 @@ impl Turned<'_> {
                     kind if technic::is_technic(kind) => false,
                     kind if takes_a_bar(kind) => model_bars.iter().any(|b| b.holds(at, *axis, params)),
                     kind => index.any_near(at, params.seat_tolerance, |other| {
-                        mating(kind, other.kind).is_some() && axes_meet(socket, *axis, other, params.axis_tolerance)
+                        mating(kind, other.kind).is_some()
+                            && sizes_fit(kind, socket.depth, other.kind, other.depth)
+                            && axes_meet(socket, *axis, other, params.axis_tolerance)
                     }),
                 }
             })
@@ -1029,6 +1042,18 @@ mod tests {
         assert_eq!(snap.orientation, turned);
         assert_eq!(snap.freedom, Freedom::Rotate);
         assert!((turned.apply_f32(ball[0].pos) + snap.translation).distance(at) < 1e-3, "centre on centre");
+    }
+
+    #[test]
+    fn a_ball_does_not_sit_in_a_socket_of_another_size() {
+        let at = Vec3::new(0.0, 40.0, 0.0);
+        let mut index = Index::new();
+        index.insert(Socket::new(PartInstanceId(1), ConnectorKind::Socket, at, Vec3::Y).with_hole(12.81, 0.0));
+        let ball = |size| [LocalSocket { depth: size, ..one(ConnectorKind::Ball, Vec3::new(21.0, 8.0, 0.0), Vec3::Y) }];
+        let held = Params { allow: Allowed::Only(Orientation::IDENTITY), ..Params::default() };
+        assert!(solve(&ball(8.0), &index, at, held).is_none(), "a towball is not a Technic ball");
+        assert!(solve(&ball(12.81), &index, at, held).is_some(), "its own size goes in");
+        assert!(solve(&ball(0.0), &index, at, held).is_some(), "a size nobody measured is let in");
     }
 
     #[test]

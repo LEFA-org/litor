@@ -43,6 +43,18 @@ fn main() {
         Some("data") => data::run(catalog, limit, value("--parts").as_deref()),
         Some("place") => place::run(catalog, limit, value("--only").as_deref(), value("--parts").as_deref()),
         Some("rig") => rig_checksum(catalog),
+        Some("explain") => {
+            let eye: Vec<f32> = value("--eye").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+            place::explain(
+                catalog,
+                &value("--only").unwrap_or_default(),
+                &value("--parts").unwrap_or_default(),
+                &value("--partner").unwrap_or_default(),
+                Vec3::new(eye[0], eye[1], eye[2]),
+                value("--target").and_then(|v| v.parse().ok()).unwrap_or(0),
+                args.iter().any(|a| a == "--turned"),
+            )
+        }
         // What a snap under the pointer costs on the sample: held, turned.
         Some("time") => {
             let sample = litor_build::demo::sample(catalog);
@@ -922,6 +934,8 @@ mod place {
         Orientation,
         /// Turned a quarter about its joint, it comes off or is refused.
         TurnBreaks,
+        /// A ball put in a socket of another size, or the socket on it.
+        WrongSize,
     }
 
     impl Failure {
@@ -937,6 +951,7 @@ mod place {
                 Self::NotFlush => "not flush / wrong depth",
                 Self::Orientation => "orientation",
                 Self::TurnBreaks => "turn about the joint breaks it",
+                Self::WrongSize => "a ball in a socket of another size",
             }
         }
     }
@@ -1057,7 +1072,22 @@ mod place {
         let at = aim_point(target, eye);
         let ray = Ray { origin: eye, dir: (at - eye).normalize() };
         let held = Orientation::IDENTITY;
-        let snap = w0.resolve_snap_turning(catalog, &ray, part, held, true, 0).ok_or((Failure::NoSnap, String::new()))?;
+        let snap = w0.resolve_snap_turning(catalog, &ray, part, held, true, 0);
+        // A ball of one size aimed at a socket of another: it must not go
+        // in, whatever else it does.
+        if matches!(family.mine, ConnectorKind::Ball | ConnectorKind::Socket) {
+            let sizes: Vec<f32> = catalog.connectors(part).iter().filter(|c| c.kind == family.mine && c.depth > 0.0).map(|c| c.depth).collect();
+            let none_fits = !sizes.is_empty() && target.depth > 0.0 && sizes.iter().all(|s| !litor_snap::mating::sizes_fit(family.mine, *s, family.theirs, target.depth));
+            if none_fits {
+                return match snap {
+                    Some(s) if s.joint.is_some_and(|j| j.onto == partner && j.mine == family.mine && j.theirs == family.theirs) => {
+                        Err((Failure::WrongSize, format!("{s:?} sizes {sizes:?} into {}", target.depth)))
+                    }
+                    _ => Ok(()),
+                };
+            }
+        }
+        let snap = snap.ok_or((Failure::NoSnap, String::new()))?;
         let detail = format!("{snap:?}");
         if !snap.joint.is_some_and(|j| j.onto == partner) {
             return Err((Failure::WrongJoint, detail));
@@ -1203,6 +1233,44 @@ mod place {
         Ok(())
     }
 
+    /// One try, explained: `--only family --parts designation --partner
+    /// designation --eye x,y,z --target n`: the candidates the engine ranks, best first.
+    pub fn explain(catalog: &Catalog, family: &str, designation: &str, partner: &str, eye: Vec3, nth: usize, turned: bool) -> String {
+        let mut out = String::new();
+        let Some(family) = FAMILIES.iter().find(|f| f.name == family) else { return "no such family\n".into() };
+        let Some((_, fx)) = family.partners.iter().find(|(d, _)| *d == partner) else { return "no such partner\n".into() };
+        let (w, base) = fixture(catalog, partner, *fx).expect("fixture");
+        let mut targets: Vec<Socket> = w.sockets().iter().filter(|(_, s)| s.kind == family.theirs).map(|(_, s)| *s).collect();
+        if *fx == Fixture::StandingPin {
+            targets.retain(|s| s.axis.y > 0.5 || s.axis.z > 0.5);
+        }
+        targets.sort_by(|a, b| (a.pos.x, a.pos.y, a.pos.z).partial_cmp(&(b.pos.x, b.pos.y, b.pos.z)).unwrap());
+        let target = targets[nth.min(targets.len() - 1)];
+        let part = catalog.find(designation).expect("part");
+        let at = aim_point(&target, eye);
+        let ray = Ray { origin: eye, dir: (at - eye).normalize() };
+        let cursor = match w.pick_box(catalog, &ray) {
+            Some(hit) => ray.origin + ray.dir * hit.t,
+            None => litor_build::pick::ground_hit(&ray).unwrap_or(at),
+        };
+        let _ = writeln!(out, "partner {base:?} target {:?} at {:.1} axis {:.1}, aimed at {at:.1}, cursor {cursor:.1}", target.kind, target.pos, target.axis);
+        let local: Vec<litor_snap::engine::LocalSocket> = catalog.connectors(part).iter().copied().map(litor_snap::engine::LocalSocket::from).collect();
+        let (lo, hi) = catalog.mesh(part).bounds();
+        let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+        let allow = if turned { litor_snap::Allowed::Any } else { litor_snap::Allowed::Only(Orientation::IDENTITY) };
+        let params = litor_snap::Params { allow, sight: Some((ray.origin, ray.dir)), centre: Some((lo + hi) * 0.5), ..Default::default() };
+        let found = litor_snap::candidates(&local, w.sockets(), cursor, params);
+        for s in found.iter().take(14) {
+            let theirs = w.sockets().get(s.primary.1).copied();
+            let _ = writeln!(
+                out,
+                "score {:7.2} joints {} {:?} orient {} aimed {:5.1} trans {:.1} mine #{} {:?} theirs {:?}",
+                s.score, s.joints, s.kinds, s.orientation.index(), s.aimed, s.translation, s.primary.0, local[s.primary.0].pos, theirs.map(|t| (t.owner, t.kind, t.pos))
+            );
+        }
+        out
+    }
+
     pub fn run(catalog: &Catalog, limit: usize, only: Option<&str>, only_parts: Option<&str>) -> String {
         let all = parts(catalog);
         let mut out = String::new();
@@ -1261,7 +1329,7 @@ mod place {
                         for eye in eyes(target) {
                             tries += 1;
                             if let Err((f, why)) = attempt(catalog, family, *id, d, (partner_name, *kind), target, eye) {
-                                fails.push((f, partner_name.to_string(), why));
+                                fails.push((f, partner_name.to_string(), format!("eye {eye:.0?} at {:?} {:.1?} axis {:.1?}: {why}", target.kind, target.pos, target.axis)));
                             }
                         }
                     }
@@ -1299,6 +1367,15 @@ mod place {
                     vec![r.0.clone(), r.1.clone(), format!("{}/{}", r.3.len(), r.2), f.label().into(), p.clone(), format!("`{why}`")]
                 }),
             );
+            // Named parts: every failed try, not the first only.
+            if only_parts.is_some() {
+                for r in results.iter().filter(|r| !r.3.is_empty()) {
+                    for (f, p, why) in &r.3 {
+                        let why: String = why.chars().take(500).collect();
+                        let _ = writeln!(detail, "- {} {} [{p}] {}: `{why}`", family.name, r.0, f.label());
+                    }
+                }
+            }
             eprintln!("{}: {failed_parts}/{} parts fail, {:?}", family.name, results.len(), started.elapsed());
         }
         table(&mut out, &["family", "parts carrying", "parts failing", "failed tries", "by failure (parts)"], summary);

@@ -314,6 +314,33 @@ fn technic_joint(kind: litor_ldraw::ConnectorKind) -> bool {
     litor_snap::technic::is_technic(kind)
 }
 
+/// The largest pattern of pins or holes a part is looked at as a whole for,
+/// by [`Workspace::resolve_snap_turning`]: a hub's three pins, a knuckle's
+/// four holes. A beam's row of fifteen is seated by sliding along it, and
+/// asking the turned search of every beam would cost the hover.
+const PATTERN_MAX: usize = 6;
+
+/// How many parallel lines of connectors of `kind` a part has, in the most
+/// there are, apart from one another: the pins a hub has to put into a
+/// wheel, the holes the wheel has for them.
+fn pattern_size(catalog: &Catalog, part: PartId, kind: litor_ldraw::ConnectorKind) -> usize {
+    let mut groups: Vec<(glam::Vec3, Vec<glam::Vec3>)> = Vec::new();
+    for c in catalog.connectors(part).iter().filter(|c| c.kind == kind) {
+        let axis = c.axis.normalize_or(glam::Vec3::Y);
+        let at = if matches!(kind, litor_ldraw::ConnectorKind::Pin | litor_ldraw::ConnectorKind::Axle) { c.position } else { c.position + c.axis * c.middle };
+        let foot = at - axis * at.dot(axis);
+        match groups.iter_mut().find(|(a, _)| a.dot(axis).abs() > 0.99) {
+            Some((_, feet)) => {
+                if !feet.iter().any(|f| f.distance(foot) < 0.5) {
+                    feet.push(foot);
+                }
+            }
+            None => groups.push((axis, vec![foot])),
+        }
+    }
+    groups.iter().map(|(_, feet)| feet.len()).max().unwrap_or(0)
+}
+
 impl Default for Workspace {
     fn default() -> Self {
         Self::new()
@@ -737,6 +764,30 @@ impl Workspace {
                     && turned.joint.zip(joint).is_some_and(|(t, h)| (t.mine, t.theirs, t.onto) == (h.mine, h.theirs, h.onto))
                 {
                     return Some(turned);
+                }
+            }
+        }
+        // A pattern of pins or holes held so that only some of them land: a
+        // hub's three pins over a wheel's three pin holes, held the way up
+        // that two of them fit (the pattern is its own mirror image) and
+        // the third stands on the wheel's face. The seat that lands all of
+        // them is the one meant, when it is the same joint on the same part
+        // on the pointer, and no worse for Prevent than held is.
+        if may_turn && !far {
+            if let Some((held_seat, held_aim)) = as_held.as_ref().filter(|(p, aimed)| *aimed <= litor_snap::AIM_LDU && p.joint.is_some_and(|j| technic_joint(j.mine))) {
+                let joint = held_seat.joint;
+                let lines = joint.map_or(0, |j| pattern_size(catalog, part, j.mine));
+                if (2..=PATTERN_MAX).contains(&lines) && held_seat.joints < lines {
+                    let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, None);
+                    if let Some((turned, turned_aim)) = turned
+                        && turned.joints > held_seat.joints
+                        && (turned.valid || !held_seat.valid)
+                        && turned_aim <= litor_snap::AIM_LDU
+                        && turned_aim <= *held_aim + NEARER
+                        && turned.joint.zip(joint).is_some_and(|(t, h)| (t.mine, t.theirs, t.onto) == (h.mine, h.theirs, h.onto))
+                    {
+                        return Some(turned);
+                    }
                 }
             }
         }

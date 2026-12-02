@@ -1036,3 +1036,68 @@ fn a_hub_with_pins_aimed_at_an_axle_in_a_beam_is_on_the_axle_and_fits() {
         assert!(joined(&w, id, axle), "from {eye}: on the axle: {snap:?}");
     }
 }
+
+// --- Hubs, wheels and the like: a pattern of pins and holes ----------------
+
+/// The pins and axles joined between two placed parts.
+fn threads(w: &Workspace, catalog: &Catalog, a: PartInstanceId, b: PartInstanceId) -> usize {
+    let inst = w.model().get(a).expect("placed");
+    let local = litor_build::connect::PartConnectors::connectors(catalog, inst.part);
+    let mine = litor_build::connect::world_sockets(inst, &local);
+    litor_build::connect::joins(w.sockets(), &mine)
+        .into_iter()
+        .filter(|m| matches!(m.male.1, ConnectorKind::Pin | ConnectorKind::Axle))
+        .filter(|m| (m.male.0 == a && m.female.0 == b) || (m.male.0 == b && m.female.0 == a))
+        .count()
+}
+
+/// `held` aimed at `at` on `fixed` (at the origin) from each of `eyes`: every
+/// seat is valid, takes all `n` of the pattern at once, and the click joins
+/// them all.
+fn seats_whole_pattern(catalog: &Catalog, fixed: &str, held: &str, at: Vec3, eyes: &[Vec3], n: usize) {
+    for eye in eyes {
+        let mut w = Workspace::new();
+        let base = put(&mut w, catalog, fixed, Pos::new(0, 0, 0));
+        let snap = aim(&w, catalog, held, *eye, at);
+        assert!(snap.valid, "{held} on {fixed} from {eye}: refused under Prevent: {snap:?}");
+        assert_eq!(snap.joints, n, "{held} on {fixed} from {eye}: the engine seats {} of {n}: {snap:?}", snap.joints);
+        let id = click(&mut w, catalog, held, snap);
+        assert_eq!(threads(&w, catalog, id, base), n, "{held} on {fixed} from {eye}: {n} pins joined after the click: {snap:?}");
+    }
+}
+
+/// The report: the Technic Racing wheel 22969a (three pin holes round its
+/// axle hole) and the steering hub 46490c01 (three pins). The pattern is
+/// its own mirror image, so held the way the user holds it two of the hub's
+/// pins fit two of the holes and the third stands on the wheel: "the three
+/// pins do not go in". Held either way round and aimed at any of the three
+/// it seats all three, from the face with the spokes and from the dish.
+#[test]
+fn a_wheel_and_the_hub_with_three_pins_go_together_all_three_either_way_round() {
+    let Some(catalog) = library() else { return };
+    // The wheel held, aimed at the hub's pins (they point -z, at 38, 68, 38 up).
+    let pins = [Vec3::new(-17.3205, 38.0, -24.5), Vec3::new(0.0, 68.0, -24.5), Vec3::new(17.3205, 38.0, -24.5)];
+    for pin in pins {
+        let eyes = [pin + Vec3::new(110.0, 70.0, -200.0), pin + Vec3::new(-40.0, 60.0, -200.0), pin + Vec3::new(60.0, 150.0, -200.0)];
+        seats_whole_pattern(catalog, "46490c01", "22969a", pin, &eyes, 3);
+    }
+    // The hub held, aimed at the wheel's holes: from the face with the
+    // spokes, and from the dish, 60 LDU behind the box the line enters.
+    let holes = [Vec3::new(-17.3205, 86.0, 0.0), Vec3::new(0.0, 56.0, 0.0), Vec3::new(17.3205, 86.0, 0.0)];
+    for mouth in holes {
+        let eyes = [mouth + Vec3::new(-110.0, 70.0, 190.0), mouth + Vec3::new(40.0, -30.0, 190.0), mouth + Vec3::new(70.0, 50.0, -200.0)];
+        seats_whole_pattern(catalog, "22969a", "46490c01", mouth, &eyes, 3);
+    }
+}
+
+/// The same for another hub and rim whose pins and pegholes are the one
+/// pattern: 92909 and 23800c01.
+#[test]
+fn another_hub_and_rim_go_together_all_three_either_way_round() {
+    let Some(catalog) = library() else { return };
+    let pins = [Vec3::new(-17.3205, 18.0, -13.0), Vec3::new(0.0, 48.0, -13.0), Vec3::new(17.3205, 18.0, -13.0)];
+    for pin in pins {
+        let eyes = [pin + Vec3::new(110.0, 70.0, -200.0), pin + Vec3::new(-137.0, 0.0, -200.0)];
+        seats_whole_pattern(catalog, "92909", "23800c01", pin, &eyes, 3);
+    }
+}

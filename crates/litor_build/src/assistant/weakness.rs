@@ -215,8 +215,14 @@ fn in_scope(chosen: &Option<HashSet<PartInstanceId>>, join: Option<(PartInstance
 pub fn find(workspace: &Workspace, catalog: &Catalog, scope: &Scope, rig: Option<&Rig>, graph: &Graph) -> Findings {
     let started = Instant::now();
     let model = workspace.model();
-    let analysis = workspace.analyze(catalog);
-    let support: HashSet<PartInstanceId> = analysis.support_parts.iter().copied().collect();
+    // The model as built, measured as ANALYZE measures it: the analysis that
+    // knows which parts only rest on others.
+    let analysis = workspace.analyze_posed_with(catalog, &crate::posed::View::of_model(catalog, model, None), &[]);
+    // What stands on the floor: the parts at the model's lowest. What does
+    // not is what would come away.
+    let floor = super::seat::floor_of(workspace, catalog);
+    let support: HashSet<PartInstanceId> =
+        model.iter().filter(|i| i.bounds(catalog.size(i.part).extent()).0.y <= floor + 1).map(|i| i.id).collect();
     let built;
     let rig = match rig {
         Some(r) => r,

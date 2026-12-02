@@ -350,8 +350,21 @@ fn a_pose_is_checked_where_it_moved_and_agrees_with_checking_it_all() {
 /// hole's middle a stud from the collar), and three links: the pins in
 /// those holes and in a pin joiner's (62462), the contact between them
 /// turned into the turning it is, and one piece fewer held to the rest.
+///
+/// And fifteen pieces and joints more (76 → 91, 75 → 90 joints, 3,561 →
+/// 3,575 links) since the rig is told where the connectors put a ball, a bar,
+/// a hinge line and a turntable ([`litor_build::connect::joint_pairs`]), which
+/// it used to read off the parts' names and the overlap of their boxes alone:
+/// the two plates that carry a socket *and* a ball (14419) are joined by their
+/// balls (4 joints); a bar held by a clip that no name says is a bar (21311
+/// ×5, 604553, 60470b/18649 ×2) is a joint (8); the hinge pairs of 44302a,
+/// 30383 and 44301a, held by contact before, are hinges (5); a clip of 48729b
+/// holds the bar of 85861 rather than the one it brushed (0); and a bar held
+/// by two clips on two lines (11476/18649, twice) is held still by them (−2).
+/// The probe's `rig` mode prints the same numbers and a hash of every joint
+/// and link.
 #[test]
-fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
+fn the_rig_on_the_sample_is_pinned() {
     let Some((_, rig, _)) = rigged() else { return };
     // FNV-1a, written out so the number does not depend on the standard
     // library's hasher.
@@ -382,5 +395,5 @@ fn the_rig_on_the_sample_is_what_it_was_before_build_seated_clips_and_balls() {
         feed(u64::from(*verdict));
     }
     let found = (rig.segments.len(), rig.joints.len(), rig.links.len(), sum);
-    assert_eq!(found, (76, 75, 3_561, 12_208_699_181_027_949_719), "segments, joints, links, checksum");
+    assert_eq!(found, (91, 90, 3_575, 4_996_635_259_100_470_261), "segments, joints, links, checksum");
 }

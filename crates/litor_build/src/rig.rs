@@ -181,6 +181,7 @@ impl Joint {
                 (Confidence::Review, "the ball is not seated in its socket")
             }
             Some((LinkKind::Port(p), _)) if p.is_ball() => (Confidence::High, "a seated ball"),
+            Some((LinkKind::Port(_), None)) => (Confidence::High, "its axis is measured off the connectors"),
             Some((LinkKind::Port(_), _)) => (Confidence::Medium, "its axis is read off the part's box"),
             Some(_) => (Confidence::Medium, "found from contact"),
         };
@@ -1173,6 +1174,32 @@ pub fn auto_rig_measured(
     held: Option<PartInstanceId>,
     edits: &RigEdits,
 ) -> Rig {
+    auto_rig_connected(model, parts, welded, inserted, turning, &[], held, edits)
+}
+
+/// The same, told also the joints the connectors found that are not pins —
+/// see [`crate::connect::JointPair`].
+///
+/// Two things are done with them, and only these. Where the parts' names
+/// found a joint between the same two parts, **where it turns is taken from
+/// the connectors**: the ball's centre, the bar's line, the hinge line — the
+/// names find *that* two parts are joined, and boxes put the pivot wherever
+/// the two overlap, which on a ball joint is up to 22 LDU from the ball.
+/// And where the names found none between two parts the connectors confirm
+/// are joined by a ball, a bar, a hinge or a turntable, the joint is added:
+/// a plate carrying a socket and a ball is read as a socket by its name, and
+/// a limb whose name says "Ball Joints" in other words says nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn auto_rig_connected(
+    model: &Model,
+    parts: &impl PartShapes,
+    welded: &[(PartInstanceId, PartInstanceId)],
+    inserted: &[(PartInstanceId, PartInstanceId)],
+    turning: &[crate::connect::TurningPair],
+    articulated: &[crate::connect::JointPair],
+    held: Option<PartInstanceId>,
+    edits: &RigEdits,
+) -> Rig {
     struct Placed {
         id: PartInstanceId,
         joint: Option<PartJoint>,
@@ -1309,7 +1336,8 @@ pub fn auto_rig_measured(
             self.port.is_ball()
         }
         fn is_measured(&self) -> bool {
-            self.kind == LinkKind::Turning
+            // A pin's, or a joint the connectors placed: those have no depth.
+            self.kind == LinkKind::Turning || (matches!(self.kind, LinkKind::Port(_)) && self.depth.is_none())
         }
     }
     let mut raw: Vec<RawJoint> = Vec::new();
@@ -1356,6 +1384,15 @@ pub fn auto_rig_measured(
             })
             .clone()
     };
+    // What the connectors say of a pair, by pair.
+    let exact: HashMap<PartPair, &crate::connect::JointPair> = articulated
+        .iter()
+        .filter(|j| index.contains_key(&j.moves) && index.contains_key(&j.held) && j.moves != j.held)
+        .map(|j| (pair(j.moves, j.held), j))
+        .collect();
+    // The pairs the names found a joint for, or turned down for being too
+    // shallow: what is left of `exact` is what the names did not find.
+    let mut named: HashSet<PartPair> = HashSet::new();
     for (i, a) in placed.iter().enumerate() {
         let Some(ja) = a.joint else { continue };
         for (k, b) in placed.iter().enumerate().skip(i + 1) {
@@ -1363,7 +1400,12 @@ pub fn auto_rig_measured(
             if !ja.port.mates_with().contains(&jb.port) || !overlaps(&a.shape_box, &b.shape_box) {
                 continue;
             }
-            let pivot = meeting_point(&a.shape, &b.shape);
+            let here = exact.get(&pair(a.id, b.id)).copied();
+            let mut pivot = meeting_point(&a.shape, &b.shape);
+            if let Some(e) = here {
+                pivot = e.pivot;
+            }
+            named.insert(pair(a.id, b.id));
             // How far one half goes into the other. Measured on the sample
             // before the threshold was chosen: of 124 complementary pairs
             // whose boxes overlap, 99 go 4 LDU or deeper and 25 go under 2 —
@@ -1371,7 +1413,9 @@ pub fn auto_rig_measured(
             // against each other share a face and not a volume.
             let depth = inserted_depth(&surface_of(i), &b.shape)
                 .max(inserted_depth(&surface_of(k), &a.shape));
-            if depth < MIN_INSERTION {
+            // The connectors confirm it is in, whatever the boxes' surface
+            // samples say of how far.
+            if depth < MIN_INSERTION && here.is_none() {
                 shallow.push(Shallow {
                     parts: (a.id, b.id),
                     at: (i, k),
@@ -1386,7 +1430,13 @@ pub fn auto_rig_measured(
                 parts: (a.id, b.id),
                 port: ja.port,
                 pivot,
-                axis: joint_axis(a, b, ja.port, jb.port, pivot),
+                // Where it turns, measured: the line of a bar, a hinge or a
+                // turntable. A ball keeps its stalk, from the box to the
+                // pivot — which is now the ball.
+                axis: match here {
+                    Some(e) if !ja.port.is_ball() && e.axis.length_squared() > 0.5 => e.axis.normalize(),
+                    _ => joint_axis(a, b, ja.port, jb.port, pivot),
+                },
                 // Which side holds still. `Some(true)` means the first part
                 // moves, `Some(false)` the second. A part that is both halves
                 // takes the opposite of whatever it is fitted to, which is the
@@ -1399,7 +1449,28 @@ pub fn auto_rig_measured(
                     _ => None,
                 },
                 kind: LinkKind::Port(ja.port),
-                depth: Some(depth),
+                depth: if here.is_some() { None } else { Some(depth) },
+            });
+        }
+    }
+
+    // --- joints the connectors found and the names did not ------------------
+    // A pair of parts the connection graph holds by a ball, a bar, a hinge or
+    // a turntable, of which the names said nothing: a plate with a socket and
+    // a ball is read as a socket, a limb with "Ball Joints" in its name is
+    // read as none. The male half moves, as everywhere else.
+    {
+        let mut rest: Vec<&&crate::connect::JointPair> = exact.values().filter(|e| !named.contains(&pair(e.moves, e.held))).collect();
+        rest.sort_by_key(|e| (e.held, e.moves));
+        for e in rest {
+            raw.push(RawJoint {
+                parts: (e.moves, e.held),
+                port: e.port,
+                pivot: e.pivot,
+                axis: if e.axis.length_squared() > 0.5 { e.axis.normalize() } else { Vec3::Y },
+                anchor: Some(true),
+                kind: LinkKind::Port(e.port),
+                depth: None,
             });
         }
     }
@@ -1543,6 +1614,27 @@ pub fn auto_rig_measured(
         });
     }
 
+    // --- the same turn, found twice -------------------------------------------
+    // A click rotation pin in a disk's ring is a click by its name and a pin in
+    // a hole by its connectors. The connectors measured the line; the name
+    // guessed it from boxes. Where both found the same two parts, the name's
+    // joint turns about the measured line.
+    {
+        let measured: HashMap<PartPair, (Vec3, Vec3)> = raw
+            .iter()
+            .filter(|j| j.kind == LinkKind::Turning)
+            .map(|j| (pair(j.parts.0, j.parts.1), (j.pivot, j.axis)))
+            .collect();
+        for j in raw.iter_mut() {
+            if matches!(j.kind, LinkKind::Port(p) if !p.is_ball()) && j.depth.is_some() {
+                if let Some((pivot, axis)) = measured.get(&pair(j.parts.0, j.parts.1)) {
+                    j.pivot = *pivot;
+                    j.axis = *axis;
+                }
+            }
+        }
+    }
+
     // --- part-pair relations -----------------------------------------------
     // Two parts can be held by a ball *and* by a stud. The stud wins: a ball
     // joint that is also bolted down does not move, and offering it as a
@@ -1622,12 +1714,51 @@ pub fn auto_rig_measured(
             *rigid_count.entry(index[a]).or_default() += 1;
             *rigid_count.entry(index[b]).or_default() += 1;
         }
+        // **A click rotation pin's friction end is how the arm is held, not a
+        // joint.** "Technic Pin with Friction with Click Rotation Pin" is an L:
+        // a friction pin through a hole of the arm, and a click end in the
+        // ring of a rotation disk, at right angles to it. The disk's ring is
+        // the joint. The friction end, found as a pin in a hole about a line
+        // at right angles to the ring, gave the pin two joints on two lines,
+        // so it stayed a piece of one part between the disk and the arm — a
+        // joint that moves a pin, with the arm hung from the disk about a
+        // line read off boxes. A part named for clicking, turning in a hole of
+        // one that is not, is held there.
+        let mut welded_pins: HashSet<usize> = HashSet::new();
+        let clicks = |id: PartInstanceId| index.get(&id).is_some_and(|i| placed[*i].joint.is_some_and(|j| j.port == Port::Click));
+        // Only where the click end is in a ring: a click pin in a beam and
+        // nothing else is a pin turning in a beam, and that is a joint.
+        let ringed: HashSet<PartInstanceId> = raw
+            .iter()
+            .filter(|j| j.kind == LinkKind::Port(Port::Click))
+            .flat_map(|j| [j.parts.0, j.parts.1])
+            .collect();
+        let mut clicked: Vec<usize> = (0..raw.len())
+            .filter(|&n| {
+                let (held, pin) = raw[n].parts;
+                raw[n].kind == LinkKind::Turning && clicks(pin) && !clicks(held) && ringed.contains(&pin)
+            })
+            .collect();
+        clicked.sort_unstable();
+        // Those pins are the arm's now: the rules below, which would weld a
+        // pin to the first part it turns in, leave them be.
+        let mut arm_pins: HashSet<usize> = HashSet::new();
+        for n in clicked {
+            let (held, pin) = (raw[n].parts.0, raw[n].parts.1);
+            arm_pins.insert(index[&pin]);
+            union(&mut parent, index[&pin], index[&held]);
+            welded_pins.insert(n);
+            let key = pair(pin, held);
+            if let Some(l) = links.iter_mut().find(|l| l.parts == key && l.verdict == LinkVerdict::Joint) {
+                l.verdict = LinkVerdict::Rigid;
+            }
+        }
         // Every single-line joint a part is in — a pin hole, and also the
         // click a click-rotation pin makes on its far end: both turn it about
         // its own axis, so it is one rotation found twice.
         let mut turning_of: HashMap<usize, Vec<usize>> = HashMap::new();
         for (n, j) in raw.iter().enumerate() {
-            if j.port.is_ball() {
+            if j.port.is_ball() || welded_pins.contains(&n) {
                 continue;
             }
             for part in [j.parts.0, j.parts.1] {
@@ -1649,12 +1780,11 @@ pub fn auto_rig_measured(
         };
         let mut lone: Vec<(usize, usize)> = turning_of
             .iter()
-            .filter(|(part, js)| js.len() == 1 && !rigid_count.contains_key(*part) && rod_like(**part))
+            .filter(|(part, js)| js.len() == 1 && !rigid_count.contains_key(*part) && !arm_pins.contains(*part) && rod_like(**part))
             .filter(|(_, js)| raw[js[0]].kind == LinkKind::Turning)
             .map(|(part, js)| (*part, js[0]))
             .collect();
         lone.sort_unstable();
-        let mut welded_pins: HashSet<usize> = HashSet::new();
         for (pin, n) in lone {
             let j = &raw[n];
             let other = if index[&j.parts.0] == pin { j.parts.1 } else { j.parts.0 };
@@ -1668,7 +1798,10 @@ pub fn auto_rig_measured(
 
         let mut pins: Vec<(usize, Vec<usize>)> = turning_of
             .into_iter()
-            .filter(|(part, js)| js.len() >= 2 && !rigid_count.contains_key(part))
+            // A part that is both halves of a joint — a rotation disk, a ring
+            // for one click pin and a pin for another ring — carries joints
+            // and is not a pin between them.
+            .filter(|(part, js)| js.len() >= 2 && !rigid_count.contains_key(part) && !arm_pins.contains(part) && placed[*part].joint.is_none_or(|j| j.sex != Some(Sex::Either)))
             .collect();
         pins.sort_unstable();
         for (pin, js) in pins {

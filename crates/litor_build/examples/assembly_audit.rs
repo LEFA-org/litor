@@ -18,6 +18,18 @@
 //! nothing afterwards, seated short or deep, turned up into the air, coming
 //! off when turned about the joint.
 //!
+//! `rig-audit` is the same for what Pose makes of them: every part that
+//! turns on its natural partner (a pin through two beams, a ball in its
+//! socket, a bar in a clip or a hole, a hinge, a turntable, a wheel or a gear
+//! on an axle), the rig built from the result as the app builds it, and five
+//! checks — a joint, of the kind, about the line or point the connectors
+//! give, between two pieces that nothing else holds as one, turnable without
+//! refusal. `RIG_AUDIT_LINES=file` writes every failure, one a line, to
+//! diff; `RIG_DEBUG=1` prints the mates and joints of the ones BUILD cannot
+//! turn. `open --file F.litor [--parts ports|mates:ID,ID|near:X,Y,Z,R|ID,ID]`
+//! runs a saved project through the same rig and says why parts are where
+//! they are; `rig` prints the sample's pieces, joints, links and a hash.
+//!
 //! `time` is what a hover costs on the sample; `time-loop --parts 32524
 //! --reps 3000` is the same hover over parts, for one part, repeated, to
 //! hold a sampler to (`--fresh N` starts the workspace again N times,
@@ -48,6 +60,8 @@ fn main() {
         Some("data") => data::run(catalog, limit, value("--parts").as_deref()),
         Some("place") => place::run(catalog, limit, value("--only").as_deref(), value("--parts").as_deref()),
         Some("rig") => rig_checksum(catalog),
+        // Every part that turns, on its natural partner, through the rig.
+        Some("rig-audit") => place::rig_audit(catalog, limit, value("--only").as_deref(), value("--parts").as_deref()),
         Some("explain") => {
             let eye: Vec<f32> = value("--eye").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
             place::explain(
@@ -225,6 +239,10 @@ fn main() {
             }
             format!("{any} of {} parts have a connector off whole LDU; by kind (parts): {by:?}\n", all.len())
         }
+        // A saved project through the rig the app builds: every part, then
+        // every joint and every part's links. `--file F.litor`, `--parts
+        // ID,ID` to ask what was decided about those instances.
+        Some("open") => open_impl(catalog, value("--file").as_deref().unwrap_or(""), value("--parts").as_deref()),
         // The connectors of some parts, one a line.
         Some("show") => {
             let mut out = String::new();
@@ -251,6 +269,21 @@ fn main() {
                 format!("{d}\t{}\t{n}", kinds.join(","))
             });
             rows.join("\n") + "\n"
+        }
+        // The mates of some sample instances, one a line: where each pair of
+        // connectors is and which way it points. `--parts ID,ID`.
+        Some("sample-mates") => {
+            let sample = litor_build::demo::sample(catalog);
+            let catalog = sample.catalog.as_ref().unwrap_or(catalog);
+            let want: Vec<u64> = value("--parts").unwrap_or_default().split(',').filter_map(|v| v.parse().ok()).collect();
+            let mut out = String::new();
+            let name = |id: PartInstanceId| sample.workspace.model().get(id).map(|i| format!("#{} {}", id.0, catalog.designation(i.part))).unwrap_or_default();
+            for m in litor_build::connect::mates(sample.workspace.sockets()) {
+                if want.contains(&m.male.0.0) || want.contains(&m.female.0.0) {
+                    let _ = writeln!(out, "{} {:?} / {} {:?} {:?} pos {:.1} male_pos {:.1} axis {:.2} dist {:.1} along {:.1}", name(m.male.0), m.male.1, name(m.female.0), m.female.1, m.verdict, m.pos, m.male_pos, m.axis, m.distance, m.along);
+                }
+            }
+            out
         }
         // Every part of the sample and its connectors by kind, to diff.
         Some("sample-kinds") => {
@@ -1701,4 +1734,88 @@ mod place {
         out.push_str(&detail);
         out
     }
+
+    include!("assembly_audit/rigs.inc.rs");
+}
+
+/// A saved project through the rig the app builds. See `open` above.
+fn open_impl(catalog: &Catalog, file: &str, asked: Option<&str>) -> String {
+    let text = std::fs::read_to_string(file).expect("the file reads");
+    let (loaded, larger) = litor_build::project::from_json_in(&text, catalog).expect("the project opens");
+    let catalog = larger.as_ref().unwrap_or(catalog);
+    let mut w = Workspace::new();
+    let edits = loaded.edits.clone();
+    w.load_model(catalog, loaded.model);
+    let rig = w.rig_edited(catalog, None, &edits);
+    let model = w.model();
+    let mut out = String::new();
+    let name = |id: PartInstanceId| {
+        model.get(id).map(|i| format!("#{} {} {}", id.0, catalog.designation(i.part), catalog.description(i.part))).unwrap_or_default()
+    };
+    let _ = writeln!(out, "{} parts, {} segments, {} joints, {} links", model.len(), rig.segments.len(), rig.joints.len(), rig.links.len());
+    match asked {
+        None => {
+            let mut count: BTreeMap<String, usize> = BTreeMap::new();
+            for i in model.iter() {
+                *count.entry(format!("{} {}", catalog.designation(i.part), catalog.description(i.part))).or_default() += 1;
+            }
+            for (k, n) in &count {
+                let _ = writeln!(out, "  {n:>4} x {k}");
+            }
+            for j in &rig.joints {
+                let size = |s| rig.segment(s).map_or(0, |s| s.parts.len());
+                let _ = writeln!(out, "joint {:?} {} / {} at {:.1} axis {:.2} moves {} (parent piece {}, child piece {})", j.port, name(j.parts.0), name(j.parts.1), j.pivot, j.axis, rig.moved_by(j.id).len(), size(j.parent), size(j.child));
+            }
+        }
+        Some(near) if near.starts_with("near:") => {
+            // `near:X,Y,Z,R` — the parts within R LDU of a point, and the piece of each.
+            let v: Vec<f32> = near[5..].split(',').filter_map(|v| v.parse().ok()).collect();
+            let c = Vec3::new(v[0], v[1], v[2]);
+            for i in model.iter() {
+                if i.origin().distance(c) <= v[3] {
+                    let seg = rig.segment_of(i.id).and_then(|s| rig.segment(s)).map(|s| s.parts.len()).unwrap_or(0);
+                    let _ = writeln!(out, "{} colour {:?} at {:.1} in a piece of {seg}", name(i.id), i.color, i.origin());
+                }
+            }
+        }
+        Some(m) if m.starts_with("mates:") => {
+            // `mates:ID,ID` — the confirmed and refused mates of those instances, and where each part stands.
+            let want: Vec<u64> = m[6..].split(',').filter_map(|v| v.parse().ok()).collect();
+            for id in &want {
+                if let Some(i) = model.get(PartInstanceId(*id)) {
+                    let _ = writeln!(out, "{} matrix {:?}", name(i.id), i.transform().to_mat4().iter().map(|v| (v * 1e5).round() / 1e5).collect::<Vec<_>>());
+                }
+            }
+            for m in litor_build::connect::mates(w.sockets()) {
+                if want.contains(&m.male.0.0) || want.contains(&m.female.0.0) {
+                    let _ = writeln!(out, "{} {:?} / {} {:?} {:?} pos {:.1} male_pos {:.1} axis {:.2} dist {:.1} along {:.1}", name(m.male.0), m.male.1, name(m.female.0), m.female.1, m.verdict, m.pos, m.male_pos, m.axis, m.distance, m.along);
+                }
+            }
+        }
+        Some("ports") => {
+            // Every part that is half of a joint family, and what was decided
+            // of each of its links that is not a stud and tube.
+            for i in model.iter() {
+                let Some(port) = catalog.port(i.part) else { continue };
+                let seg = rig.segment_of(i.id).and_then(|s| rig.segment(s)).map(|s| s.parts.len()).unwrap_or(0);
+                let _ = writeln!(out, "{} {:?} in a piece of {seg} at {:.1}", name(i.id), port, i.origin());
+                for l in rig.links_of(i.id) {
+                    let other = if l.parts.0 == i.id { l.parts.1 } else { l.parts.0 };
+                    let _ = writeln!(out, "    {:<24} {:<20} depth {:?}  {}", l.kind.label(), l.verdict.label(), l.depth, name(other));
+                }
+            }
+        }
+        Some(list) => {
+            for id in list.split(',').filter_map(|v| v.parse::<u64>().ok()) {
+                let part = PartInstanceId(id);
+                let seg = rig.segment_of(part).and_then(|s| rig.segment(s)).map(|s| s.parts.len()).unwrap_or(0);
+                let _ = writeln!(out, "{} at {:?} in a piece of {seg}", name(part), model.get(part).map(|i| i.origin()));
+                for l in rig.links_of(part) {
+                    let other = if l.parts.0 == part { l.parts.1 } else { l.parts.0 };
+                    let _ = writeln!(out, "    {:<24} {:<20} depth {:?} at {:.1}  {}", l.kind.label(), l.verdict.label(), l.depth, l.at, name(other));
+                }
+            }
+        }
+    }
+    out
 }

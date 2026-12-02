@@ -309,6 +309,11 @@ fn placements_key(model: &Model, more: impl std::hash::Hash) -> u64 {
 /// [`revision::diff`] — so this is a memory bound and nothing more.
 const JOURNAL_LIMIT: usize = 20_000;
 
+/// Whether a part's connector is a Technic one: a pin, an axle or a hole.
+fn technic_joint(kind: litor_ldraw::ConnectorKind) -> bool {
+    litor_snap::technic::is_technic(kind)
+}
+
 impl Default for Workspace {
     fn default() -> Self {
         Self::new()
@@ -513,6 +518,14 @@ impl Workspace {
         self.blockers_of(catalog, &probe)
     }
 
+    /// What a part put exactly at `placement` would run into: the same as
+    /// [`Workspace::blockers`] for a seat a snap made off the grid.
+    pub fn blockers_placed(&self, catalog: &Catalog, part: PartId, placement: litor_model::Placement) -> Vec<PartInstanceId> {
+        let mut probe = PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, Pos::new(0, 0, 0), Orientation::IDENTITY, StepId::FIRST);
+        probe.placement = placement;
+        self.blockers_of(catalog, &probe)
+    }
+
     /// Whether `inst` would run into anything where it is, leaving out what
     /// it would be joined to: [`Workspace::blockers_of`] empty, asked so that
     /// it stops at the first part in the way.
@@ -680,6 +693,25 @@ impl Workspace {
                 }
             }
         }
+        // A Technic seat held as it is, on the pointer, and refused under
+        // Prevent: the part rolled about the same joint, or put in by
+        // another of its holes, may fit where this does not. Turned is the
+        // answer only when it is the same joint on the same part, valid and
+        // on the pointer; otherwise held stands, shown red as before.
+        if may_turn && !far {
+            if let Some((refused, held_aim)) = as_held.as_ref().filter(|(p, aimed)| !p.valid && *aimed <= ON_POINTER && p.joint.is_some_and(|j| technic_joint(j.mine))) {
+                let joint = refused.joint;
+                let turned = self.resolve_snap_aimed(catalog, ray, part, litor_snap::Allowed::Any, Some(held), slide, None);
+                if let Some((turned, turned_aim)) = turned
+                    && turned.valid
+                    && turned_aim <= litor_snap::AIM_LDU
+                    && turned_aim <= *held_aim + NEARER
+                    && turned.joint.zip(joint).is_some_and(|(t, h)| (t.mine, t.theirs, t.onto) == (h.mine, h.theirs, h.onto))
+                {
+                    return Some(turned);
+                }
+            }
+        }
         if !may_turn || (!far && as_held.as_ref().is_some_and(|(_, aimed)| *aimed <= ON_POINTER)) {
             return as_held.map(|(p, _)| p);
         }
@@ -723,7 +755,11 @@ impl Workspace {
                 // other holes and the roll about the joint before it gives
                 // a seat up.)
                 let nearer = turned_aim <= litor_snap::AIM_LDU && turned_aim + NEARER < held_aim;
-                Some(if nearer { turned } else { held })
+                // Held refused, the same joint on the same part turned
+                // fits: that is the seat, as for a pointer on held.
+                let same_joint = held.joint.zip(turned.joint).is_some_and(|(h, t)| technic_joint(h.mine) && (h.mine, h.theirs, h.onto) == (t.mine, t.theirs, t.onto));
+                let fits_turned = !held.valid && turned.valid && same_joint && turned_aim <= litor_snap::AIM_LDU && turned_aim <= held_aim + NEARER;
+                Some(if nearer || fits_turned { turned } else { held })
             }
             (held, turned) => held.or(turned).map(|(p, _)| p),
         }
@@ -942,7 +978,186 @@ impl Workspace {
         if let Some(p) = others {
             return Some((p, aimed));
         }
+        if technic && let Some(p) = self.seat_further(catalog, part, &found, best, first, &local, &place) {
+            return Some((p, aimed));
+        }
         Some((chosen, aimed))
+    }
+
+    /// Every seat of a Technic joint tried so far is refused: look past the
+    /// ones nearest the best before giving up, as far as a hover can afford
+    /// (`FACE_TESTS` of the parts' faces in all; the boxes, which cost next
+    /// to nothing, are asked of every seat).
+    ///
+    /// * **Another seat of the same joint** — the part's other holes, the
+    ///   part rolled about the joint — in the order the engine ranked them,
+    ///   whatever of the budget the first look left.
+    /// * **A part on an axle slid** along it to where it fits: the places
+    ///   nearest the first look at first, then a gallop out along the axle
+    ///   (1, 2, 4, 8 places on) and a bisection back to the nearest that
+    ///   fits — where a long part's body takes in many places beside the
+    ///   beam before it is clear.
+    /// * **A hub stood proud**: a pin hole over a pin, or a pin in a hole,
+    ///   lifted off the face along the joint by as little as clears what it
+    ///   runs into, up to `LIFT` LDU and as far as the model still counts it
+    ///   joined — a wheel's hub, a chain tread's, a panel's boss stand out
+    ///   past the hole's mouth by more than `PROUD`.
+    ///
+    /// None of it asks less of the faces than a placement is asked: a seat
+    /// that runs into a part is refused whatever else is tried.
+    fn seat_further(
+        &self,
+        catalog: &Catalog,
+        part: PartId,
+        found: &[litor_snap::Snap],
+        best: &litor_snap::Snap,
+        first: &litor_snap::Snap,
+        local: &[litor_snap::LocalSocket],
+        place: &dyn Fn(&litor_snap::Snap, bool) -> (SnapPlacement, i64),
+    ) -> Option<SnapPlacement> {
+        /// How many face tests are made, in all.
+        const FACE_TESTS: usize = 18;
+        /// Of them, how many go on other holes and other rolls.
+        const ALTERNATIVES: usize = 8;
+        /// How far a hub may stand proud of the hole's mouth, LDU.
+        const LIFT: i32 = 12;
+        let mut tests = FACE_TESTS;
+        let mut asked = |s: &litor_snap::Snap, tests: &mut usize| -> Option<SnapPlacement> {
+            let boxes = place(s, false).0;
+            if boxes.valid {
+                return Some(boxes);
+            }
+            if *tests == 0 {
+                return None;
+            }
+            *tests -= 1;
+            Some(place(s, true).0).filter(|p| p.valid)
+        };
+        let mut same: Vec<(&litor_snap::Snap, i64)> = found
+            .iter()
+            .filter(|s| s.primary.1 == best.primary.1 && s.kinds == best.kinds && s.score >= best.score - 10.0)
+            .take(256)
+            .map(|s| (s, 0))
+            .collect();
+        // The boxes of every seat first: free. What each runs into by box,
+        // for the order they are asked of the faces in: the least first.
+        for (s, into) in &mut same {
+            let (boxes, volume) = place(s, false);
+            if boxes.valid {
+                return Some(boxes);
+            }
+            *into = volume;
+        }
+        // Each way round once, the least by box first, before any is tried
+        // by another of the part's holes: a roll about the pin changes
+        // what the body runs into far more than a hole a stud along does,
+        // and what a box overlaps is no sure sign of what the faces do.
+        {
+            let mut seen: Vec<(litor_model::Orientation, usize)> = Vec::new();
+            let mut round: Vec<usize> = Vec::with_capacity(same.len());
+            for (s, _) in &same {
+                match seen.iter_mut().find(|(o, _)| *o == s.orientation) {
+                    Some((_, n)) => {
+                        round.push(*n);
+                        *n += 1;
+                    }
+                    None => {
+                        seen.push((s.orientation, 1));
+                        round.push(0);
+                    }
+                }
+            }
+            let mut keyed: Vec<_> = same.drain(..).zip(round).collect();
+            // A part on an axle has a seat at every place along it: the least
+            // by box first, which is the furthest off the beam; a pin's seats
+            // are the part's ways round and its holes.
+            if best.slide_axis.is_some() {
+                keyed.sort_by_key(|((_, into), round)| (*into, *round));
+            } else {
+                keyed.sort_by_key(|((_, into), round)| (*round, *into));
+            }
+            same.extend(keyed.into_iter().map(|(s, _)| s));
+        }
+        let same_seat = |a: &litor_snap::Snap, b: &litor_snap::Snap| a.orientation == b.orientation && a.translation.distance(b.translation) < 0.01;
+        if let Some(axis) = best.slide_axis {
+            // Along the axle, nearest the first look at first.
+            let mut along: Vec<&litor_snap::Snap> = same.iter().map(|(s, _)| *s).filter(|s| s.orientation == first.orientation).collect();
+            along.sort_by(|a, b| {
+                let (da, db) = ((a.translation - first.translation).dot(axis).abs(), (b.translation - first.translation).dot(axis).abs());
+                da.total_cmp(&db)
+            });
+            let mut hit: Option<(usize, SnapPlacement)> = None;
+            let mut failed = 0;
+            let mut at = 1;
+            while at < along.len() && tests > 0 {
+                if let Some(p) = asked(along[at], &mut tests) {
+                    hit = Some((at, p));
+                    break;
+                }
+                failed = at;
+                at = if at < 3 { at + 1 } else { at * 2 };
+            }
+            if let Some((mut found_at, mut found_p)) = hit {
+                // Back towards the nearest that fits.
+                let mut lo = failed;
+                while found_at > lo + 1 && tests > 0 {
+                    let mid = (lo + found_at) / 2;
+                    match asked(along[mid], &mut tests) {
+                        Some(p) => (found_at, found_p) = (mid, p),
+                        None => lo = mid,
+                    }
+                }
+                return Some(found_p);
+            }
+        }
+        // Another hole, another roll: the seats that run into the least by
+        // box first.
+        let mut spent = 0;
+        for (s, _) in same.iter().filter(|(s, _)| !same_seat(s, first)) {
+            if spent >= ALTERNATIVES.min(tests) {
+                break;
+            }
+            let before = tests;
+            if let Some(p) = asked(s, &mut tests) {
+                return Some(p);
+            }
+            spent += before - tests;
+        }
+        // A hub stood proud: of the first seat, then of the two the boxes
+        // like most.
+        if best.slide_axis.is_none()
+            && let Some(theirs) = self.sockets.get(first.primary.1).map(|t| t.owner)
+        {
+            let seats = std::iter::once(first).chain(same.iter().map(|(s, _)| *s).filter(|s| !same_seat(s, first)).take(2));
+            for seat in seats {
+                let Some(out) = self.off_the_face(seat, local) else { continue };
+                let moved = |k: i32| litor_snap::Snap { translation: seat.translation + out * k as f32, ..*seat };
+                let joined = |k: i32| {
+                    let p = place(&moved(k), false).0;
+                    let mut probe = PartInstance::on_grid(PartInstanceId(u64::MAX), part, 0, p.pos, p.orient, StepId::FIRST);
+                    probe.placement = p.exact;
+                    self.joined_at(catalog, &probe).contains(&theirs)
+                };
+                // Furthest it can be lifted and still be on the pin.
+                let Some(top) = (1..=LIFT).rev().find(|k| joined(*k)) else { continue };
+                if tests == 0 {
+                    break;
+                }
+                // The face test at the top first: when it is refused there
+                // no lift in between fits, as a lift only clears more.
+                let Some(mut got) = asked(&moved(top), &mut tests) else { continue };
+                let (mut lo, mut hi) = (0, top);
+                while hi > lo + 1 && tests > 0 {
+                    let mid = (lo + hi) / 2;
+                    match asked(&moved(mid), &mut tests) {
+                        Some(p) => (hi, got) = (mid, p),
+                        None => lo = mid,
+                    }
+                }
+                return Some(got);
+            }
+        }
+        None
     }
 
     /// Whether `placement` puts a pin of `part` into a hole of what it

@@ -161,6 +161,8 @@ pub struct Facts<'a> {
     pub hints: bool,
     /// Whether the viewport draws with parallel lines.
     pub orthographic: bool,
+    /// How the parts are drawn.
+    pub display: crate::settings::DisplayStyle,
     pub bottom_panel: bool,
     pub has_import_report: bool,
 }
@@ -181,6 +183,7 @@ impl Facts<'_> {
             collisions: false,
             hints: false,
             orthographic: false,
+            display: crate::settings::DisplayStyle::Shaded,
             bottom_panel: false,
             has_import_report: false,
         }
@@ -220,10 +223,10 @@ fn live(entries: Vec<Entry>) -> Entry {
 
 /// The top bar's menus, in order.
 pub fn model(facts: &Facts<'_>) -> Vec<Menu> {
-    vec![file(), edit(facts), view(facts), project(facts), help(facts)]
+    vec![file(facts), edit(facts), view(facts), project(facts), help(facts)]
 }
 
-fn file() -> Menu {
+fn file(facts: &Facts<'_>) -> Menu {
     // The File rows do what they always did; the keys printed beside them
     // are the commands' that do the same from the keyboard.
     let entries = vec![
@@ -258,7 +261,7 @@ fn file() -> Menu {
         // §23. `.litor` is Save; the rest are conversions, all in the export
         // center. A photograph is still taken in PHOTO, where the camera and
         // the light are. (Export is never blocked, so no facts are needed.)
-        live(vec![command(&Facts::idle(), Command::Export)]),
+        live(vec![command(&Facts::idle(), Command::Export), command(facts, Command::SaveViewportImage)]),
         Entry::Separator,
         // A save with something to say about it. The note goes into the
         // build log beside the project; everything else about the save is
@@ -340,6 +343,16 @@ fn view(facts: &Facts<'_>) -> Menu {
                 .map(|p| {
                     let on = facts.orthographic == (p == litor_photo::Projection::Orthographic);
                     item(labelled(facts, Command::Projection(p).label(), Command::Projection(p)).checked(on))
+                })
+                .collect(),
+        ),
+        // How the parts are drawn, one of four, ticked.
+        live(
+            crate::settings::DisplayStyle::ALL
+                .into_iter()
+                .map(|style| {
+                    let command = Command::Display(style);
+                    item(labelled(facts, style.label().to_owned(), command).checked(facts.display == style).tip(style.tip()))
                 })
                 .collect(),
         ),
@@ -535,6 +548,7 @@ impl LitorApp {
             collisions: view.show_collisions,
             hints: view.show_hints,
             orthographic: self.camera.projection == litor_photo::Projection::Orthographic,
+            display: view.display,
             bottom_panel: self.shell.is_open(self.tab),
             has_import_report: self.has_import_report(),
         })
@@ -757,6 +771,7 @@ mod tests {
             collisions: false,
             hints: true,
             orthographic: true,
+            display: crate::settings::DisplayStyle::XRay,
             bottom_panel: true,
             has_import_report: false,
         }
@@ -853,6 +868,42 @@ mod tests {
             })
             .collect();
         assert_eq!(frames, [Command::FrameSelection, Command::FrameModel]);
+    }
+
+    #[test]
+    fn the_view_menu_offers_the_four_display_styles_one_ticked_each_with_its_key() {
+        use crate::settings::DisplayStyle;
+        let view = rows(&model(&facts())[2].entries);
+        let styles: Vec<(DisplayStyle, String, Option<bool>, Option<Shortcut>)> = view
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item { action: Action::Command(Command::Display(s)), label, checked, shortcut, .. } => {
+                    Some((*s, label.clone(), *checked, *shortcut))
+                }
+                _ => None,
+            })
+            .collect();
+        let named: Vec<&str> = styles.iter().map(|(_, l, ..)| l.as_str()).collect();
+        assert_eq!(named, ["Shaded", "Shaded + edges", "Wireframe", "X-ray"]);
+        // The facts say X-ray: it alone is ticked.
+        let ticked: Vec<DisplayStyle> = styles.iter().filter(|(_, _, on, _)| *on == Some(true)).map(|(s, ..)| *s).collect();
+        assert_eq!(ticked, [DisplayStyle::XRay]);
+        // Each row prints the key its command has: S, E, W, X.
+        let keys: Vec<String> =
+            styles.iter().map(|(.., k)| k.expect("a key").label_on(Platform::Mac)).collect();
+        assert_eq!(keys, ["S", "E", "W", "X"]);
+    }
+
+    #[test]
+    fn save_viewport_image_is_in_the_file_menu_beside_export() {
+        let file = rows(&model(&Facts::idle())[0].entries);
+        let at = |c: Command| file.iter().position(|r| matches!(r, Row::Item { action: Action::Command(x), .. } if *x == c));
+        let (export, image) = (at(Command::Export).expect("Export"), at(Command::SaveViewportImage).expect("Save viewport image"));
+        assert_eq!(image, export + 1);
+        let Row::Item { label, shortcut, enabled, .. } = &file[image] else { panic!() };
+        assert_eq!(label, "Save viewport image…");
+        assert_eq!(shortcut.map(|s| s.label_on(Platform::Mac)).as_deref(), Some("Shift+Cmd+E"));
+        assert!(*enabled);
     }
 
     #[test]

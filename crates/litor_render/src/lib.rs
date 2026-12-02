@@ -61,6 +61,26 @@ pub const FLAG_DIMMED: u32 = 32;
 /// all over, where a transparent part with an opaque print is not.
 pub const FLAG_GHOST: u32 = 64;
 
+/// What a part drawn in [`DisplayMode::XRay`] stays solid for: the flags that
+/// say "look here". Mirrors `xray_kept` in the shader.
+pub const FLAGS_KEPT_IN_XRAY: u32 = FLAG_SELECTED | FLAG_HOVERED | FLAG_INVALID | FLAG_NEW;
+
+/// How the parts of the model are drawn. Nothing about what the parts are:
+/// the same instances, drawn another way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    /// Solid, lit surfaces; outlines when [`Renderer::set_show_edges`] says.
+    #[default]
+    Shaded,
+    /// Outlines only, every one of them, the far ones through the near.
+    /// Surfaces are not drawn at all.
+    Wireframe,
+    /// Surfaces faint enough to see through, over their own outlines. An
+    /// instance with [`FLAGS_KEPT_IN_XRAY`] set — selected, hovered, invalid,
+    /// a step's new part — stays solid, so it is still the one to look at.
+    XRay,
+}
+
 /// The grey [`dimmed`] pushes a colour toward, linear, and how far.
 const DIM_GREY: f32 = 0.32;
 const DIM_AMOUNT: f32 = 0.55;
@@ -798,6 +818,9 @@ pub struct Renderer {
     targets: Option<Targets>,
     stats: FrameStats,
     show_edges: bool,
+    display: DisplayMode,
+    /// Some opaque instance is one X-ray keeps solid: there is a pass to run.
+    has_kept: bool,
     show_grid: bool,
     clear: wgpu::Color,
     lod: usize,
@@ -1328,7 +1351,14 @@ struct Pipelines {
     solid_tex: wgpu::RenderPipeline,
     ghost_tex: wgpu::RenderPipeline,
     ghost_front_tex: wgpu::RenderPipeline,
+    /// X-ray: every part but the kept ones, faint and writing no depth.
+    xray: wgpu::RenderPipeline,
+    /// X-ray: the kept parts alone, solid.
+    xray_kept: wgpu::RenderPipeline,
     edges: wgpu::RenderPipeline,
+    /// Outlines in a light colour, for the modes with nothing solid behind
+    /// them to read against.
+    edges_wire: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     sweep: wgpu::RenderPipeline,
@@ -1382,6 +1412,9 @@ impl Pipelines {
         // it costs one extra draw call per part rather than a per-triangle
         // sort. Without it the inside of a trans brick reads as a smear.
         let instance_layout_for_edges = instance_layout.clone();
+        let instance_layout_for_wire = instance_layout.clone();
+        let (xray_vertices, xray_instances) = (vertex_layout.clone(), instance_layout.clone());
+        let (kept_vertices, kept_instances) = (vertex_layout.clone(), instance_layout.clone());
         let vertex_layout_for_front = vertex_layout.clone();
         let instance_layout_for_front = instance_layout.clone();
         // Textured faces: as the three above, with their places on the image.
@@ -1439,6 +1472,39 @@ impl Pipelines {
             false, Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
+        let edges_wire = make_pipeline(
+            device, samples, layout, shader, "litor.edges.wire",
+            &[
+                Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+                }),
+                Some(instance_layout_for_wire),
+            ],
+            wgpu::PrimitiveTopology::LineList, "vs_edge_wire", "fs_edge",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+
+        // X-ray: the front faces only, each part once — no far side, which
+        // would double every wall — blended and writing no depth, so every
+        // part shows through every other; and the parts that are to stay
+        // readable drawn opaque, first, so what is in front of them blends
+        // over them rather than hiding them.
+        let xray = make_pipeline_with(
+            device, samples, layout, shader, "litor.xray",
+            &[Some(xray_vertices), Some(xray_instances)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_xray",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Back),
+            wgpu::DepthBiasState::default(),
+        );
+        let xray_kept = make_pipeline(
+            device, samples, layout, shader, "litor.xray.kept",
+            &[Some(kept_vertices), Some(kept_instances)],
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_xray_kept",
+            true, None,
+        );
+
         // The sky is a single oversized triangle at the far plane; it needs no
         // vertex data at all.
         let sky = make_pipeline_with(
@@ -1466,7 +1532,10 @@ impl Pipelines {
             false, Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
-        Self { solid, ghost, ghost_front, solid_tex, ghost_tex, ghost_front_tex, edges, lines, sky, sweep }
+        Self {
+            solid, ghost, ghost_front, solid_tex, ghost_tex, ghost_front_tex, xray, xray_kept, edges, edges_wire,
+            lines, sky, sweep,
+        }
     }
 }
 
@@ -1731,6 +1800,8 @@ impl Renderer {
             targets: None,
             stats: FrameStats::default(),
             show_edges: true,
+            display: DisplayMode::Shaded,
+            has_kept: false,
             show_grid: true,
             clear: wgpu::Color { r: 0.043, g: 0.047, b: 0.055, a: 1.0 },
             lod: 0,
@@ -1922,6 +1993,17 @@ impl Renderer {
 
     pub fn show_edges(&self) -> bool {
         self.show_edges
+    }
+
+    /// How the parts are drawn: solid, as outlines, or see-through.
+    /// Wireframe and X-ray draw outlines whatever [`Self::set_show_edges`]
+    /// says, since without them there is little to see.
+    pub fn set_display_mode(&mut self, mode: DisplayMode) {
+        self.display = mode;
+    }
+
+    pub fn display_mode(&self) -> DisplayMode {
+        self.display
     }
 
     pub fn stats(&self) -> FrameStats {
@@ -2146,6 +2228,7 @@ impl Renderer {
         for batch in self.blended_batches.values_mut() {
             batch.len = 0;
         }
+        self.has_kept = false;
 
         for (part, instances) in grouped {
             self.ensure_geometry(device, catalog, *part);
@@ -2158,6 +2241,7 @@ impl Renderer {
             let (opaque, blended): (Vec<Instance>, Vec<Instance>) =
                 instances.iter().partition(|i| i.is_opaque() && !translucent);
 
+            self.has_kept |= opaque.iter().any(|i| i.flags & FLAGS_KEPT_IN_XRAY != 0);
             let bounds = self.geometry.get(&part.0).map_or((Vec3::ZERO, Vec3::ZERO), |g| g.bounds);
             upload(device, queue, &mut self.batches, part.0, &opaque, bounds);
             upload(device, queue, &mut self.blended_batches, part.0, &blended, bounds);
@@ -2422,51 +2506,95 @@ impl Renderer {
         let frustum = self.culling.then(|| Frustum::of(camera.view_proj));
         let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
 
+        let display = self.display;
         // Opaque parts.
-        pass.set_pipeline(&self.pipes.solid);
-        for (part, batch) in &self.batches {
-            if batch.len == 0 {
-                continue;
-            }
-            let Some(geo) = self.geometry.get(part) else { continue };
-            let indices = geo.lod_indices[self.lod];
-            if indices == 0 {
-                continue;
-            }
-            batch.ranges(frustum.as_ref(), &mut ranges);
-            let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
-            stats.culled += batch.len - drawn;
-            if ranges.is_empty() {
-                continue;
-            }
-            pass.set_vertex_buffer(0, geo.vertices.slice(..));
-            pass.set_vertex_buffer(1, batch.buffer.slice(..));
-            pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
-            if geo.textured.is_none() {
-                for r in &ranges {
-                    pass.draw_indexed(0..indices, 0, r.clone());
-                    stats.draw_calls += 1;
+        if display == DisplayMode::Shaded {
+            pass.set_pipeline(&self.pipes.solid);
+            for (part, batch) in &self.batches {
+                if batch.len == 0 {
+                    continue;
                 }
-            } else {
-                for r in &ranges {
-                    for plain in geo.plain(indices).into_iter().filter(|p| !p.is_empty()) {
-                        pass.draw_indexed(plain, 0, r.clone());
+                let Some(geo) = self.geometry.get(part) else { continue };
+                let indices = geo.lod_indices[self.lod];
+                if indices == 0 {
+                    continue;
+                }
+                batch.ranges(frustum.as_ref(), &mut ranges);
+                let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+                stats.culled += batch.len - drawn;
+                if ranges.is_empty() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                if geo.textured.is_none() {
+                    for r in &ranges {
+                        pass.draw_indexed(0..indices, 0, r.clone());
+                        stats.draw_calls += 1;
+                    }
+                } else {
+                    for r in &ranges {
+                        for plain in geo.plain(indices).into_iter().filter(|p| !p.is_empty()) {
+                            pass.draw_indexed(plain, 0, r.clone());
+                            stats.draw_calls += 1;
+                        }
+                    }
+                }
+                stats.instances += drawn;
+                stats.triangles += indices / 3 * drawn;
+            }
+            // Their textured faces, with their images.
+            if !self.textured_parts.is_empty() {
+                pass.set_pipeline(&self.pipes.solid_tex);
+                stats.draw_calls += draw_textured(&mut pass, &self.textured_parts, &self.batches, &self.geometry, frustum.as_ref(), &mut ranges);
+            }
+        }
+        if display == DisplayMode::XRay {
+            // What is to stay readable, solid, and then everything else over
+            // it, faint. Whole parts, prints and images left off: a part
+            // seen through is its shape, and an image on a shape that is
+            // nearly not there says nothing.
+            for (pipeline, kept) in [(&self.pipes.xray_kept, true), (&self.pipes.xray, false)] {
+                if kept && !self.has_kept {
+                    continue;
+                }
+                pass.set_pipeline(pipeline);
+                for (part, batch) in &self.batches {
+                    if batch.len == 0 {
+                        continue;
+                    }
+                    let Some(geo) = self.geometry.get(part) else { continue };
+                    let indices = geo.lod_indices[self.lod];
+                    if indices == 0 {
+                        continue;
+                    }
+                    batch.ranges(frustum.as_ref(), &mut ranges);
+                    if ranges.is_empty() {
+                        continue;
+                    }
+                    let drawn: u32 = ranges.iter().map(|r| r.end - r.start).sum();
+                    if !kept {
+                        stats.culled += batch.len - drawn;
+                        stats.instances += drawn;
+                        stats.triangles += indices / 3 * drawn;
+                    }
+                    pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                    pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                    pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for r in &ranges {
+                        pass.draw_indexed(0..indices, 0, r.clone());
                         stats.draw_calls += 1;
                     }
                 }
             }
-            stats.instances += drawn;
-            stats.triangles += indices / 3 * drawn;
-        }
-        // Their textured faces, with their images.
-        if !self.textured_parts.is_empty() {
-            pass.set_pipeline(&self.pipes.solid_tex);
-            stats.draw_calls += draw_textured(&mut pass, &self.textured_parts, &self.batches, &self.geometry, frustum.as_ref(), &mut ranges);
         }
 
         // Part outlines, instanced exactly like the surfaces they belong to.
-        if self.show_edges {
-            pass.set_pipeline(&self.pipes.edges);
+        // The two modes with no solid surface to read them against draw them
+        // whatever the setting says, in a light colour of their own.
+        if self.show_edges || display != DisplayMode::Shaded {
+            pass.set_pipeline(if display == DisplayMode::Shaded { &self.pipes.edges } else { &self.pipes.edges_wire });
             for (part, batch) in self.batches.iter().chain(&self.blended_batches) {
                 if batch.len == 0 {
                     continue;
@@ -2527,7 +2655,7 @@ impl Renderer {
         // depth order. Sorting per instance needs the camera at upload time;
         // until then this is right for the common case — trans parts over
         // opaque ones — and wrong only where trans meets trans.
-        if !self.blended_batches.is_empty() {
+        if !self.blended_batches.is_empty() && display != DisplayMode::Wireframe {
             // Far side first, near side second: see the pipeline's note.
             for (index, pipeline) in [&self.pipes.ghost, &self.pipes.ghost_front].into_iter().enumerate() {
                 pass.set_pipeline(pipeline);

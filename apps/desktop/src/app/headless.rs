@@ -697,6 +697,52 @@ impl LitorApp {
         self.previewed_step(id)
     }
 
+    /// How the parts are drawn: the setting, and what the renderer was
+    /// given for it last frame (its mode, and whether it draws outlines).
+    pub fn headless_display(&self) -> (crate::settings::DisplayStyle, litor_render::DisplayMode, bool) {
+        (self.settings.viewport.display, self.renderer.display_mode(), self.renderer.show_edges())
+    }
+
+    /// The preferences as they stand.
+    pub fn headless_settings(&self) -> &crate::settings::Settings {
+        &self.settings
+    }
+
+    /// Why a command cannot run now, if it cannot.
+    pub fn headless_blocked(&self, command: Command) -> Option<&'static str> {
+        self.blocked(command)
+    }
+
+    /// The Edges switch, as View › Edges and Preferences hold it.
+    pub fn headless_show_edges(&mut self, on: bool) {
+        self.settings.viewport.show_edges = on;
+    }
+
+    /// Save viewport image's choices, as the window sets them.
+    pub fn headless_viewport_image_options(&mut self) -> &mut crate::settings::ViewImage {
+        &mut self.settings.viewport.image
+    }
+
+    /// Whether the Save viewport image window is showing.
+    pub fn headless_viewport_image_open(&self) -> bool {
+        self.viewport_image.open
+    }
+
+    /// The viewport's size in pixels as the picture's "Viewport size" has it.
+    pub fn headless_viewport_px(&self) -> (u32, u32) {
+        self.viewport_image.viewport_px
+    }
+
+    /// Save viewport image's Save, with the file dialog answered: make the
+    /// picture and wait for it. The size it was written at, or why not.
+    pub fn headless_save_viewport_image(&mut self, path: &Path) -> Result<(u32, u32), String> {
+        self.start_viewport_image(path);
+        match self.viewport_image_wait() {
+            Some(done) => done,
+            None => Err(self.status.clone()),
+        }
+    }
+
     /// Whether the viewport draws a part solid: not faded, not left out.
     pub fn headless_drawn_solid(&self, id: litor_model::PartInstanceId) -> bool {
         self.workspace.model().get(id).is_some_and(|i| self.shown(i) == super::Shown::Solid)

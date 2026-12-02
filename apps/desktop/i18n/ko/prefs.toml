@@ -448,3 +448,19 @@
 # Preferences, Build: the key card over the viewport.
 "Show key hints" = "단축키 안내 보기"
 "A card in the viewport's corner lists the keys Move and Rotate answer to" = "뷰포트 모서리의 카드에 이동·회전 도구에서 쓸 수 있는 키를 보여 줘요"
+
+# Display styles and the viewport image sizes (settings.rs, ui/help.rs).
+"Shaded" = "음영"
+"Shaded + edges" = "음영 + 윤곽선"
+"Wireframe" = "와이어프레임"
+"X-ray" = "엑스레이"
+"Solid parts · outlines as View, Edges says" = "꽉 찬 부품 · 윤곽선은 보기의 윤곽선 설정을 따라요"
+"Solid parts with their outlines, whatever View, Edges says" = "윤곽선까지 그린 꽉 찬 부품 · 보기의 윤곽선 설정과 상관없어요"
+"Outlines only · see how parts sit behind one another" = "윤곽선만 그려요 · 부품이 서로 뒤에 어떻게 놓였는지 보여요"
+"See-through parts · the selected part stays solid" = "비쳐 보이는 부품 · 선택한 부품은 꽉 찬 채로 있어요"
+"Viewport size" = "뷰포트 크기"
+"Look at the model another way" = "모델을 다른 방식으로 보기"
+"S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view" = "S 음영, E 윤곽선 포함 음영, W 와이어프레임, X 투시. 뷰포트 모서리의 표시 버튼에도 있고, 뷰포트 이미지 저장으로 지금 보이는 모습을 이미지로 만들 수 있어요"
+"Display style" = "표시 방식"
+"How parts are drawn · the Display button over the viewport and the View menu change it too" = "부품을 그리는 방식 · 뷰포트 위의 표시 버튼과 보기 메뉴에서도 바꿀 수 있어요"
+"Shaded draws them when this is on; Shaded + edges, Wireframe and X-ray always do" = "음영은 이 설정이 켜져 있을 때 그려요. 음영 + 윤곽선, 와이어프레임, 엑스레이는 늘 그려요"

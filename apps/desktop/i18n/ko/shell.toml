@@ -466,3 +466,15 @@
 "Quit Litor" = "Litor 종료"
 "Window" = "윈도우"
 "Zoom" = "확대/축소"
+
+# Display styles and Save viewport image: commands, the View menu and the status line (app/command.rs, app/menu.rs, app.rs).
+"Shaded view" = "음영 보기"
+"Shaded view with edges" = "윤곽선 포함 음영 보기"
+"Wireframe view" = "와이어프레임 보기"
+"X-ray view" = "엑스레이 보기"
+"Save viewport image…" = "뷰포트 이미지 저장…"
+"PHOTO always draws the photograph shaded" = "사진 작업 공간은 늘 음영으로 그려요"
+"Shaded view." = "음영 보기예요."
+"Shaded view · every part outlined." = "음영 보기 · 모든 부품에 윤곽선을 그려요."
+"Wireframe view · outlines only, so you can see through every part." = "와이어프레임 보기 · 윤곽선만 그려서 모든 부품 너머가 보여요."
+"X-ray view · parts are see-through, the selected part stays solid." = "엑스레이 보기 · 부품이 비쳐 보이고, 선택한 부품은 꽉 찬 채로 있어요."

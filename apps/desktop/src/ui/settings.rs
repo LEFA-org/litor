@@ -19,7 +19,7 @@ use crate::app::command::Command;
 use crate::app::keymap;
 use crate::i18n::{plural, t, tf};
 use super::shortcuts::{self, Scope, ShortcutRow};
-use crate::settings::{AddTo, Build, Collision, ColorGrouping, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
+use crate::settings::{AddTo, Build, Collision, ColorGrouping, DisplayStyle, Files, FutureSteps, General, Language, Length, Settings, UnknownColors, Weight};
 use crate::theme;
 
 /// The window's width, from the board.
@@ -615,7 +615,10 @@ fn parts(ui: &mut Ui, settings: &mut Settings) {
 fn viewport(ui: &mut Ui, settings: &mut Settings) {
     let v = &mut settings.viewport;
     switch_row(ui, &mut v.show_grid, t("Show grid"), t("The View menu toggles these as you work; this is where they start"));
-    switch_row(ui, &mut v.show_edges, t("Show part outlines"), "");
+    setting(ui, t("Display style"), t("How parts are drawn · the Display button over the viewport and the View menu change it too"), |ui| {
+        segments(ui, &mut v.display, DisplayStyle::ALL.map(|d| (d, d.label().to_owned())));
+    });
+    switch_row(ui, &mut v.show_edges, t("Show part outlines"), t("Shaded draws them when this is on; Shaded + edges, Wireframe and X-ray always do"));
     switch_row(ui, &mut v.show_centre_of_mass, t("Show centre of mass"), t("And the support polygon under it"));
     switch_row(ui, &mut v.show_collisions, t("Outline colliding parts"), "");
     switch_row(ui, &mut v.show_hints, t("Mouse hints"), t("A line along the bottom of the viewport saying what the mouse does"));

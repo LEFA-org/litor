@@ -30,7 +30,7 @@ use ultima_egui::icons as lucide;
 
 use super::{LitorApp, Tab, Tool};
 use crate::camera::OrbitCamera;
-use crate::settings::{Build as BuildSettings, Collision};
+use crate::settings::{Build as BuildSettings, Collision, DisplayStyle};
 use crate::i18n::{t, tf};
 use crate::ui::build::in_context;
 use crate::theme;
@@ -549,7 +549,9 @@ pub(super) const TOOLS: [(Tool, char, &str, &str); 6] = [
 
 /// The other glyphs this file draws, for the font test.
 #[cfg(test)]
-const GLYPHS: [char; 7] = [
+const GLYPHS: [char; 9] = [
+    lucide::LAYERS,
+    lucide::CAMERA,
     lucide::MAGNET,
     lucide::LINK,
     lucide::SHIELD_ALERT,
@@ -686,10 +688,16 @@ pub(super) fn photo_strip(ui: &mut Ui, locked: &mut bool) -> bool {
 /// One choice in the Collision menu: its name, what it means under it, and a
 /// check on the current one.
 fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
+    option_row(ui, collision_name(option), collision_says(option), on)
+}
+
+/// One choice in a popup: its name, a line saying what it does, and a tick
+/// when it is the one in force.
+fn option_row(ui: &mut Ui, name: &'static str, says: &'static str, on: bool) -> egui::Response {
     let width = ui.available_width().max(220.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, collision_name(option))
+        egui::WidgetInfo::selected(egui::Role::MenuItemRadio, true, on, name)
     });
     if response.hovered() || on {
         ui.painter().rect_filled(rect, theme::radius::ITEM, ultima_egui::hover_fill(ui));
@@ -699,14 +707,14 @@ fn collision_row(ui: &mut Ui, option: Collision, on: bool) -> egui::Response {
     painter.text(
         inner.left_top(),
         egui::Align2::LEFT_TOP,
-        collision_name(option),
+        name,
         egui::FontId::proportional(theme::text::BODY),
         theme::INK,
     );
     painter.text(
         inner.left_bottom(),
         egui::Align2::LEFT_BOTTOM,
-        collision_says(option),
+        says,
         egui::FontId::proportional(theme::text::LABEL),
         theme::INK_MUTED,
     );
@@ -767,11 +775,27 @@ impl TopLane {
 pub(super) enum ViewAction {
     Reset,
     Frame,
+    /// How the parts are drawn, chosen from the popup.
+    Display(DisplayStyle),
+    /// Save viewport image…
+    SaveImage,
 }
 
-/// Top-right: reset the view, frame the model. `locked` is Photo's camera
-/// lock, which greys both with the reason.
-pub(super) fn view_controls(ui: &mut Ui, locked: bool) -> Option<ViewAction> {
+/// What the view controls need to know besides the camera lock.
+pub(super) struct ViewState {
+    pub locked: bool,
+    pub display: DisplayStyle,
+    /// Why the display style cannot be chosen; `None` when it can.
+    pub display_blocked: Option<&'static str>,
+    /// Why Save viewport image cannot be used; `None` when it can.
+    pub image_blocked: Option<&'static str>,
+}
+
+/// Top-right: reset the view, frame the model, then how the parts are drawn
+/// and a picture of the view. `locked` is Photo's camera lock, which greys
+/// the first two with the reason.
+pub(super) fn view_controls(ui: &mut Ui, state: &ViewState) -> Option<ViewAction> {
+    let locked = state.locked;
     let mut action = None;
     strip_frame().show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(theme::space::XXS, theme::space::XXS);
@@ -786,6 +810,44 @@ pub(super) fn view_controls(ui: &mut Ui, locked: bool) -> Option<ViewAction> {
             }
             if tool_button(ui, lucide::SCAN, t("Frame"), frame_tip, false, !locked).clicked() {
                 action = Some(ViewAction::Frame);
+            }
+            strip_divider(ui);
+            let display_tip = match state.display_blocked {
+                Some(why) => why.to_owned(),
+                None => tf("Display · {style} · how the parts are drawn", &[("style", &state.display.label())]),
+            };
+            let button = tool_button(
+                ui,
+                lucide::LAYERS,
+                t("Display"),
+                &display_tip,
+                state.display != DisplayStyle::Shaded,
+                state.display_blocked.is_none(),
+            );
+            if state.display_blocked.is_none() {
+                egui::Popup::menu(&button)
+                    .align(egui::RectAlign::LEFT_START)
+                    .gap(theme::space::MD)
+                    .frame(ultima_egui::popup_frame(ui.ctx()))
+                    .width(260.0)
+                    .show(|ui| {
+                        ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                        for style in DisplayStyle::ALL {
+                            if option_row(ui, style.label(), style.tip(), state.display == style).clicked() {
+                                action = Some(ViewAction::Display(style));
+                                ui.close();
+                            }
+                        }
+                    });
+            }
+            let image_tip = match state.image_blocked {
+                Some(why) => why.to_owned(),
+                None => super::command::Command::SaveViewportImage.with_key(t("Save viewport image…")),
+            };
+            if tool_button(ui, lucide::CAMERA, t("Save viewport image"), &image_tip, false, state.image_blocked.is_none())
+                .clicked()
+            {
+                action = Some(ViewAction::SaveImage);
             }
         });
     });
@@ -1232,12 +1294,17 @@ impl LitorApp {
         self.onboarding.anchors.viewport = Some(viewport);
         // The view controls first: the bar across the top keeps clear of
         // them, and of the tool strip, in a narrow viewport.
-        let locked = self.camera_locked();
+        let state = ViewState {
+            locked: self.camera_locked(),
+            display: self.settings.viewport.display,
+            display_blocked: self.blocked(super::command::Command::Display(self.settings.viewport.display)),
+            image_blocked: self.blocked(super::command::Command::SaveViewportImage),
+        };
         let mut action = None;
         let view = egui::Area::new(egui::Id::unique("litor.viewport.view"))
             .pivot(egui::Align2::RIGHT_TOP)
             .fixed_pos(viewport.right_top() + vec2(-inset, inset))
-            .show(ctx, |ui| action = view_controls(ui, locked))
+            .show(ctx, |ui| action = view_controls(ui, &state))
             .response
             .rect;
         if self.tab == Tab::Build {
@@ -1971,6 +2038,12 @@ impl LitorApp {
     }
 
     fn view_action(&mut self, action: ViewAction) {
+        // These two are not about the camera, so the lock does not hold them.
+        match action {
+            ViewAction::Display(style) => return self.run(super::command::Command::Display(style)),
+            ViewAction::SaveImage => return self.run(super::command::Command::SaveViewportImage),
+            ViewAction::Reset | ViewAction::Frame => {}
+        }
         if self.camera_locked() {
             self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
             return;
@@ -2477,10 +2550,11 @@ mod tests {
     }
 
     #[test]
-    fn the_view_controls_reset_and_frame_and_nothing_else() {
+    fn the_view_controls_are_the_camera_how_the_parts_are_drawn_and_a_picture() {
+        let state = ViewState { locked: false, display: DisplayStyle::Shaded, display_blocked: None, image_blocked: None };
         let mut harness = themed().build_ui_state(
-            |ui, got: &mut Option<ViewAction>| {
-                if let Some(a) = view_controls(ui, false) {
+            move |ui, got: &mut Option<ViewAction>| {
+                if let Some(a) = view_controls(ui, &state) {
                     *got = Some(a);
                 }
             },
@@ -2493,5 +2567,44 @@ mod tests {
         for gone in ["Zoom in", "Zoom out", "+", "-", "Perspective", "Orthographic"] {
             assert!(harness.query_by_label(gone).is_none(), "{gone} is back on the viewport");
         }
+        // The picture is one click.
+        *harness.state_mut() = None;
+        harness.get_by_label("Save viewport image").click();
+        harness.run();
+        assert_eq!(*harness.state(), Some(ViewAction::SaveImage));
+        // And the display style is one of four in a popup.
+        *harness.state_mut() = None;
+        harness.get_by_label("Display").click();
+        harness.run();
+        for style in DisplayStyle::ALL {
+            assert!(harness.query_by_label(style.label()).is_some(), "{} is not in the popup", style.label());
+        }
+        harness.get_by_label("Wireframe").click();
+        harness.run();
+        assert_eq!(*harness.state(), Some(ViewAction::Display(DisplayStyle::Wireframe)));
+    }
+
+    #[test]
+    fn a_display_style_that_cannot_be_chosen_says_why_and_does_nothing() {
+        let state = ViewState {
+            locked: false,
+            display: DisplayStyle::Shaded,
+            display_blocked: Some("PHOTO always draws the photograph shaded"),
+            image_blocked: Some("The model has no parts yet"),
+        };
+        let mut harness = themed().build_ui_state(
+            move |ui, got: &mut Option<ViewAction>| {
+                if let Some(a) = view_controls(ui, &state) {
+                    *got = Some(a);
+                }
+            },
+            None,
+        );
+        harness.run();
+        harness.get_by_label("Display").click();
+        harness.get_by_label("Save viewport image").click();
+        harness.run();
+        assert_eq!(*harness.state(), None);
+        assert!(harness.query_by_label("Wireframe").is_none(), "no popup opens");
     }
 }

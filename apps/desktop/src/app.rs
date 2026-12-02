@@ -65,6 +65,7 @@ mod file_notes;
 mod flexible;
 mod flex_bend;
 mod measure;
+mod viewport_image;
 mod reasons;
 pub mod lefa;
 mod inspector;
@@ -541,6 +542,9 @@ pub struct LitorApp {
     bend: Option<flex_bend::Bend>,
     /// BUILD's Measure tool: the points picked, and what Keep pinned.
     measure: measure::Measure,
+    /// Save viewport image: its window, the model as the viewport last drew
+    /// it, and the picture being made. See `app/viewport_image.rs`.
+    viewport_image: viewport_image::State,
     /// Rotate's connector pivot: the connectors of the part in hand, the one
     /// under the cursor and the one picked.
     connector_pivot: viewport_chrome::ConnectorPivot,
@@ -926,6 +930,7 @@ impl LitorApp {
             gizmo_drag: None,
             bend: None,
             measure: measure::Measure::default(),
+            viewport_image: viewport_image::State::default(),
             connector_pivot: viewport_chrome::ConnectorPivot::default(),
             turn_entry: viewport_chrome::TurnEntry::default(),
             joint_cache: Default::default(),
@@ -1197,6 +1202,19 @@ impl LitorApp {
         self.status = match projection {
             litor_photo::Projection::Perspective => t("Perspective view."),
             litor_photo::Projection::Orthographic => t("Orthographic view · parallel lines, no vanishing point."),
+        }
+        .into();
+    }
+
+    /// View › Shaded, Shaded + edges, Wireframe or X-ray. One setting for
+    /// every workspace but PHOTO, kept with the preferences.
+    fn set_display(&mut self, style: crate::settings::DisplayStyle) {
+        self.settings.viewport.display = style;
+        self.status = match style {
+            crate::settings::DisplayStyle::Shaded => t("Shaded view."),
+            crate::settings::DisplayStyle::ShadedEdges => t("Shaded view · every part outlined."),
+            crate::settings::DisplayStyle::Wireframe => t("Wireframe view · outlines only, so you can see through every part."),
+            crate::settings::DisplayStyle::XRay => t("X-ray view · parts are see-through, the selected part stays solid."),
         }
         .into();
     }
@@ -2527,13 +2545,11 @@ impl LitorApp {
             Tab::Build | Tab::Pose | Tab::Analyze | Tab::Instructions => {
                 self.renderer.set_show_grid(self.settings.viewport.show_grid);
                 self.renderer.set_show_backdrop(false);
-                self.renderer.set_show_edges(self.settings.viewport.show_edges);
-                self.renderer.set_clear_color(wgpu::Color {
-                    r: 0.043,
-                    g: 0.047,
-                    b: 0.055,
-                    a: 1.0,
-                });
+                let (mode, edges) = self.settings.viewport.display.render();
+                self.renderer.set_display_mode(mode);
+                self.renderer.set_show_edges(edges || self.settings.viewport.show_edges);
+                let [r, g, b] = theme::viewport::BACKGROUND;
+                self.renderer.set_clear_color(wgpu::Color { r, g, b, a: 1.0 });
                 self.renderer.set_photo(litor_render::PhotoParams {
                     // No sweep for a shadow to land on, so it would only
                     // darken the model for nothing.
@@ -2544,6 +2560,8 @@ impl LitorApp {
             Tab::Photo => {
                 self.renderer.set_show_grid(false);
                 self.renderer.set_show_backdrop(true);
+                // A photograph is never drawn as wires or see-through.
+                self.renderer.set_display_mode(litor_render::DisplayMode::Shaded);
                 self.renderer.set_show_edges(false);
                 self.renderer.set_clear_color(self.scene.clear_color());
                 let (min, max) = self
@@ -2581,6 +2599,12 @@ impl LitorApp {
         // as the photograph: it always draws at full resolution.
         self.frame_clock.tick(self.settings.viewport.dynamic_resolution && !self.tab.is_photo());
         self.diag.frames.push(self.frame_clock.raw);
+        // The viewport as the screen has it, for Save viewport image's
+        // "Viewport size": not lowered with dynamic resolution.
+        self.viewport_image.viewport_px = (
+            ((frame.width() * ui.ctx().pixels_per_point()).round() as u32).max(1),
+            ((frame.height() * ui.ctx().pixels_per_point()).round() as u32).max(1),
+        );
         let ppp = ui.ctx().pixels_per_point() * self.frame_clock.scale;
         let (pw, ph) = (((frame.width() * ppp) as u32).max(1), ((frame.height() * ppp) as u32).max(1));
         if self.renderer.resize(&self.device, pw, ph) {
@@ -4013,6 +4037,12 @@ impl LitorApp {
             self.renderer
                 .set_instances(&self.device, &self.queue, &self.catalog, &grouped);
             self.diag.timings.record("upload to GPU", started.elapsed());
+            // What a picture of the viewport is made of: kept as it was
+            // drawn, so it needs neither the model nor a second pass over
+            // it. Moved, not copied.
+            if !self.tab.is_photo() {
+                self.viewport_image.drawn = Arc::new(grouped);
+            }
             self.model_bounds = bounds.map(|b| (Vec3::from(b.min), Vec3::from(b.max)));
         }
 
@@ -4897,6 +4927,8 @@ impl LitorApp {
             ui.ctx().request_repaint();
         }
         self.poll_photo_render(ui.ctx());
+        self.poll_viewport_image(ui.ctx());
+        self.viewport_image_window(ui.ctx());
         self.poll_animation(ui.ctx());
         self.playback_tick(ui.ctx());
         self.replace_window(ui.ctx());

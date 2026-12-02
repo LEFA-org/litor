@@ -95,11 +95,10 @@ pub fn largest_size(budget: &Budget, aspect: AspectRatio, model: u64) -> Option<
     ExportSize::ALL.into_iter().rev().find(|s| check(budget, aspect.resolution(s.height()), model).is_ok())
 }
 
-/// The sentence for a refusal: what was asked, what stood in the way, and
-/// the largest size that will work.
-pub fn refusal_text(refusal: Refusal, size: (u32, u32), aspect: AspectRatio, largest: Option<ExportSize>) -> String {
-    let (w, h) = size;
-    let why = match refusal {
+/// What stood in the way, as the reason inside a sentence ("… : this
+/// graphics card draws at most 8192 pixels a side").
+pub fn refusal_why(refusal: Refusal) -> String {
+    match refusal {
         Refusal::TooLarge(TooLarge::Side { most }) => {
             tf("this graphics card draws at most {most} pixels a side", &[("most", &most)])
         }
@@ -110,7 +109,14 @@ pub fn refusal_text(refusal: Refusal, size: (u32, u32), aspect: AspectRatio, lar
             "it would need about {need}, and one render may use {budget}",
             &[("need", &crate::ui::photo::bytes_label(need)), ("budget", &crate::ui::photo::bytes_label(budget))],
         ),
-    };
+    }
+}
+
+/// The sentence for a refusal: what was asked, what stood in the way, and
+/// the largest size that will work.
+pub fn refusal_text(refusal: Refusal, size: (u32, u32), aspect: AspectRatio, largest: Option<ExportSize>) -> String {
+    let (w, h) = size;
+    let why = refusal_why(refusal);
     match largest {
         Some(fits) => {
             let (fw, fh) = aspect.resolution(fits.height());
@@ -383,7 +389,7 @@ impl LitorApp {
 }
 
 /// A failure as the reason inside another sentence ("failed: …").
-fn failure_reason(failure: &Failure, size: (u32, u32)) -> String {
+pub(super) fn failure_reason(failure: &Failure, size: (u32, u32)) -> String {
     match failure {
         Failure::Gpu(GpuError::Lost(_)) => t("the graphics card was reset; it has been started again").into(),
         Failure::Gpu(GpuError::OutOfMemory) => {

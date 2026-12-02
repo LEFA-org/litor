@@ -11,6 +11,7 @@ use crate::ui::kit::{self, Tip};
 use litor_build::select::SelectBy;
 
 use super::{LitorApp, Tab, Tool};
+use crate::settings::DisplayStyle;
 
 /// A key and the modifiers held with it.
 ///
@@ -226,6 +227,11 @@ pub enum Command {
     FrameSelection,
     /// Draw the viewport in perspective, or with parallel lines.
     Projection(litor_photo::Projection),
+    /// Draw the parts solid, with outlines, as outlines alone, or see-through.
+    Display(crate::settings::DisplayStyle),
+    /// A picture of the viewport as it stands, at a size of the builder's
+    /// choosing, saved as a PNG.
+    SaveViewportImage,
     /// Mirror a copy of the selection across a plane through its centre.
     MirrorCopy(Axis),
     /// Mirror the selection itself, where it stands.
@@ -304,6 +310,8 @@ impl Command {
         out.extend([Self::Group, Self::Ungroup]);
         out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameSelection, Self::FrameModel]);
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
+        out.extend(crate::settings::DisplayStyle::ALL.into_iter().map(Self::Display));
+        out.push(Self::SaveViewportImage);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible, Self::Measure]);
@@ -363,6 +371,11 @@ impl Command {
             Self::FrameSelection => t("Frame selection").into(),
             Self::Projection(litor_photo::Projection::Perspective) => t("Perspective view").into(),
             Self::Projection(litor_photo::Projection::Orthographic) => t("Orthographic view").into(),
+            Self::Display(DisplayStyle::Shaded) => t("Shaded view").into(),
+            Self::Display(DisplayStyle::ShadedEdges) => t("Shaded view with edges").into(),
+            Self::Display(DisplayStyle::Wireframe) => t("Wireframe view").into(),
+            Self::Display(DisplayStyle::XRay) => t("X-ray view").into(),
+            Self::SaveViewportImage => t("Save viewport image…").into(),
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
@@ -453,6 +466,13 @@ impl Command {
         const GROUP: [Shortcut; 1] = [Shortcut::cmd(Key::G)];
         const UNGROUP: [Shortcut; 1] = [Shortcut::cmd_shift(Key::G)];
         const MEASURE: [Shortcut; 1] = [Shortcut::plain(Key::M)];
+        // S, E, W and X: the first letters of Shaded, Edges, Wireframe and
+        // X-ray, none of them a tool's key.
+        const SHADED: [Shortcut; 1] = [Shortcut::plain(Key::S)];
+        const SHADED_EDGES: [Shortcut; 1] = [Shortcut::plain(Key::E)];
+        const WIREFRAME: [Shortcut; 1] = [Shortcut::plain(Key::W)];
+        const XRAY: [Shortcut; 1] = [Shortcut::plain(Key::X)];
+        const VIEW_IMAGE: [Shortcut; 1] = [Shortcut::cmd_shift(Key::E)];
         const LOCK_POINT: [Shortcut; 1] = [Shortcut::plain(Key::L)];
         match self {
             Self::Undo => &UNDO,
@@ -492,6 +512,11 @@ impl Command {
             Self::Group => &GROUP,
             Self::Ungroup => &UNGROUP,
             Self::Measure => &MEASURE,
+            Self::Display(DisplayStyle::Shaded) => &SHADED,
+            Self::Display(DisplayStyle::ShadedEdges) => &SHADED_EDGES,
+            Self::Display(DisplayStyle::Wireframe) => &WIREFRAME,
+            Self::Display(DisplayStyle::XRay) => &XRAY,
+            Self::SaveViewportImage => &VIEW_IMAGE,
             Self::LockFlexPoint => &LOCK_POINT,
             _ => &[],
         }
@@ -559,6 +584,11 @@ impl Command {
             Self::FrameSelection => "frame_selection",
             Self::Projection(litor_photo::Projection::Perspective) => "view.perspective",
             Self::Projection(litor_photo::Projection::Orthographic) => "view.orthographic",
+            Self::Display(DisplayStyle::Shaded) => "view.display.shaded",
+            Self::Display(DisplayStyle::ShadedEdges) => "view.display.shaded_edges",
+            Self::Display(DisplayStyle::Wireframe) => "view.display.wireframe",
+            Self::Display(DisplayStyle::XRay) => "view.display.xray",
+            Self::SaveViewportImage => "save_viewport_image",
             Self::MirrorCopy(Axis::X) => "mirror_copy.x",
             Self::MirrorCopy(Axis::Y) => "mirror_copy.y",
             Self::MirrorCopy(Axis::Z) => "mirror_copy.z",
@@ -718,6 +748,8 @@ impl LitorApp {
                 }
             }
             Command::Measure => (!building).then(|| t("Only in Build")),
+            Command::Display(_) => self.tab.is_photo().then(|| t("PHOTO always draws the photograph shaded")),
+            Command::SaveViewportImage => self.viewport_image_blocked(),
             Command::BendFlexible => {
                 if !building {
                     Some(t("Only in Build"))
@@ -780,6 +812,8 @@ impl LitorApp {
             Command::FrameModel => self.frame_model(),
             Command::FrameSelection => self.frame_selection(),
             Command::Projection(projection) => self.set_projection(projection),
+            Command::Display(style) => self.set_display(style),
+            Command::SaveViewportImage => self.open_viewport_image(),
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),

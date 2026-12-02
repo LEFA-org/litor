@@ -32,7 +32,7 @@ struct Photo {
     params: vec4<f32>,
     // xy viewport size in pixels, zw the subject's position on the sweep
     viewport: vec4<f32>,
-    // x Real Photo on, y wear, z shadow softness
+    // x Real Photo on, y wear, z shadow softness, w the floor's reflection
     real: vec4<f32>,
     // Four extra lights, three vec4 each — see `extra_light`.
     extra: array<vec4<f32>, 12>,
@@ -208,7 +208,15 @@ fn vertex(in: VsIn) -> VsOut {
     let tag = u32(round(in.normal.w * 32767.0));
     if tag != 0u && (in.flags & FLAG_PLAIN) == 0u {
         if tag == PAINT_EDGE {
-            out.color = vec4<f32>(edge_colour(in.color.rgb), in.color.a);
+            let edge = edge_colour(in.color.rgb);
+            // An outline is the edge colour whole. A mark on a stud says in
+            // `paint.r` how far toward it, so that it is the part's own
+            // colour, a little deeper or lighter.
+            if in.paint.r > 0.0 {
+                out.color = vec4<f32>(mix(in.color.rgb, edge, in.paint.r), in.color.a);
+            } else {
+                out.color = vec4<f32>(edge, in.color.a);
+            }
         } else {
             var rgb = srgb_to_linear(in.paint.rgb);
             if (in.flags & FLAG_DIMMED) != 0u {
@@ -483,6 +491,26 @@ fn shade_real(base_in: vec3<f32>, alpha: f32, n: vec3<f32>, v: vec3<f32>, shadow
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     return surface(in, in.color.rgb, in.color.a);
+}
+
+/// The floor's reflection of a part: the face as it is lit, drawn through a
+/// camera turned over the floor — `world` is still where the face is, so the
+/// light, the shadow and the view of it are all right — and faded with
+/// height above the floor and with distance from the subject, as a polished
+/// floor's reflection is. `photo.real.w` is how strong it is at its best.
+@fragment
+fn fs_mirror(in: VsOut) -> @location(0) vec4<f32> {
+    // A part below the floor has no mirror image above it.
+    if in.world.y < -0.5 {
+        discard;
+    }
+    let lit = surface(in, in.color.rgb, in.color.a);
+    // The sweep reaches six subject radii (at least 400 LDU).
+    let subject = max(photo.params.z / 6.0, 1.0);
+    let height = 1.0 - smoothstep(0.0, subject * 1.6, in.world.y);
+    let away = length(in.world.xz - photo.viewport.zw);
+    let reach = 1.0 - smoothstep(0.35, 1.0, clamp(away / max(photo.params.z, 1.0), 0.0, 1.0));
+    return vec4<f32>(lit.rgb, photo.real.w * height * reach);
 }
 
 /// A part's face lit, in its colour `base_in` and opacity `alpha`, with the

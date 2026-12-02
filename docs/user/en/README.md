@@ -228,6 +228,15 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   marks the one picture that stands for the project (a star in the list);
   Add to LEFA ticks it to start with and, sent to the project cover, puts it
   first, so it becomes the cover.
+  In the **Look** tab, **Floor reflection** (a slider, off at 0) has the
+  floor mirror the model faintly, fading with height and with distance from
+  it — in PHOTO's viewport and in the photograph, with or without Real Photo;
+  a transparent backdrop has no floor, so no reflection. **Stud logo**
+  puts a small ring with an L on top of every stud, drawn in the part's own
+  colour a little deeper or lighter. It is Litor's own mark: the LDraw
+  library's stud logo is a toy maker's trademark and is not used. Both are
+  off by default, cost nothing while off, are kept with the shot and the
+  project, and a photograph taken with them off is the same as before.
 - **Manual** — **Create from steps** lays the build out as pages; edit
   pictures, part lists, arrows and text; review changes when the model moves
   on. **Page setup › New parts › Lifted out, with an arrow** draws what each

@@ -1846,6 +1846,12 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         }
         _ => {}
     }
+    // A mirror needs a floor, and a cut-out has none.
+    ui.add_enabled_ui(d.scene.backdrop != Backdrop::Transparent, |ui| {
+        ui.add(kit::Slider::new(&mut d.scene.floor_reflection, 0.0..=1.0).text(t("Floor reflection")))
+            .tip(t("The floor mirrors the model, faintly: 0 is off"))
+            .disabled_tip(t("A transparent backdrop has no floor"));
+    });
 
     crate::ui::inspector::group_label(ui, t("Light"));
     let scene = &mut *d.scene;
@@ -1899,6 +1905,8 @@ fn look_tab(ui: &mut Ui, d: &mut Docks<'_>, action: &mut PanelAction) {
         action.stage_changed = true;
     }
     crate::ui::inspector::quiet(ui, t("Material class changes how plastic reflects light. It never changes part colours."));
+    kit::checkbox(ui, &mut d.scene.stud_logo, t("Stud logo"))
+        .tip(t("A small ring with an L on top of every stud; Litor's own mark, off by default"));
 
     ui.add_space(theme::space::MD);
     fold(ui, "More", false, |ui| look_more(ui, d, action));

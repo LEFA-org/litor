@@ -124,6 +124,14 @@ pub struct Scene {
     /// Depth of field.
     #[serde(default)]
     pub dof: Dof,
+    /// How strongly the floor mirrors the model, 0 to 1. Off at 0, and a
+    /// scene saved before this existed reads as off.
+    #[serde(default)]
+    pub floor_reflection: f32,
+    /// A mark on top of every stud: a ring with an L in it, this program's
+    /// own and no one's trademark.
+    #[serde(default)]
+    pub stud_logo: bool,
 }
 
 /// An environment picture's settings (PRD §28). The picture itself is the
@@ -180,6 +188,8 @@ impl Default for Scene {
             real: real::RealPhoto::default(),
             hdri: Hdri::default(),
             dof: Dof::default(),
+            floor_reflection: 0.0,
+            stud_logo: false,
         }
     }
 }
@@ -253,6 +263,9 @@ impl Scene {
                 focal_mm: self.lens.focal_length_mm,
                 f_stop: self.dof.f_stop,
             },
+            // A cut-out has no floor to be seen in.
+            floor_reflection: if self.backdrop == Backdrop::Transparent { 0.0 } else { self.floor_reflection.clamp(0.0, 1.0) },
+            stud_logo: self.stud_logo,
         }
     }
 

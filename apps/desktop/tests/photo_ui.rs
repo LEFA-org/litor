@@ -235,6 +235,35 @@ fn the_look_tab_has_twelve_presets() {
 }
 
 #[test]
+fn the_look_tab_has_the_floor_reflection_and_the_stud_logo_both_off() {
+    let mut s = state();
+    s.draft.tab = DockTab::Look;
+    let mut harness = right_dock(s);
+    for wanted in ["Floor reflection", "Stud logo"] {
+        assert!(has(&harness, wanted), "the Look tab has no {wanted}");
+    }
+    assert_eq!(harness.state().scene.floor_reflection, 0.0);
+    assert!(!harness.state().scene.stud_logo);
+
+    harness.get_by_label("Stud logo").click();
+    harness.run();
+    assert!(harness.state().scene.stud_logo);
+    harness.get_by_label("Stud logo").click();
+    harness.run();
+    assert!(!harness.state().scene.stud_logo, "and off again");
+}
+
+#[test]
+fn a_transparent_backdrop_has_no_floor_to_reflect_in() {
+    let mut s = state();
+    s.draft.tab = DockTab::Look;
+    s.scene.backdrop = litor_photo::Backdrop::Transparent;
+    let harness = right_dock(s);
+    let slider = harness.get_by_label("Floor reflection");
+    assert!(slider.accesskit_node().is_disabled(), "the slider is greyed out without a floor");
+}
+
+#[test]
 fn the_output_tab_says_what_the_file_will_be() {
     let mut s = state();
     s.draft.tab = DockTab::Output;

@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -37,6 +38,7 @@ pub mod export;
 /// Pulling the blended pass a hair toward the eye settles it the same way
 /// everywhere. A hair is the word: the offset is far below one LDU, so nothing
 /// moves, and the pass still loses to anything genuinely in front of it.
+mod logo;
 mod textures;
 
 const CONTACT_BIAS: wgpu::DepthBiasState =
@@ -103,7 +105,7 @@ struct PhotoUniform {
     sweep: [f32; 4],
     params: [f32; 4],
     viewport: [f32; 4],
-    /// x on, y wear, z shadow softness.
+    /// x on, y wear, z shadow softness, w the floor's reflection.
     real: [f32; 4],
     /// Four extra lights, three vec4 each: position and kind, radiance and
     /// softness, reach and backdrop-only.
@@ -145,7 +147,12 @@ impl PhotoUniform {
                 p.subject_center.x,
                 p.subject_center.z,
             ],
-            real: [if p.real.enabled { 1.0 } else { 0.0 }, p.real.wear, p.shadow_softness.clamp(0.25, 4.0), 0.0],
+            real: [
+                if p.real.enabled { 1.0 } else { 0.0 },
+                p.real.wear,
+                p.shadow_softness.clamp(0.25, 4.0),
+                p.floor_reflection.clamp(0.0, 1.0),
+            ],
             extra: {
                 let mut out = [[0.0f32; 4]; 12];
                 for (i, l) in p.extra.iter().enumerate() {
@@ -399,6 +406,12 @@ pub struct PhotoParams {
     /// The environment's settings; it takes effect once one is loaded.
     pub env: EnvParams,
     pub dof: DofParams,
+    /// How strongly the floor mirrors the model, 0 (off, and free) to 1.
+    /// Needs the backdrop; a cut-out frame has no floor to reflect in.
+    pub floor_reflection: f32,
+    /// A mark on top of every stud: a ring with an L in it, a plain mark of
+    /// this program's own. Off draws nothing and builds nothing. See [`logo`].
+    pub stud_logo: bool,
 }
 
 /// Depth of field, as a lens makes it.
@@ -502,7 +515,17 @@ impl Default for PhotoParams {
             shadow_softness: 1.0,
             env: EnvParams::default(),
             dof: DofParams::default(),
+            floor_reflection: 0.0,
+            stud_logo: false,
         }
+    }
+}
+
+impl PhotoParams {
+    /// Whether the floor is drawn mirroring the model: asked for, and with a
+    /// floor to do it in.
+    fn reflects(&self, show_backdrop: bool, eye: Vec3) -> bool {
+        self.floor_reflection > 0.001 && show_backdrop && self.alpha >= 0.999 && eye.y > 1.0
     }
 }
 
@@ -587,6 +610,19 @@ struct PartGeometry {
     translucent_paint: bool,
     /// The faces an image is laid on, for a part with a `!TEXMAP`.
     textured: Option<textures::TexturedGeometry>,
+    /// The mesh it was made from, kept so the marks on its studs can be
+    /// made if they are ever asked for. Shared with the catalog.
+    source: Option<Arc<litor_parts::Mesh>>,
+    /// The marks on its studs: built the first frame they are drawn.
+    logo: LogoState,
+}
+
+/// Whether a part's stud marks have been made, and if so what came of it.
+enum LogoState {
+    Unbuilt,
+    /// The part has no studs to mark.
+    None,
+    Built(logo::Marks),
 }
 
 impl PartGeometry {
@@ -759,6 +795,10 @@ pub struct Renderer {
     camera_buf: wgpu::Buffer,
     photo_buf: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
+    /// The camera turned over the floor, for the reflection: the same photo
+    /// uniform, another camera.
+    mirror_buf: wgpu::Buffer,
+    mirror_bind: wgpu::BindGroup,
     shadow_view: wgpu::TextureView,
     shadow_bind: wgpu::BindGroup,
     shadow_layout: wgpu::BindGroupLayout,
@@ -1332,6 +1372,17 @@ struct Pipelines {
     lines: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     sweep: wgpu::RenderPipeline,
+    /// The floor's mirror, in four steps, for a frame that has one: the sweep
+    /// without its depth (so the reflection can go behind it), the model
+    /// turned over — depth first, then colour, as the transparency in it
+    /// would otherwise show the parts behind it — and the sweep's depth
+    /// alone, put back where the mirror's was.
+    sweep_flat: wgpu::RenderPipeline,
+    mirror_depth: wgpu::RenderPipeline,
+    mirror: wgpu::RenderPipeline,
+    sweep_depth: wgpu::RenderPipeline,
+    /// The marks on the studs. See [`logo`].
+    logo: wgpu::RenderPipeline,
 }
 
 impl Pipelines {
@@ -1382,6 +1433,8 @@ impl Pipelines {
         // it costs one extra draw call per part rather than a per-triangle
         // sort. Without it the inside of a trans brick reads as a smear.
         let instance_layout_for_edges = instance_layout.clone();
+        let vertex_layout_for_mirror = vertex_layout.clone();
+        let instance_layout_for_mirror = instance_layout.clone();
         let vertex_layout_for_front = vertex_layout.clone();
         let instance_layout_for_front = instance_layout.clone();
         // Textured faces: as the three above, with their places on the image.
@@ -1466,7 +1519,51 @@ impl Pipelines {
             false, Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
-        Self { solid, ghost, ghost_front, solid_tex, ghost_tex, ghost_front_tex, edges, lines, sky, sweep }
+        // The floor's reflection. The model is drawn through a camera turned
+        // over the floor, so what lands on screen is its mirror image, and
+        // that flips every triangle: the faces to cull are the other ones.
+        let mirror_buffers = [Some(vertex_layout_for_mirror), Some(instance_layout_for_mirror)];
+        let sweep_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<[f32; 3]>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+        })];
+        let build = |label, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], vs, fs, write, blend, cull, mask| {
+            make_pipeline_full(
+                device, samples, layout, shader, label, buffers,
+                wgpu::PrimitiveTopology::TriangleList, vs, fs, write, blend, cull,
+                wgpu::DepthBiasState::default(), mask,
+            )
+        };
+        let sweep_flat = build(
+            "litor.sweep.flat", &sweep_buffers, "vs_sweep", "fs_sweep",
+            false, None, Some(wgpu::Face::Back), wgpu::ColorWrites::ALL,
+        );
+        let mirror_depth = build(
+            "litor.mirror.depth", &mirror_buffers, "vs_main", "fs_mirror",
+            true, None, Some(wgpu::Face::Front), wgpu::ColorWrites::empty(),
+        );
+        let mirror = build(
+            "litor.mirror", &mirror_buffers, "vs_main", "fs_mirror",
+            false, Some(wgpu::BlendState::ALPHA_BLENDING), Some(wgpu::Face::Front), wgpu::ColorWrites::ALL,
+        );
+        let sweep_depth = build(
+            "litor.sweep.depth", &sweep_buffers, "vs_sweep", "fs_sweep",
+            true, None, Some(wgpu::Face::Back), wgpu::ColorWrites::empty(),
+        );
+        // A mark is a flat shape a hair over a face: it takes no depth of
+        // its own, and a part may be mirrored in the model, so it is seen
+        // from both sides.
+        let logo = make_pipeline_full(
+            device, samples, layout, shader, "litor.logo", &mirror_buffers,
+            wgpu::PrimitiveTopology::TriangleList, "vs_main", "fs_main",
+            false, None, None, CONTACT_BIAS, wgpu::ColorWrites::ALL,
+        );
+
+        Self {
+            solid, ghost, ghost_front, solid_tex, ghost_tex, ghost_front_tex, edges, lines, sky, sweep,
+            sweep_flat, mirror_depth, mirror, sweep_depth, logo,
+        }
     }
 }
 
@@ -1527,6 +1624,21 @@ impl Renderer {
             layout: &camera_layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: camera_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: photo_buf.as_entire_binding() },
+            ],
+        });
+
+        let mirror_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("litor.camera.mirror"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mirror_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("litor.camera.mirror.bind"),
+            layout: &camera_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: mirror_buf.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: photo_buf.as_entire_binding() },
             ],
         });
@@ -1703,6 +1815,8 @@ impl Renderer {
             camera_buf,
             photo_buf,
             camera_bind,
+            mirror_buf,
+            mirror_bind,
             shadow_view,
             shadow_bind,
             shadow_layout,
@@ -2087,7 +2201,9 @@ impl Renderer {
         if self.geometry.contains_key(&part.0) {
             return;
         }
-        let geometry = upload_mesh(device, &catalog.mesh(part), catalog);
+        let mesh = catalog.mesh(part);
+        let mut geometry = upload_mesh(device, &mesh, catalog);
+        geometry.source = Some(mesh);
         if geometry.textured.is_some() {
             self.textured_parts.insert(part.0);
             self.textures_pending = true;
@@ -2280,6 +2396,35 @@ impl Renderer {
             0,
             bytemuck::bytes_of(&PhotoUniform::build(self.photo, size, self.env.as_ref().map(|e| e.mips))),
         );
+        // The floor is the plane Y = 0 the sweep lies in. A camera that
+        // looks from under it sees the model through it, which is not a
+        // reflection, so there is none then.
+        let reflect = self.photo.reflects(self.show_backdrop, camera.eye);
+        if reflect {
+            let flip = Mat4::from_cols_array(&[1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+            let view_proj = camera.view_proj * flip;
+            queue.write_buffer(
+                &self.mirror_buf,
+                0,
+                bytemuck::bytes_of(&CameraUniform {
+                    view_proj: view_proj.to_cols_array_2d(),
+                    eye: Vec3::new(camera.eye.x, -camera.eye.y, camera.eye.z).extend(1.0).to_array(),
+                    light_dir: camera.light_dir.normalize_or(Vec3::Y).extend(0.0).to_array(),
+                    inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+                }),
+            );
+        }
+        // The marks on the studs are made the first frame they are drawn.
+        if self.photo.stud_logo && self.lod == 0 {
+            for geo in self.geometry.values_mut() {
+                if matches!(geo.logo, LogoState::Unbuilt) {
+                    geo.logo = match geo.source.as_deref().and_then(|m| logo::upload(&self.device, m)) {
+                        Some(marks) => LogoState::Built(marks),
+                        None => LogoState::None,
+                    };
+                }
+            }
+        }
 
         // Shadow pass. Always cleared — the main shader samples the map
         // unconditionally, and a cleared depth of 1.0 reads as "fully lit", so
@@ -2401,10 +2546,58 @@ impl Renderer {
         if self.show_backdrop {
             pass.set_pipeline(&self.pipes.sky);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.pipes.sweep);
+            // With a mirror the sweep leaves its depth for after, so that
+            // what lies under it can be drawn.
+            pass.set_pipeline(if reflect { &self.pipes.sweep_flat } else { &self.pipes.sweep });
             pass.set_vertex_buffer(0, self.sweep_quad.slice(..));
             pass.draw(0..6, 0..1);
             stats.draw_calls += 2;
+        }
+
+        // The floor's reflection: the model's opaque parts, mirrored in the
+        // sweep and faded with height and with distance from the subject.
+        // Depth first, then colour at that depth, so that the nearer of two
+        // mirrored parts is all there is of them and none shows through.
+        if reflect {
+            // A part is culled by its own box in the mirror's view.
+            let mirrored = self
+                .culling
+                .then(|| Frustum::of(camera.view_proj * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0))));
+            let mut ranges: Vec<std::ops::Range<u32>> = Vec::new();
+            pass.set_bind_group(0, &self.mirror_bind, &[]);
+            for pipeline in [&self.pipes.mirror_depth, &self.pipes.mirror] {
+                pass.set_pipeline(pipeline);
+                for (part, batch) in &self.batches {
+                    if batch.len == 0 {
+                        continue;
+                    }
+                    let Some(geo) = self.geometry.get(part) else { continue };
+                    // Unseen detail stays unseen in a mirror: no tubes.
+                    let indices = geo.lod_indices[self.lod.max(1)];
+                    if indices == 0 {
+                        continue;
+                    }
+                    batch.ranges(mirrored.as_ref(), &mut ranges);
+                    if ranges.is_empty() {
+                        continue;
+                    }
+                    pass.set_vertex_buffer(0, geo.vertices.slice(..));
+                    pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                    pass.set_index_buffer(geo.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for r in &ranges {
+                        for plain in geo.plain(indices).into_iter().filter(|p| !p.is_empty()) {
+                            pass.draw_indexed(plain, 0, r.clone());
+                            stats.draw_calls += 1;
+                        }
+                    }
+                }
+            }
+            pass.set_bind_group(0, &self.camera_bind, &[]);
+            // The floor's own depth over the mirror's, where the floor is.
+            pass.set_pipeline(&self.pipes.sweep_depth);
+            pass.set_vertex_buffer(0, self.sweep_quad.slice(..));
+            pass.draw(0..6, 0..1);
+            stats.draw_calls += 1;
         }
 
         // Ground grid first — it is opaque and cheap, and gives the depth
@@ -2462,6 +2655,28 @@ impl Renderer {
         if !self.textured_parts.is_empty() {
             pass.set_pipeline(&self.pipes.solid_tex);
             stats.draw_calls += draw_textured(&mut pass, &self.textured_parts, &self.batches, &self.geometry, frustum.as_ref(), &mut ranges);
+        }
+
+        // The marks on the studs, over the faces they are on.
+        if self.photo.stud_logo && self.lod == 0 {
+            pass.set_pipeline(&self.pipes.logo);
+            for (part, batch) in &self.batches {
+                if batch.len == 0 {
+                    continue;
+                }
+                let Some(LogoState::Built(marks)) = self.geometry.get(part).map(|g| &g.logo) else { continue };
+                batch.ranges(frustum.as_ref(), &mut ranges);
+                if ranges.is_empty() {
+                    continue;
+                }
+                pass.set_vertex_buffer(0, marks.vertices.slice(..));
+                pass.set_vertex_buffer(1, batch.buffer.slice(..));
+                pass.set_index_buffer(marks.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for r in &ranges {
+                    pass.draw_indexed(0..marks.count, 0, r.clone());
+                    stats.draw_calls += 1;
+                }
+            }
         }
 
         // Part outlines, instanced exactly like the surfaces they belong to.
@@ -2773,6 +2988,8 @@ fn upload_mesh(device: &wgpu::Device, mesh: &litor_parts::Mesh, catalog: &Catalo
         },
         translucent_paint,
         textured: textures::upload(device, mesh),
+        source: None,
+        logo: LogoState::Unbuilt,
     }
 }
 
@@ -2932,6 +3149,31 @@ fn make_pipeline_with(
     cull_mode: Option<wgpu::Face>,
     bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
+    make_pipeline_full(
+        device, samples, layout, shader, label, buffers, topology, vs, fs, depth_write, blend, cull_mode, bias,
+        wgpu::ColorWrites::ALL,
+    )
+}
+
+/// As [`make_pipeline_with`], and with the colour channels it writes stated:
+/// none, for a pass that is only there for its depth.
+#[allow(clippy::too_many_arguments)]
+fn make_pipeline_full(
+    device: &wgpu::Device,
+    samples: u32,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+    topology: wgpu::PrimitiveTopology,
+    vs: &str,
+    fs: &str,
+    depth_write: bool,
+    blend: Option<wgpu::BlendState>,
+    cull_mode: Option<wgpu::Face>,
+    bias: wgpu::DepthBiasState,
+    write_mask: wgpu::ColorWrites,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -2965,7 +3207,7 @@ fn make_pipeline_with(
             targets: &[Some(wgpu::ColorTargetState {
                 format: COLOR_FORMAT,
                 blend,
-                write_mask: wgpu::ColorWrites::ALL,
+                write_mask,
             })],
         }),
         multiview_mask: None,

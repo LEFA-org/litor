@@ -181,6 +181,11 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   the pointer is put on the surface there rather than on the studs on top.
   A part whose connectors are off whole LDU goes exactly onto its joint.
   With Rotate in hand, type an angle in the box by the ring and press `Enter`.
+  **Turn about** in the inspector chooses X, Y, Z or **Screen**, of the world
+  or of the part; `R`, the ring, the typed angle and the ±90° buttons all turn
+  about the one chosen. **Screen** is the line of sight, so a part turns as a
+  picture on the screen does, clockwise for a positive turn; looking squarely
+  down a world axis, it snaps to it and a quarter turn stays on the grid.
   A part hanging on one pin or axle line — a beam on a pin, a beam on an
   axle through its round hole — turns about that line without picking it:
   the ring sits on the joint, and `R`, a typed angle and the ring all turn
@@ -319,6 +324,25 @@ window follow the choice.
 In every scheme a click on a part selects it, the left drag in Build's
 select tools draws a box, and a gizmo handle or the end of a hose being bent
 takes the left drag before the camera does. A pinch zooms in all of them.
+
+**Preferences › Controls › Orbit style** says what an orbit drag does, under
+whichever scheme is chosen.
+
+- **Free tumble** (the default) turns the model any way you drag it: over the
+  top, underneath, upside down, with no pole to stop at. Hold `Opt` (`Alt`
+  elsewhere) while dragging the orbit drag to **roll** the picture about the
+  line of sight. A rolled view shows a **Level the horizon** button at the
+  viewport's top right; **View › Level the horizon** does the same, easing
+  upright and keeping the side you are looking from. **Reset view** stands
+  it upright too.
+- **Turntable** is what Litor always did: about the vertical, the view
+  stopping just short of straight above or below, so the baseplate stays
+  flat. Switching to it from a free view settles upright smoothly rather than
+  jumping.
+
+PHOTO always uses the turntable, whichever is chosen: a shot and an
+instruction view are saved as a yaw and a pitch, so what the viewport shows
+is what the picture will be.
 
 **Preferences › General › Appearance** is Dark, Light or System (follow the
 machine). It starts dark, and the choice is remembered. The light theme

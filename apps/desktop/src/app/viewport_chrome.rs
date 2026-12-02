@@ -169,16 +169,20 @@ pub(super) enum TurnAxis {
     #[default]
     Y,
     Z,
+    /// Screen-relative: the line of sight, whichever way the view faces, so
+    /// a part turns on the screen as a picture does, clockwise or not.
+    View,
 }
 
 impl TurnAxis {
-    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+    pub const ALL: [Self; 4] = [Self::X, Self::Y, Self::Z, Self::View];
 
     pub fn index(self) -> usize {
         match self {
             Self::X => 0,
             Self::Y => 1,
             Self::Z => 2,
+            Self::View => 3,
         }
     }
 }
@@ -782,6 +786,8 @@ impl TopLane {
 pub(super) enum ViewAction {
     Reset,
     Frame,
+    /// Stand a rolled view upright.
+    Level,
     /// How the parts are drawn, chosen from the popup.
     Display(DisplayStyle),
     /// Save viewport image…
@@ -791,6 +797,9 @@ pub(super) enum ViewAction {
 /// What the view controls need to know besides the camera lock.
 pub(super) struct ViewState {
     pub locked: bool,
+    /// Whether the view is tilted past what a turntable shows, so there is a
+    /// horizon to level.
+    pub rolled: bool,
     pub display: DisplayStyle,
     /// Why the display style cannot be chosen; `None` when it can.
     pub display_blocked: Option<&'static str>,
@@ -817,6 +826,16 @@ pub(super) fn view_controls(ui: &mut Ui, state: &ViewState) -> Option<ViewAction
             }
             if tool_button(ui, lucide::SCAN, t("Frame"), frame_tip, false, !locked).clicked() {
                 action = Some(ViewAction::Frame);
+            }
+            if state.rolled {
+                let tip = if locked {
+                    t("The camera is locked · unlock it in Camera")
+                } else {
+                    t("Level the horizon · stand the view upright")
+                };
+                if tool_button(ui, lucide::ROTATE_CCW, t("Level the horizon"), tip, false, !locked).clicked() {
+                    action = Some(ViewAction::Level);
+                }
             }
             strip_divider(ui);
             let display_tip = match state.display_blocked {
@@ -1303,6 +1322,7 @@ impl LitorApp {
         // them, and of the tool strip, in a narrow viewport.
         let state = ViewState {
             locked: self.camera_locked(),
+            rolled: self.camera.needs_level(),
             display: self.settings.viewport.display,
             display_blocked: self.blocked(super::command::Command::Display(self.settings.viewport.display)),
             image_blocked: self.blocked(super::command::Command::SaveViewportImage),
@@ -1482,17 +1502,20 @@ impl LitorApp {
         let pivot = pivot.round();
         let step = self.tool_options.step;
         let angle = if back { -step.key_radians() } else { step.key_radians() };
+        // About the axis the option bar chose, which is Y of the world until
+        // it says otherwise: R turns what the ring would, the same way.
+        let axis = self.turn_axis();
         let model = self.workspace.model();
         let picked: Vec<PartInstanceId> = self.selection.iter().collect();
         let moves: Vec<(PartInstanceId, Placement)> = model
             .whole(&picked)
             .into_iter()
-            .filter_map(|id| model.get(id).map(|i| (id, turned(i.placement, pivot, angle))))
+            .filter_map(|id| model.get(id).map(|i| (id, litor_build::pivot::turned_about(i.placement, pivot, axis, angle))))
             .collect();
         let n = moves.len();
         let r = self.workspace.turn_many(&self.catalog, &moves);
         if r.is_ok() {
-            self.turn_guide_started(pivot, self.turn_axis(), angle, None);
+            self.turn_guide_started(pivot, axis, angle, None);
         }
         let args: [(&str, &dyn std::fmt::Display); 2] = [("n", &n), ("deg", &step.key_label())];
         let ok = if back { tf("Turned {n} part(s) back by {deg}.", &args) } else { tf("Turned {n} part(s) by {deg}.", &args) };
@@ -1523,7 +1546,28 @@ impl LitorApp {
     /// The line Rotate's ring turns about: the picked connector's, or the
     /// option bar's axis — the world's or the part's own.
     pub(super) fn turn_axis(&self) -> Vec3 {
-        self.connector_turn().map_or_else(|| self.gizmo_axes()[self.tool_options.turn_axis.index()], |t| t.axis)
+        self.connector_turn().map_or_else(
+            || match self.tool_options.turn_axis {
+                TurnAxis::View => self.view_axis(),
+                other => self.gizmo_axes()[other.index()],
+            },
+            |t| t.axis,
+        )
+    }
+
+    /// The line of sight, pointing at the viewer, for turning about the
+    /// screen: a positive turn is clockwise on it, as one about Y is clockwise
+    /// seen from above. Snapped to a world axis when the view is within a
+    /// degree and a half of one, so looking straight at the model from the
+    /// front and turning it a quarter lands back on the grid, not a hair off.
+    pub(super) fn view_axis(&self) -> Vec3 {
+        let back = self.camera.axes().2;
+        let snap = 1.5f32.to_radians().cos();
+        [Vec3::X, Vec3::Y, Vec3::Z]
+            .into_iter()
+            .flat_map(|a| [a, -a])
+            .find(|a| a.dot(back) >= snap)
+            .unwrap_or(back)
     }
 
     /// The gizmo's X, Y and Z: the world's, or — Local in the option bar —
@@ -1795,7 +1839,7 @@ impl LitorApp {
                 }
             }
         } else if next_axis && self.connector_turn().is_none() {
-            let next = (self.tool_options.turn_axis.index() + 1) % 3;
+            let next = (self.tool_options.turn_axis.index() + 1) % TurnAxis::ALL.len();
             self.tool_options.turn_axis = TurnAxis::ALL[next];
             self.turn_entry.focus = true;
         } else if next_axis {
@@ -2045,11 +2089,12 @@ impl LitorApp {
         }
     }
 
-    fn view_action(&mut self, action: ViewAction) {
+    pub(super) fn view_action(&mut self, action: ViewAction) {
         // These two are not about the camera, so the lock does not hold them.
         match action {
             ViewAction::Display(style) => return self.run(super::command::Command::Display(style)),
             ViewAction::SaveImage => return self.run(super::command::Command::SaveViewportImage),
+            ViewAction::Level => return self.run(super::command::Command::LevelHorizon),
             ViewAction::Reset | ViewAction::Frame => {}
         }
         if self.camera_locked() {
@@ -2058,8 +2103,8 @@ impl LitorApp {
         }
         if action == ViewAction::Reset {
             let home = OrbitCamera::default();
-            self.camera.yaw = home.yaw;
-            self.camera.pitch = home.pitch;
+            self.camera.set_upright(home.yaw, home.pitch);
+            self.camera_glide = None;
         }
         if self.tab.is_photo() {
             self.stage_action(crate::ui::photo::StageAction::Frame);
@@ -2559,7 +2604,7 @@ mod tests {
 
     #[test]
     fn the_view_controls_are_the_camera_how_the_parts_are_drawn_and_a_picture() {
-        let state = ViewState { locked: false, display: DisplayStyle::Shaded, display_blocked: None, image_blocked: None };
+        let state = ViewState { locked: false, rolled: false, display: DisplayStyle::Shaded, display_blocked: None, image_blocked: None };
         let mut harness = themed().build_ui_state(
             move |ui, got: &mut Option<ViewAction>| {
                 if let Some(a) = view_controls(ui, &state) {
@@ -2593,9 +2638,32 @@ mod tests {
     }
 
     #[test]
+    fn level_the_horizon_is_offered_only_to_a_rolled_view() {
+        let draw = |rolled: bool| {
+            let state = ViewState { locked: false, rolled, display: DisplayStyle::Shaded, display_blocked: None, image_blocked: None };
+            let mut harness = themed().build_ui_state(
+                move |ui, got: &mut Option<ViewAction>| {
+                    if let Some(a) = view_controls(ui, &state) {
+                        *got = Some(a);
+                    }
+                },
+                None,
+            );
+            harness.run();
+            harness
+        };
+        assert!(draw(false).query_by_label("Level the horizon").is_none());
+        let mut harness = draw(true);
+        harness.get_by_label("Level the horizon").click();
+        harness.run();
+        assert_eq!(*harness.state(), Some(ViewAction::Level));
+    }
+
+    #[test]
     fn a_display_style_that_cannot_be_chosen_says_why_and_does_nothing() {
         let state = ViewState {
             locked: false,
+            rolled: false,
             display: DisplayStyle::Shaded,
             display_blocked: Some("PHOTO always draws the photograph shaded"),
             image_blocked: Some("The model has no parts yet"),

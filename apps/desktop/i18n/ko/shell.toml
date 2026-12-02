@@ -479,3 +479,9 @@
 "Shaded view · every part outlined." = "음영 보기 · 모든 부품에 윤곽선을 그려요."
 "Wireframe view · outlines only, so you can see through every part." = "와이어프레임 보기 · 윤곽선만 그려서 모든 부품 너머가 보여요."
 "X-ray view · parts are see-through, the selected part stays solid." = "엑스레이 보기 · 부품이 비쳐 보이고, 선택한 부품은 꽉 찬 채로 있어요."
+
+# --- Level the horizon (command, View menu, viewport button) ---
+"Level the horizon" = "수평 맞추기"
+"Level the horizon · stand the view upright" = "수평 맞추기 · 시점을 바로 세워요"
+"The horizon is level." = "수평이 맞아요."
+"Levelling the horizon." = "수평을 맞추는 중이에요."

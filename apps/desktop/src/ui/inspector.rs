@@ -123,7 +123,7 @@ pub struct State {
 /// builder says otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TurnAbout {
-    /// 0 is X, 1 is Y, 2 is Z.
+    /// 0 is X, 1 is Y, 2 is Z, 3 is the screen's own: the line of sight.
     pub axis: usize,
     pub space: litor_build::turn::Space,
 }
@@ -141,7 +141,12 @@ impl TurnAbout {
     }
 
     pub fn axis_name(self) -> &'static str {
-        ["X", "Y", "Z"][self.axis.min(2)]
+        match self.axis {
+            0 => "X",
+            1 => "Y",
+            2 => "Z",
+            _ => t("the screen"),
+        }
     }
 }
 
@@ -821,7 +826,7 @@ pub fn turn_about(ui: &mut Ui, about: &mut TurnAbout) -> bool {
         // their segments alike, and egui flagged the clash in red.
         ui.allocate_ui(vec2(rest * 0.5, theme::metric::ROW + 6.0), |ui| {
             ui.push_id("litor.turn.axis", |ui| {
-                changed |= theme::segmented(ui, &mut about.axis, &[0, 1, 2], |a| ["X", "Y", "Z"][a]);
+                changed |= theme::segmented(ui, &mut about.axis, &[0, 1, 2, 3], |a| ["X", "Y", "Z", t("Screen")][a]);
             });
         });
         ui.allocate_ui(vec2(ui.available_width(), theme::metric::ROW + 6.0), |ui| {
@@ -848,11 +853,15 @@ pub fn turn_buttons(ui: &mut Ui, can_turn: bool, can_reset: bool, about: TurnAbo
         };
         let back_tip = if about.is_yaw() {
             t("A quarter turn back about Y · Shift+R").to_owned()
+        } else if about.axis == 3 {
+            t("A quarter turn back about the screen, as it looks").to_owned()
         } else {
             crate::i18n::tf("A quarter turn back about {axis} ({space})", &[("axis", &about.axis_name()), ("space", &space_label(about.space))])
         };
         let tip = if about.is_yaw() {
             t("A quarter turn about Y · R").to_owned()
+        } else if about.axis == 3 {
+            t("A quarter turn about the screen, clockwise as it looks").to_owned()
         } else {
             crate::i18n::tf("A quarter turn about {axis} ({space})", &[("axis", &about.axis_name()), ("space", &space_label(about.space))])
         };

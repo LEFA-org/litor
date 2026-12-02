@@ -340,7 +340,11 @@ fn view(facts: &Facts<'_>) -> Menu {
         Entry::Separator,
         // F frames what is selected, Shift+F everything; and how the
         // viewport is drawn, ticked.
-        live(vec![command(facts, Command::FrameSelection), command(facts, Command::FrameModel)]),
+        live(vec![
+            command(facts, Command::FrameSelection),
+            command(facts, Command::FrameModel),
+            command(facts, Command::LevelHorizon),
+        ]),
         live(
             litor_photo::Projection::ALL
                 .into_iter()

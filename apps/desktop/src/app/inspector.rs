@@ -551,7 +551,7 @@ impl LitorApp {
             let can_reset = insts.iter().any(|i| litor_build::turn::angles(&i.placement) != [0.0; 3]);
             let mut about = self.turn_about();
             if dock::turn_about(ui, &mut about) {
-                self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[about.axis.min(2)];
+                self.tool_options.turn_axis = super::viewport_chrome::TurnAxis::ALL[about.axis.min(3)];
                 self.tool_options.space = about.space;
             }
             match dock::turn_buttons(ui, true, can_reset, about) {
@@ -869,6 +869,7 @@ impl LitorApp {
     /// the axis the Turn about row chose, as one gesture.
     fn turn_quarters(&mut self, quarters: i32) {
         let about = self.turn_about();
+        let view = self.view_axis();
         let degrees = 90.0 * f64::from(quarters);
         let model = self.workspace.model();
         let moves: Vec<(PartInstanceId, Placement)> = self
@@ -876,7 +877,14 @@ impl LitorApp {
             .iter()
             .filter_map(|id| {
                 let inst = model.get(id)?;
-                Some((id, litor_build::turn::turned(inst.placement, about.axis, degrees, about.space)))
+                let to = if about.axis == 3 {
+                    // About the line of sight, through the part's own origin.
+                    let at = Vec3::from(inst.placement.transform().translation());
+                    litor_build::pivot::turned_about(inst.placement, at, view, degrees.to_radians() as f32)
+                } else {
+                    litor_build::turn::turned(inst.placement, about.axis, degrees, about.space)
+                };
+                Some((id, to))
             })
             .collect();
         // The next part placed turns with the last one turned about Y, as R

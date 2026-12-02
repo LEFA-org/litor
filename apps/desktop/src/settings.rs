@@ -835,6 +835,9 @@ pub struct General {
     /// What the mouse does to the camera. A file from before the setting
     /// reads Litor's own.
     pub mouse: crate::mouse::Preset,
+    /// How an orbit drag turns the view: about the vertical like a turntable,
+    /// or tumbling freely. A file from before the setting reads Free tumble.
+    pub orbit: crate::mouse::OrbitStyle,
     /// Where Save As starts. Empty means the documents folder.
     pub project_directory: String,
     /// Whether Home has been left once: until then it is the first-launch
@@ -1162,6 +1165,24 @@ mod tests {
         assert_eq!(odd.general.mouse, crate::mouse::Preset::Litor);
         assert_eq!(odd.general.appearance, Appearance::Dark);
         assert!(odd.general.seen_welcome);
+    }
+
+    #[test]
+    fn the_orbit_style_defaults_to_free_survives_a_round_trip_and_an_old_file_reads_free() {
+        use crate::mouse::OrbitStyle;
+        assert_eq!(Settings::default().general.orbit, OrbitStyle::Free);
+        let old: Settings = serde_json::from_str(r#"{"general":{"mouse":"Blender","seen_welcome":true}}"#).unwrap();
+        assert_eq!(old.general.orbit, OrbitStyle::Free, "a file from before the setting");
+        assert_eq!(old.general.mouse, crate::mouse::Preset::Blender, "and the rest of it is kept");
+        let mut s = Settings::default();
+        s.general.orbit = OrbitStyle::Turntable;
+        let json = serde_json::to_string_pretty(&s).unwrap();
+        assert!(json.contains(r#""orbit": "Turntable""#), "{json}");
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.general.orbit, OrbitStyle::Turntable);
+        assert_eq!(back, s);
+        let odd: Settings = serde_json::from_str(r#"{"general":{"orbit":"Spherical"}}"#).unwrap();
+        assert_eq!(odd.general.orbit, OrbitStyle::Free, "a name this build does not know");
     }
 
     #[test]

@@ -225,6 +225,8 @@ pub enum Command {
     FrameModel,
     /// Frame the selection, or everything when nothing is selected: F.
     FrameSelection,
+    /// Stand a tumbled view upright: take the roll out, easing there.
+    LevelHorizon,
     /// Draw the viewport in perspective, or with parallel lines.
     Projection(litor_photo::Projection),
     /// Draw the parts solid, with outlines, as outlines alone, or see-through.
@@ -310,7 +312,7 @@ impl Command {
         out.extend(SelectBy::SIMPLE.into_iter().map(Self::Select));
         out.push(Self::SelectThroughStep);
         out.extend([Self::Group, Self::Ungroup]);
-        out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameSelection, Self::FrameModel]);
+        out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameSelection, Self::FrameModel, Self::LevelHorizon]);
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(crate::settings::DisplayStyle::ALL.into_iter().map(Self::Display));
         out.extend([Self::SaveViewportImage, Self::CopyViewportImage]);
@@ -371,6 +373,7 @@ impl Command {
             Self::ShowAll => t("Show all").into(),
             Self::FrameModel => t("Frame all").into(),
             Self::FrameSelection => t("Frame selection").into(),
+            Self::LevelHorizon => t("Level the horizon").into(),
             Self::Projection(litor_photo::Projection::Perspective) => t("Perspective view").into(),
             Self::Projection(litor_photo::Projection::Orthographic) => t("Orthographic view").into(),
             Self::Display(DisplayStyle::Shaded) => t("Shaded view").into(),
@@ -585,6 +588,7 @@ impl Command {
             Self::ShowAll => "show_all",
             Self::FrameModel => "frame_model",
             Self::FrameSelection => "frame_selection",
+            Self::LevelHorizon => "level_horizon",
             Self::Projection(litor_photo::Projection::Perspective) => "view.perspective",
             Self::Projection(litor_photo::Projection::Orthographic) => "view.orthographic",
             Self::Display(DisplayStyle::Shaded) => "view.display.shaded",
@@ -815,6 +819,7 @@ impl LitorApp {
             }
             Command::FrameModel => self.frame_model(),
             Command::FrameSelection => self.frame_selection(),
+            Command::LevelHorizon => self.level_horizon(),
             Command::Projection(projection) => self.set_projection(projection),
             Command::Display(style) => self.set_display(style),
             Command::SaveViewportImage => self.open_viewport_image(),

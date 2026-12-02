@@ -144,6 +144,34 @@ fn controls_offer_the_four_schemes_and_a_cheat_sheet_that_follows_the_choice() {
 }
 
 #[test]
+fn controls_offer_the_orbit_style_and_the_cheat_sheet_says_how_to_roll() {
+    use litor_desktop::mouse::OrbitStyle;
+    let mut harness = prefs(Section::Controls);
+    assert!(has(&harness, "Orbit style"));
+    for style in OrbitStyle::ALL {
+        assert!(
+            harness.query_by_role_and_label(Role::RadioButton, style.label()).is_some(),
+            "{} is not offered",
+            style.label()
+        );
+    }
+    assert_eq!(harness.state().settings.general.orbit, OrbitStyle::Free, "a first launch tumbles freely");
+    assert!(has(&harness, "Free tumble · any direction, no pole · Opt + orbit drag rolls"), "the cheat sheet's line");
+
+    harness.get_by_role_and_label(Role::RadioButton, "Turntable").click();
+    harness.run();
+    assert_eq!(harness.state().settings.general.orbit, OrbitStyle::Turntable);
+    assert!(has(&harness, "Turntable · about the vertical, stopping short of the poles"));
+    assert!(!has(&harness, "Free tumble · any direction, no pole · Opt + orbit drag rolls"));
+
+    // Every mouse scheme keeps its own buttons, whichever style is chosen.
+    harness.get_by_role_and_label(Role::RadioButton, "Blender-like").click();
+    harness.run();
+    assert_eq!(harness.state().settings.general.orbit, OrbitStyle::Turntable);
+    assert!(has(&harness, "Orbit · Shift: Pan · Cmd: Zoom"));
+}
+
+#[test]
 fn controls_is_in_the_list_of_pages() {
     let harness = prefs(Section::General);
     assert!(harness.query_by_role_and_label(Role::Tab, "Controls").is_some());

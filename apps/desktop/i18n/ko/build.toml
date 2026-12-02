@@ -967,3 +967,9 @@
 "Draw the selected parts in their highlight, as the viewport does" = "선택한 부품을 뷰포트처럼 강조해서 그려요"
 "Save as…" = "다른 이름으로 저장…"
 "Choose a file name; it is written as a PNG, or WebP if you name it .webp" = "파일 이름을 정하세요. PNG로 저장되고, 이름이 .webp로 끝나면 WebP로 저장돼요"
+
+# --- Rotate about the screen (inspector's Turn about row) ---
+"Screen" = "화면"
+"the screen" = "화면"
+"A quarter turn back about the screen, as it looks" = "화면 기준으로 보이는 대로 90° 되돌려 돌려요"
+"A quarter turn about the screen, clockwise as it looks" = "화면 기준으로 보이는 대로 시계 방향 90° 돌려요"

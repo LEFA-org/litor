@@ -426,6 +426,10 @@ pub struct LitorApp {
     workspace: Workspace,
     renderer: litor_render::Renderer,
     camera: OrbitCamera,
+    /// Where the camera is settling to, as the upright yaw and pitch, when
+    /// it is turning on its own: "Level the horizon" and a return to the
+    /// turntable ease toward it. Any drag of the camera takes it over.
+    camera_glide: Option<(f32, f32)>,
 
     tab: Tab,
     chrome: Chrome,
@@ -875,6 +879,7 @@ impl LitorApp {
             workspace: Workspace::new(),
             renderer,
             camera: OrbitCamera::default(),
+            camera_glide: None,
             tab: Tab::Build,
             chrome: Chrome::default(),
             window_chrome: window_frame::WindowChrome::default(),
@@ -2667,7 +2672,7 @@ impl LitorApp {
         // Off unless View › Mouse hints asks for it: the tools say what a
         // click does, and a sentence always under the model is clutter.
         if self.settings.viewport.show_hints {
-            ui::help::paint_strip(ui.painter(), rect, self.viewport_mode(), &self.settings.general.mouse.scheme());
+            ui::help::paint_strip(ui.painter(), rect, self.viewport_mode(), &self.mouse_scheme());
         }
         self.snap_chip(ui.ctx(), frame, view_proj, placement);
         self.connector_overlay(ui.painter(), frame, view_proj);
@@ -2732,7 +2737,7 @@ impl LitorApp {
             self.help_open = false;
             return;
         }
-        let mouse = self.settings.general.mouse.scheme();
+        let mouse = self.mouse_scheme();
         let mut open = true;
         egui::Window::new(t("Keyboard and mouse"))
             .open(&mut open)
@@ -2940,6 +2945,62 @@ impl LitorApp {
         };
     }
 
+    /// The mouse scheme as the viewport reads it: the preset, its orbit drag
+    /// doing what the orbit style says. A photograph keeps a turntable's
+    /// camera whatever the style: a shot is saved as a yaw and a pitch, and
+    /// what the viewport shows is what the picture will be.
+    fn mouse_scheme(&self) -> crate::mouse::MouseScheme {
+        let style = if self.tab.is_photo() { crate::mouse::OrbitStyle::Turntable } else { self.settings.general.orbit };
+        self.settings.general.mouse.scheme().with_orbit(style)
+    }
+
+    /// Stand a tumbled camera upright, easing there rather than jumping.
+    fn level_horizon(&mut self) {
+        if self.camera_locked() {
+            self.status = t("The camera is locked — untick Camera lock in Photo to move it.").into();
+            return;
+        }
+        if !self.camera.needs_level() {
+            self.camera_glide = None;
+            self.status = t("The horizon is level.").into();
+            return;
+        }
+        self.camera_glide = Some(self.camera.level_target());
+        self.status = t("Levelling the horizon.").into();
+    }
+
+    /// One frame of the camera's own easing, and the turntable's claim on a
+    /// view it could not have made: where the orbit style (or the workspace)
+    /// is a turntable and the camera is tumbled, it settles upright.
+    fn ease_camera(&mut self, ctx: &egui::Context) {
+        let turntable = self.mouse_scheme().orbit_style == crate::mouse::OrbitStyle::Turntable;
+        if turntable && self.camera_glide.is_none() && self.camera.is_tumbled() {
+            if self.camera.needs_level() {
+                self.camera_glide = Some(self.camera.level_target());
+            } else {
+                // Upright already, only still in the tumbling's form.
+                self.camera.set_upright(self.camera.yaw, self.camera.pitch);
+            }
+        }
+        // Something else put the camera somewhere (a saved view, a preset):
+        // that is where it is, and the easing is not going to drag it away.
+        if self.camera_glide.is_some() && !self.camera.is_tumbled() {
+            self.camera_glide = None;
+        }
+        let Some((yaw, pitch)) = self.camera_glide else { return };
+        let goal = crate::camera::upright(yaw, pitch);
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        let step = (1.0 - (-dt * crate::camera::SETTLE_RATE).exp()).max(0.02);
+        let q = self.camera.orientation();
+        if q.angle_between(goal) < 2e-3 {
+            self.camera.set_upright(yaw, pitch);
+            self.camera_glide = None;
+        } else {
+            self.camera.set_orientation(q.slerp(goal, step));
+            ctx.request_repaint();
+        }
+    }
+
     fn handle_input(
         &mut self,
         ui: &mut egui::Ui,
@@ -2958,8 +3019,9 @@ impl LitorApp {
         });
         // What the mouse does to the camera is a preference: the scheme
         // reads the buttons, the keys and the wheel, and says which move.
-        let scheme = self.settings.general.mouse.scheme();
+        let scheme = self.mouse_scheme();
         let scrolled = scheme.scroll(scroll.x, scroll.y, pinch);
+        self.ease_camera(ui.ctx());
         let mode = if shift { SelectMode::Toggle } else { SelectMode::Replace };
         self.fine_drag = shift;
         self.alt_held = alt;
@@ -3085,9 +3147,17 @@ impl LitorApp {
         .filter(|b| response.dragged_by(b.egui()))
         .find_map(|b| scheme.drag(b, held, !marquee_here));
         let d = response.drag_delta();
+        // A hand on the camera ends any easing it was doing by itself.
+        if camera_move.is_some() && (d != egui::Vec2::ZERO || scrolled != crate::mouse::Scroll::Nothing) {
+            self.camera_glide = None;
+        }
         match camera_move {
             Some(crate::mouse::Move::Pan) => self.camera.pan(d.x, d.y, rect.height()),
+            Some(crate::mouse::Move::Orbit) if scheme.orbit_style == crate::mouse::OrbitStyle::Free => {
+                self.camera.tumble(d.x, d.y)
+            }
             Some(crate::mouse::Move::Orbit) => self.camera.orbit(d.x, d.y),
+            Some(crate::mouse::Move::Roll) => self.camera.roll_by(d.x),
             Some(crate::mouse::Move::Zoom) => self.camera.zoom(crate::mouse::MouseScheme::zoom_drag(d.y)),
             None => {}
         }
@@ -3382,7 +3452,19 @@ impl LitorApp {
             (egui::Key::ArrowUp, true) => Pos::new(0, up, 0),
             (egui::Key::ArrowDown, true) => Pos::new(0, -up, 0),
             (key, _) => match nudge_direction(self.camera.yaw, key) {
-                Some(d) => Pos::new(d.x * across, 0, d.z * across),
+                Some(mut d) => {
+                    // A view turned over or rolled has the screen's right on
+                    // the other side of the model: Right still goes right.
+                    let sideways = matches!(key, egui::Key::ArrowLeft | egui::Key::ArrowRight);
+                    let right = self.camera.axes().0;
+                    if sideways && self.camera.is_tumbled() {
+                        let screen_right = nudge_direction(self.camera.yaw, egui::Key::ArrowRight).unwrap_or(d);
+                        if right.x * (screen_right.x as f32) + right.z * (screen_right.z as f32) < 0.0 {
+                            d = Pos::new(-d.x, 0, -d.z);
+                        }
+                    }
+                    Pos::new(d.x * across, 0, d.z * across)
+                }
                 None => return,
             },
         };

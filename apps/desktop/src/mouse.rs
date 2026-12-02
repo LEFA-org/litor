@@ -19,7 +19,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::t;
+use crate::i18n::{t, tf};
 
 /// A mouse button, as the camera cares about them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +148,50 @@ pub enum Move {
     Pan,
     /// A drag up and down that dollies in and out.
     Zoom,
+    /// A drag that turns the picture about the line of sight. Only the free
+    /// tumble has one: Alt (Opt on a Mac) held on whatever drag orbits.
+    Roll,
+}
+
+/// How an orbit drag turns the view. A preference of its own, beside the
+/// mouse scheme: the scheme says *which* drag orbits, this says *what* it does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Hash)]
+pub enum OrbitStyle {
+    /// Turns about the vertical and tilts no further than the poles, so the
+    /// baseplate stays flat. What Litor did before there was a choice.
+    Turntable,
+    /// Turns about the screen's own axes, with no pole to stop at: over the
+    /// top, underneath, upside down, and a roll on Alt. Last, because it is
+    /// the default and what a name this build does not know reads as.
+    #[default]
+    #[serde(other)]
+    Free,
+}
+
+impl OrbitStyle {
+    pub const ALL: [Self; 2] = [Self::Turntable, Self::Free];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Turntable => t("Turntable"),
+            Self::Free => t("Free tumble"),
+        }
+    }
+
+    /// One line on what it does.
+    pub fn blurb(self) -> String {
+        match self {
+            Self::Turntable => t("The model turns about the vertical and the view tilts no further than straight above or below, so the baseplate always stays flat.").to_owned(),
+            Self::Free => format!(
+                "{} {}",
+                t("The model tumbles any way you drag it: over the top, underneath, upside down. The view never locks at a pole."),
+                tf(
+                    "Hold {key} while dragging to roll it about the line of sight; Level the horizon in the View menu stands it upright again.",
+                    &[("key", &alt_key())],
+                ),
+            ),
+        }
+    }
 }
 
 /// What the wheel and a two-finger scroll do.
@@ -185,9 +229,18 @@ pub struct MouseScheme {
     /// drag is the box, whatever this says.
     pub primary_orbits_when_free: bool,
     pub wheel: Wheel,
+    /// What an orbit drag does. The tables below are the turntable's; the
+    /// viewport asks for the preference with [`Self::with_orbit`].
+    pub orbit_style: OrbitStyle,
 }
 
 impl MouseScheme {
+    /// This scheme, its orbit drag doing what `style` says.
+    pub const fn with_orbit(mut self, style: OrbitStyle) -> Self {
+        self.orbit_style = style;
+        self
+    }
+
     /// What a drag by `button` with `held` does, if it is a camera move.
     ///
     /// `primary_is_free` is whether the left button has no other use here:
@@ -200,7 +253,9 @@ impl MouseScheme {
         } else if any(self.zoom) {
             Some(Move::Zoom)
         } else if any(self.orbit) || (self.primary_orbits_when_free && primary_is_free && button == Button::Primary) {
-            Some(Move::Orbit)
+            // The free tumble reads Alt on the drag that orbits as a roll;
+            // a turntable has no roll, so there Alt is as it always was.
+            if self.orbit_style == OrbitStyle::Free && held.alt { Some(Move::Roll) } else { Some(Move::Orbit) }
         } else {
             None
         }
@@ -243,6 +298,7 @@ const LITOR: MouseScheme = MouseScheme {
     orbit: &[Drag::new(Button::Secondary)],
     primary_orbits_when_free: true,
     wheel: Wheel::Zoom,
+    orbit_style: OrbitStyle::Turntable,
 };
 
 const STUDIO: MouseScheme = MouseScheme {
@@ -251,6 +307,7 @@ const STUDIO: MouseScheme = MouseScheme {
     orbit: &[Drag::new(Button::Secondary)],
     primary_orbits_when_free: false,
     wheel: Wheel::Zoom,
+    orbit_style: OrbitStyle::Turntable,
 };
 
 const BLENDER: MouseScheme = MouseScheme {
@@ -259,6 +316,7 @@ const BLENDER: MouseScheme = MouseScheme {
     orbit: &[Drag::new(Button::Middle)],
     primary_orbits_when_free: false,
     wheel: Wheel::Zoom,
+    orbit_style: OrbitStyle::Turntable,
 };
 
 const TRACKPAD: MouseScheme = MouseScheme {
@@ -267,6 +325,7 @@ const TRACKPAD: MouseScheme = MouseScheme {
     orbit: &[Drag::new(Button::Secondary), Drag::plus(Button::Primary, Held::COMMAND)],
     primary_orbits_when_free: true,
     wheel: Wheel::Pan,
+    orbit_style: OrbitStyle::Turntable,
 };
 
 /// The schemes Settings › Controls offers. Only the name is stored: the table
@@ -325,6 +384,7 @@ impl Move {
             Self::Orbit => t("Orbit"),
             Self::Pan => t("Pan"),
             Self::Zoom => t("Zoom"),
+            Self::Roll => t("Roll"),
         }
     }
 }
@@ -341,6 +401,9 @@ pub fn camera_hints(scheme: &MouseScheme, primary_is_free: bool) -> Vec<(String,
         scheme.orbit.first().map(|d| d.hint())
     };
     if let Some(gesture) = orbit {
+        if scheme.orbit_style == OrbitStyle::Free {
+            out.push((format!("{} + {}", alt_key(), gesture), t("roll")));
+        }
         out.push((gesture, t("orbit")));
     }
     let pan = match scheme.wheel {
@@ -400,6 +463,16 @@ pub fn cheat_sheet(scheme: &MouseScheme) -> Vec<(&'static str, String)> {
     };
     rows.push((t("Wheel or two-finger scroll"), wheel));
     rows.push((t("Pinch"), Move::Zoom.label().to_owned()));
+    // How the orbit turns, which no button's line can say.
+    rows.push((
+        t("What orbiting does"),
+        match scheme.orbit_style {
+            OrbitStyle::Turntable => t("Turntable · about the vertical, stopping short of the poles").to_owned(),
+            OrbitStyle::Free => {
+                tf("Free tumble · any direction, no pole · {key} + orbit drag rolls", &[("key", &alt_key())])
+            }
+        },
+    ));
     rows
 }
 
@@ -557,6 +630,63 @@ mod tests {
         assert_eq!(serde_json::from_str::<Preset>(r#""Trackpad""#).unwrap(), Preset::Trackpad);
         // A file from a newer build must not cost the whole file.
         assert_eq!(serde_json::from_str::<Preset>(r#""Maya""#).unwrap(), Preset::Litor);
+    }
+
+    #[test]
+    fn alt_on_the_orbit_drag_rolls_a_free_tumble_and_means_nothing_to_a_turntable() {
+        for preset in Preset::ALL {
+            let turntable = preset.scheme();
+            let free = preset.scheme().with_orbit(OrbitStyle::Free);
+            for (button, keys) in [
+                (Primary, Held::NONE),
+                (Primary, Held::COMMAND),
+                (Secondary, Held::NONE),
+                (Middle, Held::NONE),
+            ] {
+                let plain = turntable.drag(button, keys, true);
+                let alt = Held { alt: true, ..keys };
+                // The turntable reads Alt as no key at all, as it always did.
+                assert_eq!(turntable.drag(button, alt, true), plain, "{preset:?} {button:?}");
+                // The free tumble rolls exactly where the drag would have orbited.
+                assert_eq!(free.drag(button, keys, true), plain, "{preset:?} {button:?}");
+                let rolled = free.drag(button, alt, true);
+                assert_eq!(rolled, if plain == Some(Move::Orbit) { Some(Move::Roll) } else { plain }, "{preset:?} {button:?}");
+            }
+        }
+        // Pan and zoom keep their own keys with Alt held.
+        let free = Preset::Blender.scheme().with_orbit(OrbitStyle::Free);
+        assert_eq!(free.drag(Middle, Held { shift: true, command: false, alt: true }, true), Some(Move::Pan));
+        assert_eq!(free.drag(Middle, Held { shift: false, command: true, alt: true }, true), Some(Move::Zoom));
+    }
+
+    #[test]
+    fn the_orbit_style_is_stored_by_name_and_defaults_to_free() {
+        assert_eq!(OrbitStyle::default(), OrbitStyle::Free);
+        assert_eq!(serde_json::to_string(&OrbitStyle::Turntable).unwrap(), r#""Turntable""#);
+        assert_eq!(serde_json::from_str::<OrbitStyle>(r#""Turntable""#).unwrap(), OrbitStyle::Turntable);
+        assert_eq!(serde_json::from_str::<OrbitStyle>(r#""Trackball""#).unwrap(), OrbitStyle::Free);
+        for style in OrbitStyle::ALL {
+            assert!(!style.label().is_empty() && !style.blurb().is_empty());
+        }
+        assert!(OrbitStyle::Free.blurb().contains(alt_key()), "it says which key rolls");
+    }
+
+    #[test]
+    fn the_hints_and_the_cheat_sheet_say_how_to_roll_only_where_there_is_a_roll() {
+        for preset in Preset::ALL {
+            let turntable = preset.scheme();
+            let free = preset.scheme().with_orbit(OrbitStyle::Free);
+            let hints = |s: &MouseScheme| camera_hints(s, true);
+            assert!(!hints(&turntable).iter().any(|(_, what)| *what == t("roll")), "{preset:?}");
+            let free_hints = hints(&free);
+            let roll = free_hints.iter().find(|(_, what)| *what == t("roll")).unwrap_or_else(|| panic!("{preset:?}: no roll hint"));
+            assert!(roll.0.starts_with(alt_key()), "{}", roll.0);
+            // The line after it in the table says what the orbit does.
+            let row = |s: &MouseScheme| cheat_sheet(s).into_iter().find(|(n, _)| *n == t("What orbiting does")).map(|(_, d)| d);
+            assert!(row(&turntable).unwrap().starts_with(t("Turntable")));
+            let free_row = row(&free).unwrap();
+            assert!(free_row.starts_with(t("Free tumble")) && free_row.contains(alt_key()), "{free_row}");
+        }
     }
 
     #[test]

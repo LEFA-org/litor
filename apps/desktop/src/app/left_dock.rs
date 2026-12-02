@@ -190,7 +190,7 @@ impl LitorApp {
     /// comparisons off the per-frame path.
     pub(super) fn refresh_results(&mut self) {
         let key = ResultsKey {
-            query: self.search.trim().to_lowercase(),
+            query: self.effective_query().to_lowercase(),
             scope: self.scope(),
             sort: self.settings.parts.sort,
             colour: self.held_to_colour(),
@@ -331,6 +331,10 @@ impl LitorApp {
             // the last one.
             if self.search != typed {
                 self.similar = None;
+                self.ai.matches = None;
+                if matches!(self.ai.rephrase, super::ai::Rephrase::Failed { .. }) {
+                    self.ai.rephrase = super::ai::Rephrase::Idle;
+                }
             }
             ui.add_space(theme::space::MD);
             self.source_select(ui);
@@ -341,8 +345,13 @@ impl LitorApp {
             if source != Source::Library {
                 self.similar = None;
             }
+            // A photograph's possible matches, under the similar list.
+            let photo_mode = self.similar.is_none() && self.ai.matches.is_some() && source == Source::Library;
             let (items, total, why, unknown) = if self.similar.is_some() {
                 let (items, why) = self.similar_items();
+                (items, None, Some(why), 0)
+            } else if photo_mode {
+                let (items, why) = self.photo_items();
                 (items, None, Some(why), 0)
             } else {
                 let (items, total, unknown) = self.source_items(&ui.ctx().clone(), source);
@@ -351,22 +360,28 @@ impl LitorApp {
             let total = total.unwrap_or(items.len());
             let words = plural(total, "{n} part", "{n} parts");
             let mut sort = self.settings.parts.sort;
-            let similar = self.similar.is_some();
+            let similar = self.similar.is_some() || photo_mode;
             let mut menu = |ui: &mut egui::Ui| self.palette_menu(ui, &mut manage);
-            // The similar list is in its own order, best fit first.
+            // The similar list is in its own order, best fit first; so is
+            // the photograph's, most likely first.
             let sorted = parts::caption(ui, &words, (!similar).then_some(&mut sort), Some(&mut menu));
             if sorted {
                 self.settings.parts.sort = sort;
             }
             ui.add_space(theme::space::XS);
-            let searching = source == Source::Library && self.similar.is_none() && !self.search.trim().is_empty();
-            if source != Source::Collection && self.similar.is_none() {
+            let searching = source == Source::Library && !similar && !self.search.trim().is_empty();
+            if source != Source::Collection && !similar {
                 self.made_in_toggle(ui, searching, unknown);
             }
             if self.similar.is_some() {
                 self.similar_heading(ui);
+            } else if photo_mode {
+                self.photo_heading(ui);
             } else if searching {
                 self.search_feedback(ui, items.is_empty());
+            }
+            if source == Source::Library && self.similar.is_none() && !photo_mode {
+                self.photo_entry(ui);
             }
 
             if source == Source::Collection {
@@ -639,6 +654,113 @@ impl LitorApp {
         ui.add_space(theme::space::XS);
     }
 
+    // -- the AI's part of the browser -----------------------------------------
+
+    /// "Find by photo", under the list's caption. Always there: with Online
+    /// AI off it explains itself instead of sending anything.
+    fn photo_entry(&mut self, ui: &mut egui::Ui) {
+        let busy = self.ai.photo.is_some();
+        let response = ui.add_enabled(
+            !busy,
+            ultima_egui::Button::new(t("Find by photo")).ghost().size(ultima_egui::Size::Sm).leading_icon(ultima_egui::icons::CAMERA),
+        );
+        if response.on_hover_text(t("Describe a part from a photo with the AI, then find it in the library")).clicked() {
+            self.run(super::command::Command::FindByPhoto);
+        }
+    }
+
+    /// The parts a photograph may show, and why each is there.
+    fn photo_items(&mut self) -> (Vec<PartId>, Vec<String>) {
+        let Some(matches) = self.ai.matches.as_ref() else { return (Vec::new(), Vec::new()) };
+        let mut items = Vec::new();
+        let mut why = Vec::new();
+        for p in &matches.possible {
+            items.push(p.part);
+            let pct = format!("{:.0}", p.confidence * 100.0);
+            why.push(if p.sure() {
+                tf("{pct}% · {what}", &[("pct", &pct), ("what", &p.description)])
+            } else {
+                tf("{pct}% · not sure · {what}", &[("pct", &pct), ("what", &p.description)])
+            });
+        }
+        (items, why)
+    }
+
+    /// Over the photograph's matches: where they come from, how far to trust
+    /// them, and the way out.
+    fn photo_heading(&mut self, ui: &mut egui::Ui) {
+        let Some(matches) = self.ai.matches.as_ref() else { return };
+        if parts::similar_heading(ui, t("Possible matches from your photo")) {
+            self.ai.matches = None;
+            return;
+        }
+        let honest = matches.doubtful || matches.possible.iter().any(|p| !p.sure());
+        if honest || matches.possible.is_empty() {
+            parts::notice(ui, t("Not sure — check the studs, holes and size yourself."), true);
+        }
+        if !matches.caveats.is_empty() {
+            let mut said: Vec<&str> = matches.caveats.iter().map(|c| t(c.label())).collect();
+            said.dedup();
+            parts::notice(ui, &tf("The AI says: {caveats}.", &[("caveats", &said.join("; "))]), true);
+        }
+        if matches.unmatched > 0 {
+            parts::notice(
+                ui,
+                &plural(
+                    matches.unmatched,
+                    "{n} description matched no part in the library.",
+                    "{n} descriptions matched no part in the library.",
+                ),
+                false,
+            );
+        }
+        parts::notice(ui, t("The AI only describes the photo; each part below is one the library has. Nothing is placed for you."), false);
+        let mut none = false;
+        ui.horizontal(|ui| {
+            none = kit::button(ui, t("None of these")).clicked();
+            if kit::button(ui, t("Try another photo…")).clicked() {
+                self.run(super::command::Command::FindByPhoto);
+            }
+        });
+        if none {
+            self.ai.matches = None;
+        }
+        ui.add_space(theme::space::XS);
+    }
+
+    /// What follows a search the local finder did not fully take in: the
+    /// AI's rephrasing beside what was typed, or the way to ask for one.
+    fn rephrase_offer(&mut self, ui: &mut egui::Ui) {
+        use super::ai::Rephrase;
+        let typed = self.search.trim().to_owned();
+        if let Some(r) = self.standing_rewrite() {
+            let text = tf("The AI read it as: {query}", &[("query", &r.query)]);
+            parts::notice(ui, &text, false);
+            if kit::small_button(ui, t("Use my words")).clicked() {
+                self.ai.rewritten = None;
+            }
+            return;
+        }
+        let waiting = matches!(self.ai.rephrase, Rephrase::Waiting { .. });
+        if waiting {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                theme::label(ui, t("Asking the AI…"));
+            });
+        }
+        if let Rephrase::Failed { original, error } = &self.ai.rephrase
+            && *original == typed
+        {
+            parts::notice(ui, &super::ai::error_text(error), true);
+        }
+        if !waiting && litor_ai::parts::local_search_stumbled(&self.found) {
+            let response = ui.add(ultima_egui::Button::new(t("Ask the AI to rephrase")).ghost().size(ultima_egui::Size::Sm).leading_icon(ultima_egui::icons::SPARKLES));
+            if response.on_hover_text(t("Sends only the words you typed to Google Gemini, then searches the library with its answer")).clicked() {
+                self.ai_rephrase();
+            }
+        }
+    }
+
     /// What the search read, why it shows what it shows, and the searches
     /// worth trying instead.
     fn search_feedback(&mut self, ui: &mut egui::Ui, empty: bool) {
@@ -659,6 +781,7 @@ impl LitorApp {
                 Suggestion::EveryCategory { .. } => self.settings.parts.scope.clear(),
             }
         }
+        self.rephrase_offer(ui);
         ui.add_space(theme::space::XS);
     }
 

@@ -752,6 +752,9 @@ pub struct Settings {
     pub shortcuts: crate::app::keymap::Overrides,
     /// LEFA: which server, and what happens without being asked.
     pub lefa: Lefa,
+    /// Online AI: the switch (off), what is allowed, the model and the cap.
+    /// Never the key: that is in the environment, a `.env` or the keychain.
+    pub ai: litor_ai::Settings,
     /// Export › 3D model as it was last set: the format, meshes, units.
     pub model_export: crate::ui::export::ModelExport,
 }

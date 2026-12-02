@@ -29,6 +29,7 @@ impl LitorApp {
         if !self.settings_window.open {
             return;
         }
+        self.ai_page_refresh();
         let view = self.preferences_view();
         let pose = self.settings.pose;
         let actions = settings::show(ctx, &mut self.settings_window, &mut self.settings, &view);
@@ -109,6 +110,9 @@ impl LitorApp {
                 let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
                 self.lefa_open_web(&format!("/u/{handle}"));
             }
+            Action::AiSaveKey | Action::AiForgetKey | Action::AiLookAgain | Action::AiCheck | Action::AiClearLog => {
+                self.ai_preferences_action(action)
+            }
             Action::CopyDiagnostics => {
                 let Some(card) = &view.diagnostics else { return };
                 let mut text = card.to_text();
@@ -164,6 +168,7 @@ impl LitorApp {
             tables,
             cache,
             account: self.preferences_account(),
+            ai: self.ai_view(),
         }
     }
 

@@ -402,6 +402,7 @@ pub const KO_CATALOGS: &[(&str, &str)] = &[
     ("prefs", include_str!("../i18n/ko/prefs.toml")),
     ("instructions", include_str!("../i18n/ko/instructions.toml")),
     ("lefa", include_str!("../i18n/ko/lefa.toml")),
+    ("ai", include_str!("../i18n/ko/ai.toml")),
 ];
 
 type Catalog = HashMap<&'static str, &'static str>;

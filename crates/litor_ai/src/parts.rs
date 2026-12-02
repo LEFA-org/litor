@@ -360,6 +360,20 @@ pub fn doubtful(found: &Identification) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// the check
+// ---------------------------------------------------------------------------
+
+/// "Check connection": one tiny request with a fixed word and no content of
+/// the person's. Counts like any other.
+pub fn check(gemini: &Gemini) -> Result<(), AiError> {
+    let schema = json!({ "type": "object", "properties": { "ok": { "type": "boolean" } }, "required": ["ok"] });
+    let mut prompt = Prompt::new(vec![Part::Text("ping".to_owned())], schema).system("Answer with the JSON {\"ok\": true}.");
+    prompt.max_output_tokens = 32;
+    let answer = gemini.generate(&prompt)?;
+    if answer.is_object() { Ok(()) } else { Err(AiError::Malformed) }
+}
+
+// ---------------------------------------------------------------------------
 // the sentence
 // ---------------------------------------------------------------------------
 

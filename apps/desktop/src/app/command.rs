@@ -265,6 +265,9 @@ pub enum Command {
     Palette,
     /// Give the parts search the keyboard, in BUILD.
     FindParts,
+    /// Choose a photograph and, if the person agrees to send it, have the AI
+    /// describe the part (needs Online AI).
+    FindByPhoto,
     Mode(Tab),
     AutoRig,
     OpenRigReview,
@@ -331,6 +334,7 @@ impl Command {
             Self::Preferences,
             Self::ConnectLefa,
             Self::FindParts,
+            Self::FindByPhoto,
         ]);
         out.extend(Tab::ALL.into_iter().map(Self::Mode));
         out.extend([
@@ -400,6 +404,7 @@ impl Command {
             Self::Preferences => t("Preferences…").into(),
             Self::Palette => t("Command palette").into(),
             Self::FindParts => t("Find a part").into(),
+            Self::FindByPhoto => t("Find a part by photo…").into(),
             Self::Mode(tab) => tf("Go to {workspace}", &[("workspace", &tab.label())]),
             Self::AutoRig => t("Auto rig").into(),
             Self::OpenRigReview => t("Open rig review").into(),
@@ -619,6 +624,7 @@ impl Command {
             Self::Preferences => "preferences",
             Self::Palette => "command_palette",
             Self::FindParts => "find_parts",
+            Self::FindByPhoto => "find_by_photo",
             Self::Mode(Tab::Build) => "mode.build",
             Self::Mode(Tab::Pose) => "mode.pose",
             Self::Mode(Tab::Analyze) => "mode.analyze",
@@ -755,6 +761,7 @@ impl LitorApp {
                     ok(!self.workspace.model().is_empty(), "The model has no parts yet")
                 }
             }
+            Command::FindByPhoto => self.loading.is_some().then(|| t("Still reading the part library")),
             Command::Measure => (!building).then(|| t("Only in Build")),
             Command::Display(_) => self.tab.is_photo().then(|| t("PHOTO always draws the photograph shaded")),
             Command::SaveViewportImage | Command::CopyViewportImage => self.viewport_image_blocked(),
@@ -870,6 +877,7 @@ impl LitorApp {
                 self.settings.viewport.show_context = true;
                 self.focus_parts_search = true;
             }
+            Command::FindByPhoto => self.ai_find_by_photo(),
             Command::Mode(tab) => self.tab = tab,
             Command::AutoRig => {
                 self.tab = Tab::Pose;

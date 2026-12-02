@@ -34,6 +34,13 @@ impl LitorApp {
         self.lefa.set_store(store);
     }
 
+    /// Use `gate` for Online AI, before the first frame: a test hands in one
+    /// that talks to a stand-in on this computer, or counts what is asked of
+    /// the keychain.
+    pub fn headless_ai_gate(&mut self, gate: litor_ai::AiGate) {
+        self.ai = super::ai::AiState::with_gate(gate);
+    }
+
     /// Mark the welcome tour and every concept card as seen, so they do not
     /// cover the workspace being captured.
     pub fn headless_skip_tips(&mut self) {

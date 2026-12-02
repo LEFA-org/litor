@@ -110,6 +110,11 @@ pub fn line(colour: Color32, alpha: f32) -> [f32; 4] {
 pub mod viewport {
     use egui::Color32;
 
+    /// What the 3D view is cleared to behind the model, as the renderer
+    /// takes it: linear red, green and blue. A picture of the viewport is
+    /// cleared to the same.
+    pub const BACKGROUND: [f64; 3] = [0.043, 0.047, 0.055];
+
     /// The gizmo's arrows, and a ball joint's frame: X, Y and Z, red, green
     /// and blue as in every 3D tool: the colours name an axis, not a verdict.
     pub const AXIS_X: Color32 = Color32::from_rgb(242, 89, 89);

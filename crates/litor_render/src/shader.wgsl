@@ -812,6 +812,63 @@ fn fs_edge(in: EdgeOut) -> @location(0) vec4<f32> {
     return in.color;
 }
 
+// --- display modes: wireframe and x-ray ------------------------------------
+//
+// Outlines with no solid surface behind them to read against. The dark
+// "complement" colour of `vs_edge` is for lines on a face; on the bare
+// background these are drawn light, in a tint of the part, so which part a
+// line belongs to can still be told, and the highlights a surface would have
+// had are carried by the line instead.
+@vertex
+fn vs_edge_wire(in: EdgeIn) -> EdgeOut {
+    let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
+    let world = (model * vec4<f32>(in.position, 1.0)).xyz;
+    let to_eye = normalize(camera.eye.xyz - world);
+
+    var out: EdgeOut;
+    out.clip = camera.view_proj * vec4<f32>(world + to_eye * EDGE_OFFSET_LDU, 1.0);
+
+    let luma = dot(in.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // A dark part's own colour would vanish on the dark background; lift it.
+    var edge = select(mix(in.color.rgb, vec3<f32>(0.80), 0.65), mix(in.color.rgb, vec3<f32>(1.0), 0.20), luma > 0.10);
+    if (in.flags & FLAG_INVALID) != 0u {
+        edge = vec3<f32>(0.95, 0.25, 0.20);
+    } else if (in.flags & FLAG_SELECTED) != 0u {
+        edge = vec3<f32>(0.20, 0.65, 1.0);
+    } else if (in.flags & FLAG_HOVERED) != 0u {
+        edge = vec3<f32>(1.0);
+    } else if (in.flags & FLAG_NEW) != 0u {
+        edge = vec3<f32>(1.0, 0.72, 0.18);
+    }
+    out.color = vec4<f32>(edge, in.color.a);
+    return out;
+}
+
+/// How much of a part is left in X-ray: enough to see its shape and tell its
+/// colour, little enough to read what is behind it.
+const XRAY_ALPHA: f32 = 0.20;
+
+/// What X-ray does not fade: the part being looked at.
+fn xray_kept(flags: u32) -> bool {
+    return (flags & (FLAG_SELECTED | FLAG_HOVERED | FLAG_INVALID | FLAG_NEW)) != 0u;
+}
+
+@fragment
+fn fs_xray(in: VsOut) -> @location(0) vec4<f32> {
+    if xray_kept(in.flags) {
+        discard;
+    }
+    return surface(in, in.color.rgb, XRAY_ALPHA);
+}
+
+@fragment
+fn fs_xray_kept(in: VsOut) -> @location(0) vec4<f32> {
+    if !xray_kept(in.flags) {
+        discard;
+    }
+    return surface(in, in.color.rgb, 1.0);
+}
+
 // --- lines: ground grid and analysis overlays ------------------------------
 
 struct LineIn {

@@ -129,6 +129,22 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   select, move, rotate (`R`), colour, delete; lock parts; steps in the
   bottom panel; submodels in Structure. `F` frames the selection, `Shift+F`
   everything; **View › Orthographic view** draws without perspective.
+  **How parts are drawn** — the **Display** button at the viewport's top
+  right, the **View** menu or a key: **Shaded** `S` (the default), **Shaded +
+  edges** `E`, **Wireframe** `W` (outlines only, so you see through every
+  part) and **X-ray** `X` (parts see-through, the selected part stays solid).
+  It changes how the model is looked at, not how it is picked or edited, and
+  Preferences remembers it. In Shaded the outlines follow View › Edges;
+  PHOTO always draws shaded.
+  **File › Save viewport image…** (`Shift+Cmd+E`, the camera button at the
+  viewport's top right, or the command palette) saves the view as it stands
+  as a PNG — or WebP if the name ends in `.webp` — without going through
+  PHOTO, in the display style chosen. Pick **Viewport size**, **1080p**, **4K**
+  or **Custom** (width × height in pixels), and whether to keep the
+  background clear, the grid and the selection's highlight. A size the
+  graphics card cannot draw is refused with the reason and the largest size
+  of that shape. There is no copy to the clipboard yet. In PHOTO, use Take
+  photo.
   The arrow keys nudge the whole selection the way the screen faces.
   **Technic joints:** a pin brought to a hole goes in by one half, its
   collar flush on the face the pointer came from and the rest standing out

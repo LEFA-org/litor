@@ -144,6 +144,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Turn a part on its pin or axle", "Select it and pick up Rotate: the ring sits on the joint, R, a typed angle and the ring turn about it"),
     ("Bend a hose", "Double-click it and drag an end; arrow keys turn the end, Shift finer"),
     ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
+    (
+        "Look at the model another way",
+        "S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view",
+    ),
     ("Custom grid or rotation step", "Move's Step menu or Rotate's Custom segment: type a length or an angle"),
     ("Bend through a point", "While bending, drag a control point or its arrows; Opt-click the line adds one"),
     ("Lock or delete a point", "Pick it, then L locks it and Delete removes it"),

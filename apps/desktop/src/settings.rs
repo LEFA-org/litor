@@ -398,11 +398,114 @@ impl Default for Parts {
     }
 }
 
+/// How the viewport draws the model's parts. A way of looking, not of
+/// editing: picking, selecting and the ghosts work the same in all four.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DisplayStyle {
+    /// Solid parts. Their outlines follow View, Edges.
+    #[default]
+    Shaded,
+    /// Solid parts, outlines always drawn.
+    ShadedEdges,
+    /// Outlines only, so what is behind a part shows through it.
+    Wireframe,
+    /// Solid parts faint enough to see through; the selected part stays solid.
+    XRay,
+}
+
+impl DisplayStyle {
+    pub const ALL: [Self; 4] = [Self::Shaded, Self::ShadedEdges, Self::Wireframe, Self::XRay];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shaded => crate::i18n::t("Shaded"),
+            Self::ShadedEdges => crate::i18n::t("Shaded + edges"),
+            Self::Wireframe => crate::i18n::t("Wireframe"),
+            Self::XRay => crate::i18n::t("X-ray"),
+        }
+    }
+
+    /// What it is for, in a sentence: the tip on its row.
+    pub fn tip(self) -> &'static str {
+        match self {
+            Self::Shaded => crate::i18n::t("Solid parts · outlines as View, Edges says"),
+            Self::ShadedEdges => crate::i18n::t("Solid parts with their outlines, whatever View, Edges says"),
+            Self::Wireframe => crate::i18n::t("Outlines only · see how parts sit behind one another"),
+            Self::XRay => crate::i18n::t("See-through parts · the selected part stays solid"),
+        }
+    }
+
+    /// The renderer's mode, and whether outlines are drawn whatever the
+    /// Edges switch says.
+    pub fn render(self) -> (litor_render::DisplayMode, bool) {
+        match self {
+            Self::Shaded => (litor_render::DisplayMode::Shaded, false),
+            Self::ShadedEdges => (litor_render::DisplayMode::Shaded, true),
+            Self::Wireframe => (litor_render::DisplayMode::Wireframe, true),
+            Self::XRay => (litor_render::DisplayMode::XRay, true),
+        }
+    }
+}
+
+/// How large a picture of the viewport is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ImageSize {
+    /// As large as the viewport is on screen.
+    #[default]
+    Viewport,
+    /// 1920 x 1080.
+    Hd1080,
+    /// 3840 x 2160.
+    Uhd4K,
+    /// The width and height typed in.
+    Custom,
+}
+
+impl ImageSize {
+    pub const ALL: [Self; 4] = [Self::Viewport, Self::Hd1080, Self::Uhd4K, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Viewport => crate::i18n::t("Viewport size"),
+            // Names that are the same in every language.
+            Self::Hd1080 => "1080p",
+            Self::Uhd4K => "4K",
+            Self::Custom => crate::i18n::t("Custom"),
+        }
+    }
+}
+
+/// What Save viewport image remembers from one time to the next.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewImage {
+    pub size: ImageSize,
+    /// The custom size, in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Leave the background clear instead of the viewport's dark.
+    pub transparent: bool,
+    pub show_grid: bool,
+    /// Draw what is selected as the viewport does, in its highlight.
+    pub show_selection: bool,
+}
+
+impl Default for ViewImage {
+    fn default() -> Self {
+        Self { size: ImageSize::Viewport, width: 1920, height: 1080, transparent: false, show_grid: false, show_selection: false }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Viewport {
     pub show_grid: bool,
     pub show_edges: bool,
+    /// How the parts are drawn: solid, as outlines, or see-through. BUILD,
+    /// POSE, ANALYZE and INSTRUCTIONS; PHOTO is always a photograph.
+    pub display: DisplayStyle,
+    /// Save viewport image's last choices.
+    pub image: ViewImage,
     pub show_centre_of_mass: bool,
     /// Outline every pair of parts that run into each other.
     pub show_collisions: bool,
@@ -433,6 +536,8 @@ impl Default for Viewport {
         Self {
             show_grid: true,
             show_edges: true,
+            display: DisplayStyle::default(),
+            image: ViewImage::default(),
             show_centre_of_mass: false,
             show_collisions: false,
             dynamic_resolution: true,
@@ -962,6 +1067,33 @@ mod tests {
         s.general.tips.rig = true;
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&json).unwrap().general.tips, s.general.tips);
+    }
+
+    #[test]
+    fn display_style_and_image_choices_survive_a_round_trip_and_an_old_file_has_the_defaults() {
+        let old: Settings = serde_json::from_str(r#"{"viewport":{"show_grid":false}}"#).unwrap();
+        assert_eq!(old.viewport.display, DisplayStyle::Shaded, "a file from before display styles is shaded");
+        assert_eq!(old.viewport.image, ViewImage::default());
+
+        let mut s = Settings::default();
+        s.viewport.display = DisplayStyle::XRay;
+        s.viewport.image.size = ImageSize::Custom;
+        s.viewport.image.width = 2500;
+        s.viewport.image.transparent = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.viewport.display, DisplayStyle::XRay);
+        assert_eq!(back.viewport.image, s.viewport.image);
+    }
+
+    #[test]
+    fn only_the_shaded_style_leaves_outlines_to_the_edges_switch() {
+        for style in DisplayStyle::ALL {
+            let (_, forced) = style.render();
+            assert_eq!(forced, style != DisplayStyle::Shaded, "{style:?}");
+        }
+        assert_eq!(DisplayStyle::Wireframe.render().0, litor_render::DisplayMode::Wireframe);
+        assert_eq!(DisplayStyle::XRay.render().0, litor_render::DisplayMode::XRay);
     }
 
     #[test]

@@ -18,9 +18,11 @@
 //! ([`State::drawn`]), so the picture is exactly the frame on screen, parts
 //! hidden or isolated, steps in view and all, and it costs the model nothing.
 //!
-//! There is no "copy to the clipboard". Litor builds `egui-winit` without its
-//! clipboard feature (no `arboard` in the tree), and an image copy would
-//! silently do nothing; a file is the honest answer until that is switched on.
+//! **Copy** makes the same picture and puts it on the system clipboard instead
+//! of in a file. The clipboard is held to [`CLIPBOARD_MAX_SIDE`] a side (the
+//! frame is drawn at that size, not shrunk afterwards), and the status line
+//! says when it came out smaller than the size chosen. egui hands the image
+//! to the OS and is told nothing back, so "copied" means it was handed over.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,11 @@ use crate::ui::kit::{self, Tip};
 pub const MIN_SIDE: u32 = 16;
 pub const MAX_SIDE: u32 = 16_384;
 
+/// The longest side of a picture put on the clipboard. A clipboard image is
+/// held three times over while it travels (the frame, egui's copy, the OS's
+/// encoding), and pasting a 16k picture into anything is a way to hang it.
+pub const CLIPBOARD_MAX_SIDE: u32 = 4096;
+
 /// What the window and the viewport share.
 #[derive(Default)]
 pub struct State {
@@ -60,11 +67,36 @@ pub struct State {
     running: Option<Running>,
 }
 
-/// A picture on its way to a file.
+/// Where a picture goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    File(PathBuf),
+    Clipboard,
+}
+
+/// What the worker brings back.
+enum Landed {
+    /// Written to the file; the size it was written at.
+    Saved((u32, u32)),
+    /// Drawn, for the clipboard: the frame as straight-alpha RGBA8.
+    Frame { size: (u32, u32), rgba: Vec<u8> },
+}
+
+/// What a finished picture came to, on the UI thread.
+pub(super) enum Outcome {
+    Saved((u32, u32)),
+    /// An image ready for `Context::copy_image`.
+    Image(egui::ColorImage),
+}
+
+/// A picture on its way to a file or the clipboard.
 struct Running {
-    job: Job<Result<(u32, u32), Failure>>,
-    path: PathBuf,
+    job: Job<Result<Landed, Failure>>,
+    target: Target,
+    /// The size it is drawn at.
     size: (u32, u32),
+    /// The size the builder chose, which a clipboard picture may be under.
+    asked: (u32, u32),
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +170,43 @@ pub fn without_highlights(
         .collect()
 }
 
+/// The size a picture for the clipboard is drawn at: `size`, or the same shape
+/// brought down to [`CLIPBOARD_MAX_SIDE`] on its longest side.
+pub fn clipboard_size(size: (u32, u32)) -> (u32, u32) {
+    let longest = size.0.max(size.1);
+    if longest <= CLIPBOARD_MAX_SIDE {
+        return size;
+    }
+    let k = CLIPBOARD_MAX_SIDE as f64 / longest as f64;
+    let side = |v: u32| (((v as f64 * k).round() as u32) & !1).clamp(MIN_SIDE, CLIPBOARD_MAX_SIDE);
+    (side(size.0), side(size.1))
+}
+
+/// The frame as the image egui puts on the clipboard. `Err` with the sentence
+/// when the pixels are not a picture of `size`.
+pub fn clipboard_image(rgba: &[u8], size: (u32, u32)) -> Result<egui::ColorImage, String> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+        return Err(t("the frame came back the wrong size").into());
+    }
+    // The frame is straight alpha, as a file stores it; egui keeps it
+    // premultiplied and gives it back straight when it copies.
+    Ok(egui::ColorImage::from_rgba_unmultiplied([w, h], rgba))
+}
+
+/// The sentence for a finished copy: what was copied, and that it is smaller
+/// than asked when the clipboard's limit made it so.
+pub fn copied_status(done: (u32, u32), asked: (u32, u32)) -> String {
+    if done == asked {
+        tf("Copied {w} × {h} to the clipboard", &[("w", &done.0), ("h", &done.1)])
+    } else {
+        tf(
+            "Copied {w} × {h} to the clipboard · it takes at most {max} pixels a side, so this is smaller than the {aw} × {ah} chosen",
+            &[("w", &done.0), ("h", &done.1), ("max", &CLIPBOARD_MAX_SIDE), ("aw", &asked.0), ("ah", &asked.1)],
+        )
+    }
+}
+
 /// The name a picture is offered under: the project's, then "view.png".
 pub fn file_name(project: &str) -> String {
     let project = project.trim();
@@ -157,16 +226,17 @@ struct Request {
     /// The Edges switch, for the Shaded style.
     edges: bool,
     image: ViewImage,
-    path: PathBuf,
+    target: Target,
 }
 
-/// Draw and write. `None` once cancelled, and then nothing was written.
-fn render_to_file(
+/// Draw, then write or hand back. `None` once cancelled, and then nothing was
+/// written.
+fn render_picture(
     gpu: &export::Gpu,
     catalog: &litor_parts::Catalog,
     request: &Request,
     ticket: &Ticket,
-) -> Option<Result<(u32, u32), Failure>> {
+) -> Option<Result<Landed, Failure>> {
     let size = request.size;
     ticket.stage("Preparing the parts");
     let drawn = gpu.guarded(|device, queue| Some(draw(device, queue, catalog, request, ticket)));
@@ -177,14 +247,13 @@ fn render_to_file(
         Ok(Some(pixels)) => pixels,
     };
     ticket.check().ok()?;
+    let Target::File(path) = &request.target else {
+        return Some(Ok(Landed::Frame { size, rgba: pixels }));
+    };
     ticket.stage("Writing the file");
     // What the file is called decides the format, as for a photograph.
-    let format = litor_photo::ImageFormat::of_path(&request.path).unwrap_or(litor_photo::ImageFormat::Png);
-    Some(
-        crate::ui::photo::write_image(&request.path, format, &pixels, size.0, size.1)
-            .map(|()| size)
-            .map_err(Failure::Other),
-    )
+    let format = litor_photo::ImageFormat::of_path(path).unwrap_or(litor_photo::ImageFormat::Png);
+    Some(crate::ui::photo::write_image(path, format, &pixels, size.0, size.1).map(|()| Landed::Saved(size)).map_err(Failure::Other))
 }
 
 /// The frame, as RGBA8. `None` when cancelled or nothing came back.
@@ -298,6 +367,16 @@ impl LitorApp {
 
     /// Make the picture on a worker and write it to `path`.
     pub(super) fn start_viewport_image(&mut self, path: &Path) {
+        self.start_picture(Target::File(path.to_path_buf()));
+    }
+
+    /// Make the picture on a worker and put it on the clipboard.
+    pub(super) fn copy_viewport_image(&mut self) {
+        self.start_picture(Target::Clipboard);
+    }
+
+    fn start_picture(&mut self, target: Target) {
+        let copying = target == Target::Clipboard;
         if let Some(why) = self.viewport_image_blocked() {
             self.status = why.into();
             return;
@@ -306,7 +385,8 @@ impl LitorApp {
             self.status = t("Still saving the last picture — wait for it, or cancel it first.").into();
             return;
         }
-        let size = self.viewport_image_size();
+        let asked = self.viewport_image_size();
+        let size = if copying { clipboard_size(asked) } else { asked };
         if let Err(refused) = self.check_viewport_image(size) {
             self.status = refused;
             return;
@@ -314,7 +394,7 @@ impl LitorApp {
         let gpu = match self.export_gpu.gpu() {
             Ok(gpu) => gpu,
             Err(e) => {
-                self.status = tf("Export failed — {e}", &[("e", &e)]);
+                self.status = failed(copying, &e);
                 return;
             }
         };
@@ -325,12 +405,30 @@ impl LitorApp {
             display: self.settings.viewport.display,
             edges: self.settings.viewport.show_edges,
             image: self.settings.viewport.image.clone(),
-            path: path.to_path_buf(),
+            target: target.clone(),
         };
         let catalog = self.catalog.clone();
-        let job = jobs::spawn("viewport image", move |ticket| render_to_file(&gpu, &catalog, &request, ticket));
-        self.viewport_image.running = Some(Running { job, path: path.to_path_buf(), size });
-        self.status = tf("Saving {w} × {h}…", &[("w", &size.0), ("h", &size.1)]);
+        let job = jobs::spawn("viewport image", move |ticket| render_picture(&gpu, &catalog, &request, ticket));
+        self.viewport_image.running = Some(Running { job, target, size, asked });
+        self.status = if copying {
+            tf("Copying {w} × {h}…", &[("w", &size.0), ("h", &size.1)])
+        } else {
+            tf("Saving {w} × {h}…", &[("w", &size.0), ("h", &size.1)])
+        };
+    }
+
+    /// What a finished picture came to: a file written, an image to put on the
+    /// clipboard, or why neither.
+    fn land(&mut self, size: (u32, u32), landed: Option<Result<Landed, Failure>>) -> Result<Outcome, String> {
+        match landed {
+            Some(Ok(Landed::Saved(size))) => Ok(Outcome::Saved(size)),
+            Some(Ok(Landed::Frame { size, rgba })) => clipboard_image(&rgba, size).map(Outcome::Image),
+            Some(Err(failure)) => {
+                self.recover_from(&failure);
+                Err(p1render::failure_reason(&failure, size))
+            }
+            None => Err(t("the render stopped").into()),
+        }
     }
 
     /// Take a finished picture, if one has finished. Every frame.
@@ -345,13 +443,20 @@ impl LitorApp {
             Poll::Gone => None,
         };
         let Some(running) = self.viewport_image.running.take() else { return };
-        self.status = match landed {
-            Some(Ok((w, h))) => tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &running.path.display())]),
-            Some(Err(failure)) => {
-                self.recover_from(&failure);
-                tf("Export failed — {e}", &[("e", &p1render::failure_reason(&failure, running.size))])
+        self.status = match self.land(running.size, landed) {
+            Ok(Outcome::Saved((w, h))) => {
+                let path = match &running.target {
+                    Target::File(path) => path.display().to_string(),
+                    Target::Clipboard => String::new(),
+                };
+                tf("Saved {w} × {h} to {path}", &[("w", &w), ("h", &h), ("path", &path)])
             }
-            None => tf("Export failed — {e}", &[("e", &t("the render stopped"))]),
+            Ok(Outcome::Image(image)) => {
+                let done = (image.width() as u32, image.height() as u32);
+                ctx.copy_image(image);
+                copied_status(done, running.asked)
+            }
+            Err(e) => failed(running.target == Target::Clipboard, &e),
         };
     }
 
@@ -359,7 +464,8 @@ impl LitorApp {
     fn cancel_viewport_image(&mut self) {
         if let Some(mut running) = self.viewport_image.running.take() {
             running.job.cancel();
-            self.status = t("Stopped. Nothing was saved.").into();
+            self.status =
+                if running.target == Target::Clipboard { t("Stopped. Nothing was copied.") } else { t("Stopped. Nothing was saved.") }.into();
         }
     }
 
@@ -375,7 +481,7 @@ impl LitorApp {
         }
         let size = self.viewport_image_size();
         let fits = self.check_viewport_image(size);
-        let saving = self.viewport_image.running.as_ref().map(|r| (r.size, r.job.stage()));
+        let saving = self.viewport_image.running.as_ref().map(|r| Busy { size: r.size, stage: r.job.stage(), copying: r.target == Target::Clipboard });
         let mut image = self.settings.viewport.image.clone();
         let mut open = true;
         let mut action = None;
@@ -392,6 +498,7 @@ impl LitorApp {
         self.settings.viewport.image = image;
         match action {
             Some(ImageAction::Save) => self.save_viewport_image_as(),
+            Some(ImageAction::Copy) => self.copy_viewport_image(),
             Some(ImageAction::Cancel) => self.cancel_viewport_image(),
             Some(ImageAction::Close) | None => {}
         }
@@ -402,27 +509,34 @@ impl LitorApp {
 
     /// Wait for the picture under way and say how it went: for a test, which
     /// has no frames to poll it from.
-    pub(super) fn viewport_image_wait(&mut self) -> Option<Result<(u32, u32), String>> {
+    pub(super) fn viewport_image_wait(&mut self) -> Option<Result<Outcome, String>> {
         let running = self.viewport_image.running.take()?;
         let size = running.size;
-        Some(match running.job.wait() {
-            Some(Ok(size)) => Ok(size),
-            Some(Err(failure)) => {
-                self.recover_from(&failure);
-                Err(p1render::failure_reason(&failure, size))
-            }
-            None => Err(t("the render stopped").into()),
-        })
+        Some(self.land(size, running.job.wait()))
     }
+}
+
+/// The status sentence for a picture that did not come out.
+fn failed(copying: bool, why: &str) -> String {
+    if copying { tf("Could not copy the picture — {e}", &[("e", &why)]) } else { tf("Export failed — {e}", &[("e", &why)]) }
 }
 
 // ---------------------------------------------------------------------------
 // the window's body
 // ---------------------------------------------------------------------------
 
+/// A picture under way, as the window shows it.
+#[derive(Debug, Clone, Copy)]
+struct Busy {
+    size: (u32, u32),
+    stage: &'static str,
+    copying: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImageAction {
     Save,
+    Copy,
     Cancel,
     Close,
 }
@@ -432,7 +546,7 @@ fn image_panel(
     image: &mut ViewImage,
     size: (u32, u32),
     fits: &Result<(), String>,
-    saving: Option<((u32, u32), &'static str)>,
+    saving: Option<Busy>,
 ) -> Option<ImageAction> {
     use egui::RichText;
     let mut action = None;
@@ -484,15 +598,12 @@ fn image_panel(
 
     ui.add_space(theme::space::SM);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match saving {
-        Some((busy, stage)) => {
+        Some(Busy { size: busy, stage, copying }) => {
             if kit::button(ui, t("Cancel")).clicked() {
                 action = Some(ImageAction::Cancel);
             }
-            ui.label(
-                RichText::new(format!("{} · {}", tf("Saving {w} × {h}…", &[("w", &busy.0), ("h", &busy.1)]), t(stage)))
-                    .size(theme::text::BODY)
-                    .color(theme::ink_muted()),
-            );
+            let doing = if copying { tf("Copying {w} × {h}…", &[("w", &busy.0), ("h", &busy.1)]) } else { tf("Saving {w} × {h}…", &[("w", &busy.0), ("h", &busy.1)]) };
+            ui.label(RichText::new(format!("{doing} · {}", t(stage))).size(theme::text::BODY).color(theme::ink_muted()));
         }
         None => {
             let why = fits.as_ref().err().map(String::as_str);
@@ -504,6 +615,15 @@ fn image_panel(
                 .clicked()
             {
                 action = Some(ImageAction::Save);
+            }
+            // Beside Save, and held back for the same reasons.
+            if ui
+                .add_enabled(why.is_none(), kit::Button::new(t("Copy image")))
+                .tip(tf("Put the picture on the clipboard · at most {max} pixels a side", &[("max", &CLIPBOARD_MAX_SIDE)]))
+                .disabled_tip(why.unwrap_or_default())
+                .clicked()
+            {
+                action = Some(ImageAction::Copy);
             }
             if kit::button(ui, t("Close")).clicked() {
                 action = Some(ImageAction::Close);
@@ -602,7 +722,7 @@ mod tests {
         image: ViewImage,
         size: (u32, u32),
         fits: Result<(), String>,
-        saving: Option<((u32, u32), &'static str)>,
+        saving: Option<Busy>,
     ) -> egui_kittest::Harness<'static, (ViewImage, Option<ImageAction>)> {
         use egui_kittest::Harness;
         let mut harness = Harness::<(ViewImage, Option<ImageAction>)>::builder().with_context_setup(crate::theme::apply).build_ui_state(
@@ -653,7 +773,7 @@ mod tests {
     #[test]
     fn while_it_saves_the_window_offers_cancel_and_not_a_second_save() {
         use egui_kittest::kittest::Queryable;
-        let mut harness = panel(ViewImage::default(), (1920, 1080), Ok(()), Some(((1920, 1080), "Drawing")));
+        let mut harness = panel(ViewImage::default(), (1920, 1080), Ok(()), Some(Busy { size: (1920, 1080), stage: "Drawing", copying: false }));
         assert!(harness.query_by_label("Save as…").is_none());
         harness.get_by_label("Cancel").click();
         harness.run();
@@ -665,5 +785,92 @@ mod tests {
         assert_eq!(file_name("Dragon"), "Dragon-view.png");
         assert_eq!(file_name("  "), "litor-view.png");
         assert_eq!(file_name(""), "litor-view.png");
+    }
+
+    #[test]
+    fn a_clipboard_picture_keeps_its_shape_and_is_held_to_the_clipboards_side() {
+        // Under the limit it is the size chosen.
+        assert_eq!(clipboard_size((1920, 1080)), (1920, 1080));
+        assert_eq!(clipboard_size((4096, 4096)), (4096, 4096));
+        // Over it, the longest side is the limit and the shape stays.
+        assert_eq!(clipboard_size((8192, 4096)), (4096, 2048));
+        assert_eq!(clipboard_size((3000, 12_000)), (1024, 4096));
+        let (w, h) = clipboard_size((16_384, 16));
+        assert_eq!((w, h.max(MIN_SIDE)), (4096, MIN_SIDE), "a sliver stays a picture");
+        for asked in [(5000, 3333), (16_384, 9_000), (7001, 4999)] {
+            let (w, h) = clipboard_size(asked);
+            assert!(w.max(h) <= CLIPBOARD_MAX_SIDE && w % 2 == 0 && h % 2 == 0, "{asked:?} -> {w} × {h}");
+            let shape = |a: (u32, u32)| a.0 as f32 / a.1 as f32;
+            assert!((shape((w, h)) / shape(asked) - 1.0).abs() < 0.01, "{asked:?} -> {w} × {h}");
+        }
+    }
+
+    #[test]
+    fn the_copied_image_is_the_frame_at_its_size_and_nothing_else() {
+        // 3 × 2: red, half-clear white, clear / green, blue, white.
+        let rgba: Vec<u8> = [
+            [255, 0, 0, 255],
+            [255, 255, 255, 128],
+            [0, 0, 0, 0],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 255, 255],
+        ]
+        .concat();
+        let image = clipboard_image(&rgba, (3, 2)).expect("a picture");
+        assert_eq!(image.size, [3, 2]);
+        assert_eq!(image.pixels.len(), 6);
+        assert_eq!(image.pixels[0].to_srgba_unmultiplied(), [255, 0, 0, 255]);
+        assert_eq!(image.pixels[2].a(), 0);
+        assert_eq!(image.pixels[3].to_srgba_unmultiplied(), [0, 255, 0, 255]);
+        // The half-clear pixel comes back out straight, as egui copies it.
+        let half = image.pixels[1].to_srgba_unmultiplied();
+        assert_eq!(half[3], 128);
+        assert!(half[0] >= 254, "{half:?}");
+
+        // A frame that is not the size said is refused, not copied askew.
+        assert!(clipboard_image(&rgba, (2, 2)).is_err());
+        assert!(clipboard_image(&rgba[..23], (3, 2)).is_err());
+        assert!(clipboard_image(&[], (0, 0)).is_err());
+    }
+
+    #[test]
+    fn the_status_after_a_copy_says_what_was_copied_and_when_it_is_smaller_than_asked() {
+        assert_eq!(copied_status((1920, 1080), (1920, 1080)), "Copied 1920 × 1080 to the clipboard");
+        let smaller = copied_status((4096, 2048), (8192, 4096));
+        assert!(smaller.starts_with("Copied 4096 × 2048 to the clipboard"), "{smaller}");
+        assert!(smaller.contains("8192 × 4096"), "{smaller}");
+        assert_eq!(crate::status::classify(&smaller), crate::status::Kind::Info);
+        // A failure is loud, and does not say it was saved or exported.
+        let failure = failed(true, "this graphics card draws at most 4096 pixels a side");
+        assert_eq!(crate::status::classify(&failure), crate::status::Kind::Error);
+        assert!(failure.starts_with("Could not copy the picture"), "{failure}");
+        assert!(failed(false, "x").starts_with("Export failed"));
+    }
+
+    #[test]
+    fn copy_stands_beside_save_and_waits_for_the_same_things() {
+        use egui_kittest::kittest::Queryable;
+        let mut harness = panel(ViewImage::default(), (1280, 720), Ok(()), None);
+        assert!(harness.query_by_label("Save as…").is_some() && harness.query_by_label("Copy image").is_some());
+        harness.get_by_label("Copy image").click();
+        harness.run();
+        assert_eq!(harness.state().1, Some(ImageAction::Copy));
+
+        // Held back with Save: a size that will not fit offers neither.
+        let refused = "Cannot save 9000 × 9000: this graphics card draws at most 8192 pixels a side. The largest picture of this shape is 8192 × 8192.";
+        let mut harness = panel(ViewImage::default(), (9000, 9000), Err(refused.into()), None);
+        harness.get_by_label("Copy image").click();
+        harness.run();
+        assert_eq!(harness.state().1, None, "a disabled Copy does nothing");
+
+        // While one is under way there is Cancel, and it says what is being made.
+        let busy = Busy { size: (1920, 1080), stage: "Drawing", copying: true };
+        let mut harness = panel(ViewImage::default(), (1920, 1080), Ok(()), Some(busy));
+        assert!(harness.query_by_label("Copy image").is_none() && harness.query_by_label("Save as…").is_none());
+        assert!(harness.query_by_label("Copying 1920 × 1080… · Drawing").is_some());
+        harness.get_by_label("Cancel").click();
+        harness.run();
+        assert_eq!(harness.state().1, Some(ImageAction::Cancel));
     }
 }

@@ -777,7 +777,22 @@ impl LitorApp {
     pub fn headless_save_viewport_image(&mut self, path: &Path) -> Result<(u32, u32), String> {
         self.start_viewport_image(path);
         match self.viewport_image_wait() {
-            Some(done) => done,
+            Some(Ok(super::viewport_image::Outcome::Saved(size))) => Ok(size),
+            Some(Ok(super::viewport_image::Outcome::Image(_))) => Err("a picture for the clipboard, not a file".into()),
+            Some(Err(why)) => Err(why),
+            None => Err(self.status.clone()),
+        }
+    }
+
+    /// Save viewport image's Copy: make the picture and wait for it. The
+    /// image egui would put on the clipboard, or why not. (Nothing is put on
+    /// the clipboard: a test has no window to hand it to.)
+    pub fn headless_copy_viewport_image(&mut self) -> Result<egui::ColorImage, String> {
+        self.copy_viewport_image();
+        match self.viewport_image_wait() {
+            Some(Ok(super::viewport_image::Outcome::Image(image))) => Ok(image),
+            Some(Ok(super::viewport_image::Outcome::Saved(_))) => Err("a file, not a picture for the clipboard".into()),
+            Some(Err(why)) => Err(why),
             None => Err(self.status.clone()),
         }
     }

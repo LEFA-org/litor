@@ -232,6 +232,8 @@ pub enum Command {
     /// A picture of the viewport as it stands, at a size of the builder's
     /// choosing, saved as a PNG.
     SaveViewportImage,
+    /// The same picture, put on the clipboard instead of in a file.
+    CopyViewportImage,
     /// Mirror a copy of the selection across a plane through its centre.
     MirrorCopy(Axis),
     /// Mirror the selection itself, where it stands.
@@ -311,7 +313,7 @@ impl Command {
         out.extend([Self::Hide, Self::Isolate, Self::Lock, Self::ShowAll, Self::FrameSelection, Self::FrameModel]);
         out.extend(litor_photo::Projection::ALL.into_iter().map(Self::Projection));
         out.extend(crate::settings::DisplayStyle::ALL.into_iter().map(Self::Display));
-        out.push(Self::SaveViewportImage);
+        out.extend([Self::SaveViewportImage, Self::CopyViewportImage]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
         out.extend([Self::Replace, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::BendFlexible, Self::Measure]);
@@ -376,6 +378,7 @@ impl Command {
             Self::Display(DisplayStyle::Wireframe) => t("Wireframe view").into(),
             Self::Display(DisplayStyle::XRay) => t("X-ray view").into(),
             Self::SaveViewportImage => t("Save viewport image…").into(),
+            Self::CopyViewportImage => t("Copy viewport image").into(),
             Self::MirrorCopy(axis) => tf("Mirror {axis}", &[("axis", &axis.label())]),
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
@@ -589,6 +592,7 @@ impl Command {
             Self::Display(DisplayStyle::Wireframe) => "view.display.wireframe",
             Self::Display(DisplayStyle::XRay) => "view.display.xray",
             Self::SaveViewportImage => "save_viewport_image",
+            Self::CopyViewportImage => "copy_viewport_image",
             Self::MirrorCopy(Axis::X) => "mirror_copy.x",
             Self::MirrorCopy(Axis::Y) => "mirror_copy.y",
             Self::MirrorCopy(Axis::Z) => "mirror_copy.z",
@@ -749,7 +753,7 @@ impl LitorApp {
             }
             Command::Measure => (!building).then(|| t("Only in Build")),
             Command::Display(_) => self.tab.is_photo().then(|| t("PHOTO always draws the photograph shaded")),
-            Command::SaveViewportImage => self.viewport_image_blocked(),
+            Command::SaveViewportImage | Command::CopyViewportImage => self.viewport_image_blocked(),
             Command::BendFlexible => {
                 if !building {
                     Some(t("Only in Build"))
@@ -814,6 +818,7 @@ impl LitorApp {
             Command::Projection(projection) => self.set_projection(projection),
             Command::Display(style) => self.set_display(style),
             Command::SaveViewportImage => self.open_viewport_image(),
+            Command::CopyViewportImage => self.copy_viewport_image(),
             Command::MirrorCopy(axis) => self.mirror_selection(axis, true),
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),

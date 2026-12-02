@@ -143,8 +143,13 @@ Chosen in the rail on the left (`Cmd+1` … `Cmd+5`). `F1` lists every key,
   or **Custom** (width × height in pixels), and whether to keep the
   background clear, the grid and the selection's highlight. A size the
   graphics card cannot draw is refused with the reason and the largest size
-  of that shape. There is no copy to the clipboard yet. In PHOTO, use Take
-  photo.
+  of that shape. **Copy image** beside Save (also **File › Copy viewport
+  image**) draws the same picture and puts it on the system clipboard
+  instead, ready to paste into a chat, a document or an image editor. The
+  clipboard takes at most 4096 pixels on a side, so a larger size is drawn
+  at that limit in the same shape, and the status line says so. Litor can
+  hand the picture over but cannot see whether the system took it; if a
+  paste comes up empty, use Save as…. In PHOTO, use Take photo.
   The arrow keys nudge the whole selection the way the screen faces.
   **Technic joints:** a pin brought to a hole goes in by one half, its
   collar flush on the face the pointer came from and the rest standing out

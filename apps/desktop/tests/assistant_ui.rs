@@ -46,6 +46,8 @@ fn card() -> CardView {
         origin: None,
         previewed: true,
         applied: false,
+        default_off: false,
+        tag: None,
         ai: AiCard::default(),
     }
 }
@@ -55,6 +57,7 @@ struct Shown {
     result: Option<ResultView>,
     ticks: Vec<Vec<bool>>,
     pressed: Option<Action>,
+    cost: panel::CostView,
 }
 
 fn shown(result: Option<ResultView>) -> Harness<'static, Shown> {
@@ -69,13 +72,14 @@ fn shown(result: Option<ResultView>) -> Harness<'static, Shown> {
                     result: s.result.as_ref(),
                     ticks: &mut s.ticks,
                     focus: false,
+                    cost: &mut s.cost,
                 },
             );
             if action.is_some() {
                 s.pressed = action;
             }
         },
-        Shown { input: String::new(), result, ticks: Vec::new(), pressed: None },
+        Shown { input: String::new(), result, ticks: Vec::new(), pressed: None, cost: panel::CostView { colours: false, can: true, consent: None, fetching: None } },
     )
 }
 

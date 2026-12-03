@@ -81,9 +81,37 @@ pub struct CardView {
     pub previewed: bool,
     /// Already applied: kept in the list, greyed, so the list does not jump.
     pub applied: bool,
+    /// Its items start unticked: a change the builder has to ask for, like
+    /// a colour that changes how the model looks.
+    pub default_off: bool,
+    /// A label in warning colour under the title, when the proposal changes
+    /// something the builder would want to know first.
+    pub tag: Option<String>,
     /// The AI's part, apart from the reason above, which is always the one
     /// found here.
     pub ai: AiCard,
+}
+
+/// What the cost search is doing, and what it asks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CostView {
+    /// Also look at the same part in a commoner colour (changes the look).
+    pub colours: bool,
+    /// Nothing else is running and there is a model to look at.
+    pub can: bool,
+    /// Waiting for a go-ahead: how many prices it would ask BrickLink for,
+    /// and why it cannot, if it cannot.
+    pub consent: Option<Consent>,
+    /// Prices coming in: done and total.
+    pub fetching: Option<(usize, usize)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Consent {
+    pub needed: usize,
+    /// Proposals it already has, from prices it had.
+    pub have: usize,
+    pub blocked: Option<String>,
 }
 
 /// One weak spot found, as a line.
@@ -132,6 +160,7 @@ pub struct View<'a> {
     pub ticks: &'a mut Vec<Vec<bool>>,
     /// Give the field the keyboard this frame.
     pub focus: bool,
+    pub cost: &'a mut CostView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +179,12 @@ pub enum Action {
     /// Show what would be sent to the AI to explain this card, and wait for Send.
     Explain(usize),
     Dismiss,
+    /// Look at the priced lines for parts that fit and cost less.
+    FindCheaper,
+    /// Ask BrickLink for the prices the comparison needs.
+    GetCostPrices,
+    /// Go on with the prices already there.
+    SkipCostPrices,
 }
 
 /// The id of the text field, so it can be given the keyboard from outside.
@@ -176,7 +211,7 @@ pub fn ticked_and_applicable(card: &CardView, ticks: &[bool]) -> usize {
 
 /// The panel's insides. Returns what was pressed.
 pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
-    let View { input, looking_at, busy, result, ticks, focus } = view;
+    let View { input, looking_at, busy, result, ticks, focus, cost } = view;
     let mut action = None;
     ui.spacing_mut().item_spacing.y = theme::space::SM;
 
@@ -201,6 +236,61 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Option<Action> {
             }
         }
     });
+
+    // Cheaper parts: from the prices the parts list has, never from a guess.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(theme::space::SM, theme::space::SM);
+        let find = ui.add_enabled(cost.can && busy.is_none() && cost.consent.is_none() && cost.fetching.is_none(), kit::Button::new(t("Find cheaper parts")));
+        if find.clicked() {
+            action = Some(Action::FindCheaper);
+        }
+        find.tip(t("Looks at the most expensive lines of the parts list for parts that fit and cost less. It uses prices the parts list already has. Nothing changes until you approve it."));
+        kit::checkbox(ui, &mut cost.colours, t("Also cheaper colours"))
+            .tip(t("The same part in a commoner colour. The model would look different, so these start unticked."));
+    });
+    if let Some(consent) = &cost.consent {
+        theme::bare_frame(theme::raised())
+            .stroke(egui::Stroke::new(1.0, theme::hairline_colour()))
+            .corner_radius(theme::radius::CARD)
+            .inner_margin(theme::space::MD)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Label::new(strong(&crate::i18n::plural(consent.needed, "{n} more price is needed to compare", "{n} more prices are needed to compare"))).wrap());
+                ui.add(
+                    egui::Label::new(muted(&t(
+                        "Each is one request to BrickLink, for a part number and a colour number and nothing else. The answers are kept for a week, so they are asked once.",
+                    )))
+                    .wrap(),
+                );
+                if consent.have > 0 {
+                    ui.add(egui::Label::new(muted(&crate::i18n::plural(consent.have, "{n} suggestion is ready from prices already here.", "{n} suggestions are ready from prices already here."))).wrap());
+                }
+                if let Some(why) = &consent.blocked {
+                    ui.add(egui::Label::new(RichText::new(why).size(theme::text::LABEL).color(theme::warn())).wrap());
+                }
+                ui.horizontal(|ui| {
+                    let get = ui.add_enabled(consent.blocked.is_none(), kit::Button::new(tf("Get {n} prices", &[("n", &consent.needed)])).primary());
+                    if get.clicked() {
+                        action = Some(Action::GetCostPrices);
+                    }
+                    if kit::button(ui, t("Use what is here")).tip(t("Only suggest from prices already known")).clicked() {
+                        action = Some(Action::SkipCostPrices);
+                    }
+                    if kit::button(ui, t("Cancel")).clicked() {
+                        action = Some(Action::Cancel);
+                    }
+                });
+            });
+    }
+    if let Some((done, total)) = cost.fetching {
+        ui.horizontal(|ui| {
+            ui.add(ultima_egui::Spinner::new());
+            ui.label(muted(&tf("Getting prices {done} of {total}", &[("done", &done), ("total", &total)])));
+            if kit::button(ui, t("Cancel")).tip(t("Stop asking BrickLink; nothing has changed")).clicked() {
+                action = Some(Action::Cancel);
+            }
+        });
+    }
 
     if let Some(busy) = &busy {
         ui.horizontal(|ui| {
@@ -267,7 +357,7 @@ fn card_ui(ui: &mut Ui, n: usize, card: &CardView, ticks: &mut Vec<bool>) -> Opt
     // Every applicable item starts ticked; the builder unticks what they
     // do not want.
     if ticks.len() != card.items.len() {
-        *ticks = card.items.iter().map(|i| i.applicable && !card.applied).collect();
+        *ticks = card.items.iter().map(|i| i.applicable && !card.applied && !card.default_off).collect();
     }
     let fill = if card.previewed { theme::selected() } else { theme::raised() };
     theme::bare_frame(fill)
@@ -280,6 +370,9 @@ fn card_ui(ui: &mut Ui, n: usize, card: &CardView, ticks: &mut Vec<bool>) -> Opt
             let title = ui.add(egui::Label::new(strong(&card.title)).wrap().sense(egui::Sense::click()));
             if title.clicked() {
                 action = Some(Action::Preview(n));
+            }
+            if let Some(tag) = &card.tag {
+                ui.add(egui::Label::new(RichText::new(tag).size(theme::text::LABEL).color(theme::warn())).wrap());
             }
             if let Some(origin) = &card.origin {
                 ui.label(muted(origin));
@@ -453,6 +546,8 @@ mod tests {
             origin: None,
             previewed: false,
             applied: false,
+            default_off: false,
+            tag: None,
             ai: AiCard::default(),
         }
     }

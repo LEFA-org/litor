@@ -384,6 +384,10 @@ pub struct Parts {
     /// Where to ask which colours BrickLink sells a part in: a BrickLink
     /// store-API proxy's address. Empty is off; `LITOR_BRICKLINK_URL` wins.
     pub bricklink_server: String,
+    /// The currency the parts list's prices are asked for in and shown in
+    /// (an ISO code; the proxy converts). Never guessed: a list priced in
+    /// one currency is not added to one in another.
+    pub price_currency: String,
 }
 
 impl Default for Parts {
@@ -402,6 +406,7 @@ impl Default for Parts {
             only_made_in: false,
             usual_colour: true,
             bricklink_server: "http://127.0.0.1:4150/api/store/v1".to_owned(),
+            price_currency: "KRW".to_owned(),
         }
     }
 }

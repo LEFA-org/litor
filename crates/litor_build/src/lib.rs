@@ -13,6 +13,7 @@ pub mod carry;
 pub mod clip;
 pub mod connect;
 pub mod coverage;
+pub mod cost;
 pub mod decisions;
 pub mod demo;
 pub mod rig;

@@ -2183,6 +2183,7 @@ dependencies = [
  "litor_model",
  "png",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

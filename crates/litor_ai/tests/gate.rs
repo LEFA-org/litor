@@ -530,3 +530,87 @@ fn an_explanation_is_the_approved_numbers_in_and_a_few_plain_sentences_out() {
     assert_eq!(unconfirmed.unwrap_err(), AiError::ConsentRequired(Feature::Assistant));
     assert_eq!(mock.count(), 1);
 }
+
+#[test]
+fn a_request_that_timed_out_is_sent_once_more_and_counts_once() {
+    // The first answer comes after the client has given up; the second at once.
+    let mock = Mock::start(vec![ok().after(Duration::from_millis(400)), ok()]);
+    let g = AiGate::new(None, keys(Some(CANARY))).with_endpoint(&mock.url(), Duration::from_millis(300), vec![]);
+    g.set_policy(&open_policy());
+    assert_eq!(ask(&g, "q").unwrap(), json!({"ok": true}));
+    assert_eq!(mock.count(), 2, "one try and one retry");
+    assert_eq!(g.usage().count, 1, "a call counts once, however it was retried");
+
+    // Twice slow is the answer: no third try.
+    let slow = Mock::start(vec![ok().after(Duration::from_millis(900))]);
+    let g = AiGate::new(None, keys(Some(CANARY))).with_endpoint(&slow.url(), Duration::from_millis(200), vec![]);
+    g.set_policy(&open_policy());
+    assert_eq!(ask(&g, "q").unwrap_err(), AiError::Timeout);
+    assert!(slow.count() <= 2, "{}", slow.count());
+}
+
+#[test]
+fn the_picture_step_sends_the_photo_then_a_sheet_and_reads_only_numbers_on_it() {
+    use litor_ai::sheet;
+    use litor_ai::verify::{self, Options};
+    let reply = json!({
+        "photo": "eight studs in two rows",
+        "picks": [
+            { "number": 2, "reason": "2 x 4 studs" },
+            { "number": 40, "reason": "not on the sheet" },
+            { "number": 1, "reason": "a lower one" }
+        ]
+    });
+    let mock = Mock::start(vec![Reply::answer(&reply)]);
+    let g = gate(&mock, None);
+    let photo = litor_ai::image::prepare(&image_bytes(800, 600)).unwrap();
+    let cells: Vec<Vec<u8>> = (0..6).map(|i| vec![200 + i as u8; 64 * 64 * 3]).collect();
+    let sheet = sheet::compose(&cells, 64).unwrap();
+    let names: Vec<String> = (1..=6).map(|i| format!("Brick 1 x {i}")).collect();
+    let payload = Payload::new("the photo and a sheet", photo.jpeg.len() + sheet.jpeg.len()).confirmed();
+
+    let verdict = g.run(Feature::PartPhoto, &payload, |gemini| verify::verify(gemini, &photo.jpeg, &sheet, &names, &Options { names: false, ..Options::default() })).unwrap();
+    assert_eq!(verdict.picks.iter().map(|p| p.number).collect::<Vec<_>>(), [2, 1], "a number off the sheet is dropped");
+    assert!(!verdict.none_match);
+
+    let body = mock.requests()[0].json();
+    let parts = body["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 3, "photo, sheet, one question");
+    assert_eq!(parts[0]["inline_data"]["data"].as_str().unwrap(), litor_ai::image::base64(&photo.jpeg), "exactly the prepared photograph");
+    assert_eq!(parts[1]["inline_data"]["data"].as_str().unwrap(), litor_ai::image::base64(&sheet.jpeg), "exactly the sheet");
+    let question = parts[2]["text"].as_str().unwrap();
+    assert!(question.contains("6 numbered cells") && !question.contains("Brick 1 x 3"), "no names when switched off: {question}");
+    let schema = &body["generationConfig"]["responseJsonSchema"]["properties"]["picks"];
+    assert_eq!(schema["items"]["properties"]["number"]["maximum"], 6);
+    assert_eq!(schema["maxItems"], 3);
+    assert!(!body.to_string().contains("part_number"), "the model is never asked for a part number");
+    assert_eq!(g.usage().count, 1);
+
+    // By default the names go: they are the library's own names, in cell order, once each.
+    let mock2 = Mock::start(vec![Reply::answer(&reply)]);
+    let g2 = gate(&mock2, None);
+    g2.run(Feature::PartPhoto, &payload, |gemini| verify::verify(gemini, &photo.jpeg, &sheet, &names, &Options::default())).unwrap();
+    let question = mock2.requests()[0].json()["contents"][0]["parts"][2]["text"].as_str().unwrap().to_owned();
+    assert!(question.contains("\n3: Brick 1 x 3") && question.contains("\n6: Brick 1 x 6"), "{question}");
+}
+
+#[test]
+fn the_picture_step_is_refused_like_any_photo_send_without_the_click_or_room() {
+    use litor_ai::sheet;
+    use litor_ai::verify::{self, Options};
+    let mock = Mock::start(vec![Reply::answer(&json!({ "photo": "", "picks": [] }))]);
+    let g = gate(&mock, None);
+    let photo = litor_ai::image::prepare(&image_bytes(300, 200)).unwrap();
+    let sheet = sheet::compose(&[vec![1; 64 * 64 * 3]], 64).unwrap();
+    let unconfirmed = Payload::new("the photo and a sheet", 10);
+    let call = |g: &AiGate, p: &Payload| g.run(Feature::PartPhoto, p, |gemini| verify::verify(gemini, &photo.jpeg, &sheet, &[], &Options::default()));
+    assert_eq!(call(&g, &unconfirmed).unwrap_err(), AiError::ConsentRequired(Feature::PartPhoto), "a photo goes only on a click");
+    assert_eq!(mock.count(), 0);
+    let mut policy = open_policy();
+    policy.daily_cap = 1;
+    g.set_policy(&policy);
+    let confirmed = unconfirmed.confirmed();
+    assert!(call(&g, &confirmed).unwrap().none_match, "no pick is no match, not an error");
+    assert_eq!(call(&g, &confirmed).unwrap_err(), AiError::LimitReached { cap: 1 });
+    assert_eq!(mock.count(), 1);
+}

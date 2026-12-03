@@ -72,7 +72,27 @@ pub fn usual_colour_of(designation: &str, leaf: Leaf) -> u16 {
     table.leaves.get(leaf.key()).copied().unwrap_or(FALLBACK)
 }
 
+/// Whether the part numbered `designation` is one the table has a row for,
+/// which is to say one that is in Rebrickable's set inventories at all: a
+/// part that real sets use, as against the printed and sticker variants and
+/// the rarities that fill most of the library. A mould-variant letter counts
+/// as its base part.
+pub fn in_sets(designation: &str) -> bool {
+    let table = table();
+    if table.parts.contains_key(designation) {
+        return true;
+    }
+    let base = designation.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    base.len() + 1 == designation.len() && !base.is_empty() && table.parts.contains_key(base)
+}
+
 impl Catalog {
+    /// Whether real sets use `id` ([`in_sets`]): a prior for "which part
+    /// could this photograph show", not a ranking.
+    pub fn in_sets(&self, id: PartId) -> bool {
+        in_sets(self.designation(id))
+    }
+
     /// The colour `id` is most often made in — what a part new to the model
     /// takes when no colour was asked for.
     pub fn usual_colour(&self, id: PartId) -> u16 {
@@ -91,6 +111,12 @@ mod tests {
         assert_eq!(usual_colour_of("3705", Leaf::Axles), 0);
         // Tyres are black, whatever the wheel inside them is.
         assert_eq!(usual_colour_of("3641", Leaf::WheelsTyres), 0);
+    }
+
+    #[test]
+    fn a_part_real_sets_use_is_told_from_a_rarity() {
+        assert!(in_sets("3001") && in_sets("3069b") && in_sets("2780"));
+        assert!(!in_sets("3001p01") && !in_sets("no-such-part"));
     }
 
     #[test]

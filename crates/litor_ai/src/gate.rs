@@ -106,7 +106,7 @@ impl AiGate {
                 keys,
                 clock: Clock::default(),
                 base: ENDPOINT.to_owned(),
-                timeout: Duration::from_secs(60),
+                timeout: Duration::from_secs(30),
                 backoff: vec![Duration::from_secs(2), Duration::from_secs(6)],
                 policy: Mutex::new(Settings::default()),
                 session: Mutex::new(BTreeSet::new()),

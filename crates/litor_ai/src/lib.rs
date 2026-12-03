@@ -15,6 +15,10 @@
 //!   drops every byte of metadata ([`image`]).
 //! - The Assistant's two requests are closed too ([`assistant`]): a sentence in,
 //!   one of five named choices out; a proposal as numbers in, a few sentences out.
+//! - "Find by photo" is two closed steps: the photograph is described in
+//!   words ([`parts::identify`]), then, only if the person agrees to a second
+//!   preview, compared with a numbered sheet of pictures of library parts
+//!   ([`verify`], [`sheet`]); the model answers with numbers on the sheet.
 //! - A search sentence goes alone, with fixed closed vocabularies ([`parts`]).
 //!
 //! No UI lives here. The desktop app owns the screens (`app/ai.rs`,
@@ -32,6 +36,8 @@ pub mod mock;
 pub mod parts;
 pub mod policy;
 pub mod secret;
+pub mod sheet;
+pub mod verify;
 
 pub use error::{AiError, ImageProblem};
 pub use gate::{AiGate, Clock, Payload};

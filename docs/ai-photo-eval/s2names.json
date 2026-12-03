@@ -1,0 +1,334 @@
+{
+  "2780": {
+    "part": "2780",
+    "error": "",
+    "ms": 32463,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "4459",
+      "90202",
+      "75535",
+      "32039",
+      "61483",
+      "15100",
+      "3673",
+      "30397",
+      "32002",
+      "2637",
+      "4274",
+      "6247",
+      "89678",
+      "3651",
+      "62462",
+      "42135",
+      "61332",
+      "32576",
+      "2780",
+      "47501",
+      "87745",
+      "99021",
+      "4265a",
+      "32013"
+    ],
+    "picks": [
+      1,
+      19,
+      7
+    ],
+    "reasons": [
+      "This cell shows the exact same cylindrical pin connector with a central collar and symmetric slotted ends.",
+      "This part shares the same dimensions, central collar, and slotted cylindrical body design as the photograph.",
+      "This is a similar cylindrical connector with a central ridge and slots at the ends, matching the primary geometry."
+    ],
+    "seen": "The part is a cylindrical Technic connector piece, likely a pin with friction, featuring a central stop ring and longitudinal slots along the body on both sides.",
+    "none": false
+  },
+  "3001": {
+    "part": "3001",
+    "error": "",
+    "ms": 2457,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "3001",
+      "3020",
+      "3002",
+      "3010",
+      "3622",
+      "14413",
+      "2456",
+      "3003",
+      "3021",
+      "3710",
+      "3623",
+      "2356",
+      "11212",
+      "6249",
+      "26599",
+      "6192a",
+      "65509",
+      "3001b",
+      "30157a",
+      "3031",
+      "3795",
+      "3022",
+      "3023b",
+      "3004"
+    ],
+    "picks": [
+      1
+    ],
+    "reasons": [
+      "This cell represents a standard 2x4 brick, which matches the dimensions and stud count of the part in the photograph."
+    ],
+    "seen": "The photograph shows a standard rectangular toy building brick with a 2x4 stud configuration.",
+    "none": false
+  },
+  "3034": {
+    "part": "3034",
+    "error": "",
+    "ms": 2905,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "3034",
+      "650",
+      "3324ec01",
+      "3007",
+      "2832",
+      "3460",
+      "3035",
+      "3832",
+      "3795",
+      "3666",
+      "11212",
+      "2356",
+      "3020",
+      "2456",
+      "3021",
+      "3001",
+      "30586",
+      "3324d",
+      "4199",
+      "3738",
+      "3324e",
+      "4445",
+      "4166b",
+      "3324dc01"
+    ],
+    "picks": [
+      1
+    ],
+    "reasons": [
+      "This cell shows a 2x8 plate, which matches the length and width of the plate in the photograph."
+    ],
+    "seen": "The object is a flat, rectangular plate with a 2x8 stud configuration, meaning it has two rows of eight studs on top.",
+    "none": false
+  },
+  "3040b": {
+    "part": "3040b",
+    "error": "",
+    "ms": 4159,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "54200py0",
+      "47501",
+      "35464",
+      "3005",
+      "2310",
+      "3039",
+      "3298",
+      "3040b",
+      "4286",
+      "80545",
+      "15672",
+      "2458",
+      "23949",
+      "4730",
+      "30363",
+      "6249",
+      "u7030",
+      "2921",
+      "3665b",
+      "4070",
+      "3665a",
+      "7126",
+      "24201",
+      "3037"
+    ],
+    "picks": [
+      8
+    ],
+    "reasons": [
+      "This cell shows the exact same 2x1 slope brick with a single stud on the top rear portion."
+    ],
+    "seen": "The object is a single stud slope brick with a 2x1 base, featuring a single stud on its top surface.",
+    "none": false
+  },
+  "3068b": {
+    "part": "3068b",
+    "error": "",
+    "ms": 2312,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "1751",
+      "10202",
+      "67095",
+      "65129",
+      "3031",
+      "3867",
+      "87079",
+      "3068b",
+      "6320",
+      "26603",
+      "11212",
+      "3020",
+      "4162",
+      "3021",
+      "7975",
+      "6881b",
+      "79393",
+      "30503",
+      "51595",
+      "27507",
+      "6881a",
+      "67095px0",
+      "6179",
+      "53588"
+    ],
+    "picks": [
+      1,
+      8
+    ],
+    "reasons": [
+      "This cell shows a square, smooth-topped tile, which matches the geometry of the part in the photograph.",
+      "This cell shows a square, smooth-topped tile, matching the general shape of the photograph."
+    ],
+    "seen": "The photograph shows a square tile, which is smooth on top and lacks studs.",
+    "none": false
+  },
+  "32524": {
+    "part": "32524",
+    "error": "",
+    "ms": 3522,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "32214",
+      "2391",
+      "4586",
+      "3702",
+      "40490",
+      "32524",
+      "32063",
+      "50904",
+      "32177",
+      "32316",
+      "18654",
+      "3700",
+      "6541",
+      "32523",
+      "65803",
+      "925p0z",
+      "41672",
+      "6612",
+      "925p0y",
+      "41665",
+      "39793",
+      "925p0s",
+      "80273",
+      "32271"
+    ],
+    "picks": [
+      6
+    ],
+    "reasons": [
+      "This cell shows a straight Technic beam with 7 holes and rounded ends, which matches the photograph."
+    ],
+    "seen": "The part is a Technic beam, which is a straight piece with 7 circular holes along its length and rounded ends.",
+    "none": false
+  },
+  "3795": {
+    "part": "3795",
+    "error": "",
+    "ms": 3671,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "3795",
+      "3491",
+      "2419",
+      "3666",
+      "78329",
+      "3032",
+      "3034",
+      "3020",
+      "11212",
+      "3021",
+      "3022",
+      "3023b",
+      "3024",
+      "18980",
+      "3149ec01",
+      "78168",
+      "314d",
+      "65635",
+      "3148",
+      "3710",
+      "30042",
+      "3031"
+    ],
+    "picks": [
+      1
+    ],
+    "reasons": [
+      "This is a 2x6 plate, which matches the dimensions and stud count of the photograph."
+    ],
+    "seen": "The object is a rectangular, flat building plate with 12 studs arranged in a 2x6 grid.",
+    "none": false
+  },
+  "3941": {
+    "part": "3941",
+    "error": "",
+    "ms": 10168,
+    "candidates": [],
+    "unsure": false,
+    "sheet": [
+      "92947",
+      "4032a",
+      "7534",
+      "5152",
+      "4588",
+      "716b",
+      "4589",
+      "6942",
+      "6233",
+      "6141",
+      "86500",
+      "2654a",
+      "27266",
+      "18674",
+      "3941",
+      "2655",
+      "17485",
+      "4032b",
+      "3176c01-f1",
+      "1745",
+      "30357",
+      "6259",
+      "3960",
+      "6908"
+    ],
+    "picks": [
+      15
+    ],
+    "reasons": [
+      "This cell shows the exact 2x2 round brick with 4 studs on top and the characteristic cutout at the base."
+    ],
+    "seen": "The part is a cylindrical brick, 2x2 in size, with 4 studs on top and a small circular cutout at the bottom edge.",
+    "none": false
+  }
+}

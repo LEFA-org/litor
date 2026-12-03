@@ -45,6 +45,13 @@ impl std::fmt::Debug for Prepared {
 
 /// Read `bytes` as a PNG, JPEG or WebP and prepare it.
 pub fn prepare(bytes: &[u8]) -> Result<Prepared, AiError> {
+    prepare_to(bytes, MAX_SIDE)
+}
+
+/// [`prepare`] with another longest side (never above [`MAX_SIDE`]): for
+/// measuring whether a smaller picture answers as well.
+pub fn prepare_to(bytes: &[u8], max_side: u32) -> Result<Prepared, AiError> {
+    let max_side = max_side.clamp(64, MAX_SIDE);
     if bytes.len() > MAX_FILE_BYTES {
         return Err(AiError::Image(ImageProblem::TooLarge));
     }
@@ -65,8 +72,8 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, AiError> {
     let mut img = DynamicImage::from_decoder(decoder).map_err(|_| unreadable())?;
     img.apply_orientation(orientation);
     let original = (img.width(), img.height());
-    if img.width().max(img.height()) > MAX_SIDE {
-        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Lanczos3);
+    if img.width().max(img.height()) > max_side {
+        img = img.resize(max_side, max_side, image::imageops::FilterType::Lanczos3);
     }
     let rgb = flatten(&img);
     let (width, height) = (rgb.width(), rgb.height());

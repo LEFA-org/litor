@@ -1,0 +1,1526 @@
+{
+  "2780": {
+    "part": "2780",
+    "error": "",
+    "ms": 2351,
+    "candidates": [
+      {
+        "part_type": "Pin",
+        "size": "3L",
+        "features": [
+          "friction",
+          "technic",
+          "connector"
+        ],
+        "search": "Technic Pin 3L",
+        "confidence": 0.95,
+        "evidence": "Technic pin with friction ridges, 3L length approximately",
+        "category": "Pins"
+      },
+      {
+        "part_type": "Pin",
+        "size": null,
+        "features": [
+          "friction",
+          "technic",
+          "connector"
+        ],
+        "search": "Technic Pin connector",
+        "confidence": 0.7,
+        "evidence": "Standard technic connector pin with friction ridges",
+        "category": "Pins"
+      },
+      {
+        "part_type": "Pin",
+        "size": "3L",
+        "features": [
+          "friction",
+          "technic",
+          "axle hole"
+        ],
+        "search": "Technic Pin 3L with axle hole",
+        "confidence": 0.6,
+        "evidence": "Long friction pin",
+        "category": "Pins"
+      },
+      {
+        "part_type": "Pin",
+        "size": "4L",
+        "features": [
+          "friction",
+          "technic",
+          "long"
+        ],
+        "search": "Technic Pin with friction",
+        "confidence": 0.5,
+        "evidence": "Similar structure to standard technic friction pins",
+        "category": "Pins"
+      },
+      {
+        "part_type": "Pin",
+        "size": "2L",
+        "features": [
+          "round",
+          "technic"
+        ],
+        "search": "Technic Pin with friction ridges",
+        "confidence": 0.4,
+        "evidence": "Technic connector",
+        "category": "Pins"
+      },
+      {
+        "part_type": "Bush",
+        "size": "1L",
+        "features": [
+          "round",
+          "technic",
+          "friction"
+        ],
+        "search": "Technic connector bush",
+        "confidence": 0.3,
+        "evidence": "Technic connector piece",
+        "category": "Connectors & bushes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3001": {
+    "part": "3001",
+    "error": "",
+    "ms": 4902,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "2 x 4",
+        "features": [
+          "rectangular",
+          "8 studs"
+        ],
+        "search": "brick 2 x 4",
+        "confidence": 0.95,
+        "evidence": "4 studs long by 2 studs wide",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 4",
+        "features": [
+          "rectangular",
+          "low profile"
+        ],
+        "search": "plate 2 x 4",
+        "confidence": 0.05,
+        "evidence": "4 studs long by 2 studs wide",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3010": {
+    "part": "3010",
+    "error": "",
+    "ms": 2374,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "1 x 4",
+        "features": [
+          "4 studs on top",
+          "Rectangular",
+          "Standard brick height"
+        ],
+        "search": "brick 1 x 4",
+        "confidence": 0.95,
+        "evidence": "4 studs along the length, 1 stud wide, brick height",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Plate",
+        "size": "1 x 4",
+        "features": [
+          "4 studs on top",
+          "Rectangular",
+          "Plate height"
+        ],
+        "search": "plate 1 x 4",
+        "confidence": 0.05,
+        "evidence": "4 studs along the length, 1 stud wide, plate height",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3020": {
+    "part": "3020",
+    "error": "",
+    "ms": 3051,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 4",
+        "features": [
+          "flat",
+          "rectangular",
+          "studded"
+        ],
+        "search": "plate 2 x 4",
+        "confidence": 1.0,
+        "evidence": "2 studs by 4 studs count, thin plate profile",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 3",
+        "features": [
+          "flat",
+          "rectangular",
+          "studded"
+        ],
+        "search": "plate 2 x 3",
+        "confidence": 0.4,
+        "evidence": "2 studs by 3 studs if perspective is misleading",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 5",
+        "features": [
+          "flat",
+          "rectangular",
+          "studded"
+        ],
+        "search": "plate 2 x 5",
+        "confidence": 0.3,
+        "evidence": "2 studs by 5 studs if perspective is misleading",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Brick",
+        "size": "2 x 4",
+        "features": [
+          "rectangular",
+          "studded"
+        ],
+        "search": "brick 2 x 4",
+        "confidence": 0.2,
+        "evidence": "2 x 4 size but height could be misinterpreted",
+        "category": "Basic bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3022": {
+    "part": "3022",
+    "error": "",
+    "ms": 2571,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 2",
+        "features": [
+          "square",
+          "4 studs",
+          "flat base"
+        ],
+        "search": "plate 2 x 2",
+        "confidence": 0.95,
+        "evidence": "2x2 grid of studs, flat plate profile",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 2",
+        "features": [
+          "square",
+          "thin profile"
+        ],
+        "search": "plate 2 x 2 modified",
+        "confidence": 0.03,
+        "evidence": "2x2 plate, could potentially be a modified jumper if one stud is missing, but all four are visible",
+        "category": "Modified plates"
+      },
+      {
+        "part_type": "Brick",
+        "size": "2 x 2 x 0.667",
+        "features": [
+          "square",
+          "flat"
+        ],
+        "search": "brick 2 x 2",
+        "confidence": 0.01,
+        "evidence": "Could be a thin brick, but the height is too low for standard brick dimensions",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 3",
+        "features": [
+          "rectangular",
+          "6 studs"
+        ],
+        "search": "plate 2 x 3",
+        "confidence": 0.01,
+        "evidence": "Could be a 2x3 plate if the perspective distorts the length",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3034": {
+    "part": "3034",
+    "error": "",
+    "ms": 4084,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 8",
+        "features": [
+          "flat",
+          "studded",
+          "rectangle"
+        ],
+        "search": "plate 2 x 8",
+        "confidence": 0.95,
+        "evidence": "2 rows of 8 studs visible",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 7",
+        "features": [
+          "flat",
+          "studded",
+          "rectangle"
+        ],
+        "search": "plate 2 x 7",
+        "confidence": 0.85,
+        "evidence": "long rectangle plate",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 9",
+        "features": [
+          "flat",
+          "studded",
+          "rectangle"
+        ],
+        "search": "plate 2 x 9",
+        "confidence": 0.85,
+        "evidence": "long rectangle plate",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Brick",
+        "size": "2 x 8",
+        "features": [
+          "thick",
+          "studded",
+          "rectangle"
+        ],
+        "search": "brick 2 x 8",
+        "confidence": 0.5,
+        "evidence": "rectangle block",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Tile",
+        "size": "2 x 8",
+        "features": [
+          "smooth",
+          "flat",
+          "rectangle"
+        ],
+        "search": "tile 2 x 8",
+        "confidence": 0.3,
+        "evidence": "rectangle block",
+        "category": "Basic tiles"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3037": {
+    "part": "3037",
+    "error": "",
+    "ms": 3058,
+    "candidates": [
+      {
+        "part_type": "Slope",
+        "size": "1 x 4",
+        "features": [
+          "sloped top",
+          "4 studs on top"
+        ],
+        "search": "slope 1 x 4",
+        "confidence": 0.95,
+        "evidence": "4 studs along the length, 1 stud wide, sloped side profile",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 5",
+        "features": [
+          "sloped top",
+          "5 studs on top"
+        ],
+        "search": "slope 1 x 5",
+        "confidence": 0.85,
+        "evidence": "5 studs counted if interpreting perspective, but 4 is clearer 1 x 5 size",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 3",
+        "features": [
+          "sloped top",
+          "3 studs on top"
+        ],
+        "search": "slope 1 x 3",
+        "confidence": 0.8,
+        "evidence": "3 studs visible if obscured, 1 x 3 slope",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 4 x 0.667",
+        "features": [
+          "low profile",
+          "sloped top"
+        ],
+        "search": "slope 1 x 4 x 0.667",
+        "confidence": 0.7,
+        "evidence": "slope 1 x 4 x 2/3",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Wedge",
+        "size": "1 x 4",
+        "features": [
+          "angled",
+          "4 studs"
+        ],
+        "search": "wedge slope 1 x 4",
+        "confidence": 0.6,
+        "evidence": "4 studs, angled side",
+        "category": "Wedges"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 4",
+        "features": [
+          "inverted slope",
+          "4 studs"
+        ],
+        "search": "inverted slope 1 x 4",
+        "confidence": 0.5,
+        "evidence": "4 studs, mirrored slope",
+        "category": "Slopes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3040b": {
+    "part": "3040b",
+    "error": "",
+    "ms": 2668,
+    "candidates": [
+      {
+        "part_type": "Slope",
+        "size": "1 x 1 x 2/3",
+        "features": [
+          "1 stud",
+          "slope"
+        ],
+        "search": "slope 30 1x1x2/3",
+        "confidence": 0.95,
+        "evidence": "1 stud, 1x2 size, slope present",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Wedge",
+        "size": "1 x 2",
+        "features": [
+          "wedge",
+          "single stud"
+        ],
+        "search": "wedge slope 1x2",
+        "confidence": 0.8,
+        "evidence": "1 stud, wedge-like shape, 1x2 footprint",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 1",
+        "features": [
+          "45 degree slope",
+          "single stud"
+        ],
+        "search": "slope 45 1x1",
+        "confidence": 0.7,
+        "evidence": "1 stud, 45 degree slope",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Brick",
+        "size": "1 x 1",
+        "features": [
+          "single stud"
+        ],
+        "search": "brick modified 1x1",
+        "confidence": 0.4,
+        "evidence": "single stud on top surface",
+        "category": "Modified bricks"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 2",
+        "features": [
+          "sloped",
+          "single stud"
+        ],
+        "search": "slope inverted 1x2",
+        "confidence": 0.3,
+        "evidence": "sloped top",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Wedge",
+        "size": "1 x 2",
+        "features": [
+          "wedge"
+        ],
+        "search": "wedge 1x2 left",
+        "confidence": 0.2,
+        "evidence": "wedge geometry",
+        "category": "Wedges"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3045": {
+    "part": "3045",
+    "error": "",
+    "ms": 2039,
+    "candidates": [
+      {
+        "part_type": "Jumper",
+        "size": "2 x 2",
+        "features": [
+          "Jumper stud",
+          "Sloped edges",
+          "Square"
+        ],
+        "search": "tile 2 x 2 jumper sloped",
+        "confidence": 0.95,
+        "evidence": "2 x 2 jumper tile with central stud, slopes on four sides",
+        "category": "Modified tiles"
+      },
+      {
+        "part_type": "Jumper",
+        "size": "2 x 2",
+        "features": [
+          "Steep slope",
+          "Central stud"
+        ],
+        "search": "jumper tile slope",
+        "confidence": 0.4,
+        "evidence": "4-sided sloped jumper",
+        "category": "Modified tiles"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3062b": {
+    "part": "3062b",
+    "error": "",
+    "ms": 1756,
+    "candidates": [
+      {
+        "part_type": "Head",
+        "size": null,
+        "features": [
+          "Cylindrical",
+          "Neck stud",
+          "Minifig scale"
+        ],
+        "search": "minifig head",
+        "confidence": 0.95,
+        "evidence": "Minifig head with a standard neck stud, cylindrical shape with flat top.",
+        "category": "Other minifig parts"
+      },
+      {
+        "part_type": "Cylinder",
+        "size": "2 x 2 x 2",
+        "features": [
+          "Round",
+          "Cylindrical"
+        ],
+        "search": "brick round cylinder",
+        "confidence": 0.4,
+        "evidence": "Cylindrical shape, smaller top diameter than base diameter.",
+        "category": "Round bricks & cones"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3068b": {
+    "part": "3068b",
+    "error": "",
+    "ms": 3476,
+    "candidates": [
+      {
+        "part_type": "Tile",
+        "size": "4 x 4",
+        "features": [
+          "flat",
+          "smooth top"
+        ],
+        "search": "tile 4 x 4",
+        "confidence": 0.9,
+        "evidence": "Smooth top surface, square shape, 4x4 studs base size",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "6 x 6",
+        "features": [
+          "flat",
+          "smooth top"
+        ],
+        "search": "tile 6 x 6",
+        "confidence": 0.7,
+        "evidence": "Smooth top, square shape, 6x6 size inferred from proportions",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "3 x 3",
+        "features": [
+          "flat",
+          "smooth top"
+        ],
+        "search": "tile 3 x 3",
+        "confidence": 0.6,
+        "evidence": "Smooth top, square shape, 3x3 size",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "8 x 8",
+        "features": [
+          "flat",
+          "smooth top"
+        ],
+        "search": "tile 8 x 8",
+        "confidence": 0.5,
+        "evidence": "Smooth top, square shape, 8x8 size",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Plate",
+        "size": "4 x 4",
+        "features": [
+          "flat",
+          "standard base"
+        ],
+        "search": "plate 4 x 4",
+        "confidence": 0.4,
+        "evidence": "Plate base, however the top surface appears devoid of studs",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Baseplate",
+        "size": "16 x 16",
+        "features": [
+          "large",
+          "flat"
+        ],
+        "search": "baseplate 16 x 16",
+        "confidence": 0.3,
+        "evidence": "Large square surface, smooth top",
+        "category": "Baseplates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3069b": {
+    "part": "3069b",
+    "error": "",
+    "ms": 2982,
+    "candidates": [
+      {
+        "part_type": "Tile",
+        "size": "2 x 4",
+        "features": [
+          "smooth",
+          "flat",
+          "rectangular"
+        ],
+        "search": "tile 2 x 4",
+        "confidence": 0.9,
+        "evidence": "Smooth top surface, rectangular shape, likely 2 x 4 stud equivalents based on perspective.",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "2 x 6",
+        "features": [
+          "smooth",
+          "flat",
+          "rectangular"
+        ],
+        "search": "tile 2 x 6",
+        "confidence": 0.8,
+        "evidence": "Smooth top, looks slightly longer than 2 x 4.",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "4 x 4",
+        "features": [
+          "smooth",
+          "flat",
+          "square"
+        ],
+        "search": "tile 4 x 4",
+        "confidence": 0.7,
+        "evidence": "Smooth top, likely a square shape.",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "1 x 4",
+        "features": [
+          "smooth",
+          "flat",
+          "rectangular"
+        ],
+        "search": "tile 1 x 4",
+        "confidence": 0.7,
+        "evidence": "Smooth top, proportions suggest a smaller tile.",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 4",
+        "features": [
+          "studs",
+          "flat",
+          "rectangular"
+        ],
+        "search": "plate 2 x 4",
+        "confidence": 0.5,
+        "evidence": "Could be a plate if the perspective obscures the studs.",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Tile",
+        "size": "2 x 8",
+        "features": [
+          "smooth",
+          "flat",
+          "rectangular"
+        ],
+        "search": "tile 2 x 8",
+        "confidence": 0.4,
+        "evidence": "Proportions are consistent with a larger flat element.",
+        "category": "Basic tiles"
+      }
+    ],
+    "unsure": true,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "32523": {
+    "part": "32523",
+    "error": "",
+    "ms": 2900,
+    "candidates": [
+      {
+        "part_type": "Beam",
+        "size": "3L",
+        "features": [
+          "3 holes",
+          "rounded ends",
+          "technic",
+          "beam"
+        ],
+        "search": "technic beam 3 hole",
+        "confidence": 0.95,
+        "evidence": "3 pin holes in a row, rounded ends, beam structure",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 3",
+        "features": [
+          "3 holes",
+          "brick-like",
+          "rounded ends"
+        ],
+        "search": "technic brick 3 hole",
+        "confidence": 0.7,
+        "evidence": "3 holes aligned in a block",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Beam",
+        "size": "2L",
+        "features": [
+          "2 holes",
+          "rounded ends",
+          "technic",
+          "beam"
+        ],
+        "search": "technic beam 2 hole",
+        "confidence": 0.5,
+        "evidence": "Looks like 3 holes but could be 2 or 4 if perspective is deceptive",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Beam",
+        "size": "4L",
+        "features": [
+          "4 holes",
+          "rounded ends",
+          "technic",
+          "beam"
+        ],
+        "search": "technic beam 4 hole",
+        "confidence": 0.5,
+        "evidence": "Alternative length estimation",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Connector",
+        "size": null,
+        "features": [
+          "connector",
+          "round",
+          "technic"
+        ],
+        "search": "technic connector",
+        "confidence": 0.3,
+        "evidence": "Similar profile to technic connectors",
+        "category": "Connectors & bushes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "32524": {
+    "part": "32524",
+    "error": "",
+    "ms": 2426,
+    "candidates": [
+      {
+        "part_type": "Beam",
+        "size": "1 x 8",
+        "features": [
+          "Technic beam",
+          "8 holes",
+          "rounded ends"
+        ],
+        "search": "Technic beam 8 hole",
+        "confidence": 0.95,
+        "evidence": "counted 8 pin holes",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Beam",
+        "size": "1 x 7",
+        "features": [
+          "Technic beam",
+          "7 holes",
+          "rounded ends"
+        ],
+        "search": "Technic beam 7 hole",
+        "confidence": 0.8,
+        "evidence": "counted 8 pin holes",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Beam",
+        "size": "1 x 9",
+        "features": [
+          "Technic beam",
+          "9 holes",
+          "rounded ends"
+        ],
+        "search": "Technic beam 9 hole",
+        "confidence": 0.75,
+        "evidence": "counted 8 pin holes",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Technic",
+        "size": "1 x 8",
+        "features": [
+          "Technic brick",
+          "no studs",
+          "rounded ends"
+        ],
+        "search": "Technic brick 1 x 8",
+        "confidence": 0.5,
+        "evidence": "counted 8 holes",
+        "category": "Technic bricks & plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3622": {
+    "part": "3622",
+    "error": "",
+    "ms": 5020,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "1 x 3",
+        "features": [
+          "1x3",
+          "Standard stud brick"
+        ],
+        "search": "brick 1 x 3",
+        "confidence": 0.95,
+        "evidence": "I counted 3 studs long and 1 stud wide. It is a tall brick, not a plate.",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Plate",
+        "size": "1 x 3",
+        "features": [
+          "1x3",
+          "Plate"
+        ],
+        "search": "plate 1 x 3",
+        "confidence": 0.6,
+        "evidence": "I counted 3 studs long and 1 stud wide. The side height appears to be a full brick, but could be a stacked plate assembly.",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Brick",
+        "size": "1 x 4",
+        "features": [
+          "1x4",
+          "Standard stud brick"
+        ],
+        "search": "brick 1 x 4",
+        "confidence": 0.5,
+        "evidence": "I counted 3 studs long and 1 stud wide. It could be a 1x4 if one stud is hidden.",
+        "category": "Basic bricks"
+      },
+      {
+        "part_type": "Brick",
+        "size": "1 x 2",
+        "features": [
+          "1x2",
+          "Standard stud brick"
+        ],
+        "search": "brick 1 x 2",
+        "confidence": 0.4,
+        "evidence": "I counted 3 studs long and 1 stud wide. It could be a 1x2 if the perspective makes it appear longer.",
+        "category": "Basic bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3626b": {
+    "part": "3626b",
+    "error": "",
+    "ms": 2814,
+    "candidates": [
+      {
+        "part_type": "Stud",
+        "size": "1 x 1",
+        "features": [
+          "Minifig neck",
+          "Round"
+        ],
+        "search": "minifig neck stud",
+        "confidence": 0.95,
+        "evidence": "Single minifig neck stud with internal hole, rounded body shape",
+        "category": "Other minifig parts"
+      },
+      {
+        "part_type": "Torso",
+        "size": null,
+        "features": [
+          "Torso segment"
+        ],
+        "search": "minifig torso plain",
+        "confidence": 0.5,
+        "evidence": "Part resembles the base of a minifig torso, likely part of an assembly",
+        "category": "Other minifig parts"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3641": {
+    "part": "3641",
+    "error": "",
+    "ms": 2024,
+    "candidates": [
+      {
+        "part_type": "Gear",
+        "size": "24 tooth",
+        "features": [
+          "24 teeth",
+          "axle hole",
+          "gear"
+        ],
+        "search": "Technic gear 24 tooth",
+        "confidence": 0.95,
+        "evidence": "24 teeth, circular gear with axle hole",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "20 tooth",
+        "features": [
+          "gear",
+          "round"
+        ],
+        "search": "Technic gear",
+        "confidence": 0.4,
+        "evidence": "24 teeth, counted by approximation due to perspective",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "40 tooth",
+        "features": [
+          "gear",
+          "axle hole"
+        ],
+        "search": "Technic gear 40 tooth",
+        "confidence": 0.3,
+        "evidence": "circular shape, central axle hole",
+        "category": "Gears"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3647": {
+    "part": "3647",
+    "error": "",
+    "ms": 2362,
+    "candidates": [
+      {
+        "part_type": "Gear",
+        "size": "8",
+        "features": [
+          "8-tooth gear",
+          "pinion",
+          "axle hole"
+        ],
+        "search": "gear 8 tooth",
+        "confidence": 0.95,
+        "evidence": "8 teeth",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "8",
+        "features": [
+          "similar profile",
+          "thinner profile"
+        ],
+        "search": "gear 8 tooth old style",
+        "confidence": 0.3,
+        "evidence": "8 teeth",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "8",
+        "features": [
+          "clutch mechanism",
+          "8 teeth"
+        ],
+        "search": "clutch gear 8 tooth",
+        "confidence": 0.2,
+        "evidence": "8 teeth",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "12",
+        "features": [
+          "slightly larger gear",
+          "more teeth"
+        ],
+        "search": "gear 12 tooth",
+        "confidence": 0.1,
+        "evidence": "8 teeth",
+        "category": "Gears"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3701": {
+    "part": "3701",
+    "error": "",
+    "ms": 3018,
+    "candidates": [
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 4",
+        "features": [
+          "4 studs",
+          "3 pin holes",
+          "rectangular profile"
+        ],
+        "search": "Technic brick 1 x 4 with 3 holes",
+        "confidence": 0.95,
+        "evidence": "4 studs on top, 3 pin holes in front, height is 1 brick",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 6",
+        "features": [
+          "4 studs",
+          "3 pin holes"
+        ],
+        "search": "Technic brick 1 x 6 with 3 holes",
+        "confidence": 0.5,
+        "evidence": "4 studs, 3 holes candidate if it were slightly longer",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 3",
+        "features": [
+          "4 studs",
+          "2 pin holes"
+        ],
+        "search": "Technic brick 1 x 3 with 2 holes",
+        "confidence": 0.3,
+        "evidence": "4 studs, 3 holes candidate if it were slightly shorter",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Beam",
+        "size": "1 x 4",
+        "features": [
+          "3 pin holes",
+          "beam profile"
+        ],
+        "search": "Technic beam 1 x 4 with 3 holes",
+        "confidence": 0.2,
+        "evidence": "4 stud-length, 3 pin holes maybe a beam without studs",
+        "category": "Beams"
+      },
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 8",
+        "features": [
+          "4 studs",
+          "5 pin holes"
+        ],
+        "search": "Technic brick 1 x 8 with 5 holes",
+        "confidence": 0.1,
+        "evidence": "4 studs, 3 holes unlikely as it is not a 1x4",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 4",
+        "features": [
+          "4 studs",
+          "3 holes"
+        ],
+        "search": "Technic brick 1 x 4 with 3 axle holes",
+        "confidence": 0.1,
+        "evidence": "4 studs, 3 holes variation with axle holes",
+        "category": "Technic bricks & plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3705": {
+    "part": "3705",
+    "error": "",
+    "ms": 4074,
+    "candidates": [
+      {
+        "part_type": "Bar",
+        "size": "8L",
+        "features": [
+          "rounded ends",
+          "long bar",
+          "smooth surface"
+        ],
+        "search": "bar 8L",
+        "confidence": 0.95,
+        "evidence": "This is a bar, 8 modules long. The geometry matches a standard bar element with rounded ends.",
+        "category": "Bars & antennas"
+      },
+      {
+        "part_type": "Bar",
+        "size": "6L",
+        "features": [
+          "cylindrical",
+          "smooth",
+          "long"
+        ],
+        "search": "bar 6L",
+        "confidence": 0.85,
+        "evidence": "Matches the look of a bar, likely 6L or 10L based on the scale of common bar parts.",
+        "category": "Bars & antennas"
+      },
+      {
+        "part_type": "Bar",
+        "size": "10L",
+        "features": [
+          "bar",
+          "smooth",
+          "cylindrical"
+        ],
+        "search": "bar 10L",
+        "confidence": 0.75,
+        "evidence": "The part is clearly a long rod/bar 10L is another common length.",
+        "category": "Bars & antennas"
+      },
+      {
+        "part_type": "Bar",
+        "size": "4L",
+        "features": [
+          "bar",
+          "short",
+          "smooth"
+        ],
+        "search": "bar 4L",
+        "confidence": 0.6,
+        "evidence": "Shorter length option for a standard LEGO bar.",
+        "category": "Bars & antennas"
+      },
+      {
+        "part_type": "Axle",
+        "size": "8L",
+        "features": [
+          "rod",
+          "long",
+          "smooth"
+        ],
+        "search": "axle rod smooth",
+        "confidence": 0.4,
+        "evidence": "Could potentially be a specialized axle or rod, though it lacks common cross-axle geometry.",
+        "category": "Other"
+      },
+      {
+        "part_type": "Hose",
+        "size": "8L",
+        "features": [
+          "cylindrical",
+          "long",
+          "rigid"
+        ],
+        "search": "rigid hose",
+        "confidence": 0.3,
+        "evidence": "Could be a rigid hose segment, though it appears too straight and rigid.",
+        "category": "Hoses, cables & strings"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3710": {
+    "part": "3710",
+    "error": "",
+    "ms": 2767,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "1 x 4",
+        "features": [
+          "flat",
+          "rectangular",
+          "4 studs"
+        ],
+        "search": "plate 1 x 4",
+        "confidence": 0.95,
+        "evidence": "4 studs long, 1 stud wide",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "1 x 5",
+        "features": [
+          "flat",
+          "rectangular",
+          "5 studs"
+        ],
+        "search": "plate 1 x 5",
+        "confidence": 0.6,
+        "evidence": "4 studs long, 1 stud wide",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "1 x 3",
+        "features": [
+          "flat",
+          "rectangular",
+          "3 studs"
+        ],
+        "search": "plate 1 x 3",
+        "confidence": 0.5,
+        "evidence": "4 studs long, 1 stud wide",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Hinge",
+        "size": "1 x 4",
+        "features": [
+          "hinge",
+          "flat"
+        ],
+        "search": "plate 1 x 4 hinge",
+        "confidence": 0.4,
+        "evidence": "4 studs long, 1 stud wide, looking like a plate with integrated hinge",
+        "category": "Modified plates"
+      },
+      {
+        "part_type": "Tile",
+        "size": "1 x 4",
+        "features": [
+          "smooth",
+          "rectangular"
+        ],
+        "search": "tile 1 x 4",
+        "confidence": 0.1,
+        "evidence": "4 studs long, 1 stud wide, but looks flat",
+        "category": "Basic tiles"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3795": {
+    "part": "3795",
+    "error": "",
+    "ms": 4804,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 6",
+        "features": [
+          "plate",
+          "rectangular",
+          "thin profile"
+        ],
+        "search": "plate 2 x 6",
+        "confidence": 0.95,
+        "evidence": "2 rows of 6 studs, total 12 studs",
+        "category": "Basic plates"
+      },
+      {
+        "part_type": "Plate",
+        "size": "2 x 5",
+        "features": [
+          "plate",
+          "rectangular"
+        ],
+        "search": "plate 2 x 5",
+        "confidence": 0.05,
+        "evidence": "2 rows of 6 studs, counting may be distorted by perspective",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3941": {
+    "part": "3941",
+    "error": "",
+    "ms": 2423,
+    "candidates": [
+      {
+        "part_type": "Round Brick",
+        "size": "2 x 2",
+        "features": [
+          "round",
+          "4 studs",
+          "scalloped base"
+        ],
+        "search": "brick round 2x2 scalloped",
+        "confidence": 0.95,
+        "evidence": "4 studs on top, round 2x2 brick with scalloped bottom edge",
+        "category": "Round bricks & cones"
+      },
+      {
+        "part_type": "Round Brick",
+        "size": "2 x 2",
+        "features": [
+          "round",
+          "4 studs"
+        ],
+        "search": "brick round 2x2",
+        "confidence": 0.4,
+        "evidence": "4 studs, round top",
+        "category": "Round bricks & cones"
+      },
+      {
+        "part_type": "Round Plate",
+        "size": "2 x 2",
+        "features": [
+          "round",
+          "4 studs"
+        ],
+        "search": "plate round 2x2",
+        "confidence": 0.2,
+        "evidence": "4 studs, round profile, though height is tall for a plate",
+        "category": "Round plates & dishes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "973": {
+    "part": "973",
+    "error": "",
+    "ms": 2011,
+    "candidates": [
+      {
+        "part_type": "Technic Brick",
+        "size": "1 x 1",
+        "features": [
+          "Technic pin hole",
+          "Single stud",
+          "1x1 brick"
+        ],
+        "search": "Technic brick 1 x 1 with hole",
+        "confidence": 0.95,
+        "evidence": "1x1 footprint with 1 side pin hole and 1 stud",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Brick",
+        "size": "1 x 1",
+        "features": [
+          "Headlight brick",
+          "1x1 brick"
+        ],
+        "search": "Brick 1 x 1 with headlight",
+        "confidence": 0.2,
+        "evidence": "1x1 body with hole",
+        "category": "Modified bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  }
+}

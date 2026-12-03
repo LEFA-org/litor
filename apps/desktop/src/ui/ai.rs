@@ -117,6 +117,11 @@ pub enum PhotoView<'a> {
     Preview(PreviewView<'a>),
     /// A send is on its way.
     Sending,
+    /// The first answer is in; the picture check is offered, with the sheet
+    /// that would go.
+    Offer(OfferView<'a>),
+    /// The picture check is on its way.
+    Checking,
     /// It did not work: why, in a sentence, and whether trying the same
     /// photo again is worth offering.
     Failed { message: &'a str, again: bool },
@@ -134,14 +139,44 @@ pub struct PreviewView<'a> {
     pub state: SendState,
 }
 
+/// The picture check: what goes (the photograph again, and this sheet of
+/// pictures of library parts) and what it costs.
+pub struct OfferView<'a> {
+    pub photo: &'a egui::TextureHandle,
+    pub sheet: &'a egui::TextureHandle,
+    /// Parts on the sheet.
+    pub parts: usize,
+    pub photo_size: (u32, u32),
+    pub sheet_size: (u32, u32),
+    /// Both pictures together.
+    pub bytes: String,
+    /// The library's names of the parts on the sheet, numbered: the other
+    /// thing that goes with the pictures.
+    pub names: &'a str,
+    pub left: u32,
+    pub cap: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhotoAction {
+    /// Send the photograph and the sheet.
+    SendCheck,
+    /// Leave the picture check; the first answer stands.
+    SkipCheck,
     Send,
     Cancel,
     /// Go to Preferences > AI.
     TurnOn,
     ChooseAnother,
     TryAgain,
+}
+
+fn plural_parts(n: usize) -> String {
+    crate::i18n::plural(
+        n,
+        "Check it against a picture of {n} part of the library, which the description pointed to or is close to.",
+        "Check it against pictures of {n} parts of the library, which the description pointed to or are close to.",
+    )
 }
 
 /// The photo step.
@@ -182,6 +217,70 @@ pub fn photo(ctx: &egui::Context, view: PhotoView<'_>) -> Option<PhotoAction> {
                 }
             },
         ),
+        PhotoView::Checking => dialogs::modal(
+            ctx,
+            frame(Some(t("Checking the answer against pictures of library parts. Searching by words still works meanwhile."))),
+            |ui| {
+                dialogs::section(ui, true, None, |ui| ui.add(egui::Spinner::new()));
+            },
+            |ui| {
+                if secondary(ui, t("Stop waiting")).clicked() {
+                    action = Some(PhotoAction::SkipCheck);
+                }
+            },
+        ),
+        PhotoView::Offer(o) => {
+            let OfferView { photo, sheet, parts, photo_size, sheet_size, bytes, names, left, cap } = o;
+            let counts = tf("{left} of {cap} AI requests left today", &[("left", &left), ("cap", &cap)]);
+            dialogs::modal(
+                ctx,
+                Frame {
+                    width: 520.0,
+                    note: Some(&counts),
+                    ..frame(Some(t("The AI has answered in words. You can check it against pictures — this is exactly what would be sent. Nothing leaves your computer until you press Send.")))
+                },
+                |ui| {
+                    dialogs::section(ui, true, None, |ui| {
+                        ui.add(egui::Label::new(body(&plural_parts(parts))).wrap());
+                        let room = ui.available_width();
+                        let scale = (room / sheet.size_vec2().x).min(236.0 / sheet.size_vec2().y).min(1.0);
+                        ui.vertical_centered(|ui| {
+                            ui.add(egui::Image::new((sheet.id(), sheet.size_vec2() * scale)).corner_radius(theme::radius::CARD));
+                        });
+                        ui.horizontal(|ui| {
+                            let thumb = (photo.size_vec2().x * 44.0 / photo.size_vec2().y).min(72.0);
+                            ui.add(egui::Image::new((photo.id(), egui::vec2(thumb, thumb * photo.size_vec2().y / photo.size_vec2().x))).corner_radius(theme::radius::CARD));
+                            ui.add(egui::Label::new(muted(t("Your photo goes again, as before."))).wrap());
+                        });
+                    });
+                    dialogs::section(ui, true, Some(theme::slot()), |ui| {
+                        ui.add(
+                            egui::Label::new(body(&tf(
+                                "To: Google Gemini · your photo ({pw} × {ph} px) and this sheet ({sw} × {sh} px) · {bytes}",
+                                &[("pw", &photo_size.0), ("ph", &photo_size.1), ("sw", &sheet_size.0), ("sh", &sheet_size.1), ("bytes", &bytes)],
+                            )))
+                            .wrap(),
+                        );
+                        line(ui, lucide::IMAGE, t("The sheet shows only pictures of parts of the library, drawn here. Nothing of yours is on it."));
+                        line(ui, lucide::LIST, t("With the sheet go the library's own names of those parts, numbered like the sheet:"));
+                        // Scrolls: 24 names would push the buttons out of a small window.
+                        egui::ScrollArea::vertical().id_salt("litor.ai.names").max_height(54.0).show(ui, |ui| {
+                            ui.add(egui::Label::new(muted(names)).wrap());
+                        });
+                        line(ui, lucide::SHIELD, t("The AI answers with numbers on the sheet. It cannot name a part that is not on it."));
+                        line(ui, lucide::INFO, t("This is a second request and counts as one more of today's requests."));
+                    });
+                },
+                |ui| {
+                    if primary(ui, t("Send photo and sheet")).clicked() {
+                        action = Some(PhotoAction::SendCheck);
+                    }
+                    if secondary(ui, t("Skip the check")).clicked() {
+                        action = Some(PhotoAction::SkipCheck);
+                    }
+                },
+            )
+        }
         PhotoView::Failed { message, again } => dialogs::modal(
             ctx,
             frame(None),
@@ -228,11 +327,12 @@ pub fn photo(ctx: &egui::Context, view: PhotoView<'_>) -> Option<PhotoAction> {
                             ui.add(egui::Label::new(muted(&tf("Shrunk from {w} × {h} px.", &[("w", &w), ("h", &h)]))).wrap());
                         }
                         line(ui, lucide::SHIELD, t("Its camera, place and time are removed. Only the picture goes — no file name, no model."));
+                        line(ui, lucide::LAYERS, t("The AI answers in words first. Then you can choose to send the same photo again, with a sheet of pictures of library parts to check it against. You see that sheet first, and each request counts."));
                         line(ui, lucide::CLOUD, t("See Google's terms for how Google handles what it receives."));
                     });
                     dialogs::section(ui, true, None, |ui| match &state {
                         SendState::Ready { .. } => {
-                            kit::checkbox(ui, remember, t("Send photos without asking again until Litor is closed"));
+                            kit::checkbox(ui, remember, t("Send photos, and the picture check that follows, without asking again until Litor is closed"));
                         }
                         SendState::NeedsOnline => line(ui, lucide::INFO, t("Online AI is off. Turn it on, and allow finding a part by photo, to send this.")),
                         SendState::Blocked(why) => line(ui, lucide::INFO, why),

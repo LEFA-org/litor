@@ -55,7 +55,12 @@ impl Feature {
     /// Raise it when what is sent, or to whom, changes: every consent given
     /// to an older wording stops counting.
     pub fn wording_version(self) -> u32 {
-        1
+        match self {
+            // 2: the photo may now be sent a second time, with a sheet of
+            // pictures of library parts and their names (`verify`).
+            Self::PartPhoto => 2,
+            _ => 1,
+        }
     }
 }
 

@@ -668,18 +668,26 @@ impl LitorApp {
         }
     }
 
-    /// The parts a photograph may show, and why each is there.
+    /// The parts a photograph may show, and why each is there: which step
+    /// named it, not how sure a model says it is.
     fn photo_items(&mut self) -> (Vec<PartId>, Vec<String>) {
+        use super::ai::Checked;
+        use litor_ai::verify::Agreement;
         let Some(matches) = self.ai.matches.as_ref() else { return (Vec::new(), Vec::new()) };
+        let checked = matches!(matches.checked, Checked::Done { .. } | Checked::NoneFit { .. });
         let mut items = Vec::new();
         let mut why = Vec::new();
-        for p in &matches.possible {
-            items.push(p.part);
-            let pct = format!("{:.0}", p.confidence * 100.0);
-            why.push(if p.sure() {
-                tf("AI {pct}% · {what}", &[("pct", &pct), ("what", &p.description)])
-            } else {
-                tf("AI {pct}% · not sure · {what}", &[("pct", &pct), ("what", &p.description)])
+        for m in &matches.list {
+            items.push(m.part);
+            let what = m.described.as_ref().map_or(String::new(), |d| d.description.clone());
+            let reason = m.reason.clone().unwrap_or_default();
+            why.push(match (m.agreement, reason.is_empty()) {
+                (Agreement::Both, true) => tf("Description and picture agree · {what}", &[("what", &what)]),
+                (Agreement::Both, false) => tf("Description and picture agree · {what} — {reason}", &[("what", &what), ("reason", &reason)]),
+                (Agreement::PictureOnly, true) => t("Picked from the pictures only").into(),
+                (Agreement::PictureOnly, false) => tf("Picked from the pictures only · {reason}", &[("reason", &reason)]),
+                (Agreement::DescriptionOnly, _) if checked => tf("Described only, not picked from the pictures · {what}", &[("what", &what)]),
+                (Agreement::DescriptionOnly, _) => tf("Described by the AI, not checked against pictures · {what}", &[("what", &what)]),
             });
         }
         (items, why)
@@ -693,9 +701,27 @@ impl LitorApp {
             self.ai.matches = None;
             return;
         }
-        let honest = matches.doubtful || matches.possible.iter().any(|p| !p.sure());
-        if honest || matches.possible.is_empty() {
+        use super::ai::Checked;
+        use litor_ai::verify::Agreement;
+        // Never "sure": at best two steps agree, and that is said as that.
+        let agreed = matches.list.first().is_some_and(|m| m.agreement == Agreement::Both);
+        if agreed {
+            parts::notice(ui, t("Both steps named the first part. Still check the studs, holes and size yourself."), false);
+        } else {
             parts::notice(ui, t("Not sure — check the studs, holes and size yourself."), true);
+        }
+        match &matches.checked {
+            Checked::Done { seen } if !seen.is_empty() => parts::notice(ui, &tf("The picture check says it saw: {seen}", &[("seen", seen)]), false),
+            Checked::NoneFit { seen } => {
+                parts::notice(ui, t("The picture check found none of the pictured parts to be the same. The list below is from the description."), true);
+                if !seen.is_empty() {
+                    parts::notice(ui, &tf("The picture check says it saw: {seen}", &[("seen", seen)]), false);
+                }
+            }
+            Checked::Failed(why) => parts::notice(ui, &tf("The picture check did not happen: {why} The list below is from the description only.", &[("why", why)]), true),
+            Checked::NotOffered(Some(why)) => parts::notice(ui, &tf("No picture check: {why}", &[("why", why)]), true),
+            Checked::Skipped => parts::notice(ui, t("You skipped the picture check; this list is from the description only."), false),
+            Checked::NotOffered(None) | Checked::Done { .. } => {}
         }
         if !matches.caveats.is_empty() {
             let mut said: Vec<&str> = matches.caveats.iter().map(|c| t(c.label())).collect();
@@ -713,7 +739,7 @@ impl LitorApp {
                 false,
             );
         }
-        parts::notice(ui, t("The AI only describes the photo; each part below is one the library has. Nothing is placed for you."), false);
+        parts::notice(ui, t("The AI only describes the photo and picks from pictures; each part below is one the library has. Nothing is placed for you."), false);
         let mut none = false;
         ui.horizontal(|ui| {
             none = kit::button(ui, t("None of these")).clicked();

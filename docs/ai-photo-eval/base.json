@@ -1,0 +1,679 @@
+{
+  "2780": {
+    "part": "2780",
+    "error": "",
+    "ms": 1978,
+    "candidates": [
+      {
+        "part_type": "Pin",
+        "size": "2L",
+        "features": [
+          "Cylinder",
+          "Pin"
+        ],
+        "search": "Technic pin connector with collar",
+        "confidence": 0.95,
+        "evidence": "Cylindrical body with a central stop collar and longitudinal slots, typical of a Technic friction pin connector.",
+        "category": "Connectors & bushes"
+      },
+      {
+        "part_type": "Connector",
+        "size": "2L",
+        "features": [
+          "Cylinder"
+        ],
+        "search": "Technic connector 2L",
+        "confidence": 0.8,
+        "evidence": "Shows a cylindrical connector with a central ridge.",
+        "category": "Connectors & bushes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3001": {
+    "part": "3001",
+    "error": "",
+    "ms": 1928,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "2 x 4",
+        "features": [
+          "studs"
+        ],
+        "search": "brick 2 x 4",
+        "confidence": 1.0,
+        "evidence": "I can see a rectangular brick with 8 studs on the top in a 2x4 configuration.",
+        "category": "Basic bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3010": {
+    "part": "3010",
+    "error": "",
+    "ms": 2278,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "1 x 4",
+        "features": [
+          "4 studs on top"
+        ],
+        "search": "brick 1 x 4",
+        "confidence": 0.95,
+        "evidence": "I see a rectangular block with 4 studs on the top surface, aligned in a single row.",
+        "category": "Basic bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3020": {
+    "part": "3020",
+    "error": "",
+    "ms": 2028,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 4",
+        "features": [
+          "flat base"
+        ],
+        "search": "plate 2 x 4",
+        "confidence": 0.95,
+        "evidence": "8 studs visible arranged in a 2 x 4 pattern, height indicates a standard plate",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3022": {
+    "part": "3022",
+    "error": "",
+    "ms": 2507,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 2",
+        "features": [
+          "studs",
+          "flat surface"
+        ],
+        "search": "plate 2 x 2",
+        "confidence": 1.0,
+        "evidence": "Square plate with 4 studs 2x2 layout",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3034": {
+    "part": "3034",
+    "error": "",
+    "ms": 2948,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 8",
+        "features": [
+          "studs"
+        ],
+        "search": "plate 2 x 8 green",
+        "confidence": 0.95,
+        "evidence": "I counted 2 rows of 8 studs, indicating a 2 x 8 plate. The height corresponds to a standard plate 1/3 brick height .",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3037": {
+    "part": "3037",
+    "error": "",
+    "ms": 2217,
+    "candidates": [
+      {
+        "part_type": "Slope",
+        "size": "1 x 4",
+        "features": [
+          "slope"
+        ],
+        "search": "slope 1 x 4",
+        "confidence": 0.95,
+        "evidence": "A standard slope part with 4 studs along the length 1x4 and a single slanted side.",
+        "category": "Slopes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3040b": {
+    "part": "3040b",
+    "error": "",
+    "ms": 19741,
+    "candidates": [
+      {
+        "part_type": "Slope",
+        "size": "1 x 1",
+        "features": [
+          "slope"
+        ],
+        "search": "slope 30 1 x 1 x 2/3",
+        "confidence": 0.95,
+        "evidence": "A 1x2 slope piece with a single stud on the raised section.",
+        "category": "Slopes"
+      },
+      {
+        "part_type": "Slope",
+        "size": "1 x 1",
+        "features": [],
+        "search": "slope 45 1 x 1",
+        "confidence": 0.05,
+        "evidence": "Similar profile to other small slope components.",
+        "category": "Slopes"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3045": {
+    "part": "3045",
+    "error": "",
+    "ms": 2346,
+    "candidates": [
+      {
+        "part_type": "Tile",
+        "size": "2 x 2",
+        "features": [
+          "stud",
+          "sloped edges"
+        ],
+        "search": "tile 2 x 2 jumper sloped",
+        "confidence": 0.95,
+        "evidence": "2x2 size, single centered stud, sloped edges on all four sides",
+        "category": "Modified tiles"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3062b": {
+    "part": "3062b",
+    "error": "",
+    "ms": 2746,
+    "candidates": [
+      {
+        "part_type": "Head",
+        "size": null,
+        "features": [
+          "cylindrical",
+          "stud connector on top"
+        ],
+        "search": "minifigure head plain",
+        "confidence": 0.95,
+        "evidence": "This is a standard blank minifigure head, showing the characteristic cylindrical shape with a smaller diameter circular stud connector at the top and a circular",
+        "category": "Heads"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3068b": {
+    "part": "3068b",
+    "error": "",
+    "ms": 4657,
+    "candidates": [
+      {
+        "part_type": "Tile",
+        "size": "4 x 4",
+        "features": [
+          "smooth top"
+        ],
+        "search": "tile 4 x 4",
+        "confidence": 0.95,
+        "evidence": "Smooth top surface with no visible studs, thin rectangular profile",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "6 x 6",
+        "features": [
+          "smooth top"
+        ],
+        "search": "tile 6 x 6",
+        "confidence": 0.85,
+        "evidence": "Smooth top surface, rectangular shape",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "2 x 4",
+        "features": [
+          "smooth top"
+        ],
+        "search": "tile 2 x 4",
+        "confidence": 0.8,
+        "evidence": "Smooth top surface, rectangular shape",
+        "category": "Basic tiles"
+      }
+    ],
+    "unsure": true,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3069b": {
+    "part": "3069b",
+    "error": "",
+    "ms": 1993,
+    "candidates": [
+      {
+        "part_type": "Tile",
+        "size": "2 x 4",
+        "features": [
+          "flat top",
+          "rectangular"
+        ],
+        "search": "tile 2 x 4 orange",
+        "confidence": 0.85,
+        "evidence": "Rectangular flat surface with no visible studs on top, consistent with a large tile.",
+        "category": "Basic tiles"
+      },
+      {
+        "part_type": "Tile",
+        "size": "2 x 6",
+        "features": [
+          "flat top"
+        ],
+        "search": "tile 2 x 6 orange",
+        "confidence": 0.7,
+        "evidence": "Could be a different size large rectangular tile, aspect ratio resembles 2x4.",
+        "category": "Basic tiles"
+      }
+    ],
+    "unsure": true,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "32523": {
+    "part": "32523",
+    "error": "",
+    "ms": 1976,
+    "candidates": [
+      {
+        "part_type": "Technic Beam",
+        "size": "1 x 3",
+        "features": [
+          "pin holes",
+          "3 holes",
+          "rounded ends"
+        ],
+        "search": "Technic beam 1 x 3 liftarm",
+        "confidence": 0.95,
+        "evidence": "Visible Technic beam with 3 holes, rounded ends, and no visible studs on top.",
+        "category": "Technic bricks & plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "32524": {
+    "part": "32524",
+    "error": "",
+    "ms": 3779,
+    "candidates": [
+      {
+        "part_type": "Technic Beam",
+        "size": "1 x 8",
+        "features": [
+          "pin holes",
+          "8 holes"
+        ],
+        "search": "technic beam 1 x 8",
+        "confidence": 0.95,
+        "evidence": "The part is a long, slender Technic beam with 8 circular holes along its length.",
+        "category": "Beams"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3622": {
+    "part": "3622",
+    "error": "",
+    "ms": 4124,
+    "candidates": [
+      {
+        "part_type": "Brick",
+        "size": "1 x 3",
+        "features": [
+          "rectangular"
+        ],
+        "search": "brick 1 x 3",
+        "confidence": 0.95,
+        "evidence": "A standard rectangular block with 3 studs along the top length.",
+        "category": "Basic bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3626b": {
+    "part": "3626b",
+    "error": "",
+    "ms": 2008,
+    "candidates": [
+      {
+        "part_type": "Head",
+        "size": null,
+        "features": [
+          "cylindrical shape",
+          "minifig head"
+        ],
+        "search": "minifig head",
+        "confidence": 0.95,
+        "evidence": "The item has a distinct cylindrical shape with a smaller protruding stud on top, which is characteristic of a minifig head.",
+        "category": "Other minifig parts"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3641": {
+    "part": "3641",
+    "error": "",
+    "ms": 2756,
+    "candidates": [
+      {
+        "part_type": "Gear",
+        "size": "24 tooth",
+        "features": [
+          "axle hole",
+          "teeth"
+        ],
+        "search": "Technic gear 24 tooth",
+        "confidence": 0.95,
+        "evidence": "circular shape with teeth on the outer edge, clear central opening for an axle, characteristic of a Technic gear",
+        "category": "Gears"
+      },
+      {
+        "part_type": "Gear",
+        "size": "16 tooth",
+        "features": [
+          "axle hole",
+          "teeth"
+        ],
+        "search": "Technic gear 16 tooth",
+        "confidence": 0.05,
+        "evidence": "shows a circular geared component, scale and tooth count are estimations",
+        "category": "Gears"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3647": {
+    "part": "3647",
+    "error": "",
+    "ms": 2244,
+    "candidates": [
+      {
+        "part_type": "Gear",
+        "size": "8 tooth",
+        "features": [
+          "axle hole",
+          "gear teeth"
+        ],
+        "search": "gear 8 tooth",
+        "confidence": 0.95,
+        "evidence": "I see a central cylindrical body with 8 projecting teeth around the circumference and an axle hole in the center.",
+        "category": "Gears"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3701": {
+    "part": "3701",
+    "error": "",
+    "ms": 2788,
+    "candidates": [
+      {
+        "part_type": "Technic brick",
+        "size": "1 x 4",
+        "features": [
+          "pin holes",
+          "studs"
+        ],
+        "search": "technic brick 1 x 4",
+        "confidence": 0.95,
+        "evidence": "This is a Technic brick with 4 studs on top and 3 circular holes on the side, typical of a 1x4 Technic brick.",
+        "category": "Technic bricks & plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3705": {
+    "part": "3705",
+    "error": "",
+    "ms": 2256,
+    "candidates": [
+      {
+        "part_type": "Bar",
+        "size": "8L",
+        "features": [
+          "round profile",
+          "bar"
+        ],
+        "search": "bar 8L",
+        "confidence": 0.9,
+        "evidence": "Long, thin, bar-like structure with a rounded profile, common length for bar elements.",
+        "category": "Bars & antennas"
+      },
+      {
+        "part_type": "Bar",
+        "size": "6L",
+        "features": [],
+        "search": "bar 6L",
+        "confidence": 0.7,
+        "evidence": "Slender, straight plastic rod characteristic of LEGO bar pieces.",
+        "category": "Bars & antennas"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3710": {
+    "part": "3710",
+    "error": "",
+    "ms": 2339,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "1 x 4",
+        "features": [
+          "studs on top"
+        ],
+        "search": "plate 1 x 4",
+        "confidence": 1.0,
+        "evidence": "I see 4 studs in a single row on a flat rectangular base.",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3795": {
+    "part": "3795",
+    "error": "",
+    "ms": 2924,
+    "candidates": [
+      {
+        "part_type": "Plate",
+        "size": "2 x 6",
+        "features": [
+          "studs"
+        ],
+        "search": "plate 2 x 6",
+        "confidence": 1.0,
+        "evidence": "There are 2 rows of 6 studs, making it a 2 x 6 plate.",
+        "category": "Basic plates"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "3941": {
+    "part": "3941",
+    "error": "",
+    "ms": 1711,
+    "candidates": [
+      {
+        "part_type": "Round brick",
+        "size": "2 x 2",
+        "features": [
+          "axle hole",
+          "round"
+        ],
+        "search": "brick round 2 x 2 axle hole",
+        "confidence": 0.95,
+        "evidence": "Cylindrical body with 2x2 footprint, four studs on top, and an axle hole visible in the center.",
+        "category": "Round bricks & cones"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  },
+  "973": {
+    "part": "973",
+    "error": "",
+    "ms": 3044,
+    "candidates": [
+      {
+        "part_type": "Technic brick",
+        "size": "1 x 1",
+        "features": [
+          "Technic pin hole",
+          "Single stud"
+        ],
+        "search": "Technic brick 1 x 1 with hole",
+        "confidence": 0.95,
+        "evidence": "The part is a single stud brick with a Technic pin hole on the side, typical of the classic Technic beam-to-brick connector style or related structural parts.",
+        "category": "Technic bricks & plates"
+      },
+      {
+        "part_type": "Modified brick",
+        "size": "1 x 1",
+        "features": [
+          "Technic pin hole",
+          "Single stud"
+        ],
+        "search": "modified brick 1 x 1 with hole",
+        "confidence": 0.85,
+        "evidence": "It resembles a modified brick often used in Technic or structural assemblies with a single top stud and a side connection point.",
+        "category": "Modified bricks"
+      }
+    ],
+    "unsure": false,
+    "sheet": [],
+    "picks": [],
+    "reasons": [],
+    "seen": "",
+    "none": false
+  }
+}

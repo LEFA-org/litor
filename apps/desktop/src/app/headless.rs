@@ -61,6 +61,8 @@ impl LitorApp {
             Some(PhotoFlow::Preparing { .. }) => "preparing",
             Some(PhotoFlow::Preview(_)) => "preview",
             Some(PhotoFlow::Sending { .. }) => "sending",
+            Some(PhotoFlow::Offer(_)) => "offer",
+            Some(PhotoFlow::Checking { .. }) => "checking",
             Some(PhotoFlow::Failed { .. }) => "failed",
         }
     }
@@ -70,8 +72,41 @@ impl LitorApp {
         self.ai
             .matches
             .as_ref()
-            .map(|m| m.possible.iter().map(|p| self.catalog.designation(p.part).to_owned()).collect())
+            .map(|m| m.list.iter().map(|p| self.catalog.designation(p.part).to_owned()).collect())
             .unwrap_or_default()
+    }
+
+    /// The library parts on the sheet that is offered or being checked, in
+    /// cell order.
+    pub fn headless_ai_pool(&self) -> Vec<String> {
+        use super::ai::PhotoFlow;
+        match &self.ai.photo {
+            Some(PhotoFlow::Offer(o) | PhotoFlow::Checking { offer: o, .. }) => o.pool.iter().map(|p| self.catalog.designation(*p).to_owned()).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The library's names of those parts, in cell order.
+    pub fn headless_ai_pool_names(&self) -> Vec<String> {
+        use super::ai::PhotoFlow;
+        match &self.ai.photo {
+            Some(PhotoFlow::Offer(o) | PhotoFlow::Checking { offer: o, .. }) => litor_ai::verify::listed_names(&o.pool.iter().map(|p| self.catalog.description(*p).to_owned()).collect::<Vec<_>>()),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How the picture check went: `none`, `not-offered`, `skipped`, `done`,
+    /// `none-fit` or `failed`.
+    pub fn headless_ai_checked(&self) -> &'static str {
+        use super::ai::Checked;
+        match self.ai.matches.as_ref().map(|m| &m.checked) {
+            None => "none",
+            Some(Checked::NotOffered(_)) => "not-offered",
+            Some(Checked::Skipped) => "skipped",
+            Some(Checked::Done { .. }) => "done",
+            Some(Checked::NoneFit { .. }) => "none-fit",
+            Some(Checked::Failed(_)) => "failed",
+        }
     }
 
     /// The audit log, as `feature · bytes · outcome`: never what was sent.

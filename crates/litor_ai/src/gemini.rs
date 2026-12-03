@@ -8,7 +8,9 @@
 //!
 //! Every failure comes back as one [`AiError`] whose message says nothing of
 //! the key, the address or what was asked. Only 429 and 503 are retried, at
-//! most twice, after a wait.
+//! most twice, after a wait, and a request that timed out is sent once more
+//! (a call that hangs is usually a call that would have worked: see
+//! `docs/ai-part-search.md`).
 
 use std::time::Duration;
 
@@ -45,6 +47,11 @@ pub struct Prompt {
     /// A JSON Schema (lower-case types) the answer must follow.
     pub schema: Value,
     pub max_output_tokens: u32,
+    /// `None`: the model's own default.
+    pub temperature: Option<f32>,
+    /// How much the model may think first (`minimal`, `low`, `medium`,
+    /// `high`), for the models that take it. `None`: the model's default.
+    pub thinking: Option<String>,
 }
 
 impl std::fmt::Debug for Prompt {
@@ -56,7 +63,7 @@ impl std::fmt::Debug for Prompt {
 
 impl Prompt {
     pub fn new(parts: Vec<Part>, schema: Value) -> Self {
-        Self { system: None, parts, schema, max_output_tokens: 2048 }
+        Self { system: None, parts, schema, max_output_tokens: 2048, temperature: None, thinking: None }
     }
 
     pub fn system(mut self, text: impl Into<String>) -> Self {
@@ -84,6 +91,12 @@ impl Prompt {
                 "maxOutputTokens": self.max_output_tokens,
             },
         });
+        if let Some(t) = self.temperature {
+            body["generationConfig"]["temperature"] = json!(t);
+        }
+        if let Some(level) = &self.thinking {
+            body["generationConfig"]["thinkingConfig"] = json!({ "thinkingLevel": level });
+        }
         if let Some(system) = &self.system {
             body["systemInstruction"] = json!({ "parts": [{ "text": system }] });
         }
@@ -121,7 +134,7 @@ impl std::fmt::Debug for Gemini {
 
 impl Gemini {
     pub fn new(key: Secret, model: impl Into<String>) -> Self {
-        Self::with_endpoint(key, model, ENDPOINT, Duration::from_secs(60), vec![Duration::from_secs(2), Duration::from_secs(6)])
+        Self::with_endpoint(key, model, ENDPOINT, Duration::from_secs(30), vec![Duration::from_secs(2), Duration::from_secs(6)])
     }
 
     /// A client for another address and other waits: the tests' mock server.
@@ -153,9 +166,12 @@ impl Gemini {
         let body = serde_json::to_vec(&prompt.body()).map_err(|_| AiError::BadRequest)?;
         let url = format!("{}/v1beta/models/{}:generateContent", self.base, self.model);
         let mut waits = self.backoff.iter();
+        let mut timed_out = false;
         loop {
             match self.attempt(&url, &body) {
                 Ok(v) => return Ok(v),
+                // Once: a second hang is the answer.
+                Err((AiError::Timeout, _)) if !timed_out => timed_out = true,
                 Err((error, retry_after)) => {
                     let retryable = matches!(error, AiError::RateLimited { .. } | AiError::Server(503));
                     match (retryable, waits.next()) {

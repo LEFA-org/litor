@@ -1291,7 +1291,7 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
     group(ui, t("Online AI"));
     switch_row(ui, &mut a.online, t("Online AI"), t("Off until you turn it on. While it is off, Litor sends nothing anywhere."));
     for (feature, title, what) in [
-        (Feature::PartPhoto, t("Find a part by photo"), t("Sends one photo you choose, each time you press Send, to Google Gemini.")),
+        (Feature::PartPhoto, t("Find a part by photo"), t("Sends one photo you choose, each time you press Send, to Google Gemini. If you then agree to a second preview, it sends that photo again with a sheet of pictures of library parts.")),
         (Feature::PartSentence, t("Ask the AI to rephrase a search"), t("Sends only the words you typed, to Google Gemini.")),
         (
             Feature::Assistant,
@@ -1363,7 +1363,7 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
     });
     group(ui, t("What is sent"));
     for line in [
-        t("Sent: a photo you choose and send, shrunk to 1024 px with its camera, place and time removed."),
+        t("Sent: a photo you choose and send, shrunk to 1024 px with its camera, place and time removed. Then, only if you press Send on a second preview that shows it, that photo again with a sheet of pictures of library parts and the library's names for them."),
         t("Sent: the words of a search you ask the AI to rephrase, and a fixed list of part, size and colour names."),
         t("Sent: for the Assistant, your request and a summary of the parts it is about (part numbers, colours, how they join), or the numbers of one suggestion. You see it first and press Send each time."),
         t("Never sent: your models, project names, file names or paths, your screen, or anything from LEFA."),

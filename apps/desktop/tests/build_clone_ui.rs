@@ -107,3 +107,36 @@ fn a_plain_drag_on_a_part_still_draws_a_box_and_copies_nothing() {
     assert_eq!(harness.state().headless_part_ids(), [id]);
     assert_eq!(pos(harness.state(), id), Pos::new(0, 0, 0));
 }
+
+#[test]
+fn a_plain_drag_on_a_selected_part_carries_it_across_the_ground_in_one_undo() {
+    let Some((mut harness, id)) = ready() else { return };
+    harness.state_mut().headless_select(&[id]);
+    harness.run_steps(2);
+    let at = |h: &egui_kittest::Harness<'_, LitorApp>, p: glam::Vec3| h.state().headless_screen_of(p).expect("on screen");
+    // A point on the brick's top clear of the gizmo's arrows at its centre.
+    let grip = glam::Vec3::new(30.0, 24.0, 10.0);
+    let (from, to) = (at(&harness, grip), at(&harness, grip + glam::Vec3::new(0.0, 0.0, 60.0)));
+    drag(&mut harness, from, to, Modifiers::NONE);
+
+    assert_eq!(harness.state().headless_part_ids(), [id], "no copy: the part itself moved");
+    let moved = pos(harness.state(), id);
+    assert_eq!(moved.y, 0, "across the ground, on the same level: {moved:?} {}", harness.state().headless_status());
+    assert!(moved.z >= 40, "carried the way the pointer went: {moved:?}");
+    assert!(moved.x % 20 == 0 && moved.z % 20 == 0, "in whole studs: {moved:?}");
+
+    harness.state_mut().headless_command(Command::Undo);
+    harness.run_steps(2);
+    assert_eq!(pos(harness.state(), id), Pos::new(0, 0, 0), "one undo puts it back");
+}
+
+#[test]
+fn a_plain_drag_on_a_part_that_is_not_selected_moves_nothing() {
+    let Some((mut harness, id)) = ready() else { return };
+    assert!(harness.state().headless_selection().is_empty());
+    let at = |h: &egui_kittest::Harness<'_, LitorApp>, p: glam::Vec3| h.state().headless_screen_of(p).expect("on screen");
+    let grip = glam::Vec3::new(30.0, 24.0, 10.0);
+    let (from, to) = (at(&harness, grip), at(&harness, grip + glam::Vec3::new(0.0, 0.0, 60.0)));
+    drag(&mut harness, from, to, Modifiers::NONE);
+    assert_eq!(pos(harness.state(), id), Pos::new(0, 0, 0), "focus it first: the drag was a box select");
+}

@@ -1885,12 +1885,20 @@ impl LitorApp {
         Some(from)
     }
 
-    /// Alt-drag on a part: copy the selection where it stands and drag the
-    /// copy across the ground plane through `at`, in grid steps.
-    fn floor_grab(&mut self, at: Vec3) {
-        let Some(originals) = self.clone_selection() else { return };
+    /// Take hold of the selection by a part and drag it across the ground
+    /// plane through `at`, in grid steps. With `clone` (Alt-drag) a copy of
+    /// the selection is made where it stands and the copy is what moves;
+    /// without it the parts themselves move. Returns whether a drag began.
+    fn floor_grab(&mut self, at: Vec3, clone: bool) -> bool {
+        let originals = match clone {
+            true => match self.clone_selection() {
+                Some(originals) => Some(originals),
+                None => return false,
+            },
+            false => None,
+        };
         let ids: Vec<PartInstanceId> = self.selection.iter().collect();
-        let Some(from) = self.drag_from(&ids, false) else { return };
+        let Some(from) = self.drag_from(&ids, originals.is_none()) else { return false };
         let pivot = Pos::new(at.x.round() as i32, at.y.round() as i32, at.z.round() as i32);
         self.gizmo_drag = Some(GizmoDrag {
             handle: Handle::Floor,
@@ -1902,9 +1910,14 @@ impl LitorApp {
             axes: [Vec3::X, Vec3::Y, Vec3::Z],
             ring_axis: Vec3::Y,
             floor: Some((at, (0, 0))),
-            clone_of: Some(originals),
+            clone_of: originals,
         });
-        self.status = t("Copying · drag it clear and let go · Esc cancels").into();
+        self.status = match clone {
+            true => t("Copying · drag it clear and let go · Esc cancels"),
+            false => t("Moving · let go to put it down · Esc cancels"),
+        }
+        .into();
+        true
     }
 
     /// A copy of the selection, made where it stands and selected in its
@@ -3094,7 +3107,30 @@ impl LitorApp {
                     self.selection.set_one(Some(hit.id));
                     self.widen_pick(hit.id);
                 }
-                self.floor_grab(ray.origin + ray.dir * hit.t);
+                self.floor_grab(ray.origin + ray.dir * hit.t, true);
+            }
+        }
+        // A plain drag that starts on a part already selected takes hold of
+        // it — the selection follows the pointer across the ground, in grid
+        // steps, one undo to put it back. Anywhere else the plain drag stays
+        // the box select, so a part has to be picked (focused) before it can
+        // be carried, and a drag across empty space or an unselected part
+        // still draws the box.
+        if self.tab == Tab::Build
+            && !alt
+            && self.gizmo_drag.is_none()
+            && self.gizmo_hover.is_none()
+            && matches!(self.tool, Tool::Select | Tool::Move)
+            && !self.selection.is_empty()
+            && response.drag_started_by(egui::PointerButton::Primary)
+            && scheme.drag(crate::mouse::Button::Primary, held, false).is_none()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin()).or_else(|| response.interact_pointer_pos())
+        {
+            let ray = ray_at(self, p);
+            if let Some(hit) = self.pick_at(&ray)
+                && self.selection.contains(hit.id)
+            {
+                self.floor_grab(ray.origin + ray.dir * hit.t, false);
             }
         }
         if self.gizmo_drag.is_some() {

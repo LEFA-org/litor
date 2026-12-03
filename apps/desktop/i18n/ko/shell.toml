@@ -367,6 +367,7 @@
 "Copied {n} part here." = "부품 {n}개를 여기에 복사했어요."
 "Copied {n} parts here." = "부품 {n}개를 여기에 복사했어요."
 "Copying · drag it clear and let go · Esc cancels" = "복사 중이에요 · 원래 자리에서 떨어진 곳에 놓으세요 · Esc로 취소"
+"Moving · let go to put it down · Esc cancels" = "옮기는 중이에요 · 놓으면 그 자리에 둬요 · Esc로 취소"
 "Nothing copied · drag the copy clear of where it started" = "복사하지 않았어요 · 복사본을 원래 자리에서 멀리 끌어다 놓으세요"
 "Nothing to paste." = "붙여 넣을 부품이 없어요."
 "Pasted {n} part." = "부품 {n}개를 붙여 넣었어요."

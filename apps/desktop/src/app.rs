@@ -49,7 +49,8 @@ mod p1analyze;
 mod p1steps;
 mod generate_steps;
 mod assistant;
-mod bl_colours;
+mod bricklink;
+mod parts_list;
 pub mod assistant_ai;
 mod recolour;
 mod steps_panel;
@@ -574,7 +575,7 @@ pub struct LitorApp {
     /// The colour picker's search box.
     colour_query: String,
     /// Which colours BrickLink sells a part in, asked when the picker is open on it.
-    bl_colours: bl_colours::BlColours,
+    bricklink: bricklink::BrickLink,
     /// Show only the colours the active part was made in, where that is known.
 
     /// The step new parts are placed into, and the one the viewport treats as
@@ -691,6 +692,7 @@ pub struct LitorApp {
     /// Generate steps…, and the plan it previews in the viewport.
     generate_steps: generate_steps::GenerateSteps,
     assistant: assistant::Assistant,
+    parts_list: parts_list::PartsList,
     /// Replace colour….
     replace_colour: recolour::ReplaceColour,
     /// Connections and collisions, and the revision they were read at.
@@ -966,7 +968,7 @@ impl LitorApp {
             color_group: Some(ColorGroup::Solid),
             color_filter_model: false,
             colour_query: String::new(),
-            bl_colours: Default::default(),
+            bricklink: Default::default(),
 
             preview_orient: None,
             preview_exact: None,
@@ -1022,6 +1024,7 @@ impl LitorApp {
             replace: p1build::ReplaceDialog::default(),
             generate_steps: Default::default(),
             assistant: Default::default(),
+            parts_list: Default::default(),
             replace_colour: Default::default(),
             inspection: None,
             inspect_cache: Default::default(),
@@ -2433,8 +2436,8 @@ impl LitorApp {
         });
         if self.settings.parts.only_part_colors && made_in.is_none() {
             match (asked, self.settings.parts.unknown_colors) {
-                (bl_colours::Note::Asking, _) => ui::empty_note(ui, t("Asking BrickLink which colours this part comes in…")),
-                (bl_colours::Note::Unreachable, crate::settings::UnknownColors::ShowAll) => {
+                (bricklink::Note::Asking, _) => ui::empty_note(ui, t("Asking BrickLink which colours this part comes in…")),
+                (bricklink::Note::Unreachable, crate::settings::UnknownColors::ShowAll) => {
                     ui::empty_note(ui, t("BrickLink's colour list can't be reached; showing all."))
                 }
                 (_, crate::settings::UnknownColors::ShowAll) => {
@@ -5076,7 +5079,7 @@ impl LitorApp {
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
         self.poll_background(ui.ctx());
-        self.poll_bricklink_colours(ui.ctx());
+        self.poll_bricklink(ui.ctx());
         self.open_dialogs(ui.ctx());
         self.crash_notice(ui.ctx());
         self.export_dialog(ui.ctx());
@@ -5136,6 +5139,7 @@ impl LitorApp {
         self.replace_window(ui.ctx());
         self.generate_steps_window(ui.ctx());
         self.assistant_window(ui.ctx());
+        self.parts_list_window(ui.ctx());
         self.replace_colour_window(ui.ctx());
         self.session_window(ui.ctx());
         self.diagnostics_window(ui.ctx());

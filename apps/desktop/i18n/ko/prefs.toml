@@ -54,7 +54,9 @@
 
 # Parts & Colors
 "BrickLink colours" = "BrickLink 색 목록"
-"Address that tells which colours BrickLink sells a part in. Empty: off" = "부품이 어떤 색으로 팔리는지 알려 주는 주소예요. 비우면 꺼요"
+"Address that tells which colours BrickLink sells a part in, and what it costs. Empty: off" = "부품이 어떤 색으로 팔리는지, 얼마인지 알려 주는 BrickLink 주소예요. 비우면 꺼요"
+"Price currency" = "가격 통화"
+"The parts list asks for prices in this currency and shows them in it. The BrickLink address above converts it." = "부품 목록은 이 통화로 가격을 받아 와서 이 통화로 보여 줘요. 위 BrickLink 주소의 서버가 환산해 줘요."
 "New parts in their usual colour" = "새 부품은 흔한 색으로"
 "Each part comes in the colour it is most often made in, until you choose one" = "부품마다 가장 흔히 나온 색으로 놓여요. 색을 직접 고르면 그 색이 유지돼요"
 "Only colours the part was made in" = "부품이 나온 색만"
@@ -516,3 +518,5 @@
 "Free tumble (Preferences, Controls) turns the model any way, over the top and underneath; Opt-drag rolls it about the line of sight; View, Level the horizon stands it upright" = "자유 회전(환경설정 > 조작)을 켜면 모델을 위로 넘기고 아래로 돌리며 어느 방향으로든 굴릴 수 있어요. Opt-드래그는 시선 방향을 축으로 기울이고, 보기 > 수평 맞추기는 다시 바로 세워요"
 "Turn a part about the screen" = "화면 기준으로 부품 돌리기"
 "Select it, pick up Rotate, choose Screen in Turn about: R, the ring and the angle box turn it as the picture looks" = "부품을 선택하고 회전 도구를 고른 뒤 '회전 축'에서 화면을 고르세요. R 키, 고리, 각도 입력 상자 모두 화면에 보이는 방향대로 돌려요"
+"See what a model costs" = "모델 값 보기"
+"Edit, Parts list: a line per part and colour. Get prices asks BrickLink once and keeps the answer; the list says how many lines are priced. Find cheaper parts in the Assistant suggests swaps" = "편집 › 부품 목록: 부품과 색마다 한 줄이에요. 가격 받기는 BrickLink에 한 번 묻고 답을 저장하며, 목록에 몇 줄에 가격이 있는지 알려 줘요. 어시스턴트의 더 싼 부품 찾기는 바꿔 볼 부품을 제안해요"

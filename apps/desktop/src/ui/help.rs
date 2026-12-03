@@ -163,6 +163,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Measure", "M, then click two points on parts; Shift-click chains, Alt-click skips snapping, Esc clears"),
     ("Ask the Assistant", "Cmd+J, Edit, Assistant, or right-click a selection: say what should be better, look at what it suggests, apply what you tick"),
     (
+        "See what a model costs",
+        "Edit, Parts list: a line per part and colour. Get prices asks BrickLink once and keeps the answer; the list says how many lines are priced. Find cheaper parts in the Assistant suggests swaps",
+    ),
+    (
         "Look at the model another way",
         "S shaded, E shaded with edges, W wireframe, X see-through; Display in the viewport corner has them too, and Save viewport image makes a picture of the view, or Copy viewport image puts it on the clipboard",
     ),

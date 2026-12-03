@@ -18,6 +18,8 @@
 //! * [`intents`] — a short request in English or Korean as a closed
 //!   [`Intent`], and the seam ([`IntentSource`]) where a language model can
 //!   be attached later.
+//! * [`savings`] — the most expensive lines of the parts list, each with the
+//!   cheaper parts that fit in its place, from prices handed in.
 //! * [`brief`] — a proposal as numbers and part numbers only: all a language
 //!   model is shown of one, to write a few sentences about why it helps.
 //! * [`plan`] — an intent and a scope in, a [`Report`] of proposals out.
@@ -30,6 +32,7 @@ pub mod intents;
 pub mod plan;
 pub mod proposal;
 pub mod reinforce;
+pub mod savings;
 pub mod seat;
 pub mod weakness;
 

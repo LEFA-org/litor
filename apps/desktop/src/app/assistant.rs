@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use litor_ai::{AiError, Feature, KeyStatus};
 use litor_build::Workspace;
 use litor_build::assistant::plan::Remark;
-use litor_build::assistant::proposal::{Change, Fix, Note, Refused, Status, Topic};
+use litor_build::assistant::proposal::{Change, Fix, Look, Note, Refused, Saving, Status, Topic};
+use litor_build::assistant::savings;
 use litor_build::assistant::{self, Context, Intent, IntentSource, Proposal, Report, RuleIntents, Scope, Summary, Target, Verified, WeakKind, WeakSpot};
 use litor_model::{PartId, PartInstance, PartInstanceId};
 use litor_render::{FLAG_INVALID, FLAG_NEW, Instance};
@@ -32,7 +33,7 @@ use super::command::Command;
 use super::{LitorApp, Tab};
 use crate::i18n::{plural, t, tf};
 use crate::jobs::{self, Job, Poll};
-use crate::ui::assistant::{self as view, Action, AiCard, Busy, CardView, ExplainView, ItemView, ResultView, SendAction, SendView, SpotView};
+use crate::ui::assistant::{self as view, Action, AiCard, Busy, CardView, Consent, CostView, ExplainView, ItemView, ResultView, SendAction, SendView, SpotView};
 
 /// How long the Undo toast stays.
 const TOAST: Duration = Duration::from_secs(12);
@@ -100,6 +101,55 @@ struct Held {
     revision: u64,
     selected: usize,
     outcome: Outcome,
+    /// What a cost search found beside its proposals, when it is one.
+    cost: Option<CostFacts>,
+}
+
+/// What the cost search brings back.
+struct CostScan {
+    found: savings::Found,
+    verified: Vec<Verified>,
+    currency: String,
+    parts: usize,
+    took: Duration,
+}
+
+impl CostScan {
+    fn empty() -> Self {
+        Self { found: Default::default(), verified: Vec::new(), currency: String::new(), parts: 0, took: Duration::ZERO }
+    }
+}
+
+/// What the cost search says beside its proposals.
+struct CostFacts {
+    currency: String,
+    lines: usize,
+    priced_lines: usize,
+    looked_at: usize,
+    /// Stand-ins no price could be had for: not offered.
+    unpriced: usize,
+    colours: bool,
+    timed_out: bool,
+}
+
+enum CostPhase {
+    /// Working out the proposals from the prices there are.
+    Scanning(Job<CostScan>),
+    /// It would like more prices, and waits to be told it may ask.
+    Consent(CostScan),
+    /// Asking BrickLink; it goes on when the batch is over.
+    Fetching(CostScan),
+}
+
+/// A cost search under way.
+struct CostRun {
+    scope: Scope,
+    colours: bool,
+    /// The person has said yes or no to asking for more prices: the next
+    /// answer is the last.
+    decided: bool,
+    started: Instant,
+    phase: CostPhase,
 }
 
 struct Toast {
@@ -132,6 +182,9 @@ pub struct Assistant {
     /// What the AI wrote about a proposal, by its id, with the text it was
     /// written from: it is shown only while the proposal still reads so.
     explained: HashMap<String, (String, Result<String, AiError>)>,
+    /// Looking for cheaper parts, and whether to include other colours.
+    cost: Option<CostRun>,
+    cost_colours: bool,
 }
 
 impl LitorApp {
@@ -171,6 +224,13 @@ impl LitorApp {
         }
         if let Some(mut p) = self.assistant.preparing.take() {
             p.job.cancel();
+        }
+        if let Some(run) = self.assistant.cost.take() {
+            match run.phase {
+                CostPhase::Scanning(mut job) => job.cancel(),
+                CostPhase::Fetching(_) => self.bricklink.cancel_prices(),
+                CostPhase::Consent(_) => {}
+            }
         }
         self.assistant.send = None;
     }
@@ -266,10 +326,11 @@ impl LitorApp {
                     self.assistant.previewed = (!outcome.report.proposals.is_empty()).then_some(0);
                     self.assistant.applied.clear();
                     self.assistant.explainable = self.assistant_ai_route().is_ok();
-                    self.assistant.held = Some(Held { scope: p.scope, text: p.text, revision: p.revision, selected: p.selected, outcome });
+                    self.assistant.held = Some(Held { scope: p.scope, text: p.text, revision: p.revision, selected: p.selected, outcome, cost: None });
                 }
             }
         }
+        self.poll_cost(ctx);
         if let Some(ex) = self.assistant.explaining.as_mut() {
             match ex.job.poll() {
                 Poll::Running => ctx.request_repaint_after(Duration::from_millis(30)),
@@ -315,10 +376,17 @@ impl LitorApp {
             .map(|p| Busy { stage: p.job.stage(), seconds: p.started.elapsed().as_secs_f32() })
             .or_else(|| self.assistant.preparing.as_ref().map(|p| Busy { stage: p.job.stage(), seconds: p.started.elapsed().as_secs_f32() }))
             .or_else(|| {
+                self.assistant.cost.as_ref().and_then(|c| match &c.phase {
+                    CostPhase::Scanning(job) => Some(Busy { stage: job.stage(), seconds: c.started.elapsed().as_secs_f32() }),
+                    _ => None,
+                })
+            })
+            .or_else(|| {
                 // Waiting for Google, with the window to look at meanwhile.
                 self.assistant.explaining.as_ref().map(|_| Busy { stage: "Waiting for Google Gemini", seconds: 1.0 })
             });
         let result = self.assistant_result_view();
+        let mut cost_view = self.assistant_cost_view();
         let mut input = std::mem::take(&mut self.assistant.input);
         let mut ticks = std::mem::take(&mut self.assistant.ticks);
         let focus = std::mem::take(&mut self.assistant.focus);
@@ -339,12 +407,13 @@ impl LitorApp {
                     ui.set_width(364.0);
                     action = view::panel(
                         ui,
-                        view::View { input: &mut input, looking_at, busy, result: result.as_ref(), ticks: &mut ticks, focus },
+                        view::View { input: &mut input, looking_at, busy, result: result.as_ref(), ticks: &mut ticks, focus, cost: &mut cost_view },
                     );
                 });
             });
         self.assistant.input = input;
         self.assistant.ticks = ticks;
+        self.assistant.cost_colours = cost_view.colours;
         match action {
             Some(Action::Ask) => {
                 let text = self.assistant.input.clone();
@@ -366,11 +435,213 @@ impl LitorApp {
             Some(Action::Show(i)) => self.assistant_show(i),
             Some(Action::Apply(i)) => self.assistant_apply(i),
             Some(Action::Dismiss) => self.assistant_dismiss(),
+            Some(Action::FindCheaper) => self.assistant_find_cheaper(),
+            Some(Action::GetCostPrices) => self.assistant_cost_get_prices(),
+            Some(Action::SkipCostPrices) => self.assistant_cost_skip(),
             None => {}
         }
         if !open {
             self.assistant.open = false;
             self.assistant.previewed = None;
+        }
+    }
+
+
+    // -- cheaper parts ---------------------------------------------------------------
+
+    /// Look at the priced lines of the parts list for parts that cost less.
+    /// Uses the prices already kept; asks for more only when told to.
+    pub(super) fn assistant_find_cheaper(&mut self) {
+        if self.loading.is_some() || self.workspace.model().is_empty() {
+            return;
+        }
+        self.assistant_cancel_all();
+        self.assistant.held = None;
+        self.assistant.ticks.clear();
+        self.assistant.previewed = None;
+        self.assistant.explained.clear();
+        let (scope, colours) = (self.assistant_scope(), self.assistant.cost_colours);
+        self.cost_scan(scope, colours, false);
+    }
+
+    /// Work the proposals out, on a worker, from the prices kept now.
+    fn cost_scan(&mut self, scope: Scope, colours: bool, decided: bool) {
+        let (model, catalog) = (self.workspace.model().clone(), self.catalog.clone());
+        let currency = self.price_currency();
+        let table = self.bricklink.price_table(&currency);
+        let for_worker = scope.clone();
+        let job = jobs::spawn("assistant-cost", move |ticket| {
+            let started = Instant::now();
+            ticket.stage("Looking at the prices");
+            let mut workspace = Workspace::new();
+            workspace.load_model(&catalog, model);
+            ticket.check().ok()?;
+            let cancelled = || ticket.cancelled();
+            ticket.stage("Finding parts that fit for less");
+            let options = savings::Options { colours, ..Default::default() };
+            let found = savings::find(&workspace, &catalog, &for_worker, &table, &options, Some(&cancelled));
+            ticket.check().ok()?;
+            ticket.stage("Checking every change");
+            let verified = found.proposals.iter().map(|p| p.validate(&workspace, &catalog)).collect();
+            Some(CostScan { found, verified, currency, parts: workspace.model().len(), took: started.elapsed() })
+        });
+        self.assistant.cost = Some(CostRun { scope, colours, decided, started: Instant::now(), phase: CostPhase::Scanning(job) });
+    }
+
+    fn poll_cost(&mut self, ctx: &egui::Context) {
+        let Some(mut run) = self.assistant.cost.take() else { return };
+        let phase = std::mem::replace(&mut run.phase, CostPhase::Consent(CostScan::empty()));
+        match phase {
+            CostPhase::Scanning(mut job) => match job.poll() {
+                Poll::Running => {
+                    ctx.request_repaint_after(Duration::from_millis(30));
+                    run.phase = CostPhase::Scanning(job);
+                    self.assistant.cost = Some(run);
+                }
+                Poll::Gone => {}
+                Poll::Done(scan) => {
+                    if !scan.found.wanted.is_empty() && !run.decided {
+                        run.phase = CostPhase::Consent(scan);
+                        self.assistant.cost = Some(run);
+                    } else {
+                        self.cost_finish(run, scan);
+                    }
+                }
+            },
+            CostPhase::Fetching(scan) => {
+                if self.bricklink.progress().running() {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    run.phase = CostPhase::Fetching(scan);
+                    self.assistant.cost = Some(run);
+                } else {
+                    // The batch is over, or stopped: look again with what came back.
+                    self.cost_scan(run.scope, run.colours, true);
+                }
+            }
+            CostPhase::Consent(scan) => {
+                run.phase = CostPhase::Consent(scan);
+                self.assistant.cost = Some(run);
+            }
+        }
+    }
+
+    /// The go-ahead: ask BrickLink for the prices the comparison needs.
+    fn assistant_cost_get_prices(&mut self) {
+        let Some(mut run) = self.assistant.cost.take() else { return };
+        let CostPhase::Consent(scan) = std::mem::replace(&mut run.phase, CostPhase::Consent(CostScan::empty())) else {
+            self.assistant.cost = Some(run);
+            return;
+        };
+        let currency = self.price_currency();
+        run.decided = true;
+        match self.bricklink.fetch_prices(&scan.found.wanted, &currency) {
+            Ok(_) => {
+                run.phase = CostPhase::Fetching(scan);
+                self.assistant.cost = Some(run);
+            }
+            // Not asked: what is known is what there is.
+            Err(_) => self.cost_finish(run, scan),
+        }
+    }
+
+    /// No more prices: suggest from the ones already here.
+    fn assistant_cost_skip(&mut self) {
+        let Some(mut run) = self.assistant.cost.take() else { return };
+        match std::mem::replace(&mut run.phase, CostPhase::Consent(CostScan::empty())) {
+            CostPhase::Consent(scan) => self.cost_finish(run, scan),
+            other => {
+                run.phase = other;
+                self.assistant.cost = Some(run);
+            }
+        }
+    }
+
+    /// Put what the cost search found on screen as proposals.
+    fn cost_finish(&mut self, run: CostRun, scan: CostScan) {
+        let n = scan.found.proposals.len();
+        self.assistant.ticks = vec![Vec::new(); n];
+        self.assistant.previewed = (n > 0).then_some(0);
+        self.assistant.applied.clear();
+        self.assistant.explainable = self.assistant_ai_route().is_ok();
+        let selected = if let Scope::Selection(ids) = &run.scope { ids.len() } else { 0 };
+        let facts = CostFacts {
+            currency: scan.currency,
+            lines: scan.found.lines,
+            priced_lines: scan.found.priced_lines,
+            looked_at: scan.found.looked_at,
+            unpriced: scan.found.wanted.len(),
+            colours: run.colours,
+            timed_out: scan.found.timed_out,
+        };
+        let report = Report {
+            intent: Intent::UseCommonParts,
+            proposals: scan.found.proposals,
+            spots: Vec::new(),
+            spots_total: 0,
+            explanations: Vec::new(),
+            remarks: Vec::new(),
+            parts: scan.parts,
+            took: scan.took,
+            stages: Vec::new(),
+        };
+        let outcome = Outcome { report, verified: scan.verified, ai: AiRead::Quiet };
+        self.assistant.held = Some(Held { scope: run.scope, text: String::new(), revision: self.workspace.revision(), selected, outcome, cost: Some(facts) });
+    }
+
+    fn assistant_cost_view(&self) -> CostView {
+        let consent = self.assistant.cost.as_ref().and_then(|c| match &c.phase {
+            CostPhase::Consent(scan) => Some(Consent {
+                needed: scan.found.wanted.len(),
+                have: scan.found.proposals.len(),
+                blocked: if !self.bricklink.is_on() {
+                    Some(t("BrickLink is off: set its address in Preferences > Parts & Colors.").to_owned())
+                } else {
+                    self.bricklink.quiet_left().map(|left| tf("BrickLink did not answer a moment ago, so nothing more is asked for {m} min.", &[("m", &(left.as_secs() / 60 + 1))]))
+                },
+            }),
+            _ => None,
+        });
+        let progress = self.bricklink.progress();
+        let fetching = self
+            .assistant
+            .cost
+            .as_ref()
+            .is_some_and(|c| matches!(c.phase, CostPhase::Fetching(_)))
+            .then_some((progress.done, progress.total));
+        CostView {
+            colours: self.assistant.cost_colours,
+            can: self.loading.is_none() && !self.workspace.model().is_empty() && self.assistant.cost.is_none(),
+            consent,
+            fetching,
+        }
+    }
+
+    fn saving_figures(&self, s: &Saving, n: usize) -> Vec<String> {
+        let money = |x: f64| litor_build::cost::money(x, &s.currency);
+        let mut out = vec![
+            tf(
+                "{before} each now, {after} each after: {save} less each ({pct}%)",
+                &[("before", &money(s.before)), ("after", &money(s.after)), ("save", &money(s.per_part())), ("pct", &format!("{:.0}", s.percent()))],
+            ),
+            tf("Saves {total} on {n} parts", &[("total", &money(s.total(n))), ("n", &n)]),
+        ];
+        match s.look {
+            Look::Same => out.push(t("Looks the same: same shape, same connectors").to_owned()),
+            Look::Shape { fit_percent } => out.push(tf("Different shape: it fills {p}% of the old part's space", &[("p", &fit_percent)])),
+            Look::Colour => {}
+        }
+        if s.of > 0 {
+            out.push(tf("Keeps every connector ({kept} of {of})", &[("kept", &s.kept), ("of", &s.of)]));
+        }
+        out.push(tf("BrickLink stock average for a new part, {cur}, prices fetched {date}", &[("cur", &s.currency), ("date", &litor_build::cost::date(s.priced_at))]));
+        out
+    }
+
+    fn saving_tag(s: &Saving) -> Option<String> {
+        match s.look {
+            Look::Same => None,
+            Look::Shape { .. } => Some(t("Changes the look: another shape").to_owned()),
+            Look::Colour => Some(t("Appearance changes: another colour. Off until you tick it.").to_owned()),
         }
     }
 
@@ -411,6 +682,7 @@ impl LitorApp {
         let ticks = self.assistant.ticks.get(card).cloned().unwrap_or_default();
         let (text, scope) = (held.text.clone(), held.scope.clone());
         let (intent, ai) = (held.outcome.report.intent, held.outcome.ai.clone());
+        let was_cost = held.cost.is_some();
         match proposal.apply(&mut self.workspace, &self.catalog, &ticks) {
             Ok(done) => {
                 self.selection.clear();
@@ -425,7 +697,11 @@ impl LitorApp {
                 });
                 // The list was worked out for the model before; look again,
                 // as it was read: the AI is not asked a second time.
-                self.assistant.again = Some((text, scope, intent, ai));
+                // A cost search is not a request in words: it is asked again
+                // by its own button, and says the model has changed meanwhile.
+                if !was_cost {
+                    self.assistant.again = Some((text, scope, intent, ai));
+                }
             }
             Err(Refused::Nothing) => self.status = t("Nothing is ticked.").into(),
             Err(Refused::NotVerified { note, .. }) => {
@@ -739,6 +1015,11 @@ impl LitorApp {
             (Some(Topic::Simplify { from, to, parts }), _) | (Some(Topic::Common { from, to, parts }), _) => {
                 tf("Use {to} for {n} x {from}", &[("to", to), ("n", parts), ("from", from)])
             }
+            (Some(Topic::Cheaper(s)), _) if s.look == Look::Colour => tf(
+                "Paint {n} x {part} {to} instead of {from}",
+                &[("n", &s.parts), ("part", &s.from), ("to", &self.colour_name(s.colour_to)), ("from", &self.colour_name(s.colour_from))],
+            ),
+            (Some(Topic::Cheaper(s)), _) => tf("Use {to} for {n} x {from}", &[("to", &s.to), ("n", &s.parts), ("from", &s.from)]),
             (Some(Topic::Colours { parts }), _) => plural(*parts, "Give {n} part a colour the library knows", "Give {n} parts a colour the library knows"),
             (Some(Topic::Loose { parts }), _) => plural(*parts, "Seat {n} loose part", "Seat {n} loose parts"),
             (Some(Topic::Duplicates { parts }), _) => plural(*parts, "Remove {n} part placed twice", "Remove {n} parts placed twice"),
@@ -765,6 +1046,14 @@ impl LitorApp {
                 "{to} keeps every connector of {from} and fills the same space. The library lists more variants and colours for it, which stands in for cost: no prices are used.",
                 &[("from", &self.part_named(from)), ("to", &self.part_named(to))],
             ),
+            Some(Topic::Cheaper(s)) if s.look == Look::Colour => tf(
+                "The same part costs less in {colour} by BrickLink's stock average. The model will look different, so this is only ticked if you tick it. Prices are averages of what is asked now, not quotes.",
+                &[("colour", &self.colour_name(s.colour_to))],
+            ),
+            Some(Topic::Cheaper(s)) => tf(
+                "{to} fits where {from} is: it keeps the connectors and runs into nothing, and costs less by BrickLink's stock average. Prices are averages of what is asked now, not quotes.",
+                &[("from", &self.part_named(&s.from)), ("to", &self.part_named(&s.to))],
+            ),
             Some(Topic::Colours { .. }) => t("These parts are in a colour code the library has no entry for. Each takes the colour most of the parts it is joined to have, or a light grey.").into(),
             Some(Topic::Loose { .. }) => t("These parts sit a small step from the parts they would join. Moving them there seats their connectors.").into(),
             Some(Topic::Duplicates { .. }) => t("These parts sit exactly where an identical part already is. Taking one of each pair away changes nothing you can see.").into(),
@@ -772,7 +1061,11 @@ impl LitorApp {
         }
     }
 
-    fn figures_of(&self, p: &Proposal) -> Vec<String> {
+    fn figures_of(&self, p: &Proposal, ticks: &[bool], v: &Verified) -> Vec<String> {
+        if let Some(Topic::Cheaper(s)) = &p.topic {
+            let n = ticks.iter().zip(&v.items).filter(|(on, item)| **on && item.applicable()).count();
+            return self.saving_figures(s, n);
+        }
         let Some(e) = &p.estimate else { return Vec::new() };
         let mut out = vec![
             tf("Connectors across the join: {a} to {b}", &[("a", &e.connectors.0), ("b", &e.connectors.1)]),
@@ -811,6 +1104,14 @@ impl LitorApp {
         let mut line = format!("{} · {steps}", parts.join(" · "));
         if !kinds.is_empty() {
             line = format!("{line} · {kinds}");
+        }
+        if let Some(Topic::Cheaper(s)) = &p.topic {
+            let n = i.replaced + i.recoloured;
+            let saved = tf(
+                "saves {x} ({pct}%) by BrickLink's stock average",
+                &[("x", &litor_build::cost::money(s.total(n), &s.currency)), ("pct", &format!("{:.0}", s.percent()))],
+            );
+            return format!("{line} · {saved}");
         }
         format!("{line} · {}", t("cost unchanged (no prices yet)"))
     }
@@ -862,6 +1163,67 @@ impl LitorApp {
             Intent::Unknown => return t("I did not understand that. Try one of the examples.").into(),
         };
         tf("Understood as: {what}", &[("what", &what)])
+    }
+
+    /// What the cost search says beside its proposals: what it adds up to,
+    /// and the limits of a price.
+    fn cost_remarks(&self, cost: &CostFacts, report: &Report, held: &Held) -> Vec<(String, bool)> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        // What everything ticked saves, from the ticks as they are now.
+        let (mut saved, mut was, mut parts) = (0.0, 0.0, 0usize);
+        for (n, (p, v)) in report.proposals.iter().zip(&held.outcome.verified).enumerate() {
+            let Some(Topic::Cheaper(s)) = &p.topic else { continue };
+            let default_on = s.look != Look::Colour;
+            let ticks = self.assistant.ticks.get(n).filter(|t| !t.is_empty());
+            let count = (0..p.changes.len())
+                .filter(|i| v.items.get(*i).is_some_and(|r| r.applicable()) && ticks.map_or(default_on, |t| t.get(*i).copied().unwrap_or(false)))
+                .count();
+            if self.assistant.applied.contains(&p.id) || count == 0 {
+                continue;
+            }
+            saved += s.total(count);
+            was += s.before * count as f64;
+            parts += count;
+        }
+        if parts > 0 {
+            out.push((
+                tf(
+                    "Everything ticked saves {x} on {n} parts ({pct}% of what they cost now), by BrickLink's stock average.",
+                    &[("x", &litor_build::cost::money(saved, &cost.currency)), ("n", &parts), ("pct", &format!("{:.0}", if was > 0.0 { 100.0 * saved / was } else { 0.0 }))],
+                ),
+                false,
+            ));
+        }
+        if cost.unpriced > 0 {
+            out.push((
+                plural(
+                    cost.unpriced,
+                    "{n} stand-in could not be priced, so it is not offered.",
+                    "{n} stand-ins could not be priced, so they are not offered.",
+                ),
+                false,
+            ));
+        }
+        if cost.timed_out {
+            out.push((t("I stopped looking after a moment, so there may be more. Ask again, or select fewer parts.").to_owned(), false));
+        }
+        out.push((
+            t("A price is BrickLink's stock average for a new part: not a quote. Whether the parts are in stock is not checked beyond what BrickLink lists, and shipping and fees are not included.").to_owned(),
+            false,
+        ));
+        if cost.colours {
+            out.push((t("Other colours were looked at too: those suggestions change how the model looks, and start unticked.").to_owned(), false));
+        }
+        out
+    }
+
+    fn cost_empty(&self, cost: Option<&CostFacts>) -> String {
+        match cost {
+            Some(c) if c.priced_lines == 0 => {
+                t("Nothing is priced yet. Open the parts list and press Get prices, then ask again.").to_owned()
+            }
+            _ => t("No cheaper part that fits was found among the most expensive lines, with the prices known.").to_owned(),
+        }
     }
 
     fn explain_view(&self, e: &assistant::Explanation) -> ExplainView {
@@ -930,23 +1292,33 @@ impl LitorApp {
                             .collect(),
                     })
                     .collect();
-                let ticks = self.assistant.ticks.get(n).cloned().unwrap_or_else(|| vec![true; p.changes.len()]);
+                let colour_swap = matches!(&p.topic, Some(Topic::Cheaper(s)) if s.look == Look::Colour);
+                let ticks = self.assistant.ticks.get(n).cloned().filter(|t| !t.is_empty()).unwrap_or_else(|| vec![!colour_swap; p.changes.len()]);
                 CardView {
                     key: p.id.clone(),
                     title: self.proposal_title(p),
                     reason: self.proposal_reason(p),
-                    figures: self.figures_of(p),
+                    figures: self.figures_of(p, &ticks, v),
                     items,
                     risk: self.risk_text(p, &ticks),
                     origin: (p.origin == assistant::Origin::External).then(|| t("Suggested by a language model; checked here like any other").into()),
                     previewed: self.assistant.previewed == Some(n),
                     applied: self.assistant.applied.contains(&p.id),
+                    default_off: colour_swap,
+                    tag: match &p.topic {
+                        Some(Topic::Cheaper(s)) => Self::saving_tag(s),
+                        _ => None,
+                    },
                     ai: self.ai_card(p, can_ask),
                 }
             })
             .collect();
+        if let Some(cost) = &held.cost {
+            remarks.extend(self.cost_remarks(cost, report, held));
+        }
         let empty = if cards.is_empty() && report.explanations.is_empty() {
             Some(match report.intent {
+                _ if held.cost.is_some() => self.cost_empty(held.cost.as_ref()),
                 Intent::Sturdier(_) if report.spots_total == 0 => t("No weak spots found with these checks").to_owned(),
                 Intent::Sturdier(_) => plural(
                     report.spots_total,
@@ -958,12 +1330,18 @@ impl LitorApp {
         } else {
             None
         };
-        let looked = tf(
-            "Looked at {parts} parts in {ms} ms. The checks are connections, estimated holding strength, weight and balance.",
-            &[("parts", &report.parts), ("ms", &report.took.as_millis())],
-        );
+        let looked = match &held.cost {
+            Some(cost) => tf(
+                "Looked at the {top} most expensive of {priced} priced lines ({lines} lines in all) in {ms} ms. The checks are connections, collisions and the build order.",
+                &[("top", &cost.looked_at), ("priced", &cost.priced_lines), ("lines", &cost.lines), ("ms", &report.took.as_millis())],
+            ),
+            None => tf(
+                "Looked at {parts} parts in {ms} ms. The checks are connections, estimated holding strength, weight and balance.",
+                &[("parts", &report.parts), ("ms", &report.took.as_millis())],
+            ),
+        };
         Some(ResultView {
-            heard: Self::heard_text(report.intent, held.selected),
+            heard: if held.cost.is_some() { t("Looking for cheaper parts, by BrickLink's prices").to_owned() } else { Self::heard_text(report.intent, held.selected) },
             cards,
             explanations: report.explanations.iter().map(|e| self.explain_view(e)).collect(),
             spots: report.spots.iter().take(8).map(|s| SpotView { text: self.spot_text(s) }).collect(),
@@ -1019,6 +1397,56 @@ impl LitorApp {
     /// For the tests: every part and its colour code.
     pub fn headless_part_colours(&self) -> Vec<(PartInstanceId, u16)> {
         self.workspace.model().iter().map(|i| (i.id, i.color)).collect()
+    }
+
+    /// For the tests: look for cheaper parts, as the button does.
+    pub fn headless_find_cheaper(&mut self, colours: bool) {
+        self.open_assistant();
+        self.assistant.cost_colours = colours;
+        self.assistant_find_cheaper();
+    }
+
+    /// For the tests: press Get prices on the cost search's question.
+    pub fn headless_cost_get_prices(&mut self) {
+        self.assistant_cost_get_prices();
+    }
+
+    /// For the tests: press Use what is here.
+    pub fn headless_cost_skip(&mut self) {
+        self.assistant_cost_skip();
+    }
+
+    /// For the tests: how many prices the cost search is waiting to be
+    /// allowed to ask for, if it is waiting.
+    pub fn headless_cost_consent(&self) -> Option<usize> {
+        self.assistant_cost_view().consent.map(|c| c.needed)
+    }
+
+    /// For the tests: whether the cost search is still working or fetching.
+    pub fn headless_cost_busy(&self) -> bool {
+        self.assistant.cost.is_some()
+    }
+
+    /// For the tests: the titles, figures and tags of the cost proposals on
+    /// screen, and whether each starts ticked.
+    pub fn headless_cost_cards(&self) -> Vec<(String, Vec<String>, Option<String>, bool)> {
+        let Some(view) = self.assistant_result_view() else { return Vec::new() };
+        view.cards.into_iter().map(|c| (c.title, c.figures, c.tag, !c.default_off)).collect()
+    }
+
+    /// For the tests: the lines the result says beside its cards.
+    pub fn headless_assistant_remarks(&self) -> Vec<String> {
+        self.assistant_result_view().map(|v| v.remarks.into_iter().map(|(t, _)| t).collect()).unwrap_or_default()
+    }
+
+    /// For the tests: apply one proposal with every item it can apply
+    /// ticked, as the button does.
+    pub fn headless_assistant_apply_all(&mut self, card: usize) {
+        let n = self.assistant.held.as_ref().and_then(|h| h.outcome.report.proposals.get(card)).map_or(0, |p| p.changes.len());
+        if let Some(t) = self.assistant.ticks.get_mut(card) {
+            *t = vec![true; n];
+        }
+        self.assistant_apply(card);
     }
 
     /// For the tests: how many undo steps the model has behind it.

@@ -656,7 +656,7 @@ impl LitorApp {
 
     /// Ask this BrickLink proxy, and no other, which colours parts come in.
     pub fn headless_bricklink_proxy(&mut self, base: &str) {
-        self.bl_colours = super::bl_colours::BlColours::pinned(base, None);
+        self.bricklink = super::bricklink::BrickLink::pinned(base, None);
     }
 
     /// The colours the picker would offer `designation` as LDraw numbers,
@@ -664,7 +664,88 @@ impl LitorApp {
     pub fn headless_picker_colours(&mut self, designation: &str) -> (Option<Vec<u16>>, bool) {
         let Some(part) = self.catalog.find(designation) else { return (None, false) };
         let (colours, note) = self.part_colours(part);
-        (colours.map(|(codes, _)| codes), note == super::bl_colours::Note::Asking)
+        (colours.map(|(codes, _)| codes), note == super::bricklink::Note::Asking)
+    }
+
+    /// Every part of the model by its LDraw number, sorted.
+    pub fn headless_model_parts(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.workspace.model().iter().map(|i| self.catalog.designation(i.part).to_owned()).collect();
+        all.sort();
+        all
+    }
+
+    /// Preferences > Parts & Colors > Price currency.
+    pub fn headless_set_price_currency(&mut self, code: &str) {
+        self.settings.parts.price_currency = code.to_owned();
+    }
+
+    /// Put a price into the cache as if it had been fetched: part, colour
+    /// (BrickLink's numbers) and the average, in `currency`, as of `at`.
+    pub fn headless_store_price(&mut self, part: &str, colour: u32, currency: &str, avg: f64, at: u64) {
+        self.bricklink.store_for_test(part, colour, currency, litor_build::cost::Entry::Priced {
+            price: litor_build::cost::Price { avg, qty_avg: avg, min: avg, max: avg, lots: 1, qty: 1 },
+            at,
+        });
+    }
+
+    /// Open the parts list.
+    pub fn headless_parts_list_open(&mut self) {
+        self.open_parts_list();
+    }
+
+    /// The parts list's rows as the window shows them, with its footer.
+    pub fn headless_parts_list(&mut self) -> (Vec<crate::ui::parts_list::RowView>, crate::ui::parts_list::Footer) {
+        self.parts_list_show();
+        let rows = self
+            .parts_list_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                crate::ui::parts_list::Item::Row(r) => Some(r),
+                crate::ui::parts_list::Item::Header(_) => None,
+            })
+            .collect();
+        let footer = self.parts_list_built().map(|b| self.parts_list_footer(b)).unwrap_or_default();
+        (rows, footer)
+    }
+
+    /// The headings of the parts list, with their details.
+    pub fn headless_parts_list_headers(&mut self) -> Vec<(String, String)> {
+        self.parts_list_show();
+        self.parts_list_items()
+            .into_iter()
+            .filter_map(|i| match i {
+                crate::ui::parts_list::Item::Header(h) => Some((h.title, h.detail)),
+                crate::ui::parts_list::Item::Row(_) => None,
+            })
+            .collect()
+    }
+
+    /// Type into the parts list's search box, and choose its grouping.
+    pub fn headless_parts_list_view(&mut self, query: &str, group: crate::ui::parts_list::Group) {
+        self.parts_list_set_view(query, group);
+    }
+
+    /// Press something in the parts list.
+    pub fn headless_parts_list_press(&mut self, action: crate::ui::parts_list::Action) {
+        self.parts_list_act(action);
+    }
+
+    /// How many requests the parts list's buttons would make: all missing,
+    /// the picked ones, the old ones.
+    pub fn headless_parts_list_buttons(&mut self) -> crate::ui::parts_list::Buttons {
+        self.parts_list_show();
+        self.parts_list_buttons()
+    }
+
+    /// The parts list as CSV, with prices.
+    pub fn headless_parts_list_csv(&mut self) -> Option<String> {
+        self.parts_list_csv()
+    }
+
+    /// How a batch of prices stands.
+    pub fn headless_price_progress(&self) -> (usize, usize, bool) {
+        let p = self.bricklink.progress();
+        (p.done, p.total, p.running())
     }
 
     /// Choose a colour by hand, as a click on a swatch does.

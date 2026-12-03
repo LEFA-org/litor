@@ -72,6 +72,11 @@ impl Brief {
         let topic = proposal.topic.clone().map(|t| match t {
             Topic::Simplify { from, to, parts } => Topic::Simplify { from: number(&from), to: number(&to), parts },
             Topic::Common { from, to, parts } => Topic::Common { from: number(&from), to: number(&to), parts },
+            Topic::Cheaper(mut s) => {
+                s.from = number(&s.from);
+                s.to = number(&s.to);
+                Topic::Cheaper(s)
+            }
             other => other,
         });
         Self { language: language.to_owned(), topic, estimate: proposal.estimate.clone(), changes_total: proposal.changes.len(), changes }

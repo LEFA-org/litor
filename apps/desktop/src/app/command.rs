@@ -243,6 +243,8 @@ pub enum Command {
     Replace,
     /// The Assistant: say what should be better, approve what it suggests.
     Assistant,
+    /// The parts list: a line per part and colour, with what it costs.
+    PartsList,
     /// Rotate, with the angle box beside the ring taking the keyboard.
     TurnByAngle,
     /// Every part of one colour, made another.
@@ -326,7 +328,7 @@ impl Command {
         out.extend([Self::SaveViewportImage, Self::CopyViewportImage]);
         out.extend(Axis::ALL.into_iter().map(Self::MirrorCopy));
         out.extend(Axis::ALL.into_iter().map(Self::MirrorInPlace));
-        out.extend([Self::Replace, Self::Assistant, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::ReviewSteps, Self::BendFlexible, Self::Measure]);
+        out.extend([Self::Replace, Self::Assistant, Self::PartsList, Self::TurnByAngle, Self::ReplaceColour, Self::GenerateSteps, Self::ReviewSteps, Self::BendFlexible, Self::Measure]);
         out.extend([Self::AddFlexPoint, Self::LockFlexPoint]);
         out.extend([
             Self::NewDocument,
@@ -395,6 +397,7 @@ impl Command {
             Self::MirrorInPlace(axis) => tf("Mirror {axis} in place", &[("axis", &axis.label())]),
             Self::Replace => t("Replace part…").into(),
             Self::Assistant => t("Assistant").into(),
+            Self::PartsList => t("Parts list").into(),
             Self::TurnByAngle => t("Turn by an angle…").into(),
             Self::ReplaceColour => t("Replace colour…").into(),
             Self::GenerateSteps => t("Generate steps…").into(),
@@ -619,6 +622,7 @@ impl Command {
             Self::MirrorInPlace(Axis::Z) => "mirror_in_place.z",
             Self::Replace => "replace_part",
             Self::Assistant => "assistant",
+            Self::PartsList => "parts_list",
             Self::TurnByAngle => "turn_by_angle",
             Self::ReplaceColour => "replace_colour",
             Self::GenerateSteps => "generate_steps",
@@ -675,6 +679,7 @@ impl Command {
             | Self::MirrorInPlace(_)
             | Self::Replace
             | Self::Assistant
+            | Self::PartsList
             | Self::TurnByAngle
             | Self::ReplaceColour
             | Self::GenerateSteps
@@ -733,6 +738,7 @@ impl LitorApp {
                     | Command::MirrorInPlace(_)
                     | Command::Replace
                     | Command::Assistant
+                    | Command::PartsList
                     | Command::TurnByAngle
                     | Command::ReplaceColour
             )
@@ -777,6 +783,15 @@ impl LitorApp {
             Command::ReviewSteps => (!self.manual_is_open()).then(|| t("Open an instruction document first")),
             Command::FindByPhoto => self.loading.is_some().then(|| t("Still reading the part library")),
             Command::Assistant => {
+                if self.loading.is_some() {
+                    Some(t("Still reading the part library"))
+                } else if !building {
+                    Some(t("Only in Build"))
+                } else {
+                    ok(!self.workspace.model().is_empty(), "The model has no parts yet")
+                }
+            }
+            Command::PartsList => {
                 if self.loading.is_some() {
                     Some(t("Still reading the part library"))
                 } else if !building {
@@ -858,6 +873,7 @@ impl LitorApp {
             Command::MirrorInPlace(axis) => self.mirror_selection(axis, false),
             Command::Replace => self.open_replace(),
             Command::Assistant => self.open_assistant(),
+            Command::PartsList => self.open_parts_list(),
             Command::TurnByAngle => {
                 if self.tool != Tool::Rotate {
                     self.set_tool(Tool::Rotate);

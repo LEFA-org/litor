@@ -107,6 +107,70 @@ pub enum Topic {
     Loose { parts: usize },
     /// Parts placed twice in one place.
     Duplicates { parts: usize },
+    /// Parts swapped for ones that cost less by BrickLink's stock average
+    /// (`crate::cost`), or painted a colour that costs less. Written by
+    /// [`super::savings`], from prices it was handed and never from ones it
+    /// made up.
+    Cheaper(Saving),
+}
+
+/// What kind of swap a [`Topic::Cheaper`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "look", rename_all = "snake_case")]
+pub enum Look {
+    /// Another part number for the same part: the same shape, the same
+    /// connectors, so nothing looks different.
+    Same,
+    /// A part of another shape that keeps every connector. It fills this
+    /// much of the box the old one did (percent).
+    Shape { fit_percent: u8 },
+    /// The same part in another, more common colour: the model looks
+    /// different.
+    Colour,
+}
+
+/// The numbers of a cheaper swap: per part, before and after, in a currency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Saving {
+    /// LDraw part numbers.
+    pub from: String,
+    pub to: String,
+    pub colour_from: u16,
+    pub colour_to: u16,
+    /// Parts it swaps, all of the one line.
+    pub parts: usize,
+    pub currency: String,
+    /// BrickLink's stock average for one, now and after.
+    pub before: f64,
+    pub after: f64,
+    pub look: Look,
+    /// Connectors of the old part the new one keeps, and the old one had.
+    pub kept: usize,
+    pub of: usize,
+    /// When the later of the two prices was fetched (seconds since 1970).
+    pub priced_at: u64,
+}
+
+impl Saving {
+    /// What one part saves.
+    pub fn per_part(&self) -> f64 {
+        self.before - self.after
+    }
+
+    /// What `n` parts save.
+    pub fn total(&self, n: usize) -> f64 {
+        self.per_part() * n as f64
+    }
+
+    /// What it saves, as a share of what it costs now.
+    pub fn percent(&self) -> f64 {
+        if self.before > 0.0 { 100.0 * self.per_part() / self.before } else { 0.0 }
+    }
+
+    /// Whether the model looks different afterwards.
+    pub fn changes_look(&self) -> bool {
+        !matches!(self.look, Look::Same)
+    }
 }
 
 /// How a weak spot is strengthened.

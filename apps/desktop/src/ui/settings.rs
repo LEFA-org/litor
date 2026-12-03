@@ -1293,6 +1293,11 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
     for (feature, title, what) in [
         (Feature::PartPhoto, t("Find a part by photo"), t("Sends one photo you choose, each time you press Send, to Google Gemini.")),
         (Feature::PartSentence, t("Ask the AI to rephrase a search"), t("Sends only the words you typed, to Google Gemini.")),
+        (
+            Feature::Assistant,
+            t("Assistant: understand a request, explain a suggestion"),
+            t("Sends your request and a summary of the parts it is about, each time you press Send, to Google Gemini."),
+        ),
     ] {
         let mut on = a.consented(feature);
         let before = on;
@@ -1360,6 +1365,7 @@ fn ai(ui: &mut Ui, window: &mut Window, settings: &mut Settings, view: &AiView, 
     for line in [
         t("Sent: a photo you choose and send, shrunk to 1024 px with its camera, place and time removed."),
         t("Sent: the words of a search you ask the AI to rephrase, and a fixed list of part, size and colour names."),
+        t("Sent: for the Assistant, your request and a summary of the parts it is about (part numbers, colours, how they join), or the numbers of one suggestion. You see it first and press Send each time."),
         t("Never sent: your models, project names, file names or paths, your screen, or anything from LEFA."),
         t("Sent to: Google Gemini, with your key. See Google's terms for how Google handles it."),
     ] {

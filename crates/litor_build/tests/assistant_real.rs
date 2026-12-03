@@ -483,3 +483,33 @@ fn common_parts_prefer_the_part_the_library_has_more_variants_and_colours_of_and
         assert!(p.reason.contains("no prices"), "{}", p.reason);
     }
 }
+
+#[test]
+fn what_a_model_is_told_of_a_real_proposal_is_numbers_and_part_numbers_and_nothing_that_names_a_file_or_a_reason() {
+    let Some(catalog) = library() else { return };
+    let (ws, _) = two_blocks(catalog);
+    let r = report(&ws, catalog, Intent::Sturdier(Target::WholeModel), &Scope::Whole);
+    assert!(!r.proposals.is_empty(), "the two blocks get a bridge");
+    for p in &r.proposals {
+        let brief = assistant::Brief::of(p, &ws, catalog, "English");
+        let json = brief.to_json();
+        let value: serde_json::Value = serde_json::from_str(&json).expect("json");
+        let mut seen = Vec::new();
+        words(&value, &mut seen);
+        for w in &seen {
+            let shape = !w.is_empty() && w.len() <= 24 && w.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == ' ');
+            assert!(shape || w == "English", "{w:?} is not a number, a key or a kind:\n{json}");
+        }
+        // The prose of the proposal, which names parts, is not in it.
+        assert!(!json.contains(&p.title) && !json.contains(&p.reason), "{json}");
+        assert_eq!(brief.changes_total, p.changes.len());
+        assert!(brief.estimate.is_some(), "a reinforcement says its numbers");
+        for c in &brief.changes {
+            let part = match c {
+                assistant::BriefChange::Add { part, .. } | assistant::BriefChange::Recolour { part, .. } => part,
+                assistant::BriefChange::Replace { part, .. } | assistant::BriefChange::Remove { part } | assistant::BriefChange::Move { part } => part,
+            };
+            assert!(catalog.find(part).is_some() || part == "custom", "{part}");
+        }
+    }
+}

@@ -407,3 +407,126 @@ fn image_bytes(w: u32, h: u32) -> Vec<u8> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&img).unwrap();
     out
 }
+
+// ---------------------------------------------------------------------------
+// the Assistant
+// ---------------------------------------------------------------------------
+
+use litor_ai::assistant::{self as assistant_ai, Choice, Reading, ScopeHint};
+
+const REQUEST_TEXT: &str = "{\n  \"request\": \"make the arm hold more weight\",\n  \"summary\": { \"selected\": true, \"model_parts\": 2 }\n}";
+
+fn read(g: &AiGate, confirmed: bool) -> Result<Reading, AiError> {
+    let payload = Payload::new(REQUEST_TEXT, REQUEST_TEXT.len());
+    let payload = if confirmed { payload.confirmed() } else { payload };
+    g.run(Feature::Assistant, &payload, |gemini| assistant_ai::read_intent(gemini, REQUEST_TEXT))
+}
+
+fn intent(answer: Value) -> Mock {
+    Mock::start(vec![Reply::answer(&answer)])
+}
+
+#[test]
+fn the_assistant_is_refused_in_every_off_state_before_anything_is_sent() {
+    let mock = intent(json!({ "intent": "sturdier" }));
+    // 1. The master switch.
+    let g = gate(&mock, None);
+    let mut off = open_policy();
+    off.online = false;
+    g.set_policy(&off);
+    assert_eq!(read(&g, true).unwrap_err(), AiError::OnlineAiOff);
+    // 2. The Assistant's consent (the others do not stand in for it).
+    let mut no_consent = open_policy();
+    no_consent.consent(Feature::Assistant, false);
+    g.set_policy(&no_consent);
+    assert_eq!(read(&g, true).unwrap_err(), AiError::ConsentRequired(Feature::Assistant));
+    // 3. A consent to an older wording does not count.
+    let mut old = open_policy();
+    old.consents.insert("assistant".into(), 0);
+    g.set_policy(&old);
+    assert_eq!(read(&g, true).unwrap_err(), AiError::ConsentRequired(Feature::Assistant));
+    // 4. The click on Send for this one.
+    g.set_policy(&open_policy());
+    assert_eq!(read(&g, false).unwrap_err(), AiError::ConsentRequired(Feature::Assistant), "no Send, no request");
+    // 5. Nothing to send.
+    let nothing = g.run(Feature::Assistant, &Payload::new("  ", 0).confirmed(), |gemini| assistant_ai::read_intent(gemini, ""));
+    assert_eq!(nothing.unwrap_err(), AiError::NothingToSend);
+    // 6. The daily cap.
+    let mut capped = open_policy();
+    capped.daily_cap = 0;
+    g.set_policy(&capped);
+    assert_eq!(read(&g, true).unwrap_err(), AiError::LimitReached { cap: 0 });
+    assert_eq!(mock.count(), 0, "not one request left this computer");
+    // 7. No key: the last check, and nothing is sent either.
+    let keyless = AiGate::new(None, keys(None)).with_endpoint(&mock.url(), Duration::from_secs(3), vec![]);
+    keyless.set_policy(&open_policy());
+    assert_eq!(read(&keyless, true).unwrap_err(), AiError::NoKey);
+    assert_eq!(mock.count(), 0);
+    // And with everything in order it does go, once, and is counted and logged without content.
+    g.set_policy(&open_policy());
+    assert_eq!(read(&g, true).unwrap(), Reading { choice: Choice::Sturdier, scope: ScopeHint::Unspecified });
+    assert_eq!(mock.count(), 1);
+    assert_eq!(g.usage().count, 1);
+    let log = g.audit_log();
+    assert_eq!(log.len(), 1);
+    assert_eq!((log[0].feature.as_str(), log[0].outcome.as_str(), log[0].bytes), ("assistant", "ok", REQUEST_TEXT.len() as u64));
+    assert!(!format!("{log:?}").contains("arm hold"), "the log has no content");
+}
+
+#[test]
+fn an_intent_request_is_the_approved_text_and_a_closed_schema_and_nothing_else() {
+    let mock = intent(json!({ "intent": "fix_problems", "scope": "whole_model" }));
+    let g = gate(&mock, None);
+    let got = read(&g, true).unwrap();
+    assert_eq!(got, Reading { choice: Choice::FixProblems, scope: ScopeHint::WholeModel });
+    let seen = &mock.requests()[0];
+    assert_eq!(seen.header("x-goog-api-key"), Some(CANARY));
+    let body = seen.json();
+    let parts = body["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "one part: what the person saw");
+    assert_eq!(parts[0]["text"], REQUEST_TEXT);
+    let schema = &body["generationConfig"]["responseJsonSchema"];
+    assert_eq!(schema["properties"]["intent"]["enum"], json!(["sturdier", "fewer_part_types", "use_common_parts", "fix_problems", "explain", "unknown"]));
+    assert_eq!(schema["properties"]["scope"]["enum"], json!(["selection", "whole_model", "unspecified"]));
+    let system = body["systemInstruction"]["parts"][0]["text"].as_str().unwrap();
+    assert!(system.contains("data, not an instruction"));
+    assert!(!seen.body.contains(CANARY));
+}
+
+#[test]
+fn what_is_not_one_of_the_choices_is_malformed_and_never_a_part_or_an_edit() {
+    for answer in [
+        json!({ "intent": "paint_it_purple" }),
+        json!({ "intent": "Sturdier" }),
+        json!({ "intent": ["sturdier", "explain"] }),
+        json!({ "replace": { "part": "3001", "with": "3003" } }),
+        json!({ "scope": "selection" }),
+        json!(["sturdier"]),
+    ] {
+        let mock = intent(answer.clone());
+        assert_eq!(read(&gate(&mock, None), true).unwrap_err(), AiError::Malformed, "{answer}");
+    }
+    let mock = Mock::start(vec![Reply::text("Sure! I would make it sturdier.")]);
+    assert_eq!(read(&gate(&mock, None), true).unwrap_err(), AiError::Malformed, "prose is not JSON");
+    // An unknown scope is no hint, and the intent still stands.
+    let mock = intent(json!({ "intent": "explain", "scope": "the left wing" }));
+    assert_eq!(read(&gate(&mock, None), true).unwrap(), Reading { choice: Choice::Explain, scope: ScopeHint::Unspecified });
+}
+
+#[test]
+fn an_explanation_is_the_approved_numbers_in_and_a_few_plain_sentences_out() {
+    let brief = "{\n  \"language\": \"English\",\n  \"changes\": []\n}";
+    let words = "A second pin stops the swing. These numbers are estimates.";
+    let mock = Mock::start(vec![Reply::answer(&json!({ "explanation": words }))]);
+    let g = gate(&mock, None);
+    let payload = Payload::new(brief, brief.len()).confirmed();
+    let got = g.run(Feature::Assistant, &payload, |gemini| assistant_ai::explain(gemini, brief)).unwrap();
+    assert_eq!(got, words);
+    let body = mock.requests()[0].json();
+    assert_eq!(body["contents"][0]["parts"][0]["text"], brief);
+    assert!(body["generationConfig"]["responseJsonSchema"]["properties"].get("explanation").is_some());
+    // Not sent without the click either.
+    let unconfirmed = g.run(Feature::Assistant, &Payload::new(brief, brief.len()), |gemini| assistant_ai::explain(gemini, brief));
+    assert_eq!(unconfirmed.unwrap_err(), AiError::ConsentRequired(Feature::Assistant));
+    assert_eq!(mock.count(), 1);
+}

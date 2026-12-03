@@ -50,6 +50,7 @@ mod p1steps;
 mod generate_steps;
 mod assistant;
 mod bl_colours;
+pub mod assistant_ai;
 mod recolour;
 mod steps_panel;
 mod p1diag;

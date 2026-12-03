@@ -74,6 +74,11 @@ impl LitorApp {
             .unwrap_or_default()
     }
 
+    /// The audit log, as `feature · bytes · outcome`: never what was sent.
+    pub fn headless_ai_log(&self) -> Vec<String> {
+        self.ai.gate.audit_log().iter().map(|e| format!("{} · {} · {}", e.feature, e.bytes, e.outcome)).collect()
+    }
+
     /// What the search is running: the rewrite when one stands beside the
     /// typed words, else those.
     pub fn headless_effective_query(&self) -> String {

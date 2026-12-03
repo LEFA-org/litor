@@ -124,6 +124,12 @@ impl AiState {
             page: Page::default(),
         }
     }
+
+    /// Preferences > AI is read again the next time it is shown: a call was
+    /// made, so the day's count and the log have moved.
+    pub(super) fn page_stale(&mut self) {
+        self.page.loaded = false;
+    }
 }
 
 /// An error, in the interface's words.

@@ -87,4 +87,20 @@ fn main() {
         }
     }
     println!("remarks: {:?}", report.remarks);
+    // What a language model would be shown, if the person pressed Send: the
+    // size only (it is part numbers, colour codes and connection kinds).
+    let started = Instant::now();
+    let summary = assistant::Summary::of(&ws, catalog, &Scope::Whole);
+    println!(
+        "would send a request: summary of {} parts{}, {} links, {} bytes of JSON, built in {:?}",
+        summary.parts.len(),
+        if summary.truncated { " (cut)" } else { "" },
+        summary.links.len(),
+        summary.to_json().len(),
+        started.elapsed()
+    );
+    if let Some(p) = report.proposals.first() {
+        let brief = assistant::Brief::of(p, &ws, catalog, "English");
+        println!("would send to explain the first proposal: {} change(s) told, {} bytes of JSON", brief.changes.len(), brief.to_json().len());
+    }
 }

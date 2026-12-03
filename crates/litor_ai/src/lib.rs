@@ -13,12 +13,15 @@
 //!   about to be made ([`keys`]).
 //! - A photograph is turned upright, shrunk to 1024 px and re-encoded, which
 //!   drops every byte of metadata ([`image`]).
+//! - The Assistant's two requests are closed too ([`assistant`]): a sentence in,
+//!   one of five named choices out; a proposal as numbers in, a few sentences out.
 //! - A search sentence goes alone, with fixed closed vocabularies ([`parts`]).
 //!
 //! No UI lives here. The desktop app owns the screens (`app/ai.rs`,
 //! `ui/ai.rs`); the Assistant uses [`AiGate::run`] with its own [`Payload`].
 //! `docs/ai-part-search.md` is the plain-language account.
 
+pub mod assistant;
 pub mod error;
 pub mod gate;
 pub mod gemini;

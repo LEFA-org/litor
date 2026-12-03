@@ -160,7 +160,7 @@ pub struct Summary {
 
 /// Whether a designation is a library part number and nothing more: letters
 /// and digits, short. A name a file chose for a part it carries is not.
-fn plain_number(designation: &str) -> bool {
+pub(crate) fn plain_number(designation: &str) -> bool {
     !designation.is_empty() && designation.len() <= 16 && designation.chars().all(|c| c.is_ascii_alphanumeric())
 }
 

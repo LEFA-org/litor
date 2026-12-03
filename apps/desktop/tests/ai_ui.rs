@@ -269,6 +269,9 @@ fn preferences_ai_shows_the_key_status_never_the_key_and_the_log_without_content
     assert_eq!(seen.calls(), 0, "the page does not touch the keychain");
 
     // Check connection: one tiny request, counted, logged without content.
+    // The page has grown a row (the Assistant's) above it: scroll to the button.
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Check connection").scroll_to_me();
+    harness.run_steps(6);
     harness.get_by_role_and_label(egui::accesskit::Role::Button, "Check connection").click();
     harness.run_steps(10);
     std::thread::sleep(Duration::from_millis(300));

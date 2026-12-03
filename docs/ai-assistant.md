@@ -1,22 +1,22 @@
 # Litor AI Assistant — 제안, 검증, 승인, 적용, 실행 취소
 
-체크리스트 09-13(Assistant)과 09-14(구조 약점 찾기·보강 제안)의 **키 없이 이 컴퓨터 안에서 되는 부분**의 설계와 현재 상태. 코드는 `crates/litor_build/src/assistant/`(엔진), `apps/desktop/src/app/assistant.rs`와 `ui/assistant.rs`(BUILD의 패널)이고, 사용자 설명은 `docs/user/workspaces.md`의 "어시스턴트"다.
+체크리스트 09-13(Assistant)과 09-14(구조 약점 찾기·보강 제안)의 설계와 현재 상태. **키 없이 이 컴퓨터 안에서 되는 부분**이 본체이고, Gemini를 붙인 부분은 5-1장이다. 코드는 `crates/litor_build/src/assistant/`(엔진), `apps/desktop/src/app/assistant.rs`와 `ui/assistant.rs`(BUILD의 패널)이고, 사용자 설명은 `docs/user/workspaces.md`의 "어시스턴트"다.
 
 한 줄 요약: **Assistant는 모델을 이해하고(연결 그래프, 질량, 관절 하중), 실제로 끼워지는 부품을 찾고(연결 엔진), 사용자가 승인한 것만 한 번의 실행 취소 단위로 적용한다.** 외부 AI는 "말을 알아듣고 설명을 쓰는" 자리에만 붙고, 그 자리가 이 문서의 5장이다. 이 장치가 없어도 아래 모든 것이 된다.
 
 ## 1. 원칙
 
 - **제안만 한다.** 화면에 보이는 것은 제안이고, 모델은 **선택한 변경 적용**을 누르기 전에 바뀌지 않는다.
-- **로컬이 검증한다.** 제안의 모든 항목은 적용하는 순간 로컬 엔진이 다시 검증한다. 검증을 통과하지 못한 항목은 적용할 수 없다. 누가 썼든(여기의 규칙이든 나중의 언어 모델이든) 같다.
+- **로컬이 검증한다.** 제안의 모든 항목은 적용하는 순간 로컬 엔진이 다시 검증한다. 검증을 통과하지 못한 항목은 적용할 수 없다. 누가 썼든 같다. 언어 모델은 제안을 쓰지 않고 의도를 고르고 설명을 쓸 뿐이다(5-1장).
 - **추정이라고 말한다.** 약한 곳의 점수와 숫자는 [관절 하중 추정](joint-load.md)과 같은 거친 표(`litor_build::load::TABLE`)에서 나온다. 순서를 매기는 데 쓰고 실제 강도를 말하지 않는다. 못 찾았을 때도 "튼튼하다"고 하지 않고 "이 검사로는 보이지 않는다"고 한다.
-- **밖으로 아무것도 보내지 않는다.** 네트워크 호출, 키, 새 의존성이 없다. `litor_ai`에 의존하지 않는다.
+- **기본은 밖으로 아무것도 보내지 않는다.** 엔진(`litor_build`)에는 네트워크 호출, 키, 새 의존성이 없고 `litor_ai`에 의존하지 않는다. 온라인 AI는 데스크톱 앱이 `IntentSource`라는 한 자리에 붙이고(5장), 꺼져 있거나 허용되지 않았거나 키·한도·네트워크가 안 되면 아래 모든 것이 예전 그대로 로컬 규칙으로 돈다.
 
 ## 2. 구조
 
 ```text
 text ─IntentSource─▶ Intent ─plan::assist─▶ Report{ [Proposal], 약한 곳, 설명, 비고 }
                                                   │
-         (나중에 언어 모델도 Proposal을 쓸 수 있다)    ▼
+         (언어 모델은 Intent만 고른다: 5-1장)          ▼
                                   Proposal::validate ─▶ Verified (항목마다 검사)
                                   Proposal::apply(ticked) ─▶ 하나의 Edit::Batch ─▶ 실행 취소 1단계
 ```
@@ -29,6 +29,7 @@ text ─IntentSource─▶ Intent ─plan::assist─▶ Report{ [Proposal], 약�
 | `reinforce.rs` | 약한 곳마다 보강 후보를 찾는다(4장) |
 | `seat.rs` | "이 부품을 이 점 근처에 놓으면 어디에 끼워지나": 포인터가 쓰는 같은 검색(`litor_snap::candidates`)과 면 단위 충돌 검사 |
 | `intents.rs` | 요청 → `Intent`, `IntentSource` 트레이트, 규칙 구현, `Summary` |
+| `brief.rs` | 제안 하나를 부품 번호·색 코드·수치로만 말한 `Brief`: 언어 모델에게 설명을 부탁할 때 보내는 전부(5-1장) |
 | `plan.rs` | `Intent`와 범위 → `Report`. 부품 종류 줄이기, 흔한 부품, 문제 고치기, 설명 |
 
 ### 닫힌 어휘
@@ -104,7 +105,7 @@ pub trait IntentSource {
 }
 ```
 
-**자리는 이것 하나다.** 언어 모델 구현(09-17의 `litor_ai` 위)은 이 트레이트를 구현해 `Intent`로 답하면 된다. 목록 밖의 것은 요청할 수 없다. 모델이 **제안**도 쓰게 하려면 `Proposal`(`Origin::External`)을 만들어 같은 `validate`/`apply`를 거치게 한다. 모델이 쓴 문장(`title`, `reason`)은 그대로 보이되 항목과 숫자는 로컬 검사를 통과해야만 적용된다. 이 연결은 아직 없다.
+**자리는 이것 하나다.** 언어 모델 구현은 이 트레이트를 구현해 `Intent`로 답한다. 목록 밖의 것은 요청할 수 없다. (모델이 **제안**까지 쓰게 하려면 `Proposal`(`Origin::External`)을 만들어 같은 `validate`/`apply`를 거치게 하면 되지만, 아직 하지 않는다. 6장의 Gemini는 제안을 쓰지 않는다.)
 
 ### `Summary`: 보내기 전에 보여 줄 요약
 
@@ -117,6 +118,50 @@ pub trait IntentSource {
 ```
 
 **부품 번호, 색상 코드, 요약 안에서만 쓰는 번호, 연결 종류와 개수 — 그것뿐이다.** 파일 이름, 경로, 프로젝트 이름, 단계 이름, 메모, 부품 이름은 들어갈 자리가 타입에 없다. 라이브러리 번호처럼 보이지 않는 이름(파일이 지고 온 부품)은 `"custom"`으로 바뀐다. 테스트(`the_summary_a_model_would_be_shown_…`)가 JSON의 모든 키와 문자열을 훑어 번호·키·연결 종류 모양인지, `/`, `\`, `.`, `:`이 없는지 확인한다. `Summary::to_json()`이 보낼 내용 그대로이고, 보내기 전에 사용자에게 보여 주고 승인받는 것은 `litor_ai`의 몫이다(계획 3장).
+
+## 5-1. Gemini를 붙인 부분 (온라인 AI)
+
+두 가지뿐이고, 둘 다 **먼저 보여 주고, 보내기를 눌러야** 나간다. 어느 쪽도 모델을 바꾸지 못한다.
+
+```text
+문장 ─(규칙으로 읽을 수 있고 AI도 허용됨?)─▶ 보낼 내용 만들기(Summary) ─▶ 미리보기 [보내기][취소]
+  취소 ─▶ 로컬 규칙으로 읽기("원하신 대로 보내지 않았어요")
+  보내기 ─▶ AiGate::run(Feature::Assistant) ─▶ 의도 하나(닫힌 목록) ─▶ 로컬 plan::assist ─▶ 로컬 validate ─▶ 승인 ─▶ apply ─▶ Undo 1번
+                                                  └ 목록 밖 / JSON 아님 / unknown / 어떤 오류 ─▶ 로컬 규칙으로 읽기
+```
+
+| 하는 일 | 보내는 것 | 돌아오는 것 | 어디에 |
+|---|---|---|---|
+| **문장 읽기** | `{"request": 문장, "summary": Summary}` (5장의 `Summary::to_json` 그대로) + 고정된 지시문 | `intent`: `sturdier`·`fewer_part_types`·`use_common_parts`·`fix_problems`·`explain`·`unknown` 중 하나(스키마의 enum), 선택적으로 `scope`: `selection`·`whole_model`·`unspecified` | `litor_ai::assistant::read_intent`, 데스크톱의 `GeminiIntents`(`IntentSource` 구현) |
+| **제안 설명** | 제안 하나의 `Brief`: 제안 종류(`topic`), 추정 수치(`estimate`), 바꾸는 부품 번호와 색 코드, 답할 언어. 제목·이유 같은 문장, 사용자가 쓴 문장은 없다 | 1~3문장(최대 420자, 마크업·제어 문자 제거) | `litor_ai::assistant::explain`, `litor_build::assistant::Brief` |
+
+**모델이 못 하는 것.** 부품, 색, 위치, 편집을 말하지 못한다. 스키마에 그런 필드가 없고, 목록에 없는 `intent`나 JSON이 아닌 답은 `AiError::Malformed`로 버려져 **로컬 규칙이 같은 문장을 읽는다**(`unknown`도 같다). `scope`가 목록 밖이면 힌트가 없는 것으로 본다. 어떤 의도가 나오든 `Proposal`은 로컬 엔진이 만들고 `validate`하고 `apply`한다. 설명 문장은 카드의 **로컬 이유 옆**에 "AI(Google Gemini)가 쓴 글이에요. 여기서 검사한 것은 아니에요"라는 이름표와 함께 나오고, 로컬 이유를 대신하거나 고치지 않는다.
+
+**프라이버시 관문(UI).**
+
+- 보내기 전에 **받는 곳, 무엇을 보내는지의 설명, 보낼 JSON 전문, 오늘 남은 요청 수**를 모달로 보여 준다. 화면에 있는 문자열이 `Approved`가 되고, `AiGate::run`에 그 문자열 그대로 보낸다(테스트가 미리보기와 서버가 받은 본문이 같음을 확인한다). **보내기**만 보낸다. 취소, Esc, 닫기는 보내지 않는다.
+- **세션 동안 다시 묻지 않기는 없다.** 사진과 달리 어시스턴트는 매번 미리보기를 거친다(`Feature::per_send`는 사진과 어시스턴트가 참이고, 어시스턴트에는 `remember_for_session`을 부르는 곳이 없다).
+- **동의**는 다른 기능과 같다: `Feature::Assistant`가 `Settings.consents`에 문구 버전과 함께 기록되고(`wording_version` 1), 환경설정 > AI의 스위치로 켜고 끈다. 마스터 스위치가 꺼져 있거나 동의가 없으면 `AiGate`가 요청 전에 거부한다. 한도(기본 하루 30번)에 들어가고 전송 기록에는 시각, 기능(`assistant`), 크기, 결과만 남는다.
+- 키는 **보내기를 누른 뒤** 게이트가 처음 찾는다(키체인은 그때, 한 번). 요청을 만들기 전 "AI를 쓸 수 있나"는 스위치·동의·한도와 환경 변수·`.env`의 키 유무만 본다.
+
+**꺼진 상태에서는 예전과 같다.** 온라인 AI 꺼짐, 동의 없음, 키 없음, 한도 소진, 네트워크 오류, 목록 밖의 답 — 어느 경우든 같은 문장을 로컬 규칙이 읽고, 결과 위 한 줄이 왜 AI를 쓰지 않았는지 말한다("온라인 AI가 꺼져 있어요", "AI는 건너뛰었어요: 키가 없어요" 등). 이때는 미리보기도 없고 아무것도 나가지 않는다. 적용 뒤 목록을 다시 찾을 때(`again`)는 읽은 의도를 그대로 쓰므로 AI에게 다시 묻지 않는다.
+
+**한 번에 최대.** 요청 하나가 AI를 부르는 횟수는 문장 읽기 1번, 그리고 카드마다 사용자가 설명을 누른 만큼이다. 자동으로 반복하거나 되풀이하지 않는다(429/503만 `litor_ai`가 두 번까지 기다렸다가 다시 시도하고, 그래도 한 번으로 센다).
+
+**실제 Gemini로 확인한 것(2026-12-03, `gemini-3.1-flash-lite`).** `cargo run --release -p litor-desktop --example assistant_live`(키는 앱과 같은 방식으로 찾는다: `LITOR_ENV_FILE`)가 직접 쓴 문장 8개와 샘플 모델의 18개 부품 요약(3.3 kB)만 보낸다. 호출 13번.
+
+| 문장(합성) | 기대 | 결과 | 시간 |
+|---|---|---|---|
+| make the arm hold more weight | sturdier | sturdier (규칙은 이해 못 함) | 1.1초 |
+| use fewer kinds of parts | fewer_part_types | 맞음 | 1.0초 |
+| can you swap in parts that are cheaper and easier to buy | use_common_parts | 맞음 | 0.9초 |
+| something overlaps and a colour looks wrong, clean it up | fix_problems | 첫 호출은 60초 제한에서 시간 초과(규칙이 대신 읽어 fix_problems), 두 번째는 맞음 | 60초 초과, 40초 |
+| why does this part wobble? | explain | 맞음 | 1.2초 |
+| 이 팔이 더 많은 무게를 버티게 해줘 | sturdier | 맞음 (규칙은 이해 못 함) | 1.3초 |
+| stop it from falling apart when I lift it | sturdier | 맞음 (규칙은 이해 못 함) | 0.9초 |
+| paint the whole thing purple and add a roof | unknown | unknown → 규칙이 읽고 "이해 못 함" | 57초 |
+
+잘못 고른 것은 없었다(8문장 모두 기대한 닫힌 목록의 답이거나, 시간 초과로 규칙이 같은 답을 냈다). 규칙이 못 읽는 문장 3개를 AI가 읽었다. **느린 호출이 있다**: 보통 1초 안팎인데 세 번("overlaps…" 문장 두 번, 목록 밖의 문장 한 번)이 40~60초 걸렸고 한 번은 제한에 걸렸다. 영어 설명 하나도 한 번 시간 초과였다. 어시스턴트는 돌아가는 표시와 취소를 보이고 시간이 지나면 규칙으로 읽는다. 제한을 줄일지는 더 재 본 뒤에 정한다. 설명은 영어 2번, 한국어 1번(1초 안팎, 부품 번호와 "교체한다"는 사실만 말하고 지어낸 숫자는 없음; 부품 종류 줄이기와 흔한 부품의 제안이라 추정 수치는 없다).
 
 ## 6. BUILD의 패널 (`app/assistant.rs`, `ui/assistant.rs`)
 
@@ -136,7 +181,8 @@ pub trait IntentSource {
 
 ## 8. 남은 일
 
-- **언어 모델 연결(계획 4단계 C)**: `IntentSource` 구현, 요약 미리보기와 승인, 제안 이유를 사람 말로 풀어 쓰기(`Proposal.reason`을 모델이 쓰고 `topic`은 그대로 둔다).
+- **언어 모델이 제안까지 쓰기**: 5-1장의 Gemini는 의도를 고르고 설명을 쓸 뿐이다. 모델이 `Proposal`(`Origin::External`)을 쓰게 하는 일은 하지 않았다. 하게 되면 지금의 `validate`/`apply`를 그대로 거치게 한다.
+- **미리보기의 크기**: 모델 전체를 대상으로 하면 요약이 300개 부품에서 잘리는데도 JSON이 약 70 kB(보강 제안 하나의 설명은 약 0.3 kB)다. 줄이는 방법(한 부품을 한 줄로 쓰기, 선택 중심으로 제한)은 그 모양이 사용자에게 읽히는지 본 뒤에 정한다.
 - **비용 최적화(09-15, 12-13)**: 가격 자료의 출처를 정한 뒤. 지금 "흔한 부품"은 인쇄 변형 수와 색 수라는 대용 기준이고 가격은 전혀 쓰지 않는다.
 - **외팔보 받침, 리프트암 보강대**: 여러 부품을 한 제안으로 함께 놓으려면 제안 안의 `Add`끼리 서로를 붙는 부품으로 부를 수 있어야 한다(지금은 항목마다 모델에 대해서만 검증한다).
 - **빈틈**: 둘 이상의 약한 곳을 한 번에 보강하는 제안, 선택한 부분을 넘는 범위의 설명, 약한 곳의 3D 하이라이트(지금은 "위치 보기"가 선택하고 화면에 맞춘다).

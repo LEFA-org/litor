@@ -49,6 +49,7 @@ mod p1analyze;
 mod p1steps;
 mod generate_steps;
 mod assistant;
+pub mod assistant_ai;
 mod recolour;
 mod steps_panel;
 mod p1diag;

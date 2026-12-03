@@ -18,10 +18,13 @@
 //! * [`intents`] — a short request in English or Korean as a closed
 //!   [`Intent`], and the seam ([`IntentSource`]) where a language model can
 //!   be attached later.
+//! * [`brief`] — a proposal as numbers and part numbers only: all a language
+//!   model is shown of one, to write a few sentences about why it helps.
 //! * [`plan`] — an intent and a scope in, a [`Report`] of proposals out.
 //!
 //! See `docs/ai-assistant.md`.
 
+pub mod brief;
 pub mod graph;
 pub mod intents;
 pub mod plan;
@@ -30,6 +33,7 @@ pub mod reinforce;
 pub mod seat;
 pub mod weakness;
 
+pub use brief::{Brief, BriefChange};
 pub use intents::{Intent, IntentSource, RuleIntents, Summary, Target};
 pub use plan::{Context, Explanation, Report, Scope, assist};
 pub use proposal::{

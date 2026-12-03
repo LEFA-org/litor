@@ -13,9 +13,11 @@
 //! only Apply selected changes anything.
 
 use egui::{RichText, Ui};
+use ultima_egui::icons as lucide;
 
 use crate::i18n::{t, tf};
 use crate::theme;
+use crate::ui::dialogs::{self, Frame, Tint};
 use crate::ui::kit::{self, Tip};
 
 /// Requests to try, as chips. English here; each is translated where drawn,
@@ -47,6 +49,21 @@ pub struct ItemView {
     pub checks: Vec<String>,
 }
 
+/// What the AI wrote about a proposal, or can be asked to. Never in place of
+/// the card's own reason.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AiCard {
+    /// "Explain with the AI…" is offered: Online AI is on and the Assistant
+    /// allowed. Pressing it shows what would be sent; nothing is sent by it.
+    pub can_ask: bool,
+    /// Sent, waiting for the answer.
+    pub waiting: bool,
+    /// The AI's sentences, shown under a label that says whose they are.
+    pub text: Option<String>,
+    /// Why there is none, when it was asked for and did not come.
+    pub failed: Option<String>,
+}
+
 /// One proposal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
@@ -64,6 +81,9 @@ pub struct CardView {
     pub previewed: bool,
     /// Already applied: kept in the list, greyed, so the list does not jump.
     pub applied: bool,
+    /// The AI's part, apart from the reason above, which is always the one
+    /// found here.
+    pub ai: AiCard,
 }
 
 /// One weak spot found, as a line.
@@ -127,6 +147,8 @@ pub enum Action {
     Show(usize),
     /// Apply the ticked items of this card.
     Apply(usize),
+    /// Show what would be sent to the AI to explain this card, and wait for Send.
+    Explain(usize),
     Dismiss,
 }
 
@@ -263,6 +285,14 @@ fn card_ui(ui: &mut Ui, n: usize, card: &CardView, ticks: &mut Vec<bool>) -> Opt
                 ui.label(muted(origin));
             }
             ui.add(egui::Label::new(body(&card.reason)).wrap());
+            if let Some(text) = &card.ai.text {
+                // Beside the reason, never in its place, and said to be the AI's.
+                ui.label(muted(&t("Written by the AI (Google Gemini), not checked here:")));
+                ui.add(egui::Label::new(body(text)).wrap());
+            }
+            if let Some(why) = &card.ai.failed {
+                ui.add(egui::Label::new(RichText::new(why).size(theme::text::LABEL).color(theme::warn())).wrap());
+            }
             for f in &card.figures {
                 ui.add(egui::Label::new(muted(f)).wrap());
             }
@@ -305,11 +335,103 @@ fn card_ui(ui: &mut Ui, n: usize, card: &CardView, ticks: &mut Vec<bool>) -> Opt
                 if kit::button(ui, t("Show where")).tip(t("Select the parts this is about and look at them")).clicked() {
                     action = Some(Action::Show(n));
                 }
+                if card.ai.can_ask
+                    && kit::button(ui, t("Explain with the AI…"))
+                        .tip(t("Shows exactly what would be sent first. Nothing is sent until you press Send."))
+                        .clicked()
+                {
+                    action = Some(Action::Explain(n));
+                }
+                if card.ai.waiting {
+                    ui.add(ultima_egui::Spinner::new());
+                    ui.label(muted(&t("Waiting for Google Gemini")));
+                }
                 if card.applied {
                     ui.label(muted(&t("Applied")));
                 }
             });
         });
+    action
+}
+
+// ---------------------------------------------------------------------------
+// what is about to be sent
+// ---------------------------------------------------------------------------
+
+/// What the preview shows.
+pub struct SendView<'a> {
+    pub title: &'a str,
+    pub under: &'a str,
+    /// What it is for and what it holds, in a sentence.
+    pub why: &'a str,
+    /// Exactly the text that will be sent.
+    pub payload: &'a str,
+    /// Requests left today and the cap, when a send could go.
+    pub left: Option<(u32, u32)>,
+    /// Why it cannot go, in words, when it cannot.
+    pub blocked: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendAction {
+    Send,
+    Cancel,
+}
+
+/// The preview before anything is sent: the exact text, to whom, what it is
+/// for, how many requests are left, and Send. Send is the only way out
+/// that sends; Escape and Cancel do not.
+pub fn send_preview(ctx: &egui::Context, view: SendView<'_>) -> Option<SendAction> {
+    let SendView { title, under, why, payload, left, blocked } = view;
+    let mut action = None;
+    let counts = left.map(|(left, cap)| tf("{left} of {cap} AI requests left today", &[("left", &left), ("cap", &cap)]));
+    let lines: Vec<&str> = payload.lines().collect();
+    let shown = dialogs::modal(
+        ctx,
+        Frame {
+            id: "litor.assistant.send",
+            width: 520.0,
+            icon: Some((lucide::SPARKLES, Tint::Plain)),
+            title,
+            under: Some(under),
+            note: counts.as_deref(),
+            close: true,
+        },
+        |ui| {
+            dialogs::section(ui, true, Some(theme::slot()), |ui| {
+                ui.add(egui::Label::new(body(t("To: Google Gemini"))).wrap());
+                ui.add(egui::Label::new(muted(why)).wrap());
+                ui.add(egui::Label::new(muted(t("See Google's terms for how Google handles what it receives."))).wrap());
+            });
+            dialogs::section(ui, true, None, |ui| {
+                let row = theme::text::LABEL + 3.0;
+                egui::ScrollArea::vertical().id_salt("litor.assistant.payload").max_height(240.0).auto_shrink([false, true]).show_rows(
+                    ui,
+                    row,
+                    lines.len(),
+                    |ui, range| {
+                        for line in &lines[range] {
+                            ui.add(egui::Label::new(RichText::new(*line).monospace().size(theme::text::LABEL).color(theme::ink())).extend());
+                        }
+                    },
+                );
+                if let Some(why_not) = blocked {
+                    ui.add(egui::Label::new(RichText::new(why_not).size(theme::text::LABEL).color(theme::warn())).wrap());
+                }
+            });
+        },
+        |ui| {
+            if blocked.is_none() && ui.add(ultima_egui::Button::new(t("Send")).primary().size(ultima_egui::Size::Sm)).clicked() {
+                action = Some(SendAction::Send);
+            }
+            if ui.add(ultima_egui::Button::new(t("Cancel")).secondary().size(ultima_egui::Size::Sm)).clicked() {
+                action = Some(SendAction::Cancel);
+            }
+        },
+    );
+    if shown.dismissed && action.is_none() {
+        action = Some(SendAction::Cancel);
+    }
     action
 }
 
@@ -331,6 +453,7 @@ mod tests {
             origin: None,
             previewed: false,
             applied: false,
+            ai: AiCard::default(),
         }
     }
 

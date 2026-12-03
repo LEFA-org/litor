@@ -14,7 +14,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use litor_desktop::app::Tab;
 use litor_desktop::app::command::Command;
-use litor_desktop::ui::assistant::{self as panel, Action, CardView, ItemView, ResultView};
+use litor_desktop::ui::assistant::{self as panel, Action, AiCard, CardView, ItemView, ResultView};
 use litor_model::{Model, Orientation, PartInstance, Pos, StepId};
 
 fn themed<State>() -> egui_kittest::HarnessBuilder<State> {
@@ -46,6 +46,7 @@ fn card() -> CardView {
         origin: None,
         previewed: true,
         applied: false,
+        ai: AiCard::default(),
     }
 }
 

@@ -655,6 +655,7 @@ fn build(ui: &mut Ui, settings: &mut Settings) {
 
 fn parts(ui: &mut Ui, settings: &mut Settings) {
     let p = &mut settings.parts;
+    switch_row(ui, &mut p.usual_colour, t("New parts in their usual colour"), t("Each part comes in the colour it is most often made in, until you choose one"));
     switch_row(ui, &mut p.only_part_colors, t("Only colours the part was made in"), t("For the selected part, when the library knows"));
     switch_row(ui, &mut p.prioritise_model_colors, t("Colours in the model first"), t("Put the colours already used at the front"));
     setting(ui, t("Group colours"), t("How the colour picker arranges what it offers"), |ui| {

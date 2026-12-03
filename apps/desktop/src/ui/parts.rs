@@ -657,7 +657,12 @@ pub struct Swatch {
 
 /// "Colour" at the left; the colour in hand, named, with its swatch, at the
 /// right.
-pub fn colour_heading(ui: &mut Ui, active: &Swatch) {
+///
+/// `held` says the colour was picked by hand, so it stays while parts change;
+/// then a button gives the choice back to the parts. Returns whether it was
+/// clicked.
+pub fn colour_heading(ui: &mut Ui, active: &Swatch, held: bool) -> bool {
+    let mut usual = false;
     ui.horizontal(|ui| {
         ui.set_height(theme::metric::ROW);
         theme::label(ui, t("Colour"));
@@ -665,8 +670,17 @@ pub fn colour_heading(ui: &mut Ui, active: &Swatch) {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(theme::metric::ICON_SM), egui::Sense::hover());
             paint_swatch(ui.painter(), rect, active, true);
             ui.label(egui::RichText::new(&active.name).size(theme::text::LABEL).color(theme::ink()));
+            if held
+                && ui
+                    .add(crate::ui::kit::Button::new(t("Usual colours")).small())
+                    .tip(t("Each part you pick up comes in the colour it is most often made in, until you choose one here"))
+                    .clicked()
+            {
+                usual = true;
+            }
         });
     });
+    usual
 }
 
 /// A row of swatches. The one in hand has a white ring. Returns the one

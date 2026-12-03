@@ -38,6 +38,8 @@ pub enum Source {
 pub struct Availability {
     /// LDraw colour codes, sorted, per part designation.
     parts: HashMap<String, Vec<u16>>,
+    /// Rebrickable's colour id → the LDraw colour it is.
+    code_of: HashMap<u32, u16>,
     /// How many Rebrickable colours could not be matched to an LDraw code.
     unmapped_colors: usize,
     /// How many colours the cross-reference table settled that name matching
@@ -310,7 +312,7 @@ impl Availability {
         let (part_col, color_col) =
             match (column(&header, "part_num"), column(&header, "color_id")) {
                 (Some(a), Some(b)) => (a, b),
-                _ => return Self { unmapped_colors, cross_referenced, ..Default::default() },
+                _ => return Self { code_of, unmapped_colors, cross_referenced, ..Default::default() },
             };
         for line in lines {
             let row = fields(line);
@@ -328,7 +330,7 @@ impl Availability {
             colors.sort_unstable();
         }
 
-        Self { parts, unmapped_colors, cross_referenced }
+        Self { parts, code_of, unmapped_colors, cross_referenced }
     }
 
     pub fn len(&self) -> usize {
@@ -337,6 +339,12 @@ impl Availability {
 
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
+    }
+
+    /// The LDraw colour a Rebrickable colour id is, by the same mapping the
+    /// colour lists use.
+    pub fn ldraw_code(&self, rebrickable_id: u32) -> Option<u16> {
+        self.code_of.get(&rebrickable_id).copied()
     }
 
     /// How many Rebrickable colours had no LDraw counterpart.

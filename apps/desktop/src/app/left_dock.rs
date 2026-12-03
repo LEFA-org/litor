@@ -572,8 +572,9 @@ impl LitorApp {
         self.tile_drag = Some(before);
         egui::DragAndDrop::set_payload(ctx, DraggedPart(part));
         self.active_part = part;
-        if let Some(c) = colour {
-            self.active_color = c;
+        match colour {
+            Some(c) => self.active_color = c,
+            None => self.follow_usual_colour(),
         }
         self.tool = Tool::Place;
         self.status = tf("Drag {part} onto the model to place it. Esc puts it back.", &[("part", &self.catalog.designation(part))]);
@@ -1067,7 +1068,9 @@ impl LitorApp {
     /// folded away under More colours.
     fn colour_section(&mut self, ui: &mut egui::Ui) {
         let active = self.swatch_of(self.active_color);
-        parts::colour_heading(ui, &active);
+        if parts::colour_heading(ui, &active, self.colour_held && self.settings.parts.usual_colour) {
+            self.use_usual_colours();
+        }
         ui.add_space(theme::space::XS);
         // "In this model" alone names parts elsewhere; here it heads colours.
         theme::label(ui, crate::ui::build::in_context(t("In this model (colours)"), "In this model (colours)", "In this model"));

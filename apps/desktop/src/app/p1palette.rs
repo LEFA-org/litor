@@ -40,9 +40,27 @@ pub(super) struct Manage {
 }
 
 impl LitorApp {
+    /// A new part takes the colour it is most often made in — unless a colour
+    /// was chosen by hand, which stays until Usual colours gives the choice
+    /// back, or Preferences turns this off.
+    pub(super) fn follow_usual_colour(&mut self) {
+        if self.settings.parts.usual_colour && !self.colour_held {
+            self.active_color = self.catalog.usual_colour(self.active_part);
+        }
+    }
+
+    /// Give the colour back to the parts: the one in hand becomes the part's
+    /// usual, and follows it from here on.
+    pub(super) fn use_usual_colours(&mut self) {
+        self.colour_held = false;
+        self.follow_usual_colour();
+        self.status = t("New parts take the colour they are most often made in.").into();
+    }
+
     /// Pick a part up to place, and remember it among the recent ones.
     pub(super) fn arm_part(&mut self, id: PartId) {
         self.active_part = id;
+        self.follow_usual_colour();
         self.tool = Tool::Place;
         self.settings.palettes.used(self.catalog.designation(id));
         // Resolving here rather than at click time keeps the first
@@ -65,6 +83,7 @@ impl LitorApp {
     /// selected.
     pub(super) fn choose_color(&mut self, code: u16) {
         self.active_color = code;
+        self.colour_held = true;
         if !self.selection.is_empty() {
             let ids: Vec<PartInstanceId> = self.selection.iter().collect();
             let n = self.workspace.paint_many(&self.catalog, &ids, code);

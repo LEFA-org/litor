@@ -88,7 +88,10 @@ fn across(workspace: &Workspace, catalog: &Catalog, part: PartId, seat: &Seat, a
     (connectors, on_anchor.min(on_hanging))
 }
 
-fn colour_near(workspace: &Workspace, seat: &Seat, prefer: &HashSet<PartInstanceId>) -> u16 {
+/// A new part joins in the colour of what it joins, so a bridge reads as
+/// part of the build; one that joins nothing coloured comes in the colour
+/// it is most often made in.
+fn colour_near(workspace: &Workspace, catalog: &Catalog, part: PartId, seat: &Seat, prefer: &HashSet<PartInstanceId>) -> u16 {
     let model = workspace.model();
     seat.joined
         .iter()
@@ -97,7 +100,7 @@ fn colour_near(workspace: &Workspace, seat: &Seat, prefer: &HashSet<PartInstance
         .filter_map(|j| model.get(*j))
         .map(|i| i.color)
         .next()
-        .unwrap_or(7)
+        .unwrap_or_else(|| catalog.usual_colour(part))
 }
 
 fn make(
@@ -195,7 +198,7 @@ fn bridges(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget: &m
                 }
                 seen.push(seat.placement);
                 let name = name_of(catalog, part);
-                let colour = colour_near(workspace, &seat, &hanging);
+                let colour = colour_near(workspace, catalog, part, &seat, &hanging);
                 out.push(make(
                     spot,
                     catalog,
@@ -287,7 +290,8 @@ fn second_pins(workspace: &Workspace, catalog: &Catalog, spot: &WeakSpot, budget
                 }
                 seen.push(seat.placement);
                 let name = name_of(catalog, part);
-                let colour = colour_near(workspace, &seat, &hanging);
+                // A pin is not painted to match what it holds: pins come black or blue.
+                let colour = catalog.usual_colour(part);
                 out.push(make(
                     spot,
                     catalog,

@@ -128,6 +128,7 @@ impl LitorApp {
         self.thumbnails.forget_all();
         self.future.clear();
         self.active_part = self.catalog.find("3001").unwrap_or(PartId(0));
+        self.follow_usual_colour();
         self.results_key = None;
         self.refresh_results();
         if had_parts {

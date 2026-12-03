@@ -470,6 +470,9 @@ pub struct LitorApp {
     context_ray: Option<litor_build::Ray>,
     active_part: PartId,
     active_color: u16,
+    /// The colour in hand was picked by hand, so it stays while parts change;
+    /// until then each part picked up brings its usual colour.
+    colour_held: bool,
     active_orient: Orientation,
     selection: crate::selection::Selection,
     /// A box being dragged around parts: where it started, and whether it
@@ -881,6 +884,7 @@ impl LitorApp {
         let renderer = litor_render::Renderer::new(&rs.device);
         let thumbnails = Thumbnails::new(&rs.device, rs.renderer.clone());
         let active_part = catalog.find("3001").unwrap_or(PartId(0));
+        let active_color = catalog.usual_colour(active_part);
 
         let app = Self {
             device: rs.device.clone(),
@@ -916,7 +920,8 @@ impl LitorApp {
             pointer_ray: None,
             context_ray: None,
             active_part,
-            active_color: 4,
+            active_color,
+            colour_held: false,
             active_orient: Orientation::IDENTITY,
             selection: crate::selection::Selection::default(),
             marquee: None,
@@ -1076,6 +1081,7 @@ impl LitorApp {
         }
         self.catalog = Arc::new(catalog);
         self.active_part = self.catalog.find("3001").unwrap_or(PartId(0));
+        self.follow_usual_colour();
         self.thumbnails.forget_all();
         // **The search cache is keyed by the question, and the catalogue is
         // part of it.** Without this the browser kept the twenty results the

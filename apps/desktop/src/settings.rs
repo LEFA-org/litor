@@ -378,6 +378,9 @@ pub struct Parts {
     /// Only the parts the colour list says were made in the colour in hand
     /// (or the one a search names); a part it says nothing about stays.
     pub only_made_in: bool,
+    /// A part picked up comes in the colour it is most often made in, until
+    /// a colour is chosen by hand. Off: the colour in hand always stays.
+    pub usual_colour: bool,
 }
 
 impl Default for Parts {
@@ -394,6 +397,7 @@ impl Default for Parts {
             open_groups: Vec::new(),
             sort: litor_parts::browse::Sort::default(),
             only_made_in: false,
+            usual_colour: true,
         }
     }
 }

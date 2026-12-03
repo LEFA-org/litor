@@ -34,6 +34,7 @@ pub mod palette;
 pub mod search;
 pub mod taxonomy;
 pub mod texture;
+pub mod usual;
 
 /// For tests that need the LDraw library; see [`litor_ldraw::skip`].
 pub use litor_ldraw::skip;

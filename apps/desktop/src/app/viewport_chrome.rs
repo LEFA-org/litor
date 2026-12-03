@@ -2041,6 +2041,7 @@ impl LitorApp {
         match tool {
             Tool::Paint if alt => {
                 self.active_color = inst.color;
+                self.colour_held = true;
                 self.status = tf("Colour · {name}.", &[("name", &self.catalog.color_name(inst.color))]);
             }
             Tool::Paint => {

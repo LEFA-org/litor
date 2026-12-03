@@ -644,6 +644,26 @@ impl LitorApp {
         true
     }
 
+    /// Choose a colour by hand, as a click on a swatch does.
+    pub fn headless_choose_colour(&mut self, code: u16) {
+        self.choose_color(code);
+    }
+
+    /// The "Usual colours" button beside the colour in hand.
+    pub fn headless_use_usual_colours(&mut self) {
+        self.use_usual_colours();
+    }
+
+    /// Preferences › Parts & Colors › New parts in their usual colour.
+    pub fn headless_set_usual_colour(&mut self, on: bool) {
+        self.settings.parts.usual_colour = on;
+    }
+
+    /// Whether the colour in hand was chosen by hand.
+    pub fn headless_colour_held(&self) -> bool {
+        self.colour_held
+    }
+
     /// Whether a part is in hand to place: Place is the tool.
     pub fn headless_placing(&self) -> bool {
         self.tool == super::Tool::Place

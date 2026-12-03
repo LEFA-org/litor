@@ -46,6 +46,8 @@ pub fn isolate() {
             std::env::set_var("XDG_CONFIG_HOME", &home);
             std::env::set_var("XDG_DATA_HOME", &home);
             std::env::remove_var("LITOR_LANG");
+            // No test asks a real BrickLink proxy which colours a part has.
+            std::env::set_var("LITOR_BRICKLINK_URL", "off");
         }
         litor_desktop::i18n::pin_system(litor_desktop::i18n::Lang::En);
         litor_desktop::i18n::set_platform(litor_desktop::i18n::Platform::Mac);

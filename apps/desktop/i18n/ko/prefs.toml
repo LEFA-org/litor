@@ -53,6 +53,8 @@
 "Drag a gizmo arrow to move the selection one grid step at a time, or the ring to turn it one rotation step at a time. Hold Shift for single LDU; Opt-drag drags a copy. Esc puts it back." = "기즈모 화살표를 끌면 선택이 그리드 한 칸씩 움직이고, 고리를 끌면 회전 간격만큼씩 돌아요. Shift를 누르면 1 LDU씩 움직이고, Opt-드래그하면 복사본을 끌어요. Esc로 되돌려요."
 
 # Parts & Colors
+"BrickLink colours" = "BrickLink 색 목록"
+"Address that tells which colours BrickLink sells a part in. Empty: off" = "부품이 어떤 색으로 팔리는지 알려 주는 주소예요. 비우면 꺼요"
 "New parts in their usual colour" = "새 부품은 흔한 색으로"
 "Each part comes in the colour it is most often made in, until you choose one" = "부품마다 가장 흔히 나온 색으로 놓여요. 색을 직접 고르면 그 색이 유지돼요"
 "Only colours the part was made in" = "부품이 나온 색만"

@@ -31,6 +31,9 @@ pub enum Source {
     /// Rebrickable's `3023`. The moulds differ; the colours they came in are
     /// the same list as far as the catalogue is concerned.
     Variant,
+    /// BrickLink's catalogue, asked about this part (see the desktop app's
+    /// `bl_colours`), in LDraw's colour numbers.
+    BrickLink,
 }
 
 /// Colour availability per part, keyed by LDraw designation.

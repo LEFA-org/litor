@@ -125,6 +125,32 @@ BrickLink Studio에 포함됨".
   다시 만듭니다. 덤프(`colors.csv`, `inventories.csv`, `sets.csv`,
   `inventory_parts.csv`)는 Rebrickable의 내려받기 페이지에서 받습니다.
 
+## 색 고르기: 부품이 나온 색만, 무지개 순서, 글자 검색
+
+색 칸(부품 탭의 **더 많은 색**, 속성 창의 색 팝업)은 세 가지를 합니다.
+
+- **부품이 나온 색만 보여 줍니다.** BrickLink가 그 부품을 파는 색을 물어봅니다.
+  기술 핀은 12색, 축은 14색처럼요. 부품을 처음 볼 때 한 번만 묻고(몇 초), 답은 일주일
+  동안 `bricklink-colours.json`(앱 지원 폴더)에 남습니다. 묻는 동안은 "BrickLink에
+  물어보는 중이에요…"가 보이고, 답이 없으면(서버가 꺼져 있거나 잠겼을 때) 5분간 더
+  묻지 않고 예전처럼 모든 색을 보여 줍니다. 보내는 것은 부품 번호뿐입니다. 모델도
+  파일 이름도 나가지 않습니다. 서버 주소는 환경설정 › 부품과 색상 › **BrickLink 색
+  목록**(또는 환경변수 `LITOR_BRICKLINK_URL`, `off`면 끔)이고, 기본값은 이 컴퓨터의
+  BrickLink 모사 서버(`http://127.0.0.1:4150/api/store/v1`)입니다. BrickLink의
+  색 번호는 LDraw와 달라서(BrickLink의 5는 빨강, LDraw의 5는 짙은 분홍)
+  `crates/litor_parts/data/bricklink_colours.tsv`로 옮깁니다(182색).
+  Rebrickable 색 목록(`colors.csv`, `elements.csv`)이 있으면 BrickLink가 모르는 부품에만
+  씁니다. "부품이 나온 색만"은 환경설정 › 부품과 색상에서 끌 수 있습니다.
+- **빨주노초파남보검흰 순서**로 놓습니다. 분홍은 빨강 옆, 갈색과 탄은 주황·노랑 옆,
+  짙은 파랑은 파랑 뒤(남색), 검정 → 회색 → 흰색이 맨 끝입니다. 한 계열 안에서는 보통
+  색, 투명, 특수 마감(러버·크롬·글리터 등) 순입니다.
+- **글자로 찾습니다.** 위 검색창에 `red`, `dark blue`, 색 번호(`272`), 또는
+  `빨강`, `남색`, `투명`, `회색` 같은 한국어를 치면 됩니다. 여러 단어는 모두 맞아야
+  합니다.
+
+표는 `cargo run --release -p litor_parts --example bricklink_colours -- <colors.csv>
+<Rebrickable 색 JSON>`으로 다시 만듭니다.
+
 ## 색상 목록
 
 부품이 실제로 어떤 색으로 생산되었는지는 LDraw 라이브러리에 없습니다. Rebrickable의

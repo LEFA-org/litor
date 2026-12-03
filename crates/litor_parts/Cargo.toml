@@ -11,3 +11,7 @@ glam.workspace = true
 serde.workspace = true
 # Texture images (`texture.rs`), held to a size before they are decoded.
 png = "0.18"
+
+[dev-dependencies]
+# The examples that rebuild data tables read JSON.
+serde_json.workspace = true

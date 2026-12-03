@@ -644,6 +644,24 @@ impl LitorApp {
         true
     }
 
+    /// Whether a colour list (Rebrickable's dump) is installed.
+    pub fn headless_catalog_has_availability(&self) -> bool {
+        self.catalog.has_availability()
+    }
+
+    /// Ask this BrickLink proxy, and no other, which colours parts come in.
+    pub fn headless_bricklink_proxy(&mut self, base: &str) {
+        self.bl_colours = super::bl_colours::BlColours::pinned(base, None);
+    }
+
+    /// The colours the picker would offer `designation` as LDraw numbers,
+    /// and whether it is still asking.
+    pub fn headless_picker_colours(&mut self, designation: &str) -> (Option<Vec<u16>>, bool) {
+        let Some(part) = self.catalog.find(designation) else { return (None, false) };
+        let (colours, note) = self.part_colours(part);
+        (colours.map(|(codes, _)| codes), note == super::bl_colours::Note::Asking)
+    }
+
     /// Choose a colour by hand, as a click on a swatch does.
     pub fn headless_choose_colour(&mut self, code: u16) {
         self.choose_color(code);

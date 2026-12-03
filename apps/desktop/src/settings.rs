@@ -381,6 +381,9 @@ pub struct Parts {
     /// A part picked up comes in the colour it is most often made in, until
     /// a colour is chosen by hand. Off: the colour in hand always stays.
     pub usual_colour: bool,
+    /// Where to ask which colours BrickLink sells a part in: a BrickLink
+    /// store-API proxy's address. Empty is off; `LITOR_BRICKLINK_URL` wins.
+    pub bricklink_server: String,
 }
 
 impl Default for Parts {
@@ -398,6 +401,7 @@ impl Default for Parts {
             sort: litor_parts::browse::Sort::default(),
             only_made_in: false,
             usual_colour: true,
+            bricklink_server: "http://127.0.0.1:4150/api/store/v1".to_owned(),
         }
     }
 }

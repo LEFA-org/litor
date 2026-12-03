@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod availability;
 pub mod bricklink;
+pub mod bricklink_colours;
 pub mod browse;
 pub mod geometry;
 pub mod joints;

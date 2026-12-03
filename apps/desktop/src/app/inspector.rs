@@ -1060,7 +1060,7 @@ impl LitorApp {
         super::kv(ui, t("Category"), self.catalog.category_of(inst.part));
         if self.catalog.has_availability() {
             let made = match self.catalog.colors_for(inst.part) {
-                Some((codes, litor_parts::availability::Source::Exact)) => tf("{n} colours", &[("n", &codes.len())]),
+                Some((codes, litor_parts::availability::Source::Exact | litor_parts::availability::Source::BrickLink)) => tf("{n} colours", &[("n", &codes.len())]),
                 Some((codes, litor_parts::availability::Source::Variant)) => {
                     tf("{n} colours (base part)", &[("n", &codes.len())])
                 }

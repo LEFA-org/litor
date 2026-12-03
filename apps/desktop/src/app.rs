@@ -49,6 +49,7 @@ mod p1analyze;
 mod p1steps;
 mod generate_steps;
 mod assistant;
+mod bl_colours;
 mod recolour;
 mod steps_panel;
 mod p1diag;
@@ -569,6 +570,10 @@ pub struct LitorApp {
     color_group: Option<ColorGroup>,
     /// Quick filter: only the colours already in the model.
     color_filter_model: bool,
+    /// The colour picker's search box.
+    colour_query: String,
+    /// Which colours BrickLink sells a part in, asked when the picker is open on it.
+    bl_colours: bl_colours::BlColours,
     /// Show only the colours the active part was made in, where that is known.
 
     /// The step new parts are placed into, and the one the viewport treats as
@@ -959,6 +964,8 @@ impl LitorApp {
             search: String::new(),
             color_group: Some(ColorGroup::Solid),
             color_filter_model: false,
+            colour_query: String::new(),
+            bl_colours: Default::default(),
 
             preview_orient: None,
             preview_exact: None,
@@ -2396,10 +2403,7 @@ impl LitorApp {
         // Which colours this part was actually made in, when that is known.
         // Unknown is not the same as none: a printed tile is simply absent
         // from the catalogue, and offering it nothing would be a lie.
-        let made_in = self
-            .catalog
-            .colors_for(part)
-            .map(|(codes, source)| (codes.to_vec(), source));
+        let (made_in, asked) = self.part_colours(part);
 
         // The quick filter: every colour the part can take, or only the ones
         // already in the model. Which of those is narrowed by availability,
@@ -2427,20 +2431,32 @@ impl LitorApp {
             });
         });
         if self.settings.parts.only_part_colors && made_in.is_none() {
-            match self.settings.parts.unknown_colors {
-                crate::settings::UnknownColors::ShowAll => {
+            match (asked, self.settings.parts.unknown_colors) {
+                (bl_colours::Note::Asking, _) => ui::empty_note(ui, t("Asking BrickLink which colours this part comes in…")),
+                (bl_colours::Note::Unreachable, crate::settings::UnknownColors::ShowAll) => {
+                    ui::empty_note(ui, t("BrickLink's colour list can't be reached; showing all."))
+                }
+                (_, crate::settings::UnknownColors::ShowAll) => {
                     ui::empty_note(ui, t("No colour data for this part; showing all."))
                 }
-                crate::settings::UnknownColors::Hide => {
+                (_, crate::settings::UnknownColors::Hide) => {
                     ui::empty_note(ui, t("No colour data for this part."))
                 }
             }
-        } else if made_in
-            .as_ref()
-            .is_some_and(|(_, source)| *source == litor_parts::availability::Source::Variant)
-        {
-            ui::empty_note(ui, t("Colours taken from this part's base number."));
+        } else if let Some((_, source)) = &made_in {
+            match source {
+                litor_parts::availability::Source::Variant => {
+                    ui::empty_note(ui, t("Colours taken from this part's base number."))
+                }
+                litor_parts::availability::Source::BrickLink => {
+                    ui::empty_note(ui, t("The colours BrickLink sells this part in."))
+                }
+                litor_parts::availability::Source::Exact => {}
+            }
         }
+        // Typed words find a colour by its name, its code or a Korean word
+        // for it; the swatches below are in rainbow order.
+        crate::ui::parts::search_field(ui, &mut self.colour_query, &t("Search colours"), "");
         ui.add_space(2.0);
 
         // What is on offer, narrowed by each rule in turn.
@@ -2467,12 +2483,14 @@ impl LitorApp {
         }
 
         // The colours on offer before the group chooser has its say.
-        let offered: Vec<&litor_parts::PaletteColor> = self
+        let mut offered: Vec<&litor_parts::PaletteColor> = self
             .catalog
             .palette()
             .iter()
             .filter(|entry| limit.as_ref().is_none_or(|codes| codes.contains(&entry.code)))
+            .filter(|entry| entry.matches(&self.colour_query))
             .collect();
+        offered.sort_by_key(|entry| entry.rainbow_key());
 
         // Grouping is a preference: some builders want LDConfig's sections,
         // some want one wall of swatches.
@@ -5057,6 +5075,7 @@ impl LitorApp {
         self.confirm_window(ui.ctx());
         self.import_dialogs(ui.ctx());
         self.poll_background(ui.ctx());
+        self.poll_bricklink_colours(ui.ctx());
         self.open_dialogs(ui.ctx());
         self.crash_notice(ui.ctx());
         self.export_dialog(ui.ctx());

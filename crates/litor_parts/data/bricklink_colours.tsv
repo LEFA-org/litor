@@ -1,0 +1,185 @@
+# BrickLink colour number -> LDraw colour code, by way of Rebrickable's colour list.
+# Rebuilt by crates/litor_parts/examples/bricklink_colours.rs; see its notes.
+# BrickLink number	LDraw code	Rebrickable's name
+1	15	White
+2	19	Tan
+3	14	Yellow
+4	25	Orange
+5	4	Red
+6	2	Green
+7	1	Blue
+8	6	Brown
+9	7	Light Gray
+10	8	Dark Gray
+11	0	Black
+12	47	Trans-Clear
+13	40	Trans-Brown
+14	33	Trans-Dark Blue
+15	43	Trans-Light Blue
+16	42	Trans-Neon Green
+17	36	Trans-Red
+18	38	Trans-Neon Orange
+19	46	Trans-Yellow
+20	34	Trans-Green
+21	334	Chrome Gold
+22	383	Chrome Silver
+23	13	Pink
+24	22	Purple
+25	12	Salmon
+26	100	Light Salmon
+27	216	Rust
+28	92	Nougat
+29	366	Earth Orange
+31	462	Medium Orange
+32	121	Light Orange
+33	18	Light Yellow
+34	27	Lime
+35	120	Light Lime
+36	10	Bright Green
+37	74	Medium Green
+38	17	Light Green
+39	3	Dark Turquoise
+40	11	Light Turquoise
+41	118	Aqua
+42	73	Medium Blue
+43	110	Violet
+44	20	Light Violet
+46	21	Glow In Dark Opaque
+47	5	Dark Pink
+48	378	Sand Green
+49	503	Very Light Gray
+50	37	Trans-Dark Pink
+51	52	Trans-Purple
+52	61	Chrome Blue
+54	373	Sand Purple
+55	379	Sand Blue
+56	77	Light Pink
+57	60	Chrome Antique Brass
+58	335	Sand Red
+59	320	Dark Red
+60	79	Milky White
+61	142	Pearl Light Gold
+62	9	Light Blue
+63	272	Dark Blue
+64	62	Chrome Green
+65	82	Metallic Gold
+66	135	Pearl Light Gray
+67	80	Metallic Silver
+68	484	Dark Orange
+69	28	Dark Tan
+70	81	Metallic Green
+71	26	Magenta
+72	313	Maersk Blue
+74	41	Trans-Medium Blue
+76	115	Medium Lime
+77	148	Pearl Dark Gray
+80	288	Dark Green
+82	63	Chrome Pink
+83	183	Pearl White
+84	134	Copper
+85	72	Dark Bluish Gray
+86	71	Light Bluish Gray
+87	232	Sky Blue
+88	70	Reddish Brown
+89	85	Dark Purple
+90	78	Light Nougat
+91	86	Light Brown
+94	351	Medium Dark Pink
+95	315	Flat Silver
+96	68	Very Light Orange
+98	57	Trans-Orange
+99	151	Very Light Bluish Gray
+100	114	Glitter Trans-Dark Pink
+101	117	Glitter Trans-Clear
+102	129	Glitter Trans-Purple
+103	226	Bright Light Yellow
+104	29	Bright Pink
+105	212	Bright Light Blue
+106	450	Fabuland Brown
+107	45	Trans-Pink
+108	35	Trans-Bright Green
+109	23	Dark Blue-Violet
+110	191	Bright Light Orange
+111	132	Speckle Black-Silver
+115	297	Pearl Gold
+116	75	Speckle Black-Copper
+118	294	Glow In Dark Trans
+119	150	Pearl Very Light Gray
+120	308	Dark Brown
+121	54	Trans-Neon Yellow
+122	64	Chrome Black
+123	30001	Modulex White
+124	30032	Modulex Light Bluish Gray
+125	30002	Modulex Light Gray
+126	30040	Modulex Charcoal Gray
+128	30003	Modulex Black
+129	30013	Modulex Red
+130	30033	Modulex Pink Red
+132	30009	Modulex Brown
+133	30005	Modulex Buff
+134	30004	Modulex Terracotta
+135	30012	Modulex Orange
+136	30039	Modulex Light Orange
+137	30035	Modulex Light Yellow
+138	30006	Modulex Ochre Yellow
+139	30015	Modulex Lemon
+140	30007	Modulex Olive Green
+141	30014	Modulex Pastel Green
+142	30034	Modulex Aqua Green
+144	30038	Modulex Medium Blue
+145	30011	Modulex Pastel Blue
+146	30008	Modulex Teal Blue
+147	30037	Modulex Violet
+148	30016	Modulex Pink
+149	30000	Modulex Clear
+150	84	Medium Nougat
+151	133	Speckle Black-Gold
+152	323	Light Aqua
+153	321	Dark Azure
+154	31	Lavender
+155	330	Olive Green
+156	322	Medium Azure
+157	30	Medium Lavender
+158	326	Yellowish Green
+159	329	Glow in Dark White
+160	509	Fabuland Orange
+162	302	Glitter Trans-Light Blue
+163	339	Glitter Trans-Neon Green
+167	402	Reddish Orange
+168	423	Umber Brown
+169	422	Sienna Brown
+170	376	Opal Trans-Yellow
+172	225	Warm Yellowish Orange
+173	424	Ochre Yellow
+174	89	Blue Violet
+175	430	Warm Pink
+210	30082	Modulex Foil Dark Gray
+211	30083	Modulex Foil Light Gray
+212	30084	Modulex Foil Dark Green
+213	30085	Modulex Foil Light Green
+214	30086	Modulex Foil Dark Blue
+215	30087	Modulex Foil Light Blue
+216	30088	Modulex Foil Violet
+218	30090	Modulex Foil Yellow
+219	30091	Modulex Foil Orange
+220	353	Coral
+221	285	Trans-Light Green
+222	341	Glitter Trans-Orange
+223	362	Opal Trans-Light Blue
+224	364	Opal Trans-Dark Pink
+225	128	Dark Nougat
+227	218	Reddish Lilac
+228	360	Opal Trans-Clear
+230	365	Opal Trans-Purple
+232	10366	Opal Trans-Dark Blue
+233	367	Opal Trans-Bright Green
+235	189	Reddish Gold
+240	370	Medium Brown
+244	83	Pearl Black
+245	112	Medium Violet
+246	220	Light Lilac
+248	510	Fabuland Lime
+250	300	Metallic Copper
+251	10375	Trans-Black
+252	176	Pearl Red
+255	187	Pearl Brown

@@ -37,7 +37,34 @@ pub struct Remote {
     /// Download & open, while its dialog is up.
     pub open: Option<OpenRemote>,
     /// A file just downloaded, and the link to give it once it is open.
-    pending: Option<(PathBuf, LefaLink)>,
+    pending: Option<Fresh>,
+}
+
+/// A file just downloaded, waiting to be opened and linked.
+struct Fresh {
+    path: PathBuf,
+    link: LefaLink,
+    /// Restored from an older revision than the link's base: its content is
+    /// not what the base holds, so it starts out changed and the next Sync
+    /// uploads it. (A "restore" of the newest revision is a plain download.)
+    recover: bool,
+}
+
+/// What a way into Download & open adds to "open this project": a link from
+/// the web asks for one revision, may ask for a restore, and may name parts
+/// to select once the file is open (`deep_link.rs`). The default is what
+/// Home's button means.
+#[derive(Debug, Clone, Default)]
+pub struct Want {
+    /// The revision to download when there is no copy here (or when
+    /// restoring); the newest when `None`.
+    pub revision: Option<u32>,
+    /// Open `revision` as a **new file** even when a copy is here, and link
+    /// it on top of the project's newest revision, so the next Sync uploads
+    /// it as a new one: a recovery. The copy here is never touched.
+    pub recover: bool,
+    /// Parts to select and frame once the file is open.
+    pub select: Option<super::deep_link::Select>,
 }
 
 impl Remote {
@@ -383,8 +410,14 @@ pub struct OpenRemote {
     pub project: Project,
     /// The revision being fetched.
     pub number: u32,
+    /// Restoring `number` as a new file, on top of `base`.
+    pub recover: bool,
+    /// The revision the new file is linked on: the project's newest as the
+    /// server last said, which is `number` unless restoring an older one.
+    pub base: u32,
     /// Where it goes.
     pub target: PathBuf,
+    select: Option<super::deep_link::Select>,
     job: Option<Job<Downloaded>>,
     done: Option<Downloaded>,
     pub error: Option<String>,
@@ -444,13 +477,21 @@ impl LitorApp {
     /// Open a project of the account's: the copy here when there is one,
     /// else the Download & open dialog.
     pub(crate) fn lefa_open_remote(&mut self, project: Project) {
+        self.lefa_open_remote_with(project, Want::default());
+    }
+
+    /// The same, with what a link from the web adds ([`Want`]).
+    pub(crate) fn lefa_open_remote_with(&mut self, project: Project, want: Want) {
         let server = self.lefa.server_url().to_owned();
-        if let Some(entry) = self.lefa.index.find(&server, &project.id)
+        if !want.recover
+            && let Some(entry) = self.lefa.index.find(&server, &project.id)
             && Path::new(&entry.path).exists()
         {
             let path = PathBuf::from(&entry.path);
+            self.lefa_wait_for_select(want.select, Some(path.clone()));
             if self.document.as_deref() == Some(path.as_path()) {
                 self.leave_home();
+                self.lefa_select_now();
             } else {
                 self.guard(Pending::Open(path));
             }
@@ -459,19 +500,33 @@ impl LitorApp {
         if !self.lefa_require_connection() {
             return;
         }
-        let Some(number) = project.latest_revision.as_ref().map(|r| r.number) else {
+        let Some(latest) = project.latest_revision.as_ref().map(|r| r.number) else {
             self.status = t("Nothing has been uploaded to this project yet.").into();
             return;
         };
+        let number = want.revision.unwrap_or(latest);
         let dir = self.settings.general.resolved_directory();
-        let target = free_path(&dir, &file_stem(&project.title), "litor");
-        self.lefa.remote.open = Some(OpenRemote { project, number, target, job: None, done: None, error: None });
+        let stem = if want.recover { format!("{} (v{number})", file_stem(&project.title)) } else { file_stem(&project.title) };
+        let target = free_path(&dir, &stem, "litor");
+        self.lefa.remote.open = Some(OpenRemote {
+            project,
+            number,
+            recover: want.recover,
+            base: latest,
+            target,
+            select: want.select,
+            job: None,
+            done: None,
+            error: None,
+        });
     }
 
     pub(super) fn lefa_open_remote_window(&mut self, ctx: &egui::Context) {
         let Some(open) = &self.lefa.remote.open else { return };
         let handle = self.lefa.me().map(|m| m.user.handle.clone()).unwrap_or_default();
-        let version = if handle.is_empty() {
+        let version = if open.recover {
+            tf("v{n} · restored as a new file", &[("n", &open.number)])
+        } else if handle.is_empty() {
             format!("v{}", open.number)
         } else {
             tf("v{n} · by @{handle}", &[("n", &open.number), ("handle", &handle)])
@@ -514,7 +569,7 @@ impl LitorApp {
         }
     }
 
-    fn lefa_start_download(&mut self) {
+    pub(crate) fn lefa_start_download(&mut self) {
         let Some(client) = self.lefa.client() else {
             self.lefa.open_connect();
             return;
@@ -550,13 +605,18 @@ impl LitorApp {
     pub(super) fn lefa_poll_open_remote(&mut self) {
         let Some(open) = &mut self.lefa.remote.open else { return };
         let Some(done) = open.done.take() else { return };
-        let (project, number) = (open.project.id.clone(), open.number);
+        let (project, number, recover, base) = (open.project.id.clone(), open.number, open.recover, open.base);
+        let select = open.select.take();
         self.lefa.remote.open = None;
         let mut link = LefaLink::new(self.lefa.server_url(), project);
-        link.base_revision = Some(number);
+        // A restore is linked on top of the newest revision, so that the next
+        // Sync uploads it as a new one instead of being refused as based on
+        // an old one.
+        link.base_revision = Some(if recover { base } else { number });
         link.last_synced_at = Some(super::now());
-        self.lefa.remote.pending = Some((done.path.clone(), link.clone()));
-        self.lefa.note_latest(&link.project_id, number);
+        self.lefa.remote.pending = Some(Fresh { path: done.path.clone(), link: link.clone(), recover: recover && number != base });
+        self.lefa.note_latest(&link.project_id, number.max(base));
+        self.lefa_wait_for_select(select, Some(done.path.clone()));
         let is_project = done.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("litor") || e.eq_ignore_ascii_case("json"));
         self.guard(if is_project { Pending::Open(done.path) } else { Pending::Import(done.path) });
     }
@@ -566,15 +626,26 @@ impl LitorApp {
     /// so the link is on disk.
     pub(crate) fn lefa_loaded(&mut self, path: Option<&Path>) {
         self.lefa.forget_saved_hash();
+        self.lefa_give_link(path);
+        // Last: the parts a link from the web named, so that what the save
+        // above said does not cover what they say.
+        self.lefa_loaded_select(path);
+    }
+
+    /// A file downloaded from LEFA gets its link, and a project is saved
+    /// with it.
+    fn lefa_give_link(&mut self, path: Option<&Path>) {
         let Some(path) = path else { return };
-        let Some((pending, _)) = &self.lefa.remote.pending else { return };
-        if pending != path {
+        let Some(fresh) = &self.lefa.remote.pending else { return };
+        if fresh.path != path {
             return;
         }
-        let Some((_, mut link)) = self.lefa.remote.pending.take() else { return };
+        let Some(Fresh { mut link, recover, .. }) = self.lefa.remote.pending.take() else { return };
         if self.document.as_deref() == Some(path) {
-            // A project: what was downloaded is what was synced.
-            link.last_synced_hash = litor_build::project::content_hash(&self.document_json());
+            // A project: what was downloaded is what was synced — unless it
+            // is a restore of an older revision, which is not what the
+            // newest holds and so starts out as a local change.
+            link.last_synced_hash = if recover { None } else { litor_build::project::content_hash(&self.document_json()) };
             self.lefa_link = Some(link);
             self.save_to(path);
         } else {

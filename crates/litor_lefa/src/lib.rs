@@ -42,6 +42,7 @@
 //! ```
 
 pub mod client;
+pub mod deep_link;
 pub mod error;
 pub mod jobs;
 pub mod link;
@@ -52,6 +53,7 @@ pub mod types;
 pub mod util;
 
 pub use client::{API_PREFIX, Client, is_secure_server};
+pub use deep_link::{DeepLink, DeepLinkError};
 pub use error::LefaError;
 pub use jobs::{Job, Jobs, Progress};
 pub use link::{LefaLink, LinkState, Local, SyncPolicy};

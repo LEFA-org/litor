@@ -801,6 +801,9 @@ pub struct LitorApp {
     /// The LEFA account, the calls running in the background, and the
     /// queue every LEFA button goes through. See `app/lefa/mod.rs`.
     lefa: lefa::Lefa,
+    /// Addresses the OS handed to Litor (`litor://…`), read each frame and
+    /// given to `open_deep_link`. See `links.rs`.
+    link_inbox: crate::links::Inbox,
     /// LEFA's comments on the open project, the Feedback drawer and the
     /// exports to LEFA. See `app/lefa/feedback.rs`.
     lefa_feedback: lefa::feedback::Feedback,
@@ -1070,6 +1073,7 @@ impl LitorApp {
             review: Default::default(),
             lefa_link: None,
             lefa,
+            link_inbox: crate::links::Inbox::global(),
             lefa_feedback: lefa::feedback::Feedback::new(),
             ai: ai::AiState::new(),
         };

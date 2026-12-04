@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::error::{Route, from_status, from_transport};
 use crate::jobs::Progress;
 use crate::multipart::Multipart;
+use crate::part_checks::PartChecks;
 use crate::types::*;
 use crate::util::encode;
 use crate::LefaError;
@@ -499,6 +500,23 @@ impl Client {
         let body = WantedRequest { revision: None, ..request.clone() };
         let answer = self.send(Method::Post, "/wanted", json(&body), Route::Plain)?;
         field(&answer.bytes, "wanted")
+    }
+
+    // -----------------------------------------------------------------------
+    // Part checks
+    // -----------------------------------------------------------------------
+
+    /// `GET /projects/:id/part-checks[?revision=N]`: what the web found out
+    /// about each part and colour of a revision (see `part_checks`). A LEFA
+    /// that has no such route, or no checks, answers 404, 405 or 501, which
+    /// [`crate::means_no_checks`] says is "nothing to show", not a failure.
+    pub fn part_checks(&self, project: &str, revision: Option<u32>) -> Result<PartChecks, LefaError> {
+        let mut path = format!("/projects/{}/part-checks", encode(project));
+        if let Some(n) = revision {
+            path.push_str(&format!("?revision={n}"));
+        }
+        let answer = self.send(Method::Get, &path, Body::Empty, Route::Plain)?;
+        PartChecks::parse(&answer.bytes).map_err(|e| LefaError::invalid(e.to_string()))
     }
 
     // -----------------------------------------------------------------------

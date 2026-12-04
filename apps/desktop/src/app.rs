@@ -51,6 +51,7 @@ mod generate_steps;
 mod assistant;
 mod bricklink;
 mod parts_list;
+mod part_checks;
 pub mod assistant_ai;
 mod recolour;
 mod steps_panel;

@@ -357,6 +357,11 @@ impl LitorApp {
         bom::bom(self.workspace.model(), &self.catalog, &self.missing_parts, form.scope, &selection, self.parts_submodel())
     }
 
+    /// The parts list the dialog is about to write, for the web check to read.
+    pub(super) fn export_list(&self) -> Option<bom::Bom> {
+        self.export_bom(&self.export.form)
+    }
+
     /// The BrickLink list, and the colour table it was mapped with: Studio's,
     /// read where Studio installed it, or none. Nothing is fetched.
     fn wanted_list(list: &bom::Bom) -> bom::WantedList {
@@ -372,7 +377,12 @@ impl LitorApp {
                 Some(litor_build::report::write(&report, form.analysis_format).into_bytes())
             }
             Kind::PartsCsv => Some(bom::to_csv(&self.export_bom(form)?).into_bytes()),
-            Kind::BrickLinkXml => Some(Self::wanted_list(&self.export_bom(form)?).xml.into_bytes()),
+            Kind::BrickLinkXml => {
+                // What the web check marks as not available goes out only
+                // when the person said so (see `part_checks`).
+                let list = self.web_wanted_bom(self.export_bom(form)?);
+                Some(Self::wanted_list(&list).xml.into_bytes())
+            }
             Kind::Ldr | Kind::Mpd => {
                 Some(litor_io::to_ldr(&self.exchange(form), &self.write_options(form)).into_bytes())
             }
@@ -551,6 +561,28 @@ impl LitorApp {
         }
     }
 
+    /// For tests: choose BrickLink XML for `path` and press Export.
+    #[doc(hidden)]
+    pub(super) fn export_wanted_xml(&mut self, path: &str) {
+        self.export.form.kind = Kind::BrickLinkXml;
+        self.export.form.path = path.to_owned();
+        self.export_now();
+    }
+
+    /// A BrickLink list the person has just answered the web check's question
+    /// for: written, and the status says how many lines were left out.
+    pub(super) fn export_after_web_question(&mut self, left_out: usize) {
+        self.export_now();
+        if left_out > 0 && matches!(self.export.progress, Progress::Done { .. }) {
+            let said = plural(
+                left_out,
+                "{n} line the web check marks as not available was left out.",
+                "{n} lines the web check marks as not available were left out.",
+            );
+            self.status = format!("{} \u{b7} {said}", self.status);
+        }
+    }
+
     /// The system's save panel, for the chosen kind.
     fn browse_export(&mut self) {
         let Some(ext) = self.export.form.extension() else { return };
@@ -580,9 +612,13 @@ impl LitorApp {
     }
 
     /// Write the file, or hand the shots to PHOTO.
-    fn export_now(&mut self) {
+    pub(super) fn export_now(&mut self) {
         let form = self.export.form.clone();
         if self.export.job.is_some() {
+            return;
+        }
+        // The web check may flag lines of a BrickLink list: ask first.
+        if form.kind == Kind::BrickLinkXml && self.web_wanted_gate(super::part_checks::Target::Export) {
             return;
         }
         if form.kind == Kind::Model3d {

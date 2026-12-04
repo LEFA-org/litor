@@ -485,7 +485,7 @@ impl LitorApp {
     }
 
     /// The Wanted list's lines for a scope.
-    pub(crate) fn wanted_lines(&self, scope: Scope) -> Option<Vec<litor_lefa::WantedLine>> {
+    pub(crate) fn wanted_lines_raw(&self, scope: Scope) -> Option<Vec<litor_lefa::WantedLine>> {
         let selection: Vec<PartInstanceId> = self.selection.iter().collect();
         let parts = wanted::scoped(self.workspace.model(), scope, &selection, self.parts_submodel())?;
         Some(wanted::lines(parts.iter().map(|p| (self.catalog.designation(p.part), p.color))))
@@ -532,12 +532,19 @@ impl LitorApp {
             busy: parts.job.is_some(),
             error: parts.error.clone(),
         };
-        let keep = match view::parts_dialog(ctx, &shown) {
+        // The web check's question was just answered: go on with the answer.
+        let asked = if self.parts_list.web.take_resume_parts() { Some(PartsAction::Continue) } else { view::parts_dialog(ctx, &shown) };
+        let keep = match asked {
             Some(PartsAction::Scope(scope)) => {
                 parts.scope = scope;
                 true
             }
             Some(PartsAction::Continue) => {
+                // The web check may flag lines of the list: ask before it goes.
+                if self.web_wanted_gate(crate::app::part_checks::Target::GetParts(parts.scope)) {
+                    self.lefa_feedback.exports.parts = Some(parts);
+                    return;
+                }
                 match (self.lefa.client(), project, self.wanted_lines(parts.scope)) {
                     (Some(client), Some(project), Some(lines)) => {
                         let request = WantedRequest { name: None, revision: self.synced_version(), lines };
@@ -560,6 +567,7 @@ impl LitorApp {
                     }
                     _ => {}
                 }
+                self.parts_list.web.decided = None;
                 true
             }
             Some(PartsAction::Link) => {

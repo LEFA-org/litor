@@ -13,6 +13,8 @@
 
 use egui::{Align2, FontId, Rect, RichText, Sense, Ui};
 
+use litor_build::part_checks::Status;
+
 use crate::i18n::{t, tf};
 use crate::theme;
 use crate::ui::kit::{self, Tip};
@@ -80,6 +82,39 @@ pub enum PriceShown {
     NotAsked,
 }
 
+/// What a row says of its web check (what LEFA's web side found out about the
+/// part in the linked revision).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WebShown {
+    /// No checks are on screen: the column is not drawn.
+    Off,
+    /// The check says nothing of this line, or is not of the model as it is.
+    NotChecked,
+    Checked { status: Status, note: String },
+}
+
+/// The words for a status.
+pub fn status_words(status: Status) -> &'static str {
+    match status {
+        Status::Ok => t("Available"),
+        Status::Scarce => t("Scarce"),
+        Status::Unavailable => t("Cannot be bought"),
+        Status::Substitute => t("Stand-in suggested"),
+        Status::Unknown => t("Unknown"),
+    }
+}
+
+/// The icon and ink a status is drawn with.
+fn status_look(status: Status) -> (char, egui::Color32) {
+    match status {
+        Status::Ok => (lucide::CIRCLE_CHECK, theme::good()),
+        Status::Scarce => (lucide::TRIANGLE_ALERT, theme::warn()),
+        Status::Unavailable => (lucide::CIRCLE_X, theme::bad()),
+        Status::Substitute => (lucide::REPLACE, theme::warn()),
+        Status::Unknown => (lucide::CIRCLE_HELP, theme::ink_muted()),
+    }
+}
+
 /// One line of the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
@@ -94,6 +129,10 @@ pub struct RowView {
     pub price: PriceShown,
     /// Everything a tooltip says about the price, or why there is none.
     pub price_tip: String,
+    pub web: WebShown,
+    /// Everything a tooltip says about the web check: its source, when it was
+    /// made and for which version, or why the line is not checked.
+    pub web_tip: String,
     /// Clicking selects these parts in the model; a line with none placed
     /// (a missing part, a hose) has nothing to select.
     pub can_select: bool,
@@ -148,6 +187,27 @@ pub struct Buttons {
     pub can_find_cheaper: bool,
 }
 
+/// The web check's controls and the line that says what it is.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct WebBar {
+    /// Draw the column: there is an answer to show.
+    pub column: bool,
+    /// "Web check as of v12, checked 2026-12-04", or why there is none.
+    pub header: String,
+    pub header_warn: bool,
+    /// The button's label: Get, or Refresh once there is an answer.
+    pub get_label: String,
+    pub can_get: bool,
+    /// Why the button is off, when it is.
+    pub blocked: Option<String>,
+    pub running: bool,
+    pub only_problems: bool,
+    /// The filter has something to filter by.
+    pub can_filter: bool,
+    /// Lines with a problem.
+    pub problems: usize,
+}
+
 pub struct View<'a> {
     pub query: &'a mut String,
     pub group: Group,
@@ -159,6 +219,7 @@ pub struct View<'a> {
     /// A line about what just happened, and whether it is a warning.
     pub note: Option<&'a (String, bool)>,
     pub currency: &'a str,
+    pub web: &'a WebBar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,6 +238,9 @@ pub enum Action {
     CancelFetch,
     ExportCsv,
     FindCheaper,
+    /// Ask LEFA for the web check of the linked revision.
+    GetWebChecks,
+    OnlyProblems(bool),
 }
 
 /// The height of a row and of a heading.
@@ -188,6 +252,7 @@ const PART_W: f32 = 84.0;
 const QTY_W: f32 = 48.0;
 const UNIT_W: f32 = 96.0;
 const TOTAL_W: f32 = 108.0;
+const WEB_W: f32 = 190.0;
 
 fn muted(text: &str) -> RichText {
     RichText::new(text).size(theme::text::LABEL).color(theme::ink_muted())
@@ -208,12 +273,18 @@ pub fn row_label(row: &RowView) -> String {
         PriceShown::No(why) => tf("no price: {why}", &[("why", why)]),
         PriceShown::NotAsked => t("price not asked yet").to_owned(),
     };
-    format!("{} {}, {}, {}, {}", row.part, row.name, row.colour, tf("{n} parts", &[("n", &row.qty)]), price)
+    let web = match &row.web {
+        WebShown::Off => String::new(),
+        WebShown::NotChecked => format!(", {}", t("web check: not checked")),
+        WebShown::Checked { status, note } if note.is_empty() => format!(", {}", tf("web check: {status}", &[("status", &status_words(*status))])),
+        WebShown::Checked { status, note } => format!(", {}", tf("web check: {status}, {note}", &[("status", &status_words(*status)), ("note", note)])),
+    };
+    format!("{} {}, {}, {}, {}{}", row.part, row.name, row.colour, tf("{n} parts", &[("n", &row.qty)]), price, web)
 }
 
 /// The window's insides. Returns what was pressed.
 pub fn panel(ui: &mut Ui, view: View<'_>) -> Vec<Action> {
-    let View { query, group, sort, items, selected, footer, buttons, note, currency } = view;
+    let View { query, group, sort, items, selected, footer, buttons, note, currency, web } = view;
     let mut actions = Vec::new();
     ui.spacing_mut().item_spacing.y = theme::space::SM;
 
@@ -279,10 +350,41 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Vec<Action> {
         ui.add(egui::Label::new(RichText::new(text).size(theme::text::LABEL).color(colour)).wrap());
     }
 
+    // The web check: asked for on a press, never on opening the window.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(theme::space::SM, theme::space::SM);
+        let get = ui.add_enabled(web.can_get && !web.running, kit::Button::new(web.get_label.as_str()));
+        if get.clicked() {
+            actions.push(Action::GetWebChecks);
+        }
+        let _ = match &web.blocked {
+            Some(why) => get.disabled_tip(why.as_str()),
+            None => get.tip(t("Asks LEFA what it found out about these parts in the version you synced: whether each can be bought, and stand-ins. Nothing is sent but the project and its version number.")),
+        };
+        if web.running {
+            ui.add(ultima_egui::Spinner::new());
+            ui.label(muted(t("Getting web checks")));
+        }
+        let label = if web.can_filter && web.problems > 0 {
+            tf("Only lines with a problem ({n})", &[("n", &web.problems)])
+        } else {
+            t("Only lines with a problem").to_owned()
+        };
+        let only = ui.add_enabled(web.can_filter, kit::Button::selectable(web.only_problems, label).small());
+        if only.clicked() {
+            actions.push(Action::OnlyProblems(!web.only_problems));
+        }
+        let _ = only.tip(t("Shows only the lines the web check marks as scarce, not available or with a stand-in")).disabled_tip(t("Get web checks first"));
+    });
+    if !web.header.is_empty() {
+        let colour = if web.header_warn { theme::warn() } else { theme::ink_muted() };
+        ui.add(egui::Label::new(RichText::new(&web.header).size(theme::text::LABEL).color(colour)).wrap());
+    }
+
     // The column heads.
     let width = ui.available_width();
     let (head, _) = ui.allocate_exact_size(egui::vec2(width, ROW_H), Sense::hover());
-    let cells = columns(head);
+    let cells = columns(head, web.column);
     let heads: [(Column, Rect, &str, Align2); 5] = [
         (Column::Colour, cells.colour, t("Colour"), Align2::LEFT_CENTER),
         (Column::Part, cells.part, t("Part"), Align2::LEFT_CENTER),
@@ -312,6 +414,9 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Vec<Action> {
         FontId::proportional(theme::text::LABEL),
         theme::ink_muted(),
     );
+    if web.column {
+        ui.painter().text(cells.web.left_center(), Align2::LEFT_CENTER, t("Web check"), FontId::proportional(theme::text::LABEL), theme::ink_muted());
+    }
     kit::separator(ui);
 
     // The rows: only the ones on screen are drawn.
@@ -331,7 +436,7 @@ pub fn panel(ui: &mut Ui, view: View<'_>) -> Vec<Action> {
                 match item {
                     Item::Header(h) => header_row(ui, h),
                     Item::Row(row) => {
-                        if let Some(a) = row_ui(ui, row, selected.contains(&row.key)) {
+                        if let Some(a) = row_ui(ui, row, selected.contains(&row.key), web.column) {
                             actions.push(a);
                         }
                     }
@@ -376,12 +481,14 @@ struct Cells {
     colour: Rect,
     part: Rect,
     name: Rect,
+    /// The web check's cell, empty when it is not drawn.
+    web: Rect,
     qty: Rect,
     unit: Rect,
     total: Rect,
 }
 
-fn columns(row: Rect) -> Cells {
+fn columns(row: Rect, with_web: bool) -> Cells {
     let pad = theme::space::MD;
     let inner = row.shrink2(egui::vec2(pad, 0.0));
     let cell = |from: f32, width: f32| Rect::from_min_size(egui::pos2(from, inner.top()), egui::vec2(width, inner.height()));
@@ -390,8 +497,18 @@ fn columns(row: Rect) -> Cells {
     let total = cell(inner.right() - TOTAL_W, TOTAL_W);
     let unit = cell(total.left() - UNIT_W, UNIT_W);
     let qty = cell(unit.left() - QTY_W, QTY_W);
-    let name = Rect::from_min_max(egui::pos2(part.right() + pad, inner.top()), egui::pos2((qty.left() - pad).max(part.right() + pad), inner.bottom()));
-    Cells { colour, part, name, qty, unit, total }
+    // The web check's cell takes what it wants, but the name keeps room to
+    // read: in a narrow window the check is the one that shrinks.
+    let room = (qty.left() - pad) - (part.right() + pad);
+    let web_w = (room - 120.0 - pad).clamp(90.0, WEB_W);
+    let beyond = if with_web { (qty.left() - pad - web_w).max(part.right() + pad) } else { (qty.left() - pad).max(part.right() + pad) };
+    let name = Rect::from_min_max(egui::pos2(part.right() + pad, inner.top()), egui::pos2(beyond, inner.bottom()));
+    let web = if with_web {
+        Rect::from_min_max(egui::pos2(beyond + pad, inner.top()), egui::pos2((qty.left() - pad).max(beyond + pad), inner.bottom()))
+    } else {
+        Rect::from_min_size(egui::pos2(qty.left(), inner.top()), egui::vec2(0.0, inner.height()))
+    };
+    Cells { colour, part, name, web, qty, unit, total }
 }
 
 fn header_row(ui: &mut Ui, h: &HeaderView) {
@@ -408,7 +525,7 @@ fn header_row(ui: &mut Ui, h: &HeaderView) {
     );
 }
 
-fn row_ui(ui: &mut Ui, row: &RowView, picked: bool) -> Option<Action> {
+fn row_ui(ui: &mut Ui, row: &RowView, picked: bool, with_web: bool) -> Option<Action> {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_H), Sense::click());
     let label = row_label(row);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, label.clone()));
@@ -420,7 +537,7 @@ fn row_ui(ui: &mut Ui, row: &RowView, picked: bool) -> Option<Action> {
     } else if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, theme::hover());
     }
-    let cells = columns(rect);
+    let cells = columns(rect, with_web);
     let painter = ui.painter();
     let ink = theme::ink();
     // Colour: a chip and its name.
@@ -454,10 +571,130 @@ fn row_ui(ui: &mut Ui, row: &RowView, picked: bool) -> Option<Action> {
             painter.text(cells.total.right_center(), Align2::RIGHT_CENTER, "\u{2014}", font(), theme::ink_muted());
         }
     }
-    let response = response.on_hover_text(&row.price_tip);
+    if with_web {
+        web_cell(ui, row, cells.web);
+    }
+    // One tooltip: the web check's over its own cell, the price's elsewhere.
+    let on_web = with_web && ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| cells.web.contains(p));
+    let response = response.on_hover_text(if on_web { &row.web_tip } else { &row.price_tip });
     if response.clicked() {
         let many = ui.input(|i| i.modifiers.command || i.modifiers.shift);
         return Some(Action::Click { key: row.key.clone(), many });
     }
     None
+}
+
+/// The web check's cell: an icon for the status and one line of what the web
+/// said, in the status's ink.
+fn web_cell(ui: &Ui, row: &RowView, cell: Rect) {
+    let painter = ui.painter().with_clip_rect(cell);
+    let icon_font = ultima_egui::icon_font(theme::metric::ICON_SM);
+    let (icon, ink, text) = match &row.web {
+        WebShown::Off => return,
+        WebShown::NotChecked => (lucide::CIRCLE_DASHED, theme::ink_muted(), t("not checked").to_owned()),
+        WebShown::Checked { status, note } => {
+            let (icon, ink) = status_look(*status);
+            let text = if note.is_empty() { status_words(*status).to_owned() } else { note.clone() };
+            (icon, ink, text)
+        }
+    };
+    painter.text(egui::pos2(cell.left() + 7.0, cell.center().y), Align2::CENTER_CENTER, icon, icon_font, ink);
+    painter.text(egui::pos2(cell.left() + 20.0, cell.center().y), Align2::LEFT_CENTER, text, FontId::proportional(theme::text::LABEL), ink);
+}
+
+// ---------------------------------------------------------------------------
+// Before a Wanted list goes out
+// ---------------------------------------------------------------------------
+
+/// One line the web check flags, as the question before a Wanted list shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AskRow {
+    pub part: String,
+    pub colour: String,
+    pub qty: u32,
+    pub status: Status,
+    pub note: String,
+    /// "3002 in Red instead": a suggestion, never applied by itself.
+    pub suggestion: Option<String>,
+}
+
+pub struct AskView<'a> {
+    /// What is about to go: "the BrickLink list", "the list for LEFA".
+    pub intro: &'a str,
+    /// "as of v12, checked 2026-12-04 · bricklink".
+    pub basis: &'a str,
+    pub rows: &'a [AskRow],
+    pub unavailable: usize,
+    pub go: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskAction {
+    Go,
+    Cancel,
+}
+
+/// The question: what the web check flags in the list about to be sent, and,
+/// for the lines that cannot be had, whether to keep or leave them out.
+/// Nothing is changed by looking at it, and a stand-in is only ever said.
+pub fn wanted_ask(ctx: &egui::Context, view: &AskView<'_>, leave_out: &mut bool) -> Option<AskAction> {
+    let action = std::cell::Cell::new(None);
+    let shown = crate::ui::dialogs::modal(
+        ctx,
+        crate::ui::dialogs::Frame {
+            id: "litor.parts_list.ask",
+            width: 560.0,
+            icon: None,
+            title: t("The web check flags some lines"),
+            under: Some(view.basis),
+            note: None,
+            close: true,
+        },
+        |ui| {
+            crate::ui::dialogs::section(ui, true, None, |ui| {
+                ui.add(egui::Label::new(body(view.intro)).wrap());
+                egui::ScrollArea::vertical().id_salt("litor.parts_list.ask.rows").max_height(230.0).auto_shrink([false, true]).show(ui, |ui| {
+                    for row in view.rows {
+                        let (icon, ink) = status_look(row.status);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::space::MD;
+                            ui.label(RichText::new(icon.to_string()).font(ultima_egui::icon_font(theme::metric::ICON_SM)).color(ink));
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = theme::space::XXS;
+                                let said = if row.note.is_empty() { status_words(row.status).to_owned() } else { format!("{} \u{2014} {}", status_words(row.status), row.note) };
+                                ui.label(body(&format!("{} \u{b7} {} \u{d7} {}", row.part, row.colour, row.qty)));
+                                ui.add(egui::Label::new(RichText::new(said).size(theme::text::LABEL).color(ink)).wrap());
+                                if let Some(s) = &row.suggestion {
+                                    ui.add(egui::Label::new(muted(&tf("Suggestion: {s}. Nothing is swapped for you.", &[("s", s)]))).wrap());
+                                }
+                            });
+                        });
+                    }
+                });
+                if view.unavailable > 0 {
+                    kit::separator(ui);
+                    if ui.add(ultima_egui::Radio::new(!*leave_out, t("Keep them in the list"))).clicked() {
+                        *leave_out = false;
+                    }
+                    let label = crate::i18n::plural(view.unavailable, "Leave the {n} line that is not available out", "Leave the {n} lines that are not available out");
+                    if ui.add(ultima_egui::Radio::new(*leave_out, label)).clicked() {
+                        *leave_out = true;
+                    }
+                }
+            });
+        },
+        |ui| {
+            if ui.add(ultima_egui::Button::new(view.go).primary().size(ultima_egui::Size::Sm)).clicked() {
+                action.set(Some(AskAction::Go));
+            }
+            if ui.add(ultima_egui::Button::new(t("Cancel")).ghost().size(ultima_egui::Size::Sm)).clicked() {
+                action.set(Some(AskAction::Cancel));
+            }
+        },
+    );
+    let mut action = action.take();
+    if shown.dismissed && action.is_none() {
+        action = Some(AskAction::Cancel);
+    }
+    action
 }

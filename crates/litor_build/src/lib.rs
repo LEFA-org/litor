@@ -30,6 +30,7 @@ pub mod load;
 mod lock;
 pub mod measure;
 pub mod occupancy;
+pub mod part_checks;
 pub mod pivot;
 pub mod pick;
 pub mod posed;

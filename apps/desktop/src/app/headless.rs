@@ -870,6 +870,50 @@ impl LitorApp {
         self.parts_list_csv()
     }
 
+    // -- the web check on the parts list ---------------------------------------
+
+    /// Signed in as `me` to a LEFA stand-in at `base_url`, nothing else on
+    /// the network.
+    pub fn headless_lefa_at(&mut self, base_url: &str, me: litor_lefa::Me) {
+        let mut lefa = super::lefa::Lefa::with_store(base_url, litor_lefa::TokenStore::memory());
+        lefa.canned(Some(me), Vec::new());
+        lefa.set_opener(|_| Ok(()));
+        self.lefa = lefa;
+    }
+
+    /// The open document is `project` on that LEFA, exactly as it was synced
+    /// as revision `base`: nothing changed since.
+    pub fn headless_synced_at(&mut self, project: &str, base: u32) {
+        self.saved_revision = self.document_revision();
+        self.headless_lefa_link(project, base);
+        let hash = litor_build::project::content_hash(&self.document_json());
+        if let Some(link) = &mut self.lefa_link {
+            link.last_synced_hash = hash.clone();
+        }
+        self.lefa.set_saved_hash(hash);
+    }
+
+    /// Press Get web checks.
+    pub fn headless_web_checks_press(&mut self) {
+        self.parts_list_act(crate::ui::parts_list::Action::GetWebChecks);
+    }
+
+    /// Switch Only lines with a problem.
+    pub fn headless_web_only_problems(&mut self, on: bool) {
+        self.parts_list_act(crate::ui::parts_list::Action::OnlyProblems(on));
+    }
+
+    /// The web check's controls and the line over its column.
+    pub fn headless_web_bar(&mut self) -> crate::ui::parts_list::WebBar {
+        self.parts_list_show();
+        self.parts_list_web_bar()
+    }
+
+    /// Export, BrickLink XML, to `path`, as the dialog's Export button does.
+    pub fn headless_export_wanted(&mut self, path: &str) {
+        self.export_wanted_xml(path);
+    }
+
     /// How a batch of prices stands.
     pub fn headless_price_progress(&self) -> (usize, usize, bool) {
         let p = self.bricklink.progress();

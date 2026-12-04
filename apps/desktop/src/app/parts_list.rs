@@ -21,7 +21,7 @@ use super::bricklink::{BrickLink, Need, Refused, Stopped};
 use super::command::Command;
 use super::{LitorApp, Tab};
 use crate::i18n::{t, tf};
-use crate::ui::parts_list::{self as view, Action, Buttons, Column, Footer, Group, HeaderView, Item, PriceShown, RowView, Sort};
+use crate::ui::parts_list::{self as view, Action, Buttons, Column, Footer, Group, HeaderView, Item, PriceShown, RowView, Sort, WebBar, WebShown};
 
 /// What a line is, besides its BOM numbers.
 struct Line {
@@ -47,8 +47,12 @@ pub(super) struct Built {
 
 /// What is on screen for one state of the search, grouping and sort.
 struct Shown {
-    key: (u64, u64, String, String, Group, Sort),
+    /// The model, the prices, the currency, the search, the grouping, the
+    /// sort and the web check (its generation, how it stands, the filter).
+    key: (u64, u64, String, String, Group, Sort, (u64, u8, bool)),
     items: Vec<Item>,
+    /// Lines the web check marks as a problem, before the filter.
+    problems: usize,
     /// Row key to the parts it selects.
     ids: HashMap<String, Vec<PartInstanceId>>,
     /// Row key to the BOM line it is of.
@@ -63,6 +67,8 @@ pub struct PartsList {
     group: Group,
     sort: Sort,
     picked: BTreeSet<String>,
+    /// The web check: asked for on a press, kept for the session.
+    pub(super) web: super::part_checks::Web,
     built: Option<Built>,
     shown: Option<Shown>,
     note: Option<(String, bool)>,
@@ -174,10 +180,18 @@ impl LitorApp {
     pub(super) fn parts_list_show(&mut self) {
         self.parts_list_build();
         let Some(built) = &self.parts_list.built else { return };
-        let key = (built.model_revision, built.price_revision, built.currency.clone(), self.parts_list.query.clone(), self.parts_list.group, self.parts_list.sort);
+        let basis = self.web_basis();
+        let only_problems = self.parts_list.web.only_problems && basis.applies().is_some();
+        let web_key = (self.parts_list.web.stamp(), basis.code(), only_problems);
+        let key = (built.model_revision, built.price_revision, built.currency.clone(), self.parts_list.query.clone(), self.parts_list.group, self.parts_list.sort, web_key);
         if self.parts_list.shown.as_ref().is_some_and(|s| s.key == key && self.parts_list.stamp == 0) {
             return;
         }
+        // What the web check says of each line, when there is one to show.
+        let index = basis.applies().map(litor_build::part_checks::Index::new);
+        let webs: Vec<(WebShown, String)> = built.bom.lines.iter().map(|l| self.web_row(&basis, index.as_ref(), l)).collect();
+        let is_problem = |line: usize| matches!(&webs[line].0, WebShown::Checked { status, .. } if status.is_problem());
+        let problems = (0..webs.len()).filter(|i| is_problem(*i)).count();
         let step_name = |n: Option<usize>| match n {
             Some(n) => tf("Step {n}", &[("n", &(n + 1))]),
             None => t("Not in a step").to_owned(),
@@ -209,6 +223,9 @@ impl LitorApp {
                 let hay = format!("{} {} {} {} {}", l.part, l.description, l.color_name, l.color, t(built.lines[e.line].leaf.name())).to_lowercase();
                 terms.iter().all(|w| hay.contains(w.as_str()))
             });
+        }
+        if only_problems {
+            entries.retain(|e| is_problem(e.line));
         }
         let unit_of = |line: usize| match built.quotes[line] {
             LineQuote::Priced { unit, .. } => Some(unit),
@@ -298,11 +315,13 @@ impl LitorApp {
                     qty: e.qty,
                     price,
                     price_tip,
+                    web: webs[e.line].0.clone(),
+                    web_tip: webs[e.line].1.clone(),
                     can_select: !e.ids.is_empty(),
                 }));
             }
         }
-        self.parts_list.shown = Some(Shown { key, items, ids, line_of });
+        self.parts_list.shown = Some(Shown { key, items, problems, ids, line_of });
         self.parts_list.stamp = 0;
     }
 
@@ -510,10 +529,23 @@ impl LitorApp {
                 self.open_assistant();
                 self.assistant_find_cheaper();
             }
+            Action::GetWebChecks => self.web_get(),
+            Action::OnlyProblems(on) => {
+                self.parts_list.web.only_problems = on;
+                self.parts_list.picked.clear();
+            }
         }
     }
 
+    /// The web check's controls and header, for what is on screen.
+    pub(super) fn parts_list_web_bar(&self) -> WebBar {
+        self.web_bar(self.parts_list.shown.as_ref().map_or(0, |s| s.problems))
+    }
+
     pub(super) fn parts_list_window(&mut self, ctx: &egui::Context) {
+        // What the web check asked for came back, or a Wanted list's question
+        // is up: both go on whether or not this window is open.
+        self.web_checks_frame(ctx);
         if !self.parts_list.open {
             return;
         }
@@ -527,6 +559,7 @@ impl LitorApp {
         let currency = built.currency.clone();
         let items: Vec<Item> = shown.items.clone();
         let buttons = self.parts_list_buttons();
+        let web = self.parts_list_web_bar();
         let note = self.parts_list_note();
         let mut query = std::mem::take(&mut self.parts_list.query);
         let picked = self.parts_list.picked.clone();
@@ -544,7 +577,7 @@ impl LitorApp {
             .show(ctx, |ui| {
                 actions = view::panel(
                     ui,
-                    view::View { query: &mut query, group, sort, items: &items, selected: &picked, footer: &footer, buttons: &buttons, note: note.as_ref(), currency: &currency },
+                    view::View { query: &mut query, group, sort, items: &items, selected: &picked, footer: &footer, buttons: &buttons, note: note.as_ref(), currency: &currency, web: &web },
                 );
             });
         if query != self.parts_list.query {

@@ -61,6 +61,7 @@
 //! hold nothing else, so the three pieces of work never edit one file.
 
 pub mod connect;
+pub mod deep_link;
 pub mod feedback;
 pub mod index;
 pub mod indicator;
@@ -275,6 +276,8 @@ pub struct Lefa {
     pub activity: Option<Activity>,
     pub(crate) connect: Option<connect::ConnectFlow>,
     pub(crate) remote: remote::Remote,
+    /// A link from the web, on its way to being opened (`deep_link.rs`).
+    pub(crate) deep: deep_link::DeepLinks,
     pub(crate) index: index::LinkIndex,
     /// The content hash of the document as last saved: `None` until it has
     /// been worked out since the last save or open.
@@ -334,6 +337,7 @@ impl Lefa {
             activity: None,
             connect: None,
             remote: remote::Remote::default(),
+            deep: deep_link::DeepLinks::default(),
             index: index::LinkIndex::default(),
             saved_hash: None,
             notices: Vec::new(),
@@ -951,6 +955,14 @@ impl LitorApp {
         self.lefa.attach(ctx);
         self.lefa.follow_server(self.settings.lefa.resolved_server());
         self.lefa.poll();
+        // Addresses the OS handed over since the last frame (`links.rs`):
+        // after the account has been looked at, so a link that launched
+        // Litor finds it signed in.
+        self.link_inbox.attach(ctx);
+        for link in self.link_inbox.take() {
+            self.open_deep_link(&link);
+        }
+        self.lefa_deep_link_step();
         // Account & LEFA on screen: the one place an install from before the
         // marker is looked for in the keychain, because the person came here.
         if self.settings_window.open && self.settings_window.section == crate::ui::settings::Section::Account {
@@ -1009,6 +1021,7 @@ impl LitorApp {
     pub(super) fn lefa_windows(&mut self, ctx: &egui::Context) {
         self.lefa.connect_window(ctx);
         self.lefa_open_remote_window(ctx);
+        self.lefa_deep_link_window(ctx);
         self.lefa_share_windows(ctx);
         self.lefa_feedback_frame(ctx);
     }

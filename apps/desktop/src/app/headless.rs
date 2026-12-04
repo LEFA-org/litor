@@ -500,6 +500,99 @@ impl LitorApp {
         }
     }
 
+    // -- a link from LEFA's pages (`app/lefa/deep_link.rs`) ----------------------
+
+    /// A `litor://lefa/open?…` address, as the OS hands it over.
+    pub fn headless_open_deep_link(&mut self, text: &str) {
+        self.open_deep_link(text);
+    }
+
+    /// Read addresses from `inbox` instead of the process's, so a test's
+    /// link reaches only its own app.
+    pub fn headless_link_inbox(&mut self, inbox: crate::links::Inbox) {
+        self.link_inbox = inbox;
+    }
+
+    /// Where the link has got to: `idle`, `waiting for the account`,
+    /// `asking`, `question` or `opening`.
+    pub fn headless_deep_link_stage(&self) -> &'static str {
+        self.lefa.deep.stage()
+    }
+
+    /// The link remembered until the account is connected, as an address.
+    pub fn headless_deep_link_pending(&self) -> Option<String> {
+        self.lefa.deep.pending().map(litor_lefa::DeepLink::url)
+    }
+
+    /// The question "my file, or that revision?" while it is up: the
+    /// title, the revision the link names, the copy's base, the newest.
+    pub fn headless_deep_link_question(&self) -> Option<(String, u32, Option<u32>, u32)> {
+        let q = self.lefa.deep.question.as_ref()?;
+        Some((q.project.title.clone(), q.link.revision, q.base, q.latest))
+    }
+
+    /// Press one of the question's buttons.
+    pub fn headless_deep_link_answer(&mut self, answer: super::lefa::deep_link::Answer) {
+        self.deep_link_answer(answer);
+    }
+
+    /// Talk to the LEFA at `base`, with no account yet: before the first
+    /// frame, with [`Self::headless_without_keychain`] first.
+    pub fn headless_lefa_server(&mut self, base: &str) {
+        // The server chosen in Preferences too: it is read every frame, and
+        // a server that differs from it is switched back to.
+        self.settings.lefa.server = base.to_owned();
+        self.lefa.switch_server(base);
+    }
+
+    /// Whether the Connect dialog is up.
+    pub fn headless_lefa_connecting(&self) -> bool {
+        self.lefa.connecting()
+    }
+
+    /// Type `token` into the Connect dialog and press Connect.
+    pub fn headless_lefa_submit_token(&mut self, token: &str) {
+        self.lefa.submit_token(token);
+    }
+
+    /// Close the Connect dialog without connecting.
+    pub fn headless_lefa_close_connect(&mut self) {
+        self.lefa.connect = None;
+    }
+
+    /// Download & open while its dialog is up: the revision it fetches,
+    /// whether that is a restore, the revision the new file is linked on,
+    /// and where it goes.
+    pub fn headless_remote_open(&self) -> Option<(u32, bool, u32, std::path::PathBuf)> {
+        self.lefa.remote.open.as_ref().map(|o| (o.number, o.recover, o.base, o.target.clone()))
+    }
+
+    /// Press Download & open's button.
+    pub fn headless_remote_open_start(&mut self) {
+        self.lefa_start_download();
+    }
+
+    /// Whether the "unsaved changes" question is up, and what for.
+    pub fn headless_confirm(&self) -> Option<String> {
+        self.confirm.as_ref().map(|p| p.describe().to_owned())
+    }
+
+    /// The open document's file, if it has one.
+    pub fn headless_document(&self) -> Option<std::path::PathBuf> {
+        self.document.clone()
+    }
+
+    /// The open document's link to LEFA: the project, the revision it is
+    /// based on, and whether it has a last-synced hash (a restore has none).
+    pub fn headless_lefa_link_of_document(&self) -> Option<(String, Option<u32>, bool)> {
+        self.lefa_link.as_ref().map(|l| (l.project_id.clone(), l.base_revision, l.last_synced_hash.is_some()))
+    }
+
+    /// Whether the open document has unsaved edits.
+    pub fn headless_dirty(&self) -> bool {
+        self.is_dirty()
+    }
+
     /// Open the Share button's menu, as a click on it does.
     pub fn headless_share_menu(&mut self) {
         self.lefa.show_share_menu = true;

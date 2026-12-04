@@ -73,6 +73,18 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>CFBundleVersion</key><string>dev</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <!-- litor://lefa/open?... from LEFA's pages: macOS opens it in this app,
+       running or not, as a GetURL Apple Event (apps/desktop/src/macos/url.rs).
+       Needs `lsregister -f` below to be noticed at once. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Litor link</string>
+      <key>CFBundleURLSchemes</key>
+      <array><string>litor</string></array>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
@@ -133,8 +145,15 @@ exit 1
 LAUNCH
 
 chmod +x "$app/Contents/MacOS/litor-launch"
-# Let Launch Services see the new or changed app straight away.
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
+# Let Launch Services see the new or changed app straight away: its
+# `litor://` scheme (CFBundleURLTypes above) is only known to the system once
+# it has read the bundle. The launcher ends in `exec "$binary"`, so the
+# process Launch Services started is the one that becomes Litor, and the
+# GetURL event it was sent reaches it (apps/desktop/src/macos/url.rs).
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+"$lsregister" -f "$app" >/dev/null 2>&1 || true
 
 print "Installed $app"
 print "It builds and opens $repo on every launch."
+print "litor://lefa/open?... links from LEFA open in it. Try: open \"litor://lefa/open?project=<uuid>&revision=1\""
+print "(The first one after a code change waits for the build, so it can take a minute.)"

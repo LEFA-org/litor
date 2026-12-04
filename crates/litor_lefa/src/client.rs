@@ -67,6 +67,11 @@ pub struct Client {
     base_url: String,
     token: Option<String>,
     agent: ureq::Agent,
+    /// What this build tells LEFA it can do: [`crate::deep_link::advertised_features`]
+    /// unless a test says otherwise. Sent in the sign-in exchange's body and
+    /// as the [`crate::deep_link::FEATURES_HEADER`] of every request that
+    /// carries the token.
+    features: Vec<&'static str>,
 }
 
 impl std::fmt::Debug for Client {
@@ -120,7 +125,19 @@ impl Client {
             base_url: base_url.into().trim().trim_end_matches('/').to_owned(),
             token: token.filter(|t| !t.is_empty()),
             agent: ureq::Agent::new_with_config(config),
+            features: crate::deep_link::advertised_features(),
         }
+    }
+
+    /// The same, saying it can do `features` rather than what this build
+    /// can: for a test of what goes on the wire.
+    pub fn with_features(&self, features: Vec<&'static str>) -> Self {
+        Self { features, ..self.clone() }
+    }
+
+    /// What this client tells LEFA it can do.
+    pub fn features(&self) -> &[&'static str] {
+        &self.features
     }
 
     /// The same server, another account.
@@ -190,7 +207,13 @@ impl Client {
     /// expired code, or a verifier that doesn't match, is a
     /// [`LefaError::Server`] with status 400.
     pub fn exchange(&self, code: &str, code_verifier: &str) -> Result<String, LefaError> {
-        let body = serde_json::json!({ "code": code, "code_verifier": code_verifier });
+        // Who is asking and what it can do, so LEFA can offer "Open in
+        // Litor" only to an account whose Litor can receive it.
+        let body = serde_json::json!({
+            "code": code,
+            "code_verifier": code_verifier,
+            "client": { "name": "litor", "version": env!("CARGO_PKG_VERSION"), "features": self.features },
+        });
         let answer = self.anonymous().send(Method::Post, "/connect/exchange", json(&body), Route::Plain)?;
         field(&answer.bytes, "token")
     }
@@ -556,6 +579,7 @@ impl Client {
     fn send_once(&self, method: Method, path: &str, body: &Sent<'_>, route: Route, key: Option<&str>, if_none_match: Option<&str>) -> Result<Answer, Failed> {
         let url = format!("{}{API_PREFIX}{path}", self.base_url);
         let bearer = self.token.as_ref().map(|t| format!("Bearer {t}"));
+        let features = self.features.join(",");
         let failed = |error: LefaError| Failed { error, status: None, replayed: false, never_sent: false };
         macro_rules! authed {
             ($rb:expr) => {{
@@ -563,6 +587,13 @@ impl Client {
                 let rb = match &bearer {
                     Some(b) => rb.header("Authorization", b.as_str()),
                     None => rb,
+                };
+                // Every request with the token says what this Litor can do,
+                // so a token pasted in, or a connection made before this
+                // existed, is covered too. Nothing to say, nothing sent.
+                let rb = match (&bearer, features.is_empty()) {
+                    (Some(_), false) => rb.header(crate::deep_link::FEATURES_HEADER, features.as_str()),
+                    _ => rb,
                 };
                 let rb = match if_none_match {
                     Some(etag) => rb.header("If-None-Match", etag),

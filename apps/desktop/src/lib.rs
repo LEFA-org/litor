@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod i18n;
 pub mod jobs;
 pub mod library_update;
+pub mod links;
 pub mod mouse;
 pub mod part_pictures;
 pub mod logs;

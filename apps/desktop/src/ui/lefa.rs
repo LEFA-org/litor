@@ -1366,6 +1366,86 @@ pub fn open_remote_dialog(ctx: &egui::Context, view: &OpenRemoteView<'_>) -> Opt
     action.get()
 }
 
+// ---------------------------------------------------------------------------
+// A link from LEFA, at another revision than the copy here
+// ---------------------------------------------------------------------------
+
+/// What the "my file, or that revision?" dialog shows.
+#[derive(Debug, Clone, Copy)]
+pub struct OpenLinkView<'a> {
+    pub title: &'a str,
+    /// The revision the link names.
+    pub asked: u32,
+    /// The revision the copy here was last synced from.
+    pub base: Option<u32>,
+    /// The project's newest revision, which a restore is linked on.
+    pub latest: u32,
+    /// The copy here, as a person reads a path.
+    pub file: &'a str,
+}
+
+/// A link names a revision the copy here is not at: open the copy as it is,
+/// or the revision as a new file. Nothing is chosen for the person; Escape
+/// is Cancel.
+pub fn open_link_dialog(ctx: &egui::Context, view: &OpenLinkView<'_>) -> Option<crate::app::lefa::deep_link::Answer> {
+    use crate::app::lefa::deep_link::Answer;
+    let answer = std::cell::Cell::new(None);
+    let heading = tf("Open {title}", &[("title", &view.title)]);
+    let under = match view.base {
+        Some(base) => tf(
+            "The link points at v{asked}. The copy on this Mac was last synced from v{base}.",
+            &[("asked", &view.asked), ("base", &base)],
+        ),
+        None => tf("The link points at v{asked}. The copy on this Mac has not been synced yet.", &[("asked", &view.asked)]),
+    };
+    let restore = tf("Open v{n} as a new file (restore)", &[("n", &view.asked)]);
+    let shown = dialogs::modal(
+        ctx,
+        dialogs::Frame {
+            id: "litor.lefa.open_link",
+            width: 480.0,
+            icon: Some((lucide::CLOUD_DOWNLOAD, Tint::Plain)),
+            title: &heading,
+            under: Some(&under),
+            note: None,
+            close: false,
+        },
+        |ui| {
+            dialogs::section(ui, false, None, |ui| {
+                ui.spacing_mut().item_spacing.y = theme::space::MD;
+                for line in [
+                    tf("Open my file opens {file} as it is.", &[("file", &view.file)]),
+                    tf(
+                        "Restore saves v{asked} as a separate new file, linked on top of v{latest}, so your next Sync uploads it as v{next}. Your own file is not touched.",
+                        &[("asked", &view.asked), ("latest", &view.latest), ("next", &(view.latest + 1))],
+                    ),
+                ] {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::space::MD;
+                        glyph(ui, lucide::INFO, theme::metric::ICON_SM, theme::ink_muted());
+                        ui.add(egui::Label::new(muted(&line)).wrap());
+                    });
+                }
+            });
+        },
+        |ui| {
+            if ui.add(ultima_egui::Button::new(t("Open my file")).primary().size(ultima_egui::Size::Sm)).clicked() {
+                answer.set(Some(Answer::MyFile));
+            }
+            if secondary(ui, &restore).clicked() {
+                answer.set(Some(Answer::Restore));
+            }
+            if ghost(ui, t("Cancel")).clicked() {
+                answer.set(Some(Answer::Cancel));
+            }
+        },
+    );
+    if shown.dismissed && answer.get().is_none() {
+        answer.set(Some(Answer::Cancel));
+    }
+    answer.get()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

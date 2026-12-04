@@ -140,6 +140,17 @@ impl Lefa {
         }
     }
 
+    /// Type `token` into the dialog and press Connect: what a test, or a
+    /// script, does in place of the keyboard.
+    #[doc(hidden)]
+    pub fn submit_token(&mut self, token: &str) {
+        self.open_connect();
+        if let Some(flow) = &mut self.connect {
+            flow.mode = Mode::Token;
+        }
+        self.try_token(token.trim().to_owned());
+    }
+
     /// Ask the server whose `token` is; keep it if it works.
     fn try_token(&mut self, token: String) {
         let client = self.anonymous().with_token(Some(token.clone()));

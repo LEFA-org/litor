@@ -14,6 +14,7 @@
 //! only when a frame differs, so a settled window costs a few reads.
 
 pub mod menu;
+pub mod url;
 
 use objc2_app_kit::{NSView, NSWindowButton, NSWindowStyleMask};
 use objc2_foundation::{NSPoint, NSRect};

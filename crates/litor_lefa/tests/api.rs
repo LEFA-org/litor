@@ -83,8 +83,51 @@ fn the_exchange_sends_the_code_and_no_bearer() {
     assert_eq!((r.method.as_str(), r.target.as_str()), ("POST", "/api/litor/v1/connect/exchange"));
     assert_eq!(r.header("authorization"), None);
     assert_eq!(r.header("content-type"), Some("application/json"));
-    assert_eq!(r.json(), json!({ "code": "one-time-code", "code_verifier": "the-verifier" }));
+    let body = r.json();
+    assert_eq!(body["code"], "one-time-code");
+    assert_eq!(body["code_verifier"], "the-verifier");
+    // Who is asking and what it can do: here, whatever this build advertises.
+    assert_eq!(body["client"]["name"], "litor");
+    assert_eq!(body["client"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["client"]["features"], json!(deep_link::advertised_features()));
     assert_eq!(r.header("idempotency-key"), None, "no token, no key");
+}
+
+#[test]
+fn the_exchange_says_open_from_web_where_this_build_can_receive_links() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "token": "lefa_new" })));
+    let client = mock.client(None);
+    client.with_features(vec![deep_link::FEATURE_OPEN_FROM_WEB]).exchange("c", "v").unwrap();
+    client.with_features(Vec::new()).exchange("c", "v").unwrap();
+    let all = mock.requests();
+    assert_eq!(all[0].json()["client"]["features"], json!(["open_from_web"]));
+    assert_eq!(all[1].json()["client"]["features"], json!([]), "a build that cannot receive links says so with an empty list");
+}
+
+#[test]
+fn every_request_with_the_token_carries_the_features_header_and_none_without() {
+    let mock = Mock::start(|r| match r.method.as_str() {
+        "DELETE" => Reply::empty(204),
+        _ => Reply::json(200, json!({ "projects": [] })),
+    });
+    let with = mock.client(Some(TOKEN)).with_features(vec![deep_link::FEATURE_OPEN_FROM_WEB]);
+    with.projects().unwrap();
+    with.revoke_token().unwrap();
+    with.with_token(None).projects().ok();
+    mock.client(Some(TOKEN)).with_features(Vec::new()).projects().unwrap();
+    let all = mock.requests();
+    assert_eq!(all[0].header("x-litor-features"), Some("open_from_web"));
+    assert_eq!(all[1].header("x-litor-features"), Some("open_from_web"), "writes too");
+    assert_eq!(all[2].header("x-litor-features"), None, "not sent with no token to tie it to");
+    assert_eq!(all[3].header("x-litor-features"), None, "a build that cannot receive links sends nothing");
+}
+
+#[test]
+fn a_default_client_advertises_what_the_build_can_do() {
+    let mock = Mock::start(|_| Reply::json(200, json!({ "projects": [] })));
+    mock.client(Some(TOKEN)).projects().unwrap();
+    let expected = deep_link::advertised_features().join(",");
+    assert_eq!(mock.only().header("x-litor-features").unwrap_or(""), expected);
 }
 
 #[test]
